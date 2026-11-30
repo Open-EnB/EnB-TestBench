@@ -39,6 +39,8 @@ def build(out):
     os.makedirs(stage)
     for fn in os.listdir(src):
         shutil.copy(os.path.join(src, fn), stage)
+    # kerneltest's stand-in for the object at 0xBFAEE0 (UnknownBFAEE0Class), one definition for the three programs
+    shutil.copy(os.path.join(REPO, 'tests', 'kerneltest', 'unknown_bfaee0.h'), stage)
     # Renegade's player: BINKMovie.cpp/.h is included by binkmovie_adapter.cpp (renamed); the
     # subtitle files compile as they are
     # (the VM gets the stage directory only, so everything sits in it: BINKMovie.cpp as an .inl;

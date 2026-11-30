@@ -112,6 +112,8 @@ def build(out):
     os.makedirs(stage)
     for fn in os.listdir(src):
         shutil.copy(os.path.join(src, fn), stage)
+    # kerneltest's stand-in for the object at 0xBFAEE0 (UnknownBFAEE0Class), one definition for the three programs
+    shutil.copy(os.path.join(REPO, 'tests', 'kerneltest', 'unknown_bfaee0.h'), stage)
     with open(os.path.join(stage, 'app_sources.cpp'), 'w', newline='\r\n') as f:
         f.write('// app\\wwudp, compiled into the program (udpreplay.py build)\n')
         # avatar_desc.cpp's typed adds (kv_encoder_base.h's, D104) are declared only under this macro, and
