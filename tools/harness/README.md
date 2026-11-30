@@ -307,7 +307,7 @@ is made over each side's CordCon with the constructor for an accepted one (0x82C
 channel it opens is taken back, since the replay opens the capture's channels.
 A packet class rebuilt in the tree sends what its own Build writes (conn_replay.cpp; counted as
 "written by a rebuilt class's Build"). Three Builds stamp a field with the aux-data clock
-(Unknown_Get_Ticks, 0 in the harness): CLIENT_SET_TIME 52 (ServerSent, message byte 12), REQUEST_TIME 68
+(Get_Milliseconds, 0 in the harness): CLIENT_SET_TIME 52 (ServerSent, message byte 12), REQUEST_TIME 68
 (TimeSent, byte 4) and LOGIN 2 (TimeSent, byte 0x44, after the 0x40-byte ticket). Those opcodes are compared with that field zeroed (`TICKS` in udpreplay.py; counted as
 "time field masked"); every other byte must still be equal. D95(a): a rebuilt class whose client Build writes a
 size field larger than the payload it adds can't give the received message back, so for the opcodes in
@@ -499,13 +499,13 @@ PxClass and PxWrapper stand-ins are gone, client_stubs.cpp has stand-ins for the
 builds (PxObject, PxBoxList, PxCollisionBox: the box classes construct their PxBox base). 67 checks, 2,999 trace lines.
 **Real objects instead of stand-ins (2026-11-01, CT):** the link had stopped on LNK2005 duplicates (ui_group, rs_track,
 gadget, gadget_list_manager, ui_cpit, unknown_root, name, lookup, delta, soundlib, WWAudio) and then on the objects they pull
-in. The stand-ins for functions the tree now builds are gone (RsTrackClass, UIGroupClass, GadgetClass::Unknown_6607D0,
+in. The stand-ins for functions the tree now builds are gone (RsTrackClass, UIGroupClass, GadgetClass::Stop_Flashing,
 GadgetListManagerClass::Unknown_661940, UICpitClass::Unknown_584690, DeltaCompoundClass::Decode, NameClass / LookupClass /
 DeltaInterpolatorClass, SoundLibraryClass::Play_2D / 3D_Sound, WWAudioClass's, pkupdate's 0x8ADB20), so those run for real on the
 harness's fakes: the fake gadget is a zeroed 0x100-byte object with its name at +0x24 in a real manager's list; the cockpit's
 +0xE0 object is a fake whose four calls are stand-ins in clienttest.cpp; the chat panel, PDA, hot keys, line display and
 the main view's +0x34 object are zeroed fakes with a table that pops slot +0x7C's two arguments (SClient::Unknown_742530 is
-real); `Unknown_Get_Ticks` (unknown_root.cpp) and `WWAudioClass::Flush_Cache` are real functions that main() jumps to the
+real); `Get_Milliseconds` (unknown_root.cpp) and `WWAudioClass::Flush_Cache` are real functions that main() jumps to the
 harness's clock and to a trace line (a second definition would be a duplicate). ui_stubs.cpp / ui_avsel_stubs.cpp hold what
 gen_stubs --link cannot write (test programs keep their own stand-ins; the client has none). A crash prints its address on stderr (a vectored handler:
 look it up in the exe's .map). 103 checks, 3,178 trace lines; the trace lost the lines of the deleted stand-ins

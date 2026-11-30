@@ -87,7 +87,7 @@ for _sub in ('', 'gameedit'):
 sys.path.insert(0, HERE)
 import convert as C  # noqa: E402
 
-# The messages whose rebuilt Build stamps a field with the aux-data clock (Unknown_Get_Ticks 0x4A3B40,
+# The messages whose rebuilt Build stamps a field with the aux-data clock (Get_Milliseconds 0x4A3B40,
 # 0 in the harness: conn_replay.cpp), so it can't give the received bytes back: opcode -> the field's
 # offset in the message (header included). CLIENT_SET_TIME 52: ServerSent; REQUEST_TIME 68: TimeSent;
 # LOGIN 2: TimeSent after the login ticket (TicketClass::Get_Size, 0x40 bytes).
