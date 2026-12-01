@@ -92,10 +92,10 @@ def build(out):
             shutil.copy(os.path.join(SRC, fn), stage)
     for fn in UDPREPLAY_STUBS:
         shutil.copy(os.path.join(REPO, 'tests', 'udpreplay', fn), stage)
-    # tsk_login.obj (app.lib) now defines ShipCustDescClass::operator=, which shipcust_stubs.cpp also defines for udpreplay
+    # tsk_login.obj (app.lib) now defines ShipCustomizationDesc::operator=, which shipcust_stubs.cpp also defines for udpreplay
     p = os.path.join(stage, 'shipcust_stubs.cpp')
     t = open(p, encoding='latin1', newline='').read()
-    t2 = re.sub(r'ShipCustDescClass &ShipCustDescClass::operator=\(const ShipCustDescClass &that\)\r?\n\{.*?\r?\n\}', '', t, flags=re.S)
+    t2 = re.sub(r'ShipCustomizationDesc &ShipCustomizationDesc::operator=\(const ShipCustomizationDesc &that\)\r?\n\{.*?\r?\n\}', '', t, flags=re.S)
     assert t2 != t
     open(p, 'w', encoding='latin1', newline='').write(t2)
     # message_filter.obj (app.lib, the message server's) now defines 0x4BE9D0, which avatar_desc_stubs.cpp
