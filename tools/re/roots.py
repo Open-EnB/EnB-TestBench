@@ -23,6 +23,9 @@ EA_ROOT = _env('ENB_EA_ROOT', os.path.join(DEV_ROOT, 'EA'))
 SDK_ROOT = _env('ENB_SDK_ROOT', os.path.join(DEV_ROOT, 'SDK'))
 # SGI STL 3.3 (D87; the source of libs\sgistl's VC6-adapted hash_map headers)
 SGI_STL = os.path.join(SDK_ROOT, 'stl-3.3')
+# SGI STL 3.0 (builder SL's candidate set, 2026-11-17; the spelling of retail's hash containers, thunk order
+# 2026-11-30: tools/re/thunknames/stl30.py)
+SGI_STL30 = os.path.join(SDK_ROOT, 'stl-candidates', 'sgi-3.0-YanShenChun', 'src')
 
 # The EA captures' frozen reference data (D154): ea\NAME.trace.jsonl and ref\NAME.*.txt, unpacked by
 # tools/harness/fetch_reference.py from the project's release archive
