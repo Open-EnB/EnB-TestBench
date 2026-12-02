@@ -1,4 +1,4 @@
-# Station (live server): test-plan UI-04, the Vault's operations (ui_vault.cpp, UIVaultClass 0x656FF0-0x6580B0).
+# Station (live server): test-plan UI-04, the Vault's operations (ui_vault.cpp, VaultInterface 0x656FF0-0x6580B0).
 # Shift+I opens it (control_keys.ini [Vault] PSW_1=$I, sb_vault's chord). Deposit: cargo column 1 row 1 (60,440)
 # dragged onto the vault's row 2 column 1 (441,437), INVENTORY_MOVE on the button-up; withdraw: the same item dragged
 # back to its cargo slot, so the cargo ends as it began. Sort: the Sort button (821,300) is two gadgets on one mesh,

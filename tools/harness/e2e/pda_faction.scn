@@ -1,4 +1,4 @@
-name: the PDA character page's Faction tab (ui_faction.cpp's UIFactionPanelClass rows, ui_faction_panel.cpp), then Skills, then the page closed
+name: the PDA character page's Faction tab (ui_faction.cpp's FactionPanelInterface rows, ui_faction_panel.cpp), then Skills, then the page closed
 # The page (Y) shows 'You are affiliated with: Shinwa Warriors' and one bar per faction; no file is opened and no
 # packet sent, so the check is that none of the page's FAIL_IFs fires and the client stays up.
 timeout: 400
