@@ -62,7 +62,7 @@ UDPREPLAY_STUBS = ['avatar_desc_stubs.cpp',
 
 
 def stage_co(stage):
-    """co.cpp compiled into clienttest without its CREATE factory 0x6F6000 (auxroots.py's region there since COM,
+    """co.cpp compiled into clienttest without its CREATE factory 0x6F6000 (the aux-data roots' block there since COM,
     2026-11-19b): clienttest.cpp's stand-in hands every object the harness's fake root, and app.lib's co.obj (which
     defines the factory) would clash with it. The copy's quoted includes point back at app/client (relative to the
     stage, as the other wrappers'); the factory's lines stay as blank lines (the asserts keep their lines)."""

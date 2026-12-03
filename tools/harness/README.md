@@ -99,7 +99,7 @@ python tools/harness/auxreplay.py run capture_1 [--out DIR]      # also capture_
 python tools/harness/auxreplay.py run alex3 --dump [--out DIR]   # the messages rebuilt from the EA dump (D52)
 ```
 
-* **tests/auxreplay** links the generated roots (`app/client/aux_roots.h`, tools/re/auxroots.py)
+* **tests/auxreplay** links the aux-data roots (`app/client/aux_roots.h`)
   and the auxdata library. Since Player's tree compiles in sclient.cpp (4292c395e, 2026-11-08) the aux objects'
   callees take most of app.lib into the link (co.obj -> item_effect.obj -> pk.obj -> cpacket.obj ->
   sclient.obj), so it links as the client does: wlib, wnet, WinInet, shell32 and the old iostreams, then a second
