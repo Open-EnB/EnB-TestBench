@@ -224,7 +224,7 @@ The proxy is D3D8 and Win32 only. The port needs the same observations from insi
 
 ## 7. This week's order and status
 
-The unattended week of 2026-11-24 (`docs/week-plan-2026-11-24.md`, kind C). Sessions change the status column in `docs/test-plan.md`; a difference found between retail and ours becomes a behaviour item at once.
+The unattended week of 2026-11-24 (`docs/archive/week-plan-2026-11-24.md`, kind C). Sessions change the status column in `docs/test-plan.md`; a difference found between retail and ours becomes a behaviour item at once.
 
 | Order | Item | Session | Status |
 |---|---|---|---|
