@@ -96,7 +96,7 @@ def build(out):
                                 'subsystem': 'console', 'runtime': [],
                                 # app.lib's objects the tasks pull reach wlib / wnet (CritSec, Wstring, TCPCon, UDP)
                                 'libs': ['app', 'wnet', 'wlib'] + B.LINK_LIBS[1:]}
-    # kerneltest.cpp's own Get_Milliseconds (a clock the test sets) must win over app.lib(unknown_root.obj)'s, which the
+    # kerneltest.cpp's own Get_Milliseconds (a clock the test sets) must win over app.lib(auxdata.obj)'s, which the
     # tasks' other symbols pull in: first definition wins under /FORCE:MULTIPLE (LNK4006 / LNK4088 warnings)
     B.link_program('kerneltest', out, extra_link=['/FORCE:MULTIPLE'])
     exe = os.path.join(out, 'programs', 'kerneltest', 'kerneltest.exe')

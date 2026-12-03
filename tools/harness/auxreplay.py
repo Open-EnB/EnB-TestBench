@@ -10,7 +10,7 @@ CREATE 0x0004 (game id, type byte at 10) and AUX_DATA 0x001B. --dump (alex3, ale
 messages from the EA dump instead, rebuilt from its blocks by convert.py (the datagram files'
 content, with the 28 / 12 messages the reference decoder's import lost: D52's 4,289 / 366 AUX_DATA).
 build: links auxreplay against build/'s libraries (tools/vc6/build.py link, as auxdata_smoke.py)
-into DIR/programs/auxreplay/. --app-sources compiles app/shared/auxdata/unknown_root.cpp and the other aux
+into DIR/programs/auxreplay/. --app-sources compiles app/shared/auxdata/auxdata.cpp and the other aux
 files into the program (for an app.lib built before they existed; the roots' constructors are aux_roots.h's).
 run: NAME is a trace in TRACES (or --trace, or --dump); writes .work/harness/auxreplay/NAME.{in,out}.txt,
 prints the census (gate (b)) and compares the field values with the reference decoder's aux-log --first
@@ -82,7 +82,7 @@ def prepare(src, out, dgram=False):
 
 # ------------------------------------------------------------------------- build
 
-APP_SOURCES = (r'app\shared\auxdata\unknown_root.cpp',
+APP_SOURCES = (r'app\shared\auxdata\auxdata.cpp',
                r'app\shared\auxdata\encode.cpp', r'app\shared\auxdata\policy.cpp',
                r'app\shared\auxdata\unknown_changes.cpp', r'app\shared\auxdata\delta_money.cpp')
 

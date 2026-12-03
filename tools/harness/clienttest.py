@@ -69,7 +69,7 @@ def stage_co(stage):
     src = os.path.join(REPO, 'app', 'client', 'co.cpp')
     with open(src, encoding='latin-1', newline='') as f:
         t = f.read().replace('\r\n', '\n')
-    t, k = re.subn(r'\n// the CREATE factory \(0x6F6000\)\nUnknownRootClass \*ClientObjectClass::Unknown_Create_Aux_Root\('
+    t, k = re.subn(r'\n// the CREATE factory \(0x6F6000\)\nAuxDataClass \*ClientObjectClass::Unknown_Create_Aux_Root\('
                    r'.*?\n}\n', lambda m: '\n' * m.group(0).count('\n'), t, count=1, flags=re.S)
     assert k == 1, "co.cpp's factory 0x6F6000 not found"
 
