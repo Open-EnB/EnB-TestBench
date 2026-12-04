@@ -2,7 +2,7 @@
 # at world entry and the Set Channels window's join and leave. Zanor (avatar 6, docked) has Channel_Newbie on (player100663360_options.ini), so the chat panel's first
 # update in the world (ui_chat_panel.cpp 0x5630B0 -> ChatPanelInterface::Unknown_56B700 0x56B700) sends a
 # CLIENT_CHAT_REQUEST type 6 for 'New Players', one per option-enabled channel whose number is "5" (0xB7C530), then
-# type 0x1D (RestrictedStatus off). Set Channels (UIOptionChannelClass, opt06a) with General Chat ticked and OK sends
+# type 0x1D (RestrictedStatus off). Set Channels (OptionChannelInterface, opt06a) with General Chat ticked and OK sends
 # type 6 'General' itself (0x5C93B0 -> 0x5C9580); Quit to Character Selection and Enter make a new chat panel whose
 # rejoin sends 'New Players' and 'General'; General unticked and OK sends type 7 (0x5C9740) and leaves the options as
 # they were.

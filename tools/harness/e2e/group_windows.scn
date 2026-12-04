@@ -1,6 +1,6 @@
 name: the chat panel's Group tab: Find / Leave with its recruits list, Friends List and Guild Info, each shown and closed
-# ui_chat_panel.cpp's 0x569A00 opens each over the panel (+0xF8): UIGroupOptClass (ui_groupopt.cpp, 'tsi25a'),
-# UIFriendsClass (ui_friends.cpp, 'tsi28a'), UIGuildClass (ui_guild.cpp, 'tsi35a' / 'tsi36a'; Karen has no guild,
+# ui_chat_panel.cpp's 0x569A00 opens each over the panel (+0xF8): GroupOptionsInterface (ui_groupopt.cpp, 'tsi25a'),
+# FriendsInterface (ui_friends.cpp, 'tsi28a'), GuildInterface (ui_guild.cpp, 'tsi35a' / 'tsi36a'; Karen has no guild,
 # so it shows ui_stringentry.cpp's 'Create a new Guild' entry). A window's close loads its file again.
 timeout: 400
 include _login

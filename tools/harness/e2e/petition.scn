@@ -1,5 +1,5 @@
 name: the Help System's pages (Help tab, Get Help): the stuck and game play question entries, the player complaint form and its name entry
-# ui_petition.cpp's UIPetitionClass ('hsi01a') opens below itself ui_petition_entry.cpp's entry ('hsi02a': the stuck
+# ui_petition.cpp's PetitionInterface ('hsi01a') opens below itself ui_petition_entry.cpp's entry ('hsi02a': the stuck
 # and question kinds, ui_petition_stuck.cpp for the first) and ui_petition_player.cpp's complaint form ('hsi04a'),
 # whose items open ui_petition_player_entry.cpp's name entry ('hsi03a'). Nothing is submitted. The FAQ, bug and billing
 # buttons open the pop-up browser (UIPopupBrowserClass, fc_jweb01.ini): _wip_browser_petition_faq, _bug and _billing.

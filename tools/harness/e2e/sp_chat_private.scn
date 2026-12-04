@@ -1,6 +1,6 @@
 # Space (live server): the chat panel's private channel windows, Chat -> Private Channel -> Join -> New, then
 # Join -> Existing with letters and digits typed. Elanor logs in in Jupiter (_login_space).
-# - cht01 (ui_radio_main.cpp, UIRadioMainClass): state 0 'No Channel' (Cancel 450,546; Join 833,546), Join opens
+# - cht01 (ui_radio_main.cpp, RadioMainInterface): state 0 'No Channel' (Cancel 450,546; Join 833,546), Join opens
 #   state 1 'Private Channels' (Existing 450,546; New 833,546).
 # - New (state 1, key 4: 0x5EA7F0 then 0x5EA370) closes the window and sends CLIENT_CHAT_REQUEST type 4 (create a
 #   channel), setting the chat panel's request flag (+0x225). The local Net-7 server answers nothing to type 4

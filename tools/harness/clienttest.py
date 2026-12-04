@@ -48,7 +48,7 @@ APP = [r'app\client\client.cpp', r'app\client\sclient.cpp', r'app\client\cpacket
        r'app\client\ui_verb.cpp',        # the real window, its 0x658F40 renamed (clienttest.cpp's stand-in records the verbs)
        r'app\client\radar_system.cpp',  # the real radar, its 0x7BCA70 renamed (client_stubs.cpp's stand-in traces the frame)
        r'app\client\ui_talkt.cpp',       # the real conversation window, its 0x64EED0 renamed (client_stubs.cpp's stand-in)
-       r'app\shared\gclass.cpp']          # InterfaceClass's base GClass (gen_stubs cannot write its template-pointer slots)
+       r'app\shared\gclass.cpp']          # InterfaceMemberClass's base GClass (gen_stubs cannot write its template-pointer slots)
 for _sub in ('', 'gameedit'):
     _d = os.path.join(REPO, 'app', 'packets', _sub)
     if os.path.isdir(_d):
@@ -132,8 +132,8 @@ def build(out):
                 # ui_chat_panel.obj may pull in) go to clienttest.cpp's logging copies: the fake panel's +0xD8 / +0xE4 /
                 # +0xE8 are not real windows
                 f.write('#define PlayerOptionsInterface Clienttest_UIPlayerOptClass\n'
-                        '#define UIRadioListClass Clienttest_UIRadioListClass\n'
-                        '#define UIRadioAdminClass Clienttest_UIRadioAdminClass\n')
+                        '#define RadioListInterface Clienttest_UIRadioListClass\n'
+                        '#define RadioAdminInterface Clienttest_UIRadioAdminClass\n')
                 # the starbase interface's handlers (ui_starbase.obj, real since run 2026-11-09b, which the link pulls
                 # in) go to clienttest.cpp's logging copies: the fake view's +0x60 is no real interface
                 f.write(''.join('#define Unknown_%s Clienttest_Unknown_%s\n' % (a, a) for a in ('63CF30', '63E5C0', '6437A0', '640110')))
