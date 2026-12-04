@@ -138,7 +138,7 @@ def build(out):
                 # in) go to clienttest.cpp's logging copies: the fake view's +0x60 is no real interface
                 f.write(''.join('#define Unknown_%s Clienttest_Unknown_%s\n' % (a, a) for a in ('63CF30', '63E5C0', '6437A0', '640110')))
             if p.endswith('ui_verb.cpp'):
-                f.write('#define Unknown_658F40 Real_Unknown_658F40\n')
+                f.write('#define Set_Verbs Real_Set_Verbs\n')
             if p.endswith('ui_talkt.cpp'):
                 f.write('#define Unknown_64EED0 Real_Unknown_64EED0\n')
             f.write('#include "' + os.path.relpath(os.path.join(REPO, p), stage) + '"\n')
