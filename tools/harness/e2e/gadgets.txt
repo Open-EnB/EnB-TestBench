@@ -33,7 +33,7 @@ options.sound      508 162   # Options: 'Sound' (OptionSliderInterface 1, 1)
 options.chatfont   508 185   # Options: 'Chat Font' (0x56C7E0's font window, fc_option_font.ini)
 help.commands      601 68    # Help: 'Commands' (CommandsInterface, fa_tsi29a.ini)
 help.gethelp       601 91    # Help: 'Get Help' (PetitionInterface, fa_hsi01a.ini)
-help.log           601 139   # Help: "Captain's Log" (UILogClass, fa_log00a.ini)
+help.log           601 139   # Help: "Captain's Log" (LogEntryInterface, fa_log00a.ini)
 # The windows' own buttons, each from the e2e shot of its window (P1, 2026-11-14: the label drawn on the button)
 optmain.control    790 319   # Game Options (opt01a, shot options_open): 'Control'
 optmain.interface  500 361   # the same: 'Interface'

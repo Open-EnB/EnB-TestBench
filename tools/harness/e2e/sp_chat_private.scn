@@ -6,7 +6,7 @@
 #   channel), setting the chat panel's request flag (+0x225). The local Net-7 server answers nothing to type 4
 #   (PlayerConnection.cpp's CCE_INSERT_CHANNEL branch is empty), so no 'Channel N Created!' window follows on either
 #   client and the flag stays set until a chat event / error clears it (ui_chat_panel.cpp 0x5679A0, 0x567DF0).
-# - Existing opens cht03 (ui_radio_join.cpp, UIRadioJoinClass state 0, its TEXTFIELD_Cht03 box at 640,558, Cancel
+# - Existing opens cht03 (ui_radio_join.cpp, RadioSelectInterface state 0, its TEXTFIELD_Cht03 box at 640,558, Cancel
 #   491,624, Confirm 788,624). The box's edit flags are 0xC4 (0xB08CAC | 0xB08CA8 | 0xB08C98): 4 is stredit.cpp's
 #   digits-only flag, so 'ab12' shows as '12' on both clients: letters are refused by the client itself.
 # - Confirm (key 4, 0x5EB2F0) with the flag still set from New prints 'Another request is pending. Cannot join a new
