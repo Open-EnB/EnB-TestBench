@@ -10,7 +10,7 @@ click gadget group.findleave
 expect-event proxy 'fa_tsi25a\.ini", R, disposition 3\) = ok' within 10
 wait-quiet proxy 1.0 within 15
 # 'Available Recruits' (key 3) asks the server for the list (ACTION 16) and opens ui_groupfind.cpp's
-# UIGroupFindClass under the window; the same button, now 'Close', closes the list
+# FindMembersInterface under the window; the same button, now 'Close', closes the list
 click gadget groupopt.recruits
 expect-event antprox 'received ACTION 0x002c, 16 bytes' within 10
 wait-quiet proxy 1.0 within 15

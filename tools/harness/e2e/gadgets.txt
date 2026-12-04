@@ -61,7 +61,7 @@ petentry.back      612 760   # the same: 'Back'
 petplayer.name     704 362   # Player Complaint Form (hsi04a): '...has a bad or offensive name.'
 petplayer.close    998 240   # the same: its close box
 groupopt.looking   514 300   # Find / Leave (tsi25a): 'Look for new Group' (ui_groupopt.cpp key 2: sends OPTION)
-groupopt.recruits  764 300   # the same: 'Available Recruits' (key 3: UIGroupFindClass)
+groupopt.recruits  764 300   # the same: 'Available Recruits' (key 3: FindMembersInterface)
 groupfind.close    764 300   # the same button once the list is open: 'Close' (tooltip 'Close the Available Recruits list', P1's shot)
 petplayerentry.exit 934 822  # the offending player's entry below the complaint form (hsi03a): 'Exit' (P1's shot)
 pda.char.skills    70 258    # the PDA's character page (Y; e2e shot pda_character): tab 'Skills'
