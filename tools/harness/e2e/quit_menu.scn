@@ -1,5 +1,5 @@
 name: the quit menu by Esc (control_keys.ini [Activate/Deactivate Quit], hard coded), shown, then closed by its Cancel
-# Esc is SClient's own key (sclient.cpp 0x7436A0: ChatPanel request 2): ui_option_quit.cpp's UIOptionQuitClass (mode 1)
+# Esc is SClient's own key (sclient.cpp 0x7436A0: ChatPanel request 2): ui_option_quit.cpp's OptionQuitInterface (mode 1)
 # loads 'opt02a' (fa_opt02a.ini); its Cancel (key 1) only closes it, and the window's close loads the file again.
 timeout: 400
 include _login

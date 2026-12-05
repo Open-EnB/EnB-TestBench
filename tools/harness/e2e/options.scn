@@ -1,6 +1,6 @@
 name: open the options window from its HUD button, then close it
 # The click opens one of the chat panel's windows (ui_chat_panel.cpp's request 1): the options' main page
-# (ui_option_main.cpp's UIOptionMainClass, 'opt01a'); the second click closes it.
+# (ui_option_main.cpp's OptionMainInterface, 'opt01a'); the second click closes it.
 timeout: 400
 include _login
 click gadget hud.options

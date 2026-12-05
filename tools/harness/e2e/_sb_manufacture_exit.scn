@@ -1,5 +1,5 @@
 # Station (live server): test-plan item 11, bug B-05. The manufacturing terminal of sb_manufacture (room 1, -43.4,40.6)
-# down to the Vesta 4P, as sb_manufacture walks it. Each refresh of the window ends in UIManuClass 0x5B2480
+# down to the Vesta 4P, as sb_manufacture walks it. Each refresh of the window ends in ManufacturingInterface 0x5B2480
 # (ui_manu.cpp): the 'go' button (Unknown0CC[6], the Manufacture label left of the window, 262,340) on with its font
 # at 1.0 when the item's Validity is 13 and nothing is being made, else off at 0.33; then, on both branches, the exit
 # button (Unknown0CC[1], 'exit' of 0xB81850, the close box at 858,221) switched on (slot +0x40, 0x5B271A): the call

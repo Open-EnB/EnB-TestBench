@@ -1,6 +1,6 @@
 name: the chat panel's Chat tab: Set Channels, Set Messages, Ignore List and Private Channel, each shown and closed
-# ui_chat_panel.cpp's 0x569A00: UIOptionChannelClass ('opt06a'), UIOptionCheckClass mode 0, 1 ('opt03a-chat'),
-# UIPlayerOptClass ('tsi27a') and UIRadioMainClass with no channel (cht01.ini, 'No Channel').
+# ui_chat_panel.cpp's 0x569A00: OptionChannelInterface ('opt06a'), OptionCheckInterface mode 0, 1 ('opt03a-chat'),
+# UIPlayerOptClass ('tsi27a') and RadioMainInterface with no channel (cht01.ini, 'No Channel').
 timeout: 400
 include _login
 click gadget chat.tab.chat
