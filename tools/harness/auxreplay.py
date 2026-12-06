@@ -87,15 +87,19 @@ APP_SOURCES = (r'app\shared\auxdata\auxdata.cpp',
                r'app\shared\auxdata\unknown_changes.cpp', r'app\shared\auxdata\delta_money.cpp')
 
 
-def build(out, app_sources):
+def build(out, app_sources, name='auxreplay', shared=()):
+    """tests/NAME into out/programs/NAME/ (auxspawn.py builds its program here too; shared: files of other
+    test programs it takes)."""
     sys.path.insert(0, os.path.join(REPO, 'tools', 'vc6'))
     import build as B
-    src = os.path.join(REPO, 'tests', 'auxreplay')
-    stage = os.path.join(REPO, '.work', 'harness', 'auxreplay_src')
+    src = os.path.join(REPO, 'tests', name)
+    stage = os.path.join(REPO, '.work', 'harness', name + '_src')
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     for fn in os.listdir(src):
         shutil.copy(os.path.join(src, fn), stage)
+    for fn in shared:
+        shutil.copy(os.path.join(REPO, fn), stage)
     if app_sources:
         # app files newer than build/app/app.lib, one stub file each (their statics stay apart)
         for k, p in enumerate(APP_SOURCES):
@@ -107,16 +111,16 @@ def build(out, app_sources):
     # its files import (WinInet, shell32, the old iostreams), then build.py's second pass with a logging
     # stand-in (stubs/stub_log.h) for each symbol still unresolved; what gen_stubs can't write stays at
     # address 0 (/force:unresolved). The decode / encode path calls none of them (a run that did would stop there).
-    B.PROGRAMS['auxreplay'] = {'dir': os.path.relpath(stage, REPO), 'flags': B.I.LIB_FLAGS['ww3d2'] + ' /GX',
+    B.PROGRAMS[name] = {'dir': os.path.relpath(stage, REPO), 'flags': B.I.LIB_FLAGS['ww3d2'] + ' /GX',
                                'subsystem': 'console', 'runtime': [],
                                'libs': ['app', 'wnet', 'wlib', 'wwshade', 'ww3d2', 'wwaudio', 'wwsaveload', 'wwmath',
                                         'wwlib', 'wwdebug'],
                                'sys': ['LIBCIMT.LIB', 'WININET.LIB', 'SHELL32.LIB'],
                                'gen_stubs': True, 'force_unresolved': True}
-    B.link_program('auxreplay', out)
-    exe = os.path.join(out, 'programs', 'auxreplay', 'auxreplay.exe')
+    B.link_program(name, out)
+    exe = os.path.join(out, 'programs', name, name + '.exe')
     if not os.path.exists(exe):
-        raise SystemExit('no exe: see ' + os.path.join(out, 'programs', 'auxreplay'))
+        raise SystemExit('no exe: see ' + os.path.join(out, 'programs', name))
     print('built', exe)
 
 
@@ -311,6 +315,14 @@ def values(result, auxlog, limit=10):
 
 # ------------------------------------------------------------------------- run
 
+def copy_mss32():
+    """Miles: the client's files the link takes in (build() above) import Mss32.dll: the copy in build/art
+    (artdir.py's), into the working directory, as clienttest.py."""
+    dll = os.path.join(REPO, 'build', 'art', 'MSS32.DLL')
+    if os.path.exists(dll) and not os.path.exists(os.path.join(WORK, 'MSS32.DLL')):
+        shutil.copy(dll, WORK)
+
+
 def run(name, trace, dgram, exe, auxlog):
     os.makedirs(WORK, exist_ok=True)
     tag = name + ('.dump' if dgram else '')
@@ -320,11 +332,7 @@ def run(name, trace, dgram, exe, auxlog):
     for f in (log, res):
         if os.path.exists(f):
             os.remove(f)       # a run that never starts (a missing DLL) must not compare the last run's result
-    # Miles: the client's files the link takes in (build() above) import Mss32.dll: the copy in build/art
-    # (artdir.py's), into the working directory, as clienttest.py
-    dll = os.path.join(REPO, 'build', 'art', 'MSS32.DLL')
-    if os.path.exists(dll) and not os.path.exists(os.path.join(WORK, 'MSS32.DLL')):
-        shutil.copy(dll, WORK)
+    copy_mss32()
     n = prepare(dgram or trace, inp, dgram=bool(dgram))
     print(f'{tag}: {n} AUX_DATA')
     env = dict(os.environ, ENB_STUB_LOG=log)

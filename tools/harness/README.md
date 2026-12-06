@@ -167,6 +167,29 @@ Equipped until something includes them; then the never-sent fields go out as def
 everything-INCLUDE policy sends at once). Player: 4,371 of 4,382 equal (the 11: ClientSendUITriggers
 and GroupInfo defaulted later).
 
+Run 2026-12-06 (SP, all five traces): every message decodes and re-encodes as in the first table; alex3 and alex7
+repeat both tables. The captures' values compared are now 690,123 / 152,519 / 354,840, all equal, and the client-path
+encode gives 31,452 / 4,118 / 4,152 equal (2, 1 and 3 more; why was not traced). The program now has its own assert reporters:
+app.lib's had nobody to tell, so a failed assert went uncounted.
+
+### auxspawn: the shared code as a server (D307, D308)
+
+```
+ENB_VC6_HOSTS=<user>@<ip> python tools/harness/auxspawn.py build    # after build.py --lib app
+python tools/harness/auxspawn.py run [-v]                           # no input, no network; -v: the packets in hex
+```
+
+tests/auxspawn makes a spawn from nothing with app/'s roots, setters, policy, encoder and packet classes: the player,
+its ship and a target with hull and shields, 18 packets in the order of EA's captures. It reads them back
+through the packet factory and the aux decode into fresh roots, compares every field, then damages the target and
+checks that the update holds only the hull and the shield's two moved fields. Part 2 runs the send policy read off
+alex3 (a rule set for everyone, a second for the viewer who targets the ship): its CREATE, RELATIONSHIP, spawn,
+"targeted" and "target dropped" messages equal EA's byte for byte. 96 of 96 checks (2026-12-06); exit code 0 only when
+all pass. By hand, because the client has no code for it: a factory root's policy and change table
+(tests/auxreplay/aux_encoder.h) and the encode after a policy change (`Include_All`, then `Encode` without the
+"something changed" test). The packets' channel hook (pk.cpp line 1344) asserts in the client; the program counts those
+apart. udpreplay's empty Process_Packets keep the client out of the link.
+
 ## EA-UDP transport (M1.4, gate (a))
 
 ```
@@ -522,6 +545,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `drawcheck.py` | M2's draw-dump regression check (above): original vs ours at frame 900, group tables against `drawcheck_baseline.json` | the proxy (`run_reference.py build`), our vidtest.exe (`build.py link`) |
 | `auxdata_smoke.py` | builds and runs `tests/auxdata_smoke` (M1.2): both aux-data forms decode on a hand-built root and re-encode byte for byte; exit code 0 = pass | libraries built (`tools/vc6/build.py`, `mkmss32.py lib`), a pool VM |
 | `auxreplay.py` | M1.3 gates (b), (c): AUX_DATA round trip and values (above) | libraries, pool VM, the frozen reference |
+| `auxspawn.py` | a server's spawn from the shared aux data and packet code (above) | libraries, pool VM |
 | `n7aux.py` (retired, D154) | AUX_DATA of Net-7 recordings through auxreplay (M1.5, above) | the reference decoder, sessions |
 | `udpreplay.py` | EA-UDP transport, handshake, loop, connection layer (M1.4, above) | `.dgram` files, pool VM |
 | `kerneltest.py` | `tests/kerneltest` (task kernel, scripted tasks, 35 expected trace lines); `build` then `run`. `taskstest.cpp` beside it has no script of its own | pool VM |
