@@ -44,7 +44,7 @@ APP = [r'app\client\client.cpp', r'app\client\sclient.cpp', r'app\client\cpacket
        r'app\common\unknown_navlist.cpp',   # WARP 155's navigation list (as udpreplay.py's CONN)
        r'app\common\lego_identifier.cpp',   # the object-to-object effects' bone path
        r'app\shared\avatar_desc.cpp',       # AVATAR_DESCRIPTION 97's member
-       r'app\client\shiputils.cpp',       # the real 0x80E8C0 / 0x80EFF0 run; its 0x80FF20 is renamed (client_stubs.cpp's stand-in)
+       r'app\client\shiputils.cpp',       # the real 0x80E8C0 / 0x80EFF0 run; its 0x80FF20 Update_Name_Decal is renamed (client_stubs.cpp's stand-in)
        r'app\client\ui_verb.cpp',        # the real window, its 0x658F40 renamed (clienttest.cpp's stand-in records the verbs)
        r'app\client\radar_system.cpp',  # the real radar, its 0x7BCA70 renamed (client_stubs.cpp's stand-in traces the frame)
        r'app\client\ui_talkt.cpp',       # the real conversation window, its 0x64EED0 renamed (client_stubs.cpp's stand-in)
@@ -117,7 +117,7 @@ def build(out):
             if p.endswith('radar_system.cpp'):
                 f.write('#define Unknown_7BCA70 Real_Unknown_7BCA70\n')
             if p.endswith('shiputils.cpp'):
-                f.write('#define Unknown_80FF20 Real_Unknown_80FF20\n')
+                f.write('#define Update_Name_Decal Real_Update_Name_Decal\n')
                 # the real 0x80EAF0 (decals onto 'decalNN' meshes) needs decal.cpp's library and real meshes: its
                 # calls stand in (the trace's 'gen Unknown_80EAF0' as before)
                 f.write('void Trace(const char *format, ...);\n'
