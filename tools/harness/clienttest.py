@@ -48,7 +48,8 @@ APP = [r'app\client\client.cpp', r'app\client\sclient.cpp', r'app\client\cpacket
        r'app\client\ui_verb.cpp',        # the real window, its 0x658F40 renamed (clienttest.cpp's stand-in records the verbs)
        r'app\client\radar_system.cpp',  # the real radar, its 0x7BCA70 renamed (client_stubs.cpp's stand-in traces the frame)
        r'app\client\ui_talkt.cpp',       # the real conversation window, its 0x64EED0 renamed (client_stubs.cpp's stand-in)
-       r'app\shared\gclass.cpp']          # InterfaceMemberClass's base GClass (gen_stubs cannot write its template-pointer slots)
+       r'app\shared\gclass.cpp',          # InterfaceMemberClass's base GClass (gen_stubs cannot write its template-pointer slots)
+       r'libs\wwonline\wlib\unknown_8b4560.cpp']    # Unknown_8B44E0 / 8B4510 / 8B4560 (wlib.lib is not linked)
 for _sub in ('', 'gameedit'):
     _d = os.path.join(REPO, 'app', 'packets', _sub)
     if os.path.isdir(_d):
@@ -111,7 +112,10 @@ def build(out):
         raise SystemExit(r.stderr)
     # one object per app file (a single translation unit breaks on two files' statics of the same name)
     for p in APP:
-        name = 'app_' + re.sub(r'\W', '_', os.path.splitext(p)[0][4:]) + '.cpp'
+        stem = os.path.splitext(p)[0]
+        if stem.lower().startswith('app' + os.sep) or stem.lower().startswith('app/'):
+            stem = stem[4:]
+        name = 'app_' + re.sub(r'\W', '_', stem) + '.cpp'
         with open(os.path.join(stage, name), 'w', newline='\r\n') as f:
             f.write('// %s, compiled into clienttest (clienttest.py build)\n' % p)
             if p.endswith('radar_system.cpp'):
