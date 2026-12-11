@@ -1342,6 +1342,13 @@ class Session:
                         fail = ('no tagged virtual input (d3d8shot.log has no "tagged input read" line): rebuild the '
                                 'proxy, python tools/harness/run_reference.py build')
                         break
+                    if 'x' in st and 'y' in st:               # a click: inside the client's area?
+                        size = _client_size(self.hwnd)
+                        if size and (st['x'] >= size[0] or st['y'] >= size[1]):
+                            fail = (f'{st["line"]}: {op} at ({st["x"]},{st["y"]}) is outside the client area '
+                                    f'{size[0]}x{size[1]}: the scenarios need 1280x1024 (the Render key the client '
+                                    f'reads: RenderDeviceWidth / RenderDeviceHeight)')
+                            break
                     if op not in ('stray', 'keydown', 'keyup') and not st.get('until'):     # redo K: not a held key
                         posted.append(st)
                     if op == 'stray':                         # a person's input, as the harness's self-test: untagged
@@ -1703,6 +1710,16 @@ def _desc(st):
         return st['spec'] + (f' until {st["until"]["source"]} {st["until"]["pattern"].pattern!r}'
                               if st.get('until') else '')
     return str(st.get('vk', st.get('text', st.get('seconds', st.get('shot', '')))))
+
+
+def _client_size(hwnd):
+    """The client area (width, height) of hwnd, or None."""
+    import ctypes
+    import ctypes.wintypes
+    r = ctypes.wintypes.RECT()
+    if not hwnd or not ctypes.windll.user32.GetClientRect(hwnd, ctypes.byref(r)):
+        return None
+    return r.right - r.left, r.bottom - r.top
 
 
 def _has_tag_hook(ev):
