@@ -211,7 +211,7 @@ worktree can no longer build or test the main tree's build/ in its place.
   0xFFFFFFFF, no final xor) of the whole wire datagram with that field zero. So the harness
   rebuilds the wire bytes and encrypts them, and the rebuilt CordCon checks the captured checksum:
   every datagram in both dumps passes, apart from the 3 per file the dump cut short.
-* **tests/udpreplay** links app\wwudp (cordcon.cpp, cordmgr.cpp, unknown_cordmsg.cpp, compiled into the
+* **tests/udpreplay** links app\wwudp (cordcon.cpp, cordmgr.cpp, cordmsg.cpp, compiled into the
   program) and WWLib's RC4Class. Its `UDP` class (app/wwudp/udp.h) is a replay socket. Each
   session gets a client-side and a server-side CordCon, each behind its own CordMgr. A captured
   datagram goes into the receiving side's socket, then CordMgr::Pump, Process_CORD_Packet,
