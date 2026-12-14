@@ -537,6 +537,7 @@ harness's clock and to a trace line (a second definition would be a duplicate). 
 gen_stubs --link cannot write (test programs keep their own stand-ins; the client has none). A crash prints its address on stderr (a vectored handler:
 look it up in the exe's .map). 103 checks, 3,178 trace lines; the trace lost the lines of the deleted stand-ins
 (`stub DeltaCompoundClass::Decode` x213, the Play_2D_Sound, RsTrack and gadget 0x6607D0 / group 0x5981B0.. lines, 0x56BA80).
+**MESSAGE_TIME 96 (2026-12-14, harness builder):** (4m) sends three synthetic opcode-96 packets through the factory (raw constructor 0x89E6A0) to the handler 0x736800: the wire form is the colour byte, then the 4-byte time field as it is, VC6's 32-bit time_t (seconds since 1970 UTC), which the handler prints with ctime as 'Server Time: ...' and then 'Local Time: ...' (time()), two chat lines of the packet's colour. The test sets TZ=UTC0 (`_putenv`, `_tzset`) so the server line is the same on every host (2004-03-17, 0, and 0xFFFFFFFF = -1: ctime's NULL prints '(null)'); the local line is masked as before. 106 checks (3 new), 2,228 trace lines (13 new).
 
 ## Other harness programs (index)
 
