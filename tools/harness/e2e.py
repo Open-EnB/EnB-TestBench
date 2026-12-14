@@ -32,6 +32,11 @@ The format (one step a line, '#' comments, shell-style quoting):
     name: TEXT / expected-fail: REASON / timeout: SECONDS     headers (before the steps)
     tutorial: fresh               header: the instance's tutorial.dat removed before the client starts, so the
                                   first-run tutorial voice lines play (character creation, UI-01)
+    creator-avatar: SLOT DECAL NAME   header: a Character and Starship Creator file for character select's empty
+                                  slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts,
+                                  the old file put back at the end (UI-01: a Creator character's creation)
+    db-sql: STATEMENT             header (repeatable; --live --db-snapshot only): one SQL statement on net7_user
+                                  after the snapshot's dump, so its restore undoes it (UI-01: a ship's decal)
     include NAME                  NAME.scn's steps here (its headers are not taken)
     wait-event SOURCE PATTERN [within S]   wait until a line of SOURCE matches the regex PATTERN (default 60 s)
     expect-event SOURCE PATTERN [within S] the same; reads as an assertion (default 15 s)
@@ -521,7 +526,7 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     first own step (after the includes before it)}. loader(NAME) -> text, for include."""
     gadgets = gadgets if gadgets is not None else {}
     sc = {'name': name, 'expected_fail': None, 'timeout': 300, 'messages': False, 'tutorial_fresh': False,
-          'steps': [], 'own': 0}
+          'creator_avatar': None, 'db_sql': [], 'steps': [], 'own': 0}
     seen_step = False
     for n, raw in enumerate(text.splitlines(), 1):
         where = f'{name}:{n}'
@@ -543,6 +548,13 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
                 if val.lower() != 'fresh':
                     raise ScenarioError(f'{where}: tutorial: fresh (the only value)')
                 sc['tutorial_fresh'] = True
+            elif key == 'creator-avatar':
+                parts = val.split()
+                if len(parts) != 3 or not re.match(r'-?\d+$', parts[1]) or parts[0] not in ('0', '1', '2', '3', '4'):
+                    raise ScenarioError(f'{where}: creator-avatar: SLOT DECAL NAME')
+                sc['creator_avatar'] = (int(parts[0]), int(parts[1]), parts[2])
+            elif key == 'db-sql':
+                sc['db_sql'].append(val.rstrip(';'))
             else:
                 raise ScenarioError(f'{where}: unknown header {key!r}')
             continue
@@ -1137,6 +1149,16 @@ class Session:
             if self.inst.name and os.path.exists(tut):
                 os.remove(tut)
                 self.note(f'tutorial: fresh: {tut} removed')
+        # 'creator-avatar': AvatarFileClass (0x78CEE0) reads the Creator's Avatar<N>.dat for an empty slot of the
+        # server's list; the file is the machine's (Common AppData), so close() puts the old one back
+        self.creator_slots = []
+        for sc in scs:
+            if sc.get('creator_avatar'):
+                import avatarfile
+                slot, decal, cname = sc['creator_avatar']
+                avatarfile.write(slot, decal, cname)
+                self.creator_slots.append(slot)
+                self.note(f'creator-avatar: {avatarfile.path_of(slot)}: {cname}, decal {decal}')
         env = dict(os.environ)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
         self.record = bool(getattr(args, 'record', False))
@@ -1710,6 +1732,9 @@ class Session:
             subprocess.run(['taskkill', '/F', '/PID', str(self.pid)], capture_output=True)
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.a.pid)], capture_output=True)
         time.sleep(1)
+        for slot in getattr(self, 'creator_slots', []):
+            import avatarfile
+            avatarfile.restore(slot)
         if os.path.exists(self.proxy):
             os.remove(self.proxy)
         if self.audio:
@@ -2852,6 +2877,13 @@ def main(argv=None):
         snap = db_snapshot(args.db_snapshot, os.path.join(OUT, time.strftime(STAMP) + '-db-snapshot'))
         print(f'e2e: --db-snapshot: ' + ('the schema' if args.db_snapshot == DB_SNAPSHOT_SCHEMA else
                                           f'avatar {args.db_snapshot}') + f' saved to {snap}', flush=True)
+    sqls = [q for sc in scs for q in sc.get('db_sql', [])]
+    if sqls and snap is None:
+        print('e2e: a db-sql header needs --live --db-snapshot (its restore undoes the statement)')
+        return 2
+    for q in sqls:
+        _db_run(db_restore_cmd(), q + ';\n')
+        print(f'e2e: db-sql: {q}', flush=True)
     t0 = time.time()
     try:
         results = run_all(scs, args, lambda res: print(summary_line(res), flush=True))

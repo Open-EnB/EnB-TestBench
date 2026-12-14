@@ -1,0 +1,107 @@
+name: UI-01 the server's answers to a refused character name (live): GLOBAL_CREATE_CHARACTER with each name Net-7 refuses, the answer's box and the narrator's line, then a name it takes, the character deleted again
+# test-plan UI-01 (P0). Live only, named only (ui_*): e2e.py --live --audio --db-snapshot schema run ui_charname.
+# LoginTaskClass::Handle_Global_Error (0x76B000) stores the GLOBAL_ERROR's code at +0x1090 and shows its text in an OK
+# box; ShardInterface::Update_Render's 0x616A10 then clears the name and has the narrator say the code's line:
+# 8 NameTaken (1492_00_363Se), 9 NameWithNumbers (369se), 10 NameTooShort (370Se), 11 NameNoVowels (367se),
+# 12 NameRepeatCharacters (371se), 13 NameRestricted (366se) (tutorialdef.ini). Net-7 (AccountManager::CreateCharacter)
+# answers its own code + 7, in this order: under 3 letters 10, a third repeated letter 12, no lower-case vowel 11 (it
+# tests the letters before lowering them, and the client sends the first upper case: 0x4BE9D0), a forbidden_names row
+# 13 (the local database has none), a first_name some avatar_data row holds 8. It never sends 9 (no character test)
+# and sends 17 for a forbidden ship name (the box only, no line). The name field upper-cases the first letter.
+# Each refusal: the narrator's line (its start), the box (shot), its OK (dialog.ok), the name field again.
+# The run creates one character at the end (Csixname), enters the world and deletes it from character select;
+# --db-snapshot schema puts the whole schema back.
+tutorial: fresh
+timeout: 480
+include _login_live_account
+click gadget select.slot3
+wait-quiet proxy 1.0 within 20
+click gadget select.enter
+wait-event audio 'start \S+ 1492_00_328se\.mp3' within 40
+wait-quiet proxy 1.5 within 40
+# the profession, avatar and ship pages with their defaults
+click gadget create.next
+wait-event audio 'start \S+ 1492_00_347se\.mp3' within 40
+wait-quiet proxy 1.5 within 40
+click gadget create.next
+wait-event audio 'start \S+ 1492_00_300se\.mp3' within 30
+wait-quiet proxy 1.5 within 40
+click gadget create.next
+wait-quiet proxy 1.5 within 40
+shot name_enter
+click gadget name.server0
+wait-quiet proxy 1.0 within 20
+# 10: too short
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Ab
+key enter
+wait-quiet proxy 1.0 within 20
+click gadget name.play
+wait-event audio 'start \S+ 1492_00_370[sS]e\.mp3' within 30
+wait-quiet proxy 1.0 within 20
+shot err_short
+click gadget dialog.ok
+wait-quiet proxy 1.0 within 20
+shot err_short_ok
+# 12: a letter three times
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Laaar
+key enter
+wait-quiet proxy 1.0 within 20
+click gadget name.play
+wait-event audio 'start \S+ 1492_00_371[sS]e\.mp3' within 30
+wait-quiet proxy 1.0 within 20
+shot err_repeat
+click gadget dialog.ok
+wait-quiet proxy 1.0 within 20
+# 11: no vowel
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Bcdfg
+key enter
+wait-quiet proxy 1.0 within 20
+click gadget name.play
+wait-event audio 'start \S+ 1492_00_367[sS]e\.mp3' within 30
+wait-quiet proxy 1.0 within 20
+shot err_vowel
+click gadget dialog.ok
+wait-quiet proxy 1.0 within 20
+# 8: taken (the account's second character)
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Elanor
+key enter
+wait-quiet proxy 1.0 within 20
+click gadget name.play
+wait-event audio 'start \S+ 1492_00_363[sS]e\.mp3' within 30
+wait-quiet proxy 1.0 within 20
+shot err_taken
+click gadget dialog.ok
+wait-quiet proxy 1.0 within 20
+# a name Net-7 takes: the world, then back to character select and the character deleted
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Csixname
+key enter
+wait-quiet proxy 1.0 within 20
+shot name_ready
+click gadget name.play
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 60
+shot world_new
+db-avatars created
+key esc
+wait-quiet proxy 1.0 within 15
+click gadget quit.charselect
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 60
+wait-quiet proxy 1.0 within 40
+click gadget select.slot3
+wait-quiet proxy 1.0 within 20
+click gadget select.delete
+wait-quiet proxy 1.0 within 20
+click gadget delete.yes
+wait-quiet proxy 1.5 within 40
+shot select_deleted
+alive 2

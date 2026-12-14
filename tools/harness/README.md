@@ -866,7 +866,27 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   (`ReturningUser%d`, `time(NULL) % 3`, 0x5ADA50): login-screen shots compare only between runs that played the
   same 323Se / 324Se / 325Se. Character select's and the creation pages' buttons take a click only after their
   turn-in (about 3 s after a page change) and the login screen's Account Management only after the pointer
-  rested on it.
+  rested on it. Each return to the login screen picks `ReturningUser%d` again and 0x5ADA50 marks only 0 and 1
+  done, so ReturningUser2 (324Se) plays again whenever the clock lands on 2 (at reg_cancelled in one run, at
+  code_back in another): the narrator's state at a later login-screen shot follows the clock twice over, and her
+  head look (AvatarClass 0x7854B0: a random yaw of -10..10 degrees on K_Head, GlobalRandom) moves her eyes
+  against the parts below them by up to 0.2 in the draw log's rotations.
+- **Character creation's other paths (UI-01, 2026-12-14, HB1):** `ui_charname` sends GLOBAL_CREATE_CHARACTER with
+  names Net-7 refuses (too short 10, a letter three times 12, no lower-case vowel 11, taken 8: its code + 7) and
+  waits on each answer's narrator line (ui_shard's 0x616A10: 370Se, 371Se, 367Se, 363Se), shoots the OK box and
+  clicks its OK (`dialog.ok`), then creates and deletes Csixname. Net-7 never sends 9 (NameWithNumbers: no
+  character test) and sends 13 (NameRestricted) only for a `forbidden_names` row (the local table is empty) and
+  17 (no line) for a forbidden ship name. `ui_charcreator` plants a Character and Starship Creator file for the
+  empty fourth slot (header `creator-avatar: SLOT DECAL NAME`, `avatarfile.py`; AvatarFileClass 0x78CEE0 reads
+  `<Common AppData>\Westwood Studios\Earth and Beyond\Character and Starship Creator\Avatar<slot+1>.dat` while
+  that registry key exists; the old file is put back at the end): Enter on it goes straight to the name page and
+  Play Game stores the Creator's look and ship as they are (its decal -1 in `db-created.sql`). No click reaches a
+  swatch (a negative decal index) or a secret decal (1000 and up): the ship page's rows step through
+  decal_textures.ini and a Creator character skips the page. The server's DECAL packet does: `ui_chardecal_swatch`
+  / `ui_chardecal_secret` set Elanor's ship_data.decal (header `db-sql: STATEMENT`, run after `--db-snapshot`'s
+  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes every client at
+  Get_Decal_Material+0x165 (retail 0x75CC75: the secret array is empty, the shipped file's only section being
+  Decal0124 where the loader starts at Decal0000, and the FAIL_IF lets 1000 through), a FAIL the scenario expects.
 - **Restoring in place (control port, 2026-11-24):** Net7.exe has a loopback UDP control port (`Net7/Net7/ControlPort.cpp`):
   `e2e.net7_control_port` takes machine.py `net7_control_port` (`ENB_NET7_CONTROL_PORT`) when set, else the last
   `control_port=` line of `<net7_bin>\Net7Config.cfg` (the server reads it at start), else 3810; 0 is off. Commands:

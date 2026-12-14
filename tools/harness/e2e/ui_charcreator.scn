@@ -1,0 +1,45 @@
+name: UI-01 a Character and Starship Creator character (live): its row in character select, Enter to the name page, Play Game; the server stores the Creator's look and ship (its decal a swatch), then the character is deleted
+# test-plan UI-01 (P0). Live only, named only (ui_*): e2e.py --live --audio --db-snapshot schema run ui_charcreator.
+# The client reads the Creator's Avatar<N>.dat for every slot the server's list leaves empty (AvatarFileClass
+# 0x78CEE0 / Load_Avatar 0x78D480: ID -1, galaxy -1, not registered); Enter on it goes straight to the name page
+# (ui_avsel.cpp: Set_Avatar_Description, Set_Ship_Desc, Go_Next_Step), so the profession, avatar and ship pages
+# never draw it, and Play Game sends its look and ship as they are. The header writes the file (avatarfile.py; put
+# back at the end): Elanor's look named Swatchy, the ship's Selected_Decal -1. Net-7 stores the ship as sent
+# (AccountManager::CreateCharacter: ship_data = the request's); db-created.sql holds its decal (-1: in the world the
+# DECAL packet's index, the decal library's first swatch, ui_chardecal_swatch). The new character starts docked.
+creator-avatar: 3 -1 Swatchy
+tutorial: fresh
+timeout: 300
+include _login_live_account
+click gadget select.slot3
+wait-quiet proxy 1.0 within 20
+shot select_creator
+click gadget select.enter
+wait-quiet proxy 1.5 within 40
+shot name_creator
+click gadget name.server0
+wait-quiet proxy 1.0 within 20
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Swatchy
+key enter
+wait-quiet proxy 1.0 within 20
+shot name_ready
+click gadget name.play
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 60
+shot world_new
+db-avatars created
+key esc
+wait-quiet proxy 1.0 within 15
+click gadget quit.charselect
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 60
+wait-quiet proxy 1.0 within 40
+click gadget select.slot3
+wait-quiet proxy 1.0 within 20
+click gadget select.delete
+wait-quiet proxy 1.0 within 20
+click gadget delete.yes
+wait-quiet proxy 1.5 within 40
+shot select_deleted
+alive 2

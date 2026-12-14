@@ -1,0 +1,13 @@
+name: UI-01 a ship's decal from a swatch (live): Elanor's ship with decal -1 in space, the decal library's first swatch
+# test-plan UI-01 (P0). Live only, named only (ui_*): e2e.py --live --audio --db-snapshot schema run ui_chardecal_swatch.
+# No click reaches a swatch or a secret decal: the ship page's rows step through decal_textures.ini (1 .. count, the
+# random pick too), and a Creator character skips the ship page (ui_charcreator). The server's DECAL packet does:
+# Net-7 sends ship_data.decal as each slot's index (Player::SendDecal), DecalPacketClass::Process_Packet 0x735DF0
+# hands it to 0x80E8C0, and DecalLibraryClass::Get_Decal_Material 0x75CB10 takes a negative index as
+# SwatchArray[-(i + 1)] (decal_swatches.ini's Decal00). The db-sql header sets Elanor's (avatar 7, in space in
+# Jupiter, _login_space) for the run; --db-snapshot schema puts it back. The chase camera shows the ship's back.
+db-sql: UPDATE ship_data SET decal = -1 WHERE avatar_id = 7
+timeout: 240
+include _login_space
+alive 2
+shot ship_swatch
