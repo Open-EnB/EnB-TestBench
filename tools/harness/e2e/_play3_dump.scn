@@ -1,0 +1,21 @@
+name: _play3 to 120 s into sector 1052's playback with a draw dump there (run with D3D8SHOT_DUMP=0)
+# 2026-12-14, the tint of _play3's play3_s2_p120: a 3-particle emitter's point-group quad of a garbage size
+# (1e21-1e29) covers the screen now and then, retail included. 'shot dump_p120' writes draws_NNNNN.bin;
+# tools/harness/dumpquads.py RUN_DIR lists the quads (sizes, colours) and counts the oversized ones.
+timeout: 400
+messages: on
+include _login
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 3'
+key 0x0D
+expect-event antprox 'command "/play 3"' within 10
+expect-event antprox 'Playback of 3: .*ea/capture_3 ' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 1 of 14 \(.*sector 10521\)' within 180
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 2 of 14 \(.*sector 1052\)' within 139
+move 640,600
+wait-since antprox 'playback of 3, sector session 2 of 14 ' 120
+shot dump_p120
