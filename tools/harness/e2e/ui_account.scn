@@ -112,7 +112,7 @@ alive 3
 click gadget name.server0
 wait-quiet proxy 1.0 within 20
 shot server_list
-click gadget create.previous
+click gadget name.previous
 wait-quiet proxy 1.5 within 40
 alive 3
 shot back_name_to_ship

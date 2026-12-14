@@ -138,7 +138,7 @@ wait-quiet proxy 1.0 within 20
 click gadget name.server0
 wait-quiet proxy 1.0 within 20
 shot name_ready
-click gadget create.next
+click gadget name.play
 wait-event antprox 'received START_ACK' within 120
 wait-quiet proxy 1.5 within 60
 shot world_new

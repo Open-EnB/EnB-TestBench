@@ -5,14 +5,15 @@
 # (the d3d8shot proxy) and clicks X Y while they lie in the gadget's box, else the lookup's point; without a key, or
 # when the lookup finds nothing, X Y. The keys were taken by ENB_E2E_GADGETS=check on the default replay set,
 # retail and ours alike, then on the live sets (sb_*, sp_nexttarget, ui_*; tools/harness/gadgetkeys.py, 2026-12-14);
-# an entry no scenario clicks, or one clicked on several pages (create.next / create.previous) or on a moving model
-# (select.slot1: the avatar's body), has none. A '#' starts a comment only at a line's start or after a blank:
+# an entry no scenario clicks, or one clicked on several pages (create.next / create.previous: name.play / name.previous
+# are the name page's), has none. A '#' starts a comment only at a line's start or after a blank:
 # '#N' ends a key (the Nth gadget of that name).
 login.username     300 249 @LoginInterface/FE01A.BUTTON_NAME  # .work/WE1/input.txt, the login screen's account field
 login.password     300 317 @LoginInterface/FE01A.BUTTON_PASSWORD  # the same, the password field
 login.ok           1060 950 @LoginInterface/FE01A.BUTTON_NEW  # the same, the login button
 select.slot0       250 70 @AvatarSelectionInterface/FE12A.NAME00  # the same, character select's first slot (Karen in the replay)
-select.slot1       641 619   # .work/e2e/223904-record (the user's live recording, 2026-11-20): Elanor, the account's second character
+select.slot1       250 124 @AvatarSelectionInterface/FE12A.NAME01  # character select's second row (Elanor, the account's second character; the user's
+                   #   recording, .work/e2e/223904-record, clicked her model at 641,619: a moving model, 2026-12-14 moved to the row)
 select.enter       1060 950 @AvatarSelectionInterface/FE12A.CONTINUE  # .work/WE1/input.txt, "Enter" on character select
 hud.navmap         140 946 @PDAInterface/TSI14A.MAP_BUT  # progress.md 2026-11-11 (P2, "the starmap button"); e2e starmap shot: tooltip 'Open Navigation Map'
 hud.options        176 933 @PDAInterface/TSI14A.OPTIONS_BUT  # progress.md 2026-11-11 (P2): the options button (the chat panel's request 1)
@@ -103,12 +104,16 @@ select.previous    240 950 @AvatarSelectionInterface/FE12A.CANCEL  # 'Previous':
 select.delete      640 968 @AvatarSelectionInterface/FE12A.DELETE  # 'Delete' under the models (greyed until a character row is picked)
 delete.yes         486 540 @DialogBoxInterface/TSI20A#2  # 'Confirm deletion of the character?' Yes
 delete.no          810 540   # the same box's No
+dialog.ok          636 572 @DialogBoxInterface/TSI20A  # an OK box's button (the box TSI16A over it), e.g. a refused name's GLOBAL_ERROR text (ui_charname)
 login.account      656 952 @LoginInterface/FE01A.BUTTON_REGISTRA  # the login screen's 'Account Management'
 create.previous    240 950   # every creation page's 'Previous' (the profession page's goes back to character select)
-create.next        1060 950  # every creation page's 'Next'; the name page's 'Play Game' (greyed until a name is set)
-class.enforcer     494 70 @ClassSelectInterface/FE_CLASS00.ENFORCER  # profession page: the nine class buttons, a race a row (Terran: Enforcer Tradesman
-class.tradesman    722 70 @ClassSelectInterface/FE_CLASS00.TRADESMAN  #   Scout; Progen: Warrior Privateer Sentinel; Jenquai: Defender Seeker Explorer; the
-class.scout        946 70    #   page's title names the pick, 'Privateer / Progen Tradesman')
+create.next        1060 950  # every creation page's 'Next' (FE_CLASS00.CONFIRM, FE_AVATAR00.CONFIRM, FA_SHIP03.CONFIRM); on the name page
+                   #   the same point is 'Play Game', which the client names FE02A.BUTTON_CANCEL (name.play)
+class.enforcer     494 70 @ClassSelectInterface/FE_CLASS00.ENFORCER  # profession page: a race a row (Terran: Enforcer Tradesman Scout;
+class.tradesman    722 70 @ClassSelectInterface/FE_CLASS00.TRADESMAN  #   Progen: Warrior Privateer Sentinel; Jenquai: Defender Seeker Explorer;
+class.scout        946 70    #   the page's title names the pick). Scout, Privateer and Seeker have no gadget: the client builds no button
+                   #   for them (ClassSelectButtonNames 0xB7DBCC holds no mesh name; the arrows skip them, 0xB7DC98), unpatched
+                   #   retail and ours alike, so a click on class.scout / class.privateer / class.seeker does nothing
 class.warrior      494 120 @ClassSelectInterface/FE_CLASS00.WARRIOR
 class.privateer    722 120
 class.sentinel     946 120 @ClassSelectInterface/FE_CLASS00.SENTINEL
@@ -151,7 +156,10 @@ ship.name.field    195 144 @ShipCustomizeInterface/FA_SHIP04.NAME  # Ship Name: 
 ship.name.palette  120 315 @ShipCustomizeInterface/FA_SHIP04.COLOR_PALETTE
 ship.decal3        390 201 @ShipCustomizeInterface/FA_SHIP03.D02  # Decals: the third decal of the row
 name.field         750 366 @ShardInterface/FE02A.NAME  # the name page: 'Click to set Name'
-name.tutorial      680 264   # 'Playing with Beginner Tutorial' (a toggle)
+name.tutorial      680 264 @ShardInterface/FE02A.SKIP  # 'Playing with Beginner Tutorial' (a toggle)
+name.play          1060 950 @ShardInterface/FE02A.BUTTON_CANCEL  # the name page's 'Play Game' (greyed until a name and a server are set; the
+                   #   client's mesh name; ui_shard key 9: GLOBAL_CREATE_CHARACTER)
+name.previous      240 950 @ShardInterface/FE02A.EXIT  # the name page's 'Previous'
 name.server0       690 502 @ShardInterface/FE02A.BUTTON_SHARD00  # the server list's first row ('LocalDev 0% full': ChooseShard, ui_shard)
 quit.charselect    640 366 @OptionQuitInterface/OPT02A.BTTN01  # Quit Menu (opt02a): 'Quit to Character Selection'
 quit.login         640 402 @OptionQuitInterface/OPT02A.BTTN02  # Quit Menu: 'Quit to Login'
