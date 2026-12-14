@@ -1053,7 +1053,7 @@ class Session:
                 self.out = f'{base}-{n}'
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
-        self.inst = clientrun.Inst(args.instance, None if self.retail else args.exe, self.retail)
+        self.inst = clientrun.Inst(args.instance, args.exe, self.retail)
         self.inst.prepare()
         # 'tutorial: fresh': TutorialManagerClass::Read_Completed_File (0x6AD4B0) marks every character-creation
         # tutorial step completed (ClassSelectionIntro ... ShipCreationGeometry ... ChooseShard) while tutorial.dat
@@ -2554,7 +2554,8 @@ def main(argv=None):
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
     ap.add_argument('--keep', action='store_true', help='keep the instance (default: clientrun.py cleans it at the end)')
     ap.add_argument('--separate', action='store_true', help='a client of its own for every scenario (default: one session)')
-    ap.add_argument('--retail', action='store_true', help='run a copy of the retail client (needs --instance; D190)')
+    ap.add_argument('--retail', action='store_true', help='run a copy of the retail client (needs --instance; D190); with --exe PATH, PATH run as retail is '
+                    '(the two-stage exact image: the terms dialog, no stubs.log)')
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER',
                     help='a live server in place of antprox /REPLAY (default localhost: the local Net-7 server)')
     ap.add_argument('--net7bin', help="--live: antprox's /NET7BIN (default machine.py net7_bin)")
@@ -2617,8 +2618,8 @@ def main(argv=None):
             print(f'{sc["name"]}: {len(sc["steps"])} steps ({len(sc["steps"]) - sc["own"]} own)'
                   + (f'; expected-fail: {sc["expected_fail"]}' if sc['expected_fail'] else ''))
         return 0
-    if args.retail and (args.exe or args.instance == 'e2e'):
-        print('e2e: --retail needs --instance NAME of its own and no --exe')
+    if args.retail and args.instance == 'e2e':
+        print('e2e: --retail needs --instance NAME of its own')
         return 2
     if args.exe is None and not args.retail:
         args.exe = default_exe()

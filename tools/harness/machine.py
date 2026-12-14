@@ -10,10 +10,11 @@ Keys (docs/test-plan.md section 1, "usable on any device"):
                      antprox: antprox-rs.exe, antreplay.exe and their manifest.json) by default
     antprox          the antprox live runs (--live) use: <antprox_dir>/antprox-rs.exe (the Rust port 1.2); without
                      that folder, AntaresProxy-Rust's target\release\antprox-rs.exe
-    antprox_replay   the antprox replay runs (/REPLAY) use: <antprox_dir>/antprox.exe (the C# 1.1.0 release); without
-                     that folder, AntaresProxy's releases\antprox-1.1.0-win-x64\antprox.exe. The split exists only
-                     because antprox-rs 1.2 cannot replay ("the original profile (P1) is not built yet"); it goes
-                     when it can (the user, 2026-11-25). ANTPROX_EXE overrides whichever of the two a run uses
+    antprox_replay   the antprox replay runs (/REPLAY) use: <antprox_dir>/antprox-rs.exe, the same Rust proxy as
+                     live runs since 2026-12-14 (antprox-rs replays since its P1, 2026-11-25); without that folder,
+                     AntaresProxy-Rust's target\release\antprox-rs.exe. The C# 1.1.0 release stays in the store as
+                     <antprox_dir>/antprox.exe, a control to name here or in ANTPROX_EXE. ANTPROX_EXE overrides
+                     whichever of the two keys a run uses
     antreplay        the replay server antprox /REPLAY starts: <antprox_dir>/antreplay.exe (C# 1.1.0); antprox looks
                      for it beside itself, so clientrun.py passes /REPLAYEXE: when it is elsewhere; without the
                      folder, AntaresProxy's releases\antprox-1.1.0-win-x64\antreplay.exe
@@ -57,7 +58,7 @@ ENV = {
     'net7_control_port': 'ENB_NET7_CONTROL_PORT',
 }
 KEYS = list(ENV)
-DIR_EXES = {'antprox': 'antprox-rs.exe', 'antprox_replay': 'antprox.exe',
+DIR_EXES = {'antprox': 'antprox-rs.exe', 'antprox_replay': 'antprox-rs.exe',
             'antreplay': 'antreplay.exe'}                                   # their defaults inside antprox_dir
 OVERRIDES = {'antprox_replay': 'ANTPROX_EXE'}   # read before the key's own variable: ANTPROX_EXE names the one proxy
 VALUE_KEYS = ('label', 'net7_control_port')        # not paths
@@ -104,7 +105,7 @@ def defaults(root=ROOT):
         # exists (resolve); these are the fallbacks without it
         'antprox_dir': None,             # <baselines>/tools/antprox when asked
         'antprox': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
-        'antprox_replay': os.path.join(b, 'AntaresProxy', 'releases', 'antprox-1.1.0-win-x64', 'antprox.exe'),
+        'antprox_replay': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
         'antreplay': os.path.join(b, 'AntaresProxy', 'releases', 'antprox-1.1.0-win-x64', 'antreplay.exe'),
         'net7_bin': os.path.join(b, 'Net7', 'bin_local'),
         'baselines': os.path.join(b, 'baselines'),

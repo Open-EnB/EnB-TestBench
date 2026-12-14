@@ -158,7 +158,7 @@ EXCEPT = os.path.join(RELEASE, '_except.txt')
 # (before it, the C# 1.0.0 release AntaresProxy\releases\antprox-1.0.0-win-x64). ANTPROX_EXE overrides it. /REPLAY
 # needs antreplay.exe beside the exe. antprox is found and killed by PID, never by its file name.
 ANTPROX = machine.get('antprox')                    # live runs (start_antprox with a mode)
-ANTPROX_REPLAY = machine.get('antprox_replay')      # /REPLAY runs: the C# 1.1.0 until antprox-rs can replay
+ANTPROX_REPLAY = machine.get('antprox_replay')      # /REPLAY runs: antprox-rs too since 2026-12-14 (D322)
 
 
 def antprox_exe(mode=None):
@@ -184,7 +184,8 @@ class Inst:
         self.base = None if not name else os.path.join(os.path.dirname(self.source), 'inst', name)
         self.dir = RELEASE if not name else os.path.join(self.base, 'release')
         self.retail = retail
-        self.src_exe = RETAIL if retail else (exe or CLIENT_EXE)
+        # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log)
+        self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
         self.exe = os.path.join(self.dir, 'client.exe')
         self.map = os.path.join(self.dir, 'client.map')
         self.log = os.path.join(self.dir, 'stubs.log')
@@ -193,8 +194,6 @@ class Inst:
             raise SystemExit('--instance: letters, digits, _ . - only')
         if retail and not name:
             raise SystemExit('--retail needs --instance (the release folder holds our client)')
-        if exe and retail:
-            raise SystemExit('--exe and --retail exclude each other')
 
     def prepare(self):
         if not os.path.isfile(self.src_exe):
