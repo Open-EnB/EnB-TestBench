@@ -1,4 +1,4 @@
-name: the data windows inside a recorded session: /play 1, then in sector 4505 the PDA's character page (Skills, Faction), missions, equipment, cargo and the item details of a right-click, then /stop
+name: the data windows inside a recorded session: /play 1, then in sector 4505 the PDA's character page (Skills, a skill's information, Faction), missions, equipment, cargo, the item details of a right-click and the group member's symbol chat menu, then /stop
 # The replay's home sector has an empty skill list, unnamed faction bars and bare missions / equipment; the
 # recording (ea/alex3, Heidl, 2004-04-14) has the real ones. Retail is the reference (2026-11-14, P3): Heidl
 # level 147 Terran Tradesman, skills Beam Weapon / Befriend / Build Components / Build Devices, 'You are affiliated
@@ -35,6 +35,17 @@ click gadget pda.char.skills
 expect-event proxy '^input: replayed mouse 0x202 at 70, 258'
 wait-quiet proxy 0.7 within 15
 shot w_skills
+# a right-click on a skill row: the skill's information (SkillInfoInterface, ui_skill_info.cpp; SlotDataInterface
+# 0x62E8B0 -> Show_Slot_Info): 'Level 7 Passive Skill', its text, 'Click for description'; it closes when the pointer
+# leaves the row (a second right-click leaves it open)
+rclick gadget pda.skill.row2
+expect-event proxy '^input: replayed mouse 0x205 at 160, 735'
+wait-quiet proxy 0.7 within 15
+shot w_skill_info
+expect-ink w_skill_info 165,600,325,135 900
+move 640,600
+wait-quiet proxy 0.7 within 15
+shot w_skill_info_closed
 click gadget pda.char.faction
 expect-event proxy '^input: replayed mouse 0x202 at 261, 258'
 wait-quiet proxy 0.7 within 15
@@ -73,6 +84,19 @@ key 0x4F
 expect-event proxy 'player\d+_options\.ini", W'
 wait-quiet proxy 0.7 within 15
 shot w_closed
+# The group window (TSI03A): the recording's PilotData names a member, Pehuo (GroupInfo.Members). A right-click on
+# the member's frame (GroupInterface's TargetButton, ids 17-21, 0x5946D0) opens the symbol chat menu
+# (SymbolChatInterface, fc_symbolchat.ini: Yes/Cheer ... Assist Me from symbolchatdef.ini) over the frame; its
+# 'Help!' line, under the same point, sends the group symbol chat '<S>0NAME`G_HELP' and closes the menu.
+rclick gadget group.member0
+expect-event proxy '^input: replayed mouse 0x205 at 1100, 620'
+wait-quiet proxy 0.7 within 15
+shot w_symbolchat
+expect-ink w_symbolchat 1040,470,125,60 300
+click gadget symbolchat.help
+expect-event antprox 'chat "<S>0Heidl`G_HELP"' within 10
+wait-quiet proxy 0.7 within 15
+shot w_symbolchat_closed
 key 0x08
 alive 1
 text '/stop'

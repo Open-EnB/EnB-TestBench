@@ -4,7 +4,10 @@
 # class and its W3D CONTAINER.MESH, its tooltip name, or a text line's words): e2e looks it up in the running client
 # (the d3d8shot proxy) and clicks X Y while they lie in the gadget's box, else the lookup's point; without a key, or
 # when the lookup finds nothing, X Y. The keys were taken by ENB_E2E_GADGETS=check on the default replay set,
-# retail and ours alike (2026-12-14); an entry no default scenario clicks has none yet.
+# retail and ours alike, then on the live sets (sb_*, sp_nexttarget, ui_*; tools/harness/gadgetkeys.py, 2026-12-14);
+# an entry no scenario clicks, or one clicked on several pages (create.next / create.previous) or on a moving model
+# (select.slot1: the avatar's body), has none. A '#' starts a comment only at a line's start or after a blank:
+# '#N' ends a key (the Nth gadget of that name).
 login.username     300 249 @LoginInterface/FE01A.BUTTON_NAME  # .work/WE1/input.txt, the login screen's account field
 login.password     300 317 @LoginInterface/FE01A.BUTTON_PASSWORD  # the same, the password field
 login.ok           1060 950 @LoginInterface/FE01A.BUTTON_NEW  # the same, the login button
@@ -19,7 +22,7 @@ chat.tab.chat      267 38 @ChatPanelInterface/UI_COMBO_BOX_Chat_0  # 'Chat' (0xB
 chat.tab.group     387 38 @ChatPanelInterface/UI_COMBO_BOX_Group_0  # 'Group' (0xB7C314's items)
 chat.tab.options   508 38 @ChatPanelInterface/UI_COMBO_BOX_Options_0  # 'Options' (0xB7C324's items)
 chat.tab.help      601 38 @ChatPanelInterface/UI_COMBO_BOX_Help_0  # 'Help' (0xB7C344's items)
-chat.tab.emote     720 38    # 'Emote' (the ship's 0xB7C358 or, docked, the avatar's 0xB7C398; sb_emote's shot)
+chat.tab.emote     720 38 @ChatPanelInterface/UI_COMBO_BOX_Emote_0  # 'Emote' (the ship's 0xB7C358 or, docked, the avatar's 0xB7C398; sb_emote's shot)
 # A tab's drop-down lists its items from y 68 down, about 23.4 px apart (P1's probe shot of the Options tab's list:
 # Camera 68, Control 91, Interface 115, Graphics 139, Sound 162, Chat Font 185, Credits 208); selected on mouse-down
 chat.channels      267 68 @ChatPanelInterface/FontSys:Set_Channels  # Chat: 'Set Channels' (OptionChannelInterface, fa_opt06a.ini)
@@ -29,7 +32,7 @@ chat.private       267 162 @ChatPanelInterface/FontSys:Private_Channel  # Chat: 
 group.findleave    387 68 @ChatPanelInterface/FontSys:Find_/_Leave  # Group: 'Find / Leave' (GroupOptionsInterface, fa_tsi25a.ini)
 group.friends      387 91 @ChatPanelInterface/FontSys:Friends_List  # Group: 'Friends List' (FriendsInterface, fa_tsi28a.ini)
 group.guild        387 115 @ChatPanelInterface/FontSys:Guild_Info  # Group: 'Guild Info' (GuildInterface, fa_tsi36a.ini)
-emote.bow          720 115   # Emote, docked: 'Bow' (0xB7C398's third item: /bow, AVATAR_EMOTE; sb_emote)
+emote.bow          720 115 @ChatPanelInterface/FontSys:Bow  # Emote, docked: 'Bow' (0xB7C398's third item: /bow, AVATAR_EMOTE; sb_emote)
 options.control    508 91 @ChatPanelInterface/FontSys:Control  # Options: 'Control' (OptionControlKeysInterface mode 1)
 options.interface  508 115 @ChatPanelInterface/FontSys:Interface  # Options: 'Interface' (OptionSliderInterface 2, 1: fa_opt04a-interface.ini)
 options.graphics   508 139 @ChatPanelInterface/FontSys:Graphics  # Options: 'Graphics' (OptionSliderInterface 0, 1)
@@ -70,6 +73,9 @@ groupfind.close    764 300 @GroupOptionsInterface/TSI24A.FIND  # the same button
 petplayerentry.exit 934 822 @PetitionInterface/HSI02A.EXIT_BUTTON  # the offending player's entry below the complaint form (hsi03a): 'Exit' (P1's shot)
 pda.char.skills    70 258 @CharacterInfoInterface/TSI15A.BUTTON00  # the PDA's character page (Y; e2e shot pda_character): tab 'Skills'
 pda.char.faction   261 258 @CharacterInfoInterface/TSI15A.BUTTON02  # the same: tab 'Faction' (tooltip 'Click to view your faction standings', P1's shot)
+pda.skill.row2     160 735 @CharacterInfoInterface/TSI12D.HIGHLIGHT00#15  # the character page's Skills tab: the third skill row (Heidl's 'Build Components', play1_windows shot w_skills); right-click: the skill's information (SkillInfoInterface, ui_skill_info.cpp)
+group.member0      1100 620 @GroupInterface/TSI03A_FRAME.GROUP  # the group window (TSI03A): the first member's frame (play1's Pehuo, shot w_skills); right-click: the symbol chat menu (SymbolChatInterface)
+symbolchat.help    1100 620 @SymbolChatInterface/DynaWinNull#5  # the symbol chat menu over the group window's first member: 'Help!' (play1_windows shot w_symbolchat)
 hud.inventory      44 928    # tooltip 'Open Inventory.' (P1's shot, 2026-11-14)
 hud.character      87 928    # tooltip 'Open Character Information screen.' (the same)
 # Inside /play 1's sector 4505 (Heidl's ship and cargo; retail's shots in _wip_play1_windows, P3, 2026-11-14)
@@ -84,79 +90,79 @@ petition.billing   706 379 @PetitionInterface/HSI01A.BILLING  # the same: 'I hav
 browser.close      1162 255 @PopupBrowserInterface/JWEB01.EXIT_BUTTON  # the pop-up browser (jweb01): its close box (e2e shot browser_credits)
 optctl.cancel      929 821 @OptionControlKeysInterface/TSI31A.BUTTON03  # Control Options (ui_option_control_keys, e2e shot option_control): 'Cancel'
 # the starbase (live server; the user's recording .work/e2e/202650-record and the sb_ scenarios' shots, 2026-11-15)
-talk.done          392 838   # the talk window's Done button (shot talk_second: Master Sevti's last page)
+talk.done          392 838 @TalkTreeInterface/TLI02A.MORE  # the talk window's Done button (shot talk_second: Master Sevti's last page)
 talk.trade         505 838   # the talk window's Trade button, beside Done (a vendor's closing page)
 talk.close         1098 633  # the talk window's close box
-trade.close        1258 334  # the vendor list's close box (shot vendor_trade)
+trade.close        1258 334 @TradeInterface/CE02A.EXIT  # the vendor list's close box (shot vendor_trade)
 trade.cargo_close  234 311   # the cargo window's close box beside it
 # Character select, creation and the server list (live, account admin; CS6's retail shots of 2026-11-26 under
 # .work/cs6/e2e, ui_charcreate / ui_account): slots are rows of the list at the top left, empty ones 'New Character'
-select.slot2       250 178   # character select's third row (Zinith)
-select.slot3       250 232   # the fourth row: 'New Character' (an empty slot: Enter opens character creation)
-select.previous    240 950   # 'Previous': back to the login screen
-select.delete      640 968   # 'Delete' under the models (greyed until a character row is picked)
-delete.yes         486 540   # 'Confirm deletion of the character?' Yes
+select.slot2       250 178 @AvatarSelectionInterface/FE12A.NAME02  # character select's third row (Zinith)
+select.slot3       250 232 @AvatarSelectionInterface/FE12A.NAME03  # the fourth row: 'New Character' (an empty slot: Enter opens character creation)
+select.previous    240 950 @AvatarSelectionInterface/FE12A.CANCEL  # 'Previous': back to the login screen
+select.delete      640 968 @AvatarSelectionInterface/FE12A.DELETE  # 'Delete' under the models (greyed until a character row is picked)
+delete.yes         486 540 @DialogBoxInterface/TSI20A#2  # 'Confirm deletion of the character?' Yes
 delete.no          810 540   # the same box's No
-login.account      656 952   # the login screen's 'Account Management'
+login.account      656 952 @LoginInterface/FE01A.BUTTON_REGISTRA  # the login screen's 'Account Management'
 create.previous    240 950   # every creation page's 'Previous' (the profession page's goes back to character select)
 create.next        1060 950  # every creation page's 'Next'; the name page's 'Play Game' (greyed until a name is set)
-class.enforcer     494 70    # profession page: the nine class buttons, a race a row (Terran: Enforcer Tradesman
-class.tradesman    722 70    #   Scout; Progen: Warrior Privateer Sentinel; Jenquai: Defender Seeker Explorer; the
+class.enforcer     494 70 @ClassSelectInterface/FE_CLASS00.ENFORCER  # profession page: the nine class buttons, a race a row (Terran: Enforcer Tradesman
+class.tradesman    722 70 @ClassSelectInterface/FE_CLASS00.TRADESMAN  #   Scout; Progen: Warrior Privateer Sentinel; Jenquai: Defender Seeker Explorer; the
 class.scout        946 70    #   page's title names the pick, 'Privateer / Progen Tradesman')
-class.warrior      494 120
+class.warrior      494 120 @ClassSelectInterface/FE_CLASS00.WARRIOR
 class.privateer    722 120
-class.sentinel     946 120
-class.defender     494 172
+class.sentinel     946 120 @ClassSelectInterface/FE_CLASS00.SENTINEL
+class.defender     494 172 @ClassSelectInterface/FE_CLASS00.DEFENDER
 class.seeker       722 172
-class.explorer     946 172
-avatar.gender      530 136   # avatar page tab 0, 'Gender: Male' / 'Gender: Female': a click toggles the gender
-avatar.head        740 136   # tab 1 'Head and Face'
-avatar.body        960 136   # tab 2 'Body and Clothing'
-avatar.random      176 830   # 'Random Appearance' (0x557290: the tab's parts drawn at random)
-avatar.hair.next   288 256   # Head and Face: each row's right arrow (Style, Beard, Face Type, Head Type, Details,
-avatar.beard.next  288 326   #   Glasses, Ear Pieces) and the colour buttons beside the rows
-avatar.face.next   288 430
-avatar.headtype.next 288 496
-avatar.details.next 288 560
-avatar.glasses.next 288 664
-avatar.ears.next   288 730
-avatar.hair.color  392 256
-avatar.skin.color  392 430
-avatar.eye.color   392 496
-avatar.palette     1130 430  # the colour square at the right (a click picks the colour for the button pressed last)
-avatar.shirt.next  286 256   # Body and Clothing: Shirt Style and Pant Style right arrows, their colour buttons
-avatar.pant.next   286 376
-avatar.shirt.color1 376 256
-avatar.pant.color1 376 376
-avatar.metal2      1140 639  # 'Metals', the second swatch
-avatar.taller      278 536   # the Height / Weight pad: up, and right (heavier)
-avatar.heavier     340 600
+class.explorer     946 172 @ClassSelectInterface/FE_CLASS00.EXPLORER
+avatar.gender      530 136 @AvatarCreationInterface/FE_AVATAR00.GENDER_TAB  # avatar page tab 0, 'Gender: Male' / 'Gender: Female': a click toggles the gender
+avatar.head        740 136 @AvatarCreationInterface/FE_AVATAR00.HEAD_TAB  # tab 1 'Head and Face'
+avatar.body        960 136 @AvatarCreationInterface/FE_AVATAR00.BODY_TAB  # tab 2 'Body and Clothing'
+avatar.random      176 830 @AvatarCreationInterface/FE_AVATAR00.RANDOM  # 'Random Appearance' (0x557290: the tab's parts drawn at random)
+avatar.hair.next   288 256 @AvatarCreationInterface/FE_AVATAR00.HAIR_RIGHT  # Head and Face: each row's right arrow (Style, Beard, Face Type, Head Type, Details,
+avatar.beard.next  288 326 @AvatarCreationInterface/FE_AVATAR00.BEARD_RIGHT  #   Glasses, Ear Pieces) and the colour buttons beside the rows
+avatar.face.next   288 430 @AvatarCreationInterface/FE_AVATAR00.FACE_RIGHT
+avatar.headtype.next 288 496 @AvatarCreationInterface/FE_AVATAR00.HEAD_TYPE_RIGHT
+avatar.details.next 288 560 @AvatarCreationInterface/FE_AVATAR00.TATTOO_RIGHT
+avatar.glasses.next 288 664 @AvatarCreationInterface/FE_AVATAR00.EYE_RIGHT
+avatar.ears.next   288 730 @AvatarCreationInterface/FE_AVATAR00.EAR_RIGHT
+avatar.hair.color  392 256 @AvatarCreationInterface/FE_AVATAR00.HAIR_COLOR
+avatar.skin.color  392 430 @AvatarCreationInterface/FE_AVATAR00.SKIN_COLOR
+avatar.eye.color   392 496 @AvatarCreationInterface/FE_AVATAR00.EYE_COLOR
+avatar.palette     1130 430 @AvatarCreationInterface/FE_AVATAR00.COLOR_PALETTE  # the colour square at the right (a click picks the colour for the button pressed last)
+avatar.shirt.next  286 256 @AvatarCreationInterface/FE_AVATAR00.SHIRT_STYLE_RIG  # Body and Clothing: Shirt Style and Pant Style right arrows, their colour buttons
+avatar.pant.next   286 376 @AvatarCreationInterface/FE_AVATAR00.PANT_STYLE_RIGH
+avatar.shirt.color1 376 256 @AvatarCreationInterface/FE_AVATAR00.P_SHIRT_COLOR
+avatar.pant.color1 376 376 @AvatarCreationInterface/FE_AVATAR00.P_PANT_COLOR
+avatar.metal2      1140 639 @AvatarCreationInterface/FE_AVATAR00.METAL01  # 'Metals', the second swatch
+avatar.taller      278 536 @AvatarCreationInterface/FE_AVATAR00.MOVE_UP  # the Height / Weight pad: up, and right (heavier)
+avatar.heavier     340 600 @AvatarCreationInterface/FE_AVATAR00.MOVE_RIGHT
 ship.hull          496 70    # ship page tabs: Hull, Paint Mode, Ship Name, Decals
-ship.paint         720 70
-ship.name          496 120
-ship.decals        720 120
-ship.hull.next     290 256   # Hull: 'Hull Style' and 'Wing Style' right arrows
-ship.wing.next     290 320
-ship.paint.primary 111 135   # Paint Mode: 'Primary' and 'Secondary', the colour square, 'Metals' second swatch
-ship.paint.secondary 255 135
-ship.paint.palette 140 480
-ship.paint.metal2  141 699
-ship.name.field    195 144   # Ship Name: 'Enter Name', and the colour square under it
-ship.name.palette  120 315
-ship.decal3        390 201   # Decals: the third decal of the row
-name.field         750 366   # the name page: 'Click to set Name'
+ship.paint         720 70 @ShipCustomizeInterface/FA_SHIP01.PAINT_TAB
+ship.name          496 120 @ShipCustomizeInterface/FA_SHIP02.NAME_TAB
+ship.decals        720 120 @ShipCustomizeInterface/FA_SHIP04.INSIGNIA_TAB
+ship.hull.next     290 256 @ShipCustomizeInterface/FA_SHIP01.HULL_RIGHT  # Hull: 'Hull Style' and 'Wing Style' right arrows
+ship.wing.next     290 320 @ShipCustomizeInterface/FA_SHIP01.WING_RIGHT
+ship.paint.primary 111 135 @ShipCustomizeInterface/FA_SHIP02.PRIMARY  # Paint Mode: 'Primary' and 'Secondary', the colour square, 'Metals' second swatch
+ship.paint.secondary 255 135 @ShipCustomizeInterface/FA_SHIP02.SECONDARY
+ship.paint.palette 140 480 @ShipCustomizeInterface/FA_SHIP02.COLOR_PALETTE
+ship.paint.metal2  141 699 @ShipCustomizeInterface/FA_SHIP02.METAL01
+ship.name.field    195 144 @ShipCustomizeInterface/FA_SHIP04.NAME  # Ship Name: 'Enter Name', and the colour square under it
+ship.name.palette  120 315 @ShipCustomizeInterface/FA_SHIP04.COLOR_PALETTE
+ship.decal3        390 201 @ShipCustomizeInterface/FA_SHIP03.D02  # Decals: the third decal of the row
+name.field         750 366 @ShardInterface/FE02A.NAME  # the name page: 'Click to set Name'
 name.tutorial      680 264   # 'Playing with Beginner Tutorial' (a toggle)
-name.server0       690 502   # the server list's first row ('LocalDev 0% full': ChooseShard, ui_shard)
-quit.charselect    640 366   # Quit Menu (opt02a): 'Quit to Character Selection'
-quit.login         640 402   # Quit Menu: 'Quit to Login'
+name.server0       690 502 @ShardInterface/FE02A.BUTTON_SHARD00  # the server list's first row ('LocalDev 0% full': ChooseShard, ui_shard)
+quit.charselect    640 366 @OptionQuitInterface/OPT02A.BTTN01  # Quit Menu (opt02a): 'Quit to Character Selection'
+quit.login         640 402 @OptionQuitInterface/OPT02A.BTTN02  # Quit Menu: 'Quit to Login'
 # The login screen's Account Management menu (FE13A; ui_login.cpp 0x5AD610's keys 1-5) and the pages it opens (CS6's
 # retail shots _cs6_x8 / _cs6_x9*, 2026-11-26): the menu opens on a click only after the pointer rested on the button
-acct.edit          656 506   # 'Edit Account': the YES_NO box 'This will exit Earth & Beyond and take you to the EA.COM Account Management Website' (Yes exits the game: never clicked)
-acct.edit.no       801 597   # that box's No
-acct.register      656 588   # 'Register Account': RegistrationInterface (ui_registration), the notice page first
-acct.code          656 670   # 'Add Gametime Code': the member name / password page
-acct.cancel        656 758   # 'Cancel': the menu closed
-reg.cancel         566 802   # the registration pages' bottom row: Cancel, Back, Next (the notice page: Cancel, Continue)
-reg.back           760 802
+acct.edit          656 506 @LoginInterface/FE13A.BUTTON01  # 'Edit Account': the YES_NO box 'This will exit Earth & Beyond and take you to the EA.COM Account Management Website' (Yes exits the game: never clicked)
+acct.edit.no       801 597 @DialogBoxInterface/TSI20A  # that box's No
+acct.register      656 588 @LoginInterface/FE13A.BUTTON02  # 'Register Account': RegistrationInterface (ui_registration), the notice page first
+acct.code          656 670 @LoginInterface/FE13A.BUTTON03  # 'Add Gametime Code': the member name / password page
+acct.cancel        656 758 @LoginInterface/FE13A.BUTTON04  # 'Cancel': the menu closed
+reg.cancel         566 802 @RegistrationInterface/RG_A1.LEFT_BUTTON  # the registration pages' bottom row: Cancel, Back, Next (the notice page: Cancel, Continue)
+reg.back           760 802 @RegistrationInterface/RG_A2.MIDDLE_BUTTON
 reg.next           946 802
-reg.continue       942 802   # the notice page's 'Continue'
+reg.continue       942 802 @RegistrationInterface/RG_X3.RIGHT_BUTTON  # the notice page's 'Continue'

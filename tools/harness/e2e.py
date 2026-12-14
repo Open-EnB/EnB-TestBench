@@ -452,7 +452,7 @@ def load_gadgets(path=None, keys=None):
     with open(path, encoding='utf-8') as f:
         text = f.read()
     for n, line in enumerate(text.splitlines(), 1):
-        line = line.split('#', 1)[0].strip()
+        line = re.split(r'(?:^|\s)#', line, 1)[0].strip()     # a comment: '#' at the start or after a blank ('#N' ends a key)
         if not line:
             continue
         parts = line.split()
