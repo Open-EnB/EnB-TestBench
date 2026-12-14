@@ -35,6 +35,10 @@ expect-event antprox 'received INVENTORY_MOVE' within 15
 wait-event antprox 'sent AUX_DATA' within 15
 wait-quiet proxy 1.0 within 20
 shot bought
+# the vendor list drew its rows: the second and the fifth row's cost lines (the first is the selected one;
+# retail 2026-11-24: 394 ink each)
+expect-ink bought 1010,550,160,35 150
+expect-ink bought 1010,890,160,35 150
 # sell: Miyoshi refuses what she sells too ('Vendor does not want this item!'), so the sale is a stack of Iron
 # (cargo column 2, row 1: sb_refinery makes one each run), one of it: Sell (Sell All below it takes the stack)
 click 136,440

@@ -28,6 +28,9 @@ wait-quiet proxy 2 within 60
 shot play1_entered
 wait-since antprox 'playback of 1, sector session 2 of 2' 52
 shot play1_p52
+# the target's nameplate in space: 'Alliance Operative (51)' under the target brackets, the recording's target at
+# 52 s (2026-12-14: 456-460 ink on retail and ours, 20-22 in the box under it, the effects' sparkle)
+expect-ink play1_p52 508,426,195,18 250
 key 0x08
 alive 1
 text '/stop'

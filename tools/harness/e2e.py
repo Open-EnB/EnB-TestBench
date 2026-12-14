@@ -692,15 +692,15 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             st['dump'] = args[0]
         elif op == 'expect-ink':
             try:
-                if len(args) != 3 or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', args[0]):
+                if len(args) != 3 or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}(\+[A-Za-z0-9_-]{1,40})*', args[0]):
                     raise ValueError
                 box = [int(v) for v in args[1].split(',')]
                 if len(box) != 4 or box[2] <= 0 or box[3] <= 0:
                     raise ValueError
                 st.update(shot=args[0], box=box, min=int(args[2]))
             except ValueError:
-                raise ScenarioError(f'{where}: expect-ink SHOT X,Y,W,H MIN (MIN bright pixels in the box of the '
-                                    f'shot taken last under that name)')
+                raise ScenarioError(f'{where}: expect-ink SHOT[+SHOT...] X,Y,W,H MIN (MIN bright pixels in the box '
+                                    f'of the shot taken last under that name; with +, of those shots together)')
         else:
             raise ScenarioError(f'{where}: unknown step {op!r}')
         sc['steps'].append(st)
@@ -1653,7 +1653,10 @@ class Session:
                     if not fail:
                         fail = self._db_avatars(sc['name'], st)
                 elif op == 'expect-ink':
-                    n, path = self._ink(st['shot'], st['box'])
+                    n, path = 0, None
+                    for name in st['shot'].split('+'):      # SHOT+SHOT: the shots' boxes together (a list that
+                        k, path = self._ink(name, st['box'])  # may be empty on any one tab, sb_jobs)
+                        n += k
                     note(f'  ink {st["shot"]} {",".join(map(str, st["box"]))}: {n} bright pixels (min {st["min"]})')
                     if n < st['min']:
                         fail = (f'{sc["name"]}:{st["line"]}: expect-ink {st["shot"]}: {n} bright pixels in the box, '

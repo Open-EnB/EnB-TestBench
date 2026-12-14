@@ -28,6 +28,9 @@ shot jobs_explore
 click 129,387
 wait-quiet proxy 1.0 within 20
 shot jobs_combat
+# the list drew its rows: the three tabs' row area together (the board is random, 5-9 jobs, so any one tab may be
+# empty; one unselected row is 1100-1800 ink, retail 2026-11-24)
+expect-ink jobs_open+jobs_trade+jobs_explore+jobs_combat 235,420,770,290 1000
 click 1253,340
 wait-quiet proxy 1.0 within 20
 shot jobs_closed
