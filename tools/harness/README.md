@@ -458,11 +458,12 @@ stand-in for the asset manager became `WW3DAssetManager::TheInstance` (kernel.cp
 ## The client base, SClient and the packet handlers (D94(c), kernel-map step 9d)
 
 ```
-ENB_VC6_HOSTS=<user>@<ip> python tools/harness/clienttest.py build [--out DIR]
+python tools/harness/clienttest.py build [--pool K] [--out DIR]
 python tools/harness/clienttest.py run [--name alex3] [--session ffff9b25] [--count 1000] [--update]
 ```
 
-In a fresh worktree: `ENB_VC6_HOSTS` comes from `python tools/vc6/pool.py lease --agent ID` (release it after), and `run`
+`build --pool K` leases K VMs and releases them after, as build.py (or `ENB_VC6_HOSTS` from `python tools/vc6/pool.py lease
+--agent ID`, released after; on the workstation `ENB_VC6_LOCAL=1`, D311, where --pool is ignored). In a fresh worktree `run`
 needs MSS32.DLL next to the exe (exit 0xC0000135 without it): copy `build/art/MSS32.DLL` into
 `.work/harness/clienttest/` (`wt.py new` copies build/art and build/d3d8shot into a worktree; one made before
 2026-11-10 has neither).
@@ -507,7 +508,10 @@ are `FakeModelClass`, a real RenderObjClass that logs Set_Transform, Set_LOD_Bia
 and its deletion (`model N ...`); NAME ship... has the bones ~FL ~FR ~BL ~BR, NAME rs_... is an rs_track model
 (Class_ID 0x10001). The INIs are clienttest's own, `tests/clienttest/data/basset.ini` (the loader) and
 `cbasset.ini` (Set_Model's radius, the mount points): `run` copies them into `.work/harness/clienttest/`, never the
-game's folder (D69). The aux root factory 0x6F6000's stand-in gives the types that have a root the harness's
+game's folder (D69). BASE-1091 (EFFECT-664's line) is retail's own Width= section: co.cpp's segmented-line branch
+builds it (segline_create.cpp), its Texture= traced by the fake's Get_Texture (`asset manager Get_Texture ...`, no
+texture; 2026-12-14). chat_defs.obj is linked (2026-12-14): CLIENT_CHAT_ERROR's text is the real table's (error 9
+'is gagged' never matches cpacket.cpp's 'is_gagged', so the GM-gag lines are unreachable, as in the client). The aux root factory 0x6F6000's stand-in gives the types that have a root the harness's
 (its slot +0x04, the deleting destructor, logs). 57 checks (12 new: (4)'s object in the table with the packet's
 game id / type / base asset / scale, its model loaded, the radius, the six part models, the swap, the deletes;
 (3)'s 202 CREATEs and 4 REMOVEs), 2,960 trace lines.

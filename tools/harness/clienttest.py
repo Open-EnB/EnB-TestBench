@@ -1,6 +1,6 @@
 """The client base, SpaceClientClass and cpacket.cpp's handlers (D94(c), P-T7-1, P-T8-1): tests/clienttest.
 
-    ENB_VC6_HOSTS=<user>@<ip> python tools/harness/clienttest.py build [--out DIR]
+    python tools/harness/clienttest.py build [--pool K] [--out DIR]   (or ENB_VC6_HOSTS=<user>@<ip>, or ENB_VC6_LOCAL=1)
     python tools/harness/clienttest.py run [--exe EXE] [--name alex3] [--session ffff9b25] [--count 1000] [--update]
 
 build: stages tests/clienttest with its generated sources (gen_stubs.py: pk_stubs.cpp, udpreplay's
@@ -240,11 +240,18 @@ def main():
     ap.add_argument('--session', default='ffff9b25')
     ap.add_argument('--count', type=int, default=1000)
     ap.add_argument('--update', action='store_true', help='write expected.txt from this run')
+    ap.add_argument('--pool', type=int, metavar='K', help='build: lease K VMs from pool.py, release after (as build.py)')
     ap.add_argument('--root', help=rootguard.HELP)
     a = ap.parse_args()
     rootguard.check(__file__, a.root)   # D112(4): build writes build/, run .work/harness/ (--update the tree)
     if a.cmd == 'build':
-        build(a.out)
+        if a.pool:
+            sys.path.insert(0, os.path.join(REPO, 'tools', 'vc6'))
+            import importer
+            with importer.pool_lease(a.pool):
+                build(a.out)
+        else:
+            build(a.out)
         return 0
     exe = a.exe or os.path.join(a.out, 'programs', 'clienttest', 'clienttest.exe')
     return 0 if run(exe, a.name, a.session, a.count, a.update) else 1
