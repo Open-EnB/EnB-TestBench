@@ -35,7 +35,9 @@ The format (one step a line, '#' comments, shell-style quoting):
     expect-event SOURCE PATTERN [within S] the same; reads as an assertion (default 15 s)
     wait-quiet SOURCE S [within T]  wait until SOURCE has had no new line for S seconds, counted from the later of
                                   its last line and the last input step (default T 30 s): "the loading this step
-                                  started is over" where the client logs no "ready" line (the proxy's file opens)
+                                  started is over" where the client logs no "ready" line (the proxy's file opens);
+                                  proxy: also the proxy's draws-stable line after the input (README, 'The
+                                  draws-stable event'), so a window that opens no file is waited for until drawn
     expect-no SOURCE PATTERN      from here to the scenario's end no line of SOURCE may match (checked continuously)
     expect-no CRASH               short for: expect-no any '^CRASH:' (the d3d8shot proxy's first-chance CRASH: line in
                                   d3d8shot.log, or an older stand-in exe's in stubs.log; every scenario has it from
@@ -768,6 +770,9 @@ _ASSERT_CAP = 2000
 # effect_description.cpp asserts hundreds of times a second on both clients (the data), and these opens kept
 # 'wait-quiet proxy' from ever seeing quiet on ours (sp_combat, 2026-11-21; README, Quirks)
 _OWN_OPEN = re.compile(r'^CreateFileA\("[^"]*stubs\.log"', re.I)
+# d3d8shot.c Stable_Present's line: the screen's 2D layer drew the same for a while with no input since; an event,
+# not a file open, so it leaves wait-quiet's quiet alone
+_STABLE_LINE = re.compile(r'^frame \d+: draws stable ')
 
 
 def _assert_key(src, text):
@@ -848,6 +853,11 @@ class Events:
         self.clock = clock
         self.t0 = clock()
         self.last = {}                          # source -> the time its newest line was read
+        self.stable_at = 0.0                    # the time the newest draws-stable line of the proxy was read
+        self.stable_on = False                  # the proxy logs draws-stable lines (D3D8SHOT_STABLE)
+        self.last_open = 0.0                    # the time the newest file open of the proxy was read
+        self.stable_n = -1                      # the event index of the newest draws-stable line
+        self.input_n = -1                       # the event index of the newest 'input: replayed' line
         self.tag_hook = False
         self._log = open(log, 'w', encoding='utf-8', newline='\n') if log else None
         self._log_dirty = False
@@ -926,6 +936,16 @@ class Events:
                                 l = re.sub(r'^\s*\d+ ', '', l, count=1)
                                 if _OWN_OPEN.match(l):
                                     continue
+                                if l.startswith('draws-stable event on'):
+                                    self.stable_on = True
+                                if l.startswith('CreateFileA('):
+                                    self.last_open = now
+                                if l.startswith('input: replayed'):
+                                    self.input_n = self.total
+                                if _STABLE_LINE.match(l):       # the proxy's draws-stable event: no loading
+                                    self.stable_at, self.stable_n = now, self.total
+                                    self._emit(now, src, l)
+                                    continue
                             elif src == 'antprox':
                                 l = name_live(l)
                             elif src == 'audio':
@@ -986,6 +1006,7 @@ class Events:
             self._log = None
 
 
+STABLE = '30,300,1'     # D3D8SHOT_STABLE: 30 frames and 300 ms of the same 2D-layer draws, no input since
 SINCE_LATE = 1.0        # wait-since: a step that starts more than this past its moment fails (the shot would be late)
 
 
@@ -1079,6 +1100,10 @@ class Session:
         env.update(D3D8SHOT_CAMERA=self.camera)
         env.update(D3D8SHOT_DRAWLOG='1')    # every shot also writes shot_NAME_<frame>.json, its draw log (test-plan C3)
         env.update(D3D8SHOT_TRIGGER=self.trigger, D3D8SHOT_MAX=str(3000 if self.record else 20 * len(scs)))
+        # the draws-stable event wait-quiet proxy waits on (d3d8shot.c Stable_Present); ENB_E2E_STABLE overrides
+        env.update(D3D8SHOT_STABLE=os.environ.get('ENB_E2E_STABLE', STABLE))
+        if os.environ.get('ENB_E2E_STABLE_TRACE') == '1':
+            env.update(D3D8SHOT_STABLE_TRACE=os.path.join(self.out, 'stable.txt'))
         self.messages = args.messages or any(sc['messages'] for sc in scs)
         files = {'antprox': os.path.join(self.out, 'antprox.out'), 'stubs': self.inst.log,
                  'proxy': os.path.join(self.out, 'd3d8shot.log')}
@@ -1105,6 +1130,7 @@ class Session:
         self.hwnd = None
         self.mark = 0               # ev.total index of the last input step
         self.mark_time = 0.0
+        self.drawn_after = 0        # wait-quiet proxy: a draws-stable line at this event index or later counts
         self.logged_in = False      # a scenario's includes ran in this session
         self.gen_before = []        # the generated stand-ins hit before the first scenario's own steps
         self.marker = None          # does the exe export Stub_Log_Mark? (None: not asked yet)
@@ -1263,6 +1289,7 @@ class Session:
             def post(op, st, tag=True):
                 ev.poll()
                 self.mark = ev.total
+                self.drawn_after = ev.total
                 ev.mark_epoch()
                 self.mark_time = ev.now()
                 if op in ('key', 'keydown', 'keyup'):
@@ -1314,11 +1341,25 @@ class Session:
                         if fail:
                             break
                         since = max(ev.last.get(st['source'], 0.0), self.mark_time)
-                        if ev.now() - since >= st['quiet']:
-                            note(f'  quiet at {ev.now():.1f} s (last {st["source"]} line at {ev.last.get(st["source"], 0.0):.1f} s)')
+                        # proxy: also the draws-stable event since the last input (d3d8shot.c Stable_Present), so a
+                        # window that opens no file is waited for until it is drawn, not only S seconds
+                        drawn = st['source'] != 'proxy' or not ev.stable_on or ev.stable_n >= self.drawn_after
+                        if ev.now() - since >= st['quiet'] and drawn:
+                            # what ended the wait: the minimum (S after the input), the loading (S after the newest
+                            # file open) or the draws-stable event
+                            loaded = ev.last_open if st['source'] == 'proxy' else ev.last.get(st['source'], 0.0)
+                            ends = {'minimum': self.mark_time + st['quiet'], 'files': loaded + st['quiet']}
+                            if st['source'] == 'proxy' and ev.stable_on:
+                                ends['drawn'] = ev.stable_at
+                            how = max(ends, key=ends.get)
+                            if 'drawn' in ends:
+                                how += f', drawn at {ev.stable_at:.2f} s'
+                            note(f'  quiet at {ev.now():.1f} s (last {st["source"]} line at '
+                                 f'{ev.last.get(st["source"], 0.0):.1f} s, input at {self.mark_time:.2f} s; {how})')
                             break
                         if time.time() > end:
-                            fail = f'{st["line"]}: wait-quiet {st["source"]} {st["quiet"]:g}: not quiet within {st["within"]:.0f} s'
+                            fail = (f'{st["line"]}: wait-quiet {st["source"]} {st["quiet"]:g}: not quiet within '
+                                    f'{st["within"]:.0f} s' + ('' if drawn else ' (no draws-stable line since the input)'))
                             break
                         time.sleep(0.02)
                 elif op == 'expect-no':
@@ -1432,6 +1473,12 @@ class Session:
                             pilot.key(st['vk'], False)
                             ev.unwatch(w)
                     self.mark_time = ev.now()
+                    # the step's inputs end before its own end (it waits for the camera to rest): a draws-stable
+                    # line after the proxy's newest input line counts (the pointer's moves log none; a pilot step
+                    # ends on a button or key line)
+                    time.sleep(0.05)
+                    ev.poll()
+                    self.drawn_after = max(self.mark, ev.input_n + 1)
                 elif op == 'alive':
                     end = time.time() + st['seconds']
                     while time.time() < end and not fail:

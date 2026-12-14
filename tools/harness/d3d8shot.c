@@ -127,6 +127,8 @@ static CRITICAL_SECTION	LogLock;
 static int				DrawLog = 0;
 static int				LogFrame = 0;
 static void Log_Set(DWORD state, const float *m);
+static int StableFrames;
+static void Stable_View(const float *m);
 
 /* The draw dump (D3D8SHOT_DUMP) */
 static void Log(const char *format, ...);
@@ -313,6 +315,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 	int k = state == 256 ? 0 : state == 2 ? 1 : state == 3 ? 2 : -1;
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
+	if (k == 1 && m && StableFrames) Stable_View(m);
 	if (k == 1 && m && Camera[0]) {
 		int i;
 		ViewSets++;
@@ -858,12 +861,90 @@ static void Write_Draw_Log(int frame)
 	LogFrame = 0;
 }
 
+/* The draws-stable event (D3D8SHOT_STABLE=FRAMES[,MS[,KIND]], 2026-12-14): each frame's draw calls give a
+   signature (the sum of each draw's FNV-1a over its call, primitive type, primitive and vertex counts and stage-0
+   texture, so the draws' order does not count;
+   KIND 0 every draw, 1 the draws under a view without rotation, moved back along z (the 2D layer: windows, HUD,
+   cursor; Stable_View), 2 those and
+   their world translation). When it has been the same for FRAMES frames and MS ms with no replayed input taken
+   since, one line 'frame N: draws stable F frames M ms (D draws, U flat, sig S, K known)'. A frame whose signature
+   is one of the last 16 seen since the input is no change (a caret's blink, a HUD part alternating between two
+   states: the world's flat layer flips between two signatures every few frames on retail); a new one, or a
+   replayed input (which forgets them), starts the count again. e2e.py's wait-quiet proxy waits on it: a window that opens no file is
+   drawn, not just S seconds after the click. D3D8SHOT_STABLE_TRACE=PATH also writes every signature change there */
+static int				StableFrames = 0, StableMs = 0, StableKind = 1;
+static unsigned long	StableSig[3] = { 0, 0, 0 }, StablePrev = 0;
+static int				StableDraws = 0, StableFlat = 0, StableSame = 0, StableLogged = 0;
+static DWORD			StableSince = 0;
+static int				StableInput = 0, StableViewFlat = 0;
+static FILE *			StableTrace = NULL;
+#define STABLE_RING		16		/* signatures seen since the input: a frame with one of them is no change (a blink, a 2-state HUD) */
+static unsigned long	StableRing[STABLE_RING];
+static int				StableRingCount = 0;
+static unsigned long Fnv(unsigned long h, const void *data, int n)
+{
+	const unsigned char *b = (const unsigned char *)data;
+	while (n-- > 0) h = (h ^ *b++) * 16777619UL;
+	return h;
+}
+static void Stable_Draw(int call, UINT type, UINT prims, UINT verts)
+{
+	UINT d[5];
+	unsigned long h;
+	d[0] = (UINT)call; d[1] = type; d[2] = prims; d[3] = verts; d[4] = (UINT)Textures[0];
+	h = Fnv(2166136261UL, d, sizeof(d));
+	StableDraws++;
+	StableSig[0] += h;		/* a sum: the draws' order is no change (alpha-sorted draws reorder as things move) */
+	if (StableViewFlat) {
+		StableFlat++;
+		StableSig[1] += h;
+		StableSig[2] += Fnv(h, &Matrices[0][12], 3 * sizeof(float));
+	}
+}
+static void Stable_View(const float *m)
+{
+	/* D3DTS_VIEW set: no rotation (the 3x3 is the identity) and moved back along z: the client's 2D layer (its
+	   windows and HUD at z -320, the cursor at z -1). The identity view itself is not it: the client draws its
+	   camera-relative effects under it (2026-12-14, play1_windows' draw logs: views 1, 2, 4) */
+	StableViewFlat = m[0] == 1.0f && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f && m[5] == 1.0f && m[6] == 0.0f
+		&& m[8] == 0.0f && m[9] == 0.0f && m[10] == 1.0f && m[14] != 0.0f;
+}
+static void Stable_Present(void)
+{
+	unsigned long sig = StableSig[StableKind] ^ (unsigned long)(StableKind == 0 ? StableDraws : StableFlat);
+	DWORD now = GetTickCount();
+	int i, known = 0;
+	if (StableInput) StableRingCount = 0;
+	for (i = 0; i < StableRingCount; i++) if (StableRing[i] == sig) known = 1;
+	if (StableTrace && (sig != StablePrev || StableInput)) {
+		fprintf(StableTrace, "%lu %d %d %d %08lx %08lx %08lx%s%s\n", now, Presented, StableDraws, StableFlat, StableSig[0],
+			StableSig[1], StableSig[2], known ? "" : " new", StableInput ? " input" : "");
+		fflush(StableTrace);
+	}
+	StablePrev = sig;
+	if (!known) {			/* a signature not among the recent ones (or the first since an input): count again */
+		if (StableRingCount < STABLE_RING) StableRing[StableRingCount++] = sig;
+		else { memmove(StableRing, StableRing + 1, (STABLE_RING - 1) * sizeof(StableRing[0])); StableRing[STABLE_RING - 1] = sig; }
+		StableSame = 0;
+		StableSince = now;
+		StableLogged = 0;
+		StableInput = 0;
+	} else if (!StableLogged && ++StableSame >= StableFrames && now - StableSince >= (DWORD)StableMs) {
+		Log("frame %d: draws stable %d frames %lu ms (%d draws, %d flat, sig %08lx, %d known)\n", Presented, StableSame,
+			now - StableSince, StableDraws, StableFlat, sig, StableRingCount);
+		StableLogged = 1;
+	}
+	StableSig[0] = StableSig[1] = StableSig[2] = 0;
+	StableDraws = StableFlat = 0;
+}
+
 #define LOGGING()	(LogFrame && Presented + 1 == LogFrame)
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT minidx, UINT count, UINT start, UINT prims)
 {
 	int frame = Presented + 1;
 	if (LOGGING()) Log_Draw(dev, 0, type, prims, count, 0);
+	if (StableFrames) Stable_Draw(0, type, prims, count);
 	if (Dumping(frame)) {
 		Shadow *vs, *is;
 		UINT head[10], n, i, isz;
@@ -918,6 +999,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT mi
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT start, UINT prims)
 {
 	if (LOGGING()) Log_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
+	if (StableFrames) Stable_Draw(1, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawPrimitive(dev, type, start, prims);
 }
@@ -925,6 +1007,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive_UP(void *dev, UINT type, UINT prims, const void *data, UINT stride)
 {
 	if (LOGGING()) Log_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
+	if (StableFrames) Stable_Draw(2, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawPrimitiveUP(dev, type, prims, data, stride);
 }
@@ -933,6 +1016,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed_UP(void *dev, UINT type, UINT
 	const void *idx, UINT fmt, const void *data, UINT stride)
 {
 	if (LOGGING()) Log_Draw(dev, 3, type, prims, count, stride);
+	if (StableFrames) Stable_Draw(3, type, prims, count);
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawIndexedUP(dev, type, minidx, count, prims, idx, fmt, data, stride);
 }
@@ -1230,6 +1314,11 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 	if (DumpFile && !Dumping(Presented + 1)) Close_Dump();
 	if (DumpCount > 0) Hook_Dump(dev);		/* again: the runtime rewrites slots of its vtable copy */
 	if (DrawLog) Hook_Draw_Log(dev);
+	if (StableFrames) {
+		Hook_Draw_Log(dev);
+		HOOK(dev, SLOT_SETTEXTURE, RealSetTexture, SetTextureType, Hook_Set_Texture);
+		Stable_Present();
+	}
 	if (Wanted(Presented)) {
 		Save_Back_Buffer(dev, Presented);
 	}
@@ -1417,6 +1506,7 @@ static void In_Take(LPMSG msg)
 	if (input && HIWORD(msg->wParam) == IN_TAG) {
 		msg->wParam &= 0xFFFF;
 		who = "replayed";
+		StableInput = 1;
 	} else if (input && In_Tag_Only) {
 		if (msg->message != WM_MOUSEMOVE) {
 			Log("input: NOT REPLAYED (dropped) 0x%X wparam 0x%X lparam 0x%X\n", msg->message, (unsigned)msg->wParam,
@@ -1567,6 +1657,15 @@ static void Init(void)
 	}
 	DrawLog = GetEnvironmentVariableA("D3D8SHOT_DRAWLOG", frames, sizeof(frames)) && frames[0] == '1';
 	if (DrawLog) Log("draw log on (D3D8SHOT_DRAWLOG): a trigger shot is taken one frame later, with its JSON\n");
+	if (GetEnvironmentVariableA("D3D8SHOT_STABLE", frames, sizeof(frames))) {
+		StableFrames = atoi(frames);
+		p = strchr(frames, ',');
+		if (p) { StableMs = atoi(p + 1); p = strchr(p + 1, ','); }
+		if (p) StableKind = atoi(p + 1);
+		if (StableKind < 0 || StableKind > 2) StableKind = 1;
+		if (StableFrames > 0) Log("draws-stable event on (D3D8SHOT_STABLE): %d frames, %d ms, kind %d\n", StableFrames, StableMs, StableKind);
+	}
+	if (StableFrames > 0 && GetEnvironmentVariableA("D3D8SHOT_STABLE_TRACE", path, sizeof(path))) StableTrace = fopen(path, "w");
 	GetSystemDirectoryA(path, sizeof(path));
 	strcat(path, "\\d3d8.dll");
 	Real = LoadLibraryA(path);

@@ -633,7 +633,8 @@ start in the same second: the second's folder is `YYYYMMDD-HHMMSS-NAME-2`.
 **No timed waits where an event exists:** steps advance on events (the replay server's `VERSION_RESPONSE`,
 `GLOBAL_AVATAR_LIST`, `GLOBAL_TICKET_REQUEST`, `START_ACK`). Where the client logs nothing at "ready", two steps
 stand in for the old `alive N` waits: `wait-quiet proxy S` (the screen's loading is over when its file opens stop:
-the login screen, character select's avatars, the world, a window's model) and `click ... until EVENT` (the click
+the login screen, character select's avatars, the world, a window's model; and, since 2026-12-14, the proxy's
+draws-stable event after the step's input, below) and `click ... until EVENT` (the click
 is repeated until its effect shows: the movie's 3000 ms guard, character select's opening, during which the slot
 and Enter are ignored, hence `redo 1`). `wait-since SOURCE PATTERN S` (2026-11-25) waits until S seconds after the
 newest line matching PATTERN in the scenario (a wait-event's match counts, even after the line left the event
@@ -644,6 +645,21 @@ starts more than 1 s past its point. `alive S` remains as an assertion (the clie
 appears), not as a wait. Gadget names come from `e2e/gadgets.txt` (NAME X Y at 1280x1024, each with the replay or
 the tooltip in a shot that found it): the client does not log gadgets' names or rectangles, so a name is a table
 entry, not a lookup in the running client.
+
+**The draws-stable event (2026-12-14):** a window that opens no file let `wait-quiet proxy S` pass on its minimum, S
+seconds after the input, whether it was drawn or not. e2e runs the proxy with `D3D8SHOT_STABLE=30,300,1` (e2e.py
+`STABLE`; `ENB_E2E_STABLE` overrides): each frame's 2D layer (the draws under a view without rotation moved back
+along z: the windows and HUD at z -320, the cursor at -1; the identity view is the client's camera-relative effects,
+not it) gives a signature, the sum of each draw's hash of its call, primitive type and count, vertex count and
+stage-0 texture (a sum: alpha-sorted draws reorder as the scene moves). When no new signature has come for 30 frames
+and 300 ms (one of the last 16 seen since the input is no change: the world's HUD flips between two every few
+frames on retail) and no replayed input since, the proxy logs `frame N: draws stable F frames M ms (D draws, U flat,
+sig S, K known)`, once per stable stretch; a replayed input (a pointer move too) starts the count again. `wait-quiet
+proxy` then also waits for such a line after the step's input (after the proxy's newest input line for the pilot
+steps, walk-to / face / hold / rdrag, which end on the camera's rest), and its line in e2e.log says what ended
+it: `minimum`, `files` (S after the newest file open) or `drawn`, with the event's time. These lines are no file
+opens: they leave the quiet alone. `ENB_E2E_STABLE_TRACE=1` writes every signature change to the run's
+`stable.txt` (tick, frame, draws, 2D draws, the three signatures, `new`, `input`).
 
 **Writing a scenario:** a `stand-in` step watches stubs.log only from its own line on: put it before the step that
 hits the stand-in. A minimized client window stops taking the harness's posted input (the client does not come back
