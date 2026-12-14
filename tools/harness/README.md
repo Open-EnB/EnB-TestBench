@@ -604,8 +604,9 @@ strings in the settings store's table, settings_store.cpp 0x7C97B0); a scenario 
 (fc_jweb01.ini), never the page, so a dead URL passes too. `_wip_NAME.scn` crashes the client today (its header
 names the fault) and runs only when named (`_wip_play2`, below). The recorded session has two scenarios in the default set: play1 (`/play 1` on
 Broadcast, the loading screen, the recording's starbase and sector 4505, `/stop`, the hand-off home) and
-play1_windows (inside sector 4505: the PDA's Skills and Faction tabs, missions, equipment, cargo and the item
-details of a right-click). Data windows belong inside a playback: the home sector has no skills, missions or
+play1_windows (inside sector 4505: the PDA's Skills and Faction tabs, a skill's information window, missions,
+equipment, cargo, the item details of a right-click and, on the group member the recording names, the symbol chat
+menu, 2026-12-14). Data windows belong inside a playback: the home sector has no skills, missions or
 items to show. play6 (`/play 6`, 2026-12-14: Zanor's Net-7 capture of 2026-10-19, sector 4520 for 52.9 s and
 4510 for 32.2 s, a shot at a fixed point of each, about 120 s with the login) plays a short recording to its end
 and is in the default set too: its last session ends in the recording's own SERVER_HANDOFF, so antreplay logs
