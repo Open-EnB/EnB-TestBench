@@ -5,6 +5,7 @@
     python tools/harness/udpreplay.py handshake            (capture_1..3's 54 SYN1/ACK1/SYN2/ACK2)
     python tools/harness/udpreplay.py loop alex3|alex7 [--drop N,...] [--step MS]
     python tools/harness/udpreplay.py conn alex3|alex7 [--drop N,...] [--step MS]
+    python tools/harness/udpreplay.py cord                 (synthetic: connect timeout, Cancel_Connect)
 
 build: links udpreplay with the app\\wwudp sources (compiled into the program, as auxreplay.py's
 --app-sources) against DIR's libraries (wwlib's RC4Class) into DIR/programs/udpreplay/.
@@ -787,9 +788,70 @@ def conn(name, exe, drops, step):
     return ok
 
 
+# ------------------------------------------------------------------------- the connect timeout and cancel
+
+def cord_model(step=500, last=61500):
+    """What Pump_Connections 0x858A60 should do with no answer, tick by tick: [(ms, syn1 sent, pending)].
+    SYN1 when more than a second has passed since the last send (the first at once: LastSend day 0); the record
+    becomes a CordCon on the first tick more than 60 s after Connect (Created < now - 60 s)."""
+    out, sent_at, pending = [], None, 1
+    for ms in range(0, last + 1, step):
+        sent = 0
+        if pending and ms > 60000:
+            pending = 0
+            sent = None     # B-35: the deleted record's State is read in the same pass: not modelled
+        elif pending and (sent_at is None or ms - sent_at > 1000):
+            sent, sent_at = 1, ms
+        out.append((ms, sent, pending))
+    return out
+
+
+def cord(exe):
+    """udpreplay --cord: the connect timeout (B-35) and Cancel_Connect (B-37) against cord_model and the client's
+    rules (no capture has them)."""
+    os.makedirs(WORK, exist_ok=True)
+    res = os.path.join(WORK, 'cord.out.txt')
+    p = subprocess.run([os.path.abspath(exe), '--cord', res], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit('udpreplay failed: %d %s' % (p.returncode, p.stderr[-500:]))
+    ticks, cancels, made, session = {}, {}, None, None
+    for line in open(res):
+        q = line.split()
+        if q and q[0] == 'T':
+            ticks[int(q[1])] = {q[i]: int(q[i + 1]) for i in range(2, len(q) - 1, 2)}
+        elif q and q[0] == 'C':
+            cancels[q[1]] = [int(q[2])] + [int(q[i]) for i in range(4, len(q), 2)]
+        elif q and q[0] == 'X':
+            made = (int(q[2]), int(q[4]))
+        elif q and q[0] == 'S':
+            session = int(q[1])
+    checks = []
+    model = cord_model()
+    bad = [ms for ms, sent, pending in model if ms not in ticks
+           or ticks[ms]['pending'] != pending or (sent is not None and ticks[ms]['sent'] != sent)
+           or ticks[ms]['connections'] != 1 - pending or ticks[ms]['all'] != 1 - pending]
+    syn1 = sum(t['sent'] for ms, t in ticks.items() if ms <= 60000)
+    checks.append(('SYN1 every 1.5 s at 500 ms ticks (more than a second since the last), %d in 60 s; the record '
+                   'a CordCon at 60.5 s, not before' % syn1, not bad))
+    timeout_tick = min(ms for ms, sent, pending in model if not pending)
+    print('timeout tick %d ms: %d SYN1 sent from the deleted record (B-35, not checked)'
+          % (timeout_tick, ticks.get(timeout_tick, {}).get('sent', -1)))
+    checks.append(('the timed-out connection: a client-side CordCon with its session id', made == (session, 0)))
+    checks.append(('Cancel_Connect on a handshake: true, the deleted record left in Pending_ (B-37)',
+                   cancels.get('pending') == [1, 1, 1, 1]))
+    checks.append(('Cancel_Connect on a CordCon: true, out of AllConnections_, still in Connections_',
+                   cancels.get('connected') == [1, 0, 1, 0]))
+    checks.append(('Cancel_Connect on an unknown session: false', cancels.get('unknown') == [0, 0, 0, 0]))
+    for what, ok in checks:
+        print('  %s: %s' % (what, 'ok' if ok else 'FAIL'))
+    if bad:
+        print('  ticks off the model: %s' % bad[:10])
+    return all(ok for _, ok in checks)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['build', 'run', 'handshake', 'loop', 'conn'])
+    ap.add_argument('cmd', choices=['build', 'run', 'handshake', 'loop', 'conn', 'cord'])
     ap.add_argument('name', nargs='?')
     ap.add_argument('--out', default=os.path.join(REPO, 'build'))
     ap.add_argument('--exe')
@@ -805,6 +867,8 @@ def main():
     exe = a.exe or os.path.join(a.out, 'programs', 'udpreplay', 'udpreplay.exe')
     if a.cmd == 'handshake':
         return 0 if handshake(exe) else 1
+    if a.cmd == 'cord':
+        return 0 if cord(exe) else 1
     if a.cmd == 'conn':
         return 0 if conn(a.name, exe, [int(x) for x in a.drop.split(',')], a.step) else 1
     if a.cmd == 'loop':

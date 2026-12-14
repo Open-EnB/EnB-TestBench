@@ -197,6 +197,7 @@ ENB_VC6_HOSTS=<user>@<ip> python tools/harness/udpreplay.py build [--out DIR]
 python tools/harness/udpreplay.py run alex3 [--aux]                 # also alex7
 python tools/harness/udpreplay.py loop alex3 [--drop 0,10,4] [--step 20]
 python tools/harness/udpreplay.py conn alex3 [--drop 0,10,4]          # through UDPConnection and the stream framing
+python tools/harness/udpreplay.py cord                                # synthetic connect timeout and Cancel_Connect
 ```
 
 udpreplay.py and clienttest.py (every command) refuse to run when the current directory is not inside the tree
@@ -256,6 +257,8 @@ the capture's, SYN2's header (bytes 0-15) equals it, our SYN2's encrypted key de
 server's private key (the reference key table, now `tools/harness/westwood_keys.py`) to the session key in its low 64 bits, as the
 capture's does, and ACK2 makes a CordCon with the capture's data port, key and session. This runs
 WWLib's XMP (RSA) and SecureRandomClass for the first time.
+
+**The connect timeout and cancel** (`python tools/harness/udpreplay.py cord`, `udpreplay --cord OUT`; harness builder 2026-12-14): no capture has them, so they are synthetic. A client-side CordMgr connects and nobody answers; Pump_Connections 0x858A60 runs every 500 ms of the harness's clock and is checked tick by tick against a model of the client's rules (SYN1 when more than a second has passed since the last: every 1.5 s at these ticks, 41 in 60 s; the record becomes a client-side CordCon in AllConnections_ and Connections_ on the first tick more than 60 s after Connect, 60.5 s). The timeout tick's SYN1 count is printed, not checked: that pass reads the deleted record's State (B-35; 0 SYN1 on this host). Cancel_Connect 0x8595B0: a handshake record is deleted and left in Pending_ (B-37, checked: Pending_ still 1); a CordCon leaves AllConnections_ but stays in Connections_; an unknown session gives false. The harness removes both dangling pointers itself and never deletes the manager.
 
 **Time.** CordCon's send side is the client's (pumpInternal 0x853A30's priority order, resend timer
 and send window, CordStatsClass at +0x68), on wlib's `Wtime` (app/wwudp/wtime.h). The harness
