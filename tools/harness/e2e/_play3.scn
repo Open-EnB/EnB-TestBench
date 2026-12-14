@@ -1,0 +1,55 @@
+name: a recorded session to its fifth sector: /play 3 on the Broadcast channel (Ace, EA live 2004-07-02 22:54), five of its fourteen sector sessions, /stop in the fifth's starbase, the hand-off home
+# Recording 3 (ea/capture_3, EA's live servers, reconstructed: real messages, synthesised transport and a 20 ms
+# pace): 14 sector sessions, 22777 messages: 1 starbase 10521 (19.6 s), 2 sector 1052 (239.8 s), 3 sector 4120
+# (13.2 s), 4 sector 4515 (16.1 s), 5 starbase 45151 (27.7 s), 6 sector 4515 (9.3 s), 7 starbase 45151 (71.7 s), ...
+# Not to its end: session 7 (the second entry into starbase 45151) crashes retail and ours alike as it loads, an
+# access violation reading 0 in HLodClass::Add_Sub_Object_To_Bone (0x98E4DE) from GroupInterface::One_Time
+# (0x594040) under StarbaseViewClass::Init (0x69B5E0): retail 2 of 2 runs (2026-12-14, the same stack), ours at
+# the same instruction. So the playback is stopped 21 s into session 5 (its room entered about 10 s after the
+# LOGIN when _play3 runs first in a client session; after _play5 in the same session neither client logged
+# 'Changing room from -1' in sessions 1 and 5, retail included, so no step waits on it); /stop hands the client
+# home (START_ACK). Sessions 3 and 4 are shorter than the
+# client's load (6-25 s), so they get no shot; session 2's first shot is at 45 s (at 30 s two retail runs' means
+# differed by 13 of 255). About 350 s on retail, hence the '_' prefix.
+timeout: 700
+messages: on
+include _login
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 3'
+key 0x0D
+expect-event antprox 'command "/play 3"' within 10
+expect-event antprox 'Playback of 3: .*ea/capture_3 ' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 1 of 14 \(.*sector 10521\)' within 180
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 2 of 14 \(.*sector 1052\)' within 139
+move 640,600
+wait-since antprox 'playback of 3, sector session 2 of 14 ' 45
+shot play3_s2_p45
+wait-since antprox 'playback of 3, sector session 2 of 14 ' 120
+shot play3_s2_p120
+wait-since antprox 'playback of 3, sector session 2 of 14 ' 230
+shot play3_s2_p230
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 3 of 14 \(.*sector 4120\)' within 359
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 4 of 14 \(.*sector 4515\)' within 133
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 3, sector session 5 of 14 \(.*sector 45151\)' within 136
+move 640,600
+wait-since antprox 'playback of 3, sector session 5 of 14 ' 20
+shot play3_s5_p20
+wait-since antprox 'playback of 3, sector session 5 of 14 ' 21
+key 0x08
+alive 1
+text '/stop'
+key 0x0D
+expect-event antprox 'command "/stop"' within 10
+wait-event antprox 'playback of 3 stopped \(/stop\)' within 10
+wait-event antprox 'sent SERVER_HANDOFF.*back to' within 10
+wait-event antprox 'Sector connection #[0-9]+: .* entry into Jupiter' within 60
+wait-event antprox 'Sector connection #[0-9]+: received START_ACK' within 120
+wait-quiet proxy 2 within 60
+alive 8
+shot play3_home

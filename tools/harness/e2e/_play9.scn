@@ -1,12 +1,15 @@
 name: a recorded session played to its end: /play 9 on the Broadcast channel (Karen, 2026-10-21 11:18), three sector sessions, then the replay's own hand-off home
 # Recording 9 (session_2026-10-21_111654, Net-7, the capture's second avatar): sector session 1 in sector 3515
-# (1043 messages over 44 s), the recording's SERVER_HANDOFF into session 2, sector 10701 (a starbase: the avatar
-# walks, ui_starbase.cpp 0x63E2B0 sends STARBASE_AVATAR_CHANGE; 398 messages over 47 s), its handoff into session
+# (1043 messages over 44 s), the recording's SERVER_HANDOFF into session 2, sector 10701 (a starbase: the recorded
+# avatar walks; 398 messages over 47 s), its handoff into session
 # 3, sector 1070 (1019 messages over 210 s), whose end antreplay answers with 'End of recording 9; back to
 # Jupiter.' and a SERVER_HANDOFF of its own home; the home connection answers START_ACK. No /stop: the playback
 # runs to its completion (the user, 2026-11-14). About 340 s on retail (E1, 2026-11-14: PASS).
 # Fault met on ours (E1, 2026-11-14): in session 2 a crash in RateConnectionClass::Send_Packet, the packet of
 # 0x63E2B0 built by a generated stand-in constructor (Starbase_Avatar_ChangePacketClass 0x8A3600: no vptr).
+# The client itself sends no STARBASE_AVATAR_CHANGE in sector 10701 (2026-12-14: retail, ours and the exact image,
+# 0 'received STARBASE_AVATAR_CHANGE' lines; session 2's only client messages are LOGIN and MASTER_JOIN): the
+# scenario gives no walking input, so 0x63E2B0's send is not exercised here (the live sb_* walks send it).
 timeout: 600
 messages: on
 include _login

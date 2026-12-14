@@ -1090,7 +1090,8 @@ class Session:
                   f'instance {self.inst.name}, out {self.out}')
         self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env,
                                                       ['-ENABLE_MESSAGES'] if self.messages else [],
-                                                      mode=live_mode(args))
+                                                      mode=live_mode(args),
+                                                      extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
@@ -1545,6 +1546,12 @@ def live_mode(args):
         return None
     return ['/SERVER:' + args.live, '/NET7BIN:' + args.net7bin, '/OPCODES'] + list(getattr(args, 'antprox_arg', None) or [])
 
+
+
+def replay_extra(args):
+    """--antprox-arg under /REPLAY: antprox-rs's switches for the replay run too (e.g. /DUMP:00a3, the named
+    opcodes' payload bytes both ways); --live passes them in live_mode's list."""
+    return list(getattr(args, 'antprox_arg', None) or [])
 
 _REC_INPUT = re.compile(r'input: untagged (?:mouse 0x(20[1-9])|key 0x([0-9A-Fa-f]+))(?: at (-?\d+), (-?\d+))?')
 # every button message d3d8shot logs (In_Take: all but WM_MOUSEMOVE): the downs get a shot, the double-clicks
@@ -2561,7 +2568,7 @@ def main(argv=None):
     ap.add_argument('--net7bin', help="--live: antprox's /NET7BIN (default machine.py net7_bin)")
     ap.add_argument('--out', metavar='DIR', help='the session root in place of .work/e2e (env ENB_E2E_OUT)')
     ap.add_argument('--antprox-arg', action='append', metavar='ARG',
-                    help='--live: one more antprox argument (repeatable; an ARG starting with - needs --antprox-arg=ARG)')
+                    help='one more antprox argument, live or /REPLAY (repeatable; an ARG starting with - or / needs --antprox-arg=ARG)')
     ap.add_argument('--db-snapshot', nargs='?', const=6, type=db_snapshot_arg, metavar='AVATAR',
                     help="--live: dump the avatar's rows (default 6) before the run and put them back after it "
                          "(in place through the control port, else Net7.exe restarted); 'schema': the whole "

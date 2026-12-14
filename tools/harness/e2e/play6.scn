@@ -1,0 +1,34 @@
+name: a recorded session played to its end: /play 6 on the Broadcast channel (Zanor, Net-7 2026-10-19 02:32), two sector sessions, then the recording's own hand-off home
+# Recording 6 (session_2026-10-19_023139, Net-7 through net7proxy; the capture's note: login, warp, gate, dock,
+# combat): 2 sector sessions, 2028 messages, sector 4520 (1485 messages over 52.9 s) and, by the recording's own
+# SERVER_HANDOFF, sector 4510 (543 messages over 32.2 s). The last session ends in the recording's own handoff, so
+# antreplay logs 'the recording's last sector session handed off; the next login gets Jupiter: end of the
+# recording' and sends no SERVER_HANDOFF of its own (play8-10's 'back to' form); the home login ('Karen's entry
+# into Jupiter') answers START_ACK. No /stop. Short (about 120 s with the login on retail, 2026-12-14), so it is in
+# the default set. Shots at fixed points of each session (wait-since: antreplay plays at the recorded pace from the
+# sector's LOGIN, the client loads 6-25 s after it): 35 s into session 1, 27 s into session 2 (5 s before its end).
+timeout: 400
+messages: on
+include _login
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 6'
+key 0x0D
+expect-event antprox 'command "/play 6"' within 10
+expect-event antprox 'Playback of 6: .*session_2026-10-19_023139 ' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 6, sector session 1 of 2 \(.*sector 4520\)' within 180
+move 640,600
+wait-since antprox 'playback of 6, sector session 1 of 2 ' 35
+shot play6_s1_p35
+wait-event antprox 'Sector connection #[0-9]+: playback of 6, sector session 2 of 2 \(.*sector 4510\)' within 172
+move 640,600
+wait-since antprox 'playback of 6, sector session 2 of 2 ' 27
+shot play6_s2_p27
+wait-event antprox 'Playback of 6: the recording.s last sector session handed off; the next login gets Jupiter: end of the recording' within 152
+wait-event antprox 'Sector connection #[0-9]+: .* entry into Jupiter' within 60
+wait-event antprox 'Sector connection #[0-9]+: received START_ACK' within 120
+wait-quiet proxy 2 within 60
+alive 8
+shot play6_home

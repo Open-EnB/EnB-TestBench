@@ -730,7 +730,7 @@ def recordings_folder():
     return path if path and os.path.isdir(path) else None
 
 
-def start_antprox(inst, out, env, args, mode=None):
+def start_antprox(inst, out, env, args, mode=None, extra=()):
     """antprox /REPLAY starting inst's client (out\antprox.out, out\antprox-logs); (antprox, client PID or None,
     start time). Used by replay and tools/harness/e2e.py. mode: antprox's arguments in place of /REPLAY (a live
     server: e2e.py's --live, e.g. ['/SERVER:localhost', '/NET7BIN:...', '/OPCODES'])."""
@@ -755,6 +755,7 @@ def start_antprox(inst, out, env, args, mode=None):
     recs = recordings_folder() if not mode else None
     a = subprocess.Popen([antprox_exe(mode)] + list(mode or ['/REPLAY']) + (['/RECORDINGS:' + recs] if recs else [])
                          + ([] if mode else replay_exe_args())
+                         + list(extra)     # more antprox switches (e2e's --antprox-arg under /REPLAY)
                          + ['/CLIENT:' + inst.exe, '/LOGDIR:' + logdir]
                          + ['/CLIENTOP:' + x.lstrip('-') for x in args], cwd=inst.dir, env=env,  # antprox adds the '-'
                          stdout=open(os.path.join(out, 'antprox.out'), 'w'), stderr=subprocess.STDOUT)

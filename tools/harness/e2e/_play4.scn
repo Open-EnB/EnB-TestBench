@@ -1,0 +1,57 @@
+name: a recorded session to its seventh sector: /play 4 on the Broadcast channel (Ace, EA live 2004-07-03 00:46), seven of its ten sector sessions, /stop 300 s into the seventh, the hand-off home
+# Recording 4 (ea/capture_1, EA's live servers, reconstructed: real messages, synthesised transport and a 20 ms
+# pace): 10 sector sessions, 119211 messages: 1 starbase 45151 (13.2 s), 2 sector 4515 (10.6 s), 3 sector 4120
+# (15.0 s), 4 sector 4515 (29.9 s), 5 sector 1077 (38.6 s), 6 sector 1076 (60.1 s), 7 sector 1060 (58590
+# messages over 921.7 s), 8 starbase 10601 (24.2 s), 9 and 10 not reached. Not to its end: in session 8 retail
+# faults (access violation at 0x897CE1 in LoungeNPCPacketClass's constructor, under UDPConnectionClass::
+# Receive_Packet; retail, 2026-12-14, one run of one), so the playback is stopped 300 s into session 7 and the
+# client is handed home (START_ACK); the whole recording would be about 31 minutes. Sessions 1-4 are shorter than
+# (or as short as) the client's load (6-25 s): no shot there. About 560 s on retail, hence the '_' prefix.
+timeout: 900
+messages: on
+include _login
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 4'
+key 0x0D
+expect-event antprox 'command "/play 4"' within 10
+expect-event antprox 'Playback of 4: .*ea/capture_1 ' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 1 of 10 \(.*sector 45151\)' within 180
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 2 of 10 \(.*sector 4515\)' within 133
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 3 of 10 \(.*sector 4120\)' within 130
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 4 of 10 \(.*sector 4515\)' within 135
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 5 of 10 \(.*sector 1077\)' within 149
+move 640,600
+wait-since antprox 'playback of 4, sector session 5 of 10 ' 30
+shot play4_s5_p30
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 6 of 10 \(.*sector 1076\)' within 158
+move 640,600
+wait-since antprox 'playback of 4, sector session 6 of 10 ' 40
+shot play4_s6_p40
+wait-event antprox 'Sector connection #[0-9]+: playback of 4, sector session 7 of 10 \(.*sector 1060\)' within 180
+move 640,600
+wait-since antprox 'playback of 4, sector session 7 of 10 ' 40
+shot play4_s7_p40
+wait-since antprox 'playback of 4, sector session 7 of 10 ' 150
+shot play4_s7_p150
+wait-since antprox 'playback of 4, sector session 7 of 10 ' 290
+shot play4_s7_p290
+wait-since antprox 'playback of 4, sector session 7 of 10 ' 300
+key 0x08
+alive 1
+text '/stop'
+key 0x0D
+expect-event antprox 'command "/stop"' within 10
+wait-event antprox 'playback of 4 stopped \(/stop\)' within 10
+wait-event antprox 'sent SERVER_HANDOFF.*back to' within 10
+wait-event antprox 'Sector connection #[0-9]+: .* entry into Jupiter' within 60
+wait-event antprox 'Sector connection #[0-9]+: received START_ACK' within 120
+wait-quiet proxy 2 within 60
+alive 8
+shot play4_home

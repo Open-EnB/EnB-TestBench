@@ -600,11 +600,16 @@ items browser_credits, browser_selfhelp, browser_manual, browser_petition_faq / 
 names scenarios that must run after everything else (none today). The browser items load live pages (the URLs are client.exe's
 strings in the settings store's table, settings_store.cpp 0x7C97B0); a scenario asserts the window
 (fc_jweb01.ini), never the page, so a dead URL passes too. `_wip_NAME.scn` crashes the client today (its header
-names the fault) and runs only when named (none today). The recorded session has two scenarios in the default set: play1 (`/play 1` on
+names the fault) and runs only when named (`_wip_play2`, below). The recorded session has two scenarios in the default set: play1 (`/play 1` on
 Broadcast, the loading screen, the recording's starbase and sector 4505, `/stop`, the hand-off home) and
 play1_windows (inside sector 4505: the PDA's Skills and Faction tabs, missions, equipment, cargo and the item
 details of a right-click). Data windows belong inside a playback: the home sector has no skills, missions or
-items to show. The default set (and the per-landing smoke set) is these 25 scenarios. Four more, named-only
+items to show. play6 (`/play 6`, 2026-12-14: Zanor's Net-7 capture of 2026-10-19, sector 4520 for 52.9 s and
+4510 for 32.2 s, a shot at a fixed point of each, about 120 s with the login) plays a short recording to its end
+and is in the default set too: its last session ends in the recording's own SERVER_HANDOFF, so antreplay logs
+'the recording's last sector session handed off; the next login gets Jupiter: end of the recording' and sends
+no hand-off of its own (the home login's line, 'Karen's entry into Jupiter', is the one both endings log). The
+default set (and the per-landing smoke set) is these 26 scenarios. Four more, named-only
 (the `_` prefix: not in the default set), play a recording to its end, no `/stop` (2026-11-14): `_play8`
 (`/play 8`, two sector sessions, about 380 s), `_play9` (`/play 9`, three, about 340 s), `_play10` (`/play 10`,
 six, about 260 s) and `_play7` (`/play 7`, eight, about 6400 s: its session 5 alone is 5738 s; not run to its end
@@ -612,8 +617,17 @@ yet: e2e.py keeps every event line in memory and the assert flood of that hour o
 numbers); each waits on every session's playback line, then antreplay's 'end of the recording; back to' and the
 home connection's START_ACK, and passes when the client is back in the home sector and alive. A session that
 starts docked logs no 'Render: Frame Rate' on either client: its entry waits on ui_starbase.cpp's 'Changing room
-from -1' instead (`_play7`). Run them by name, `e2e.py run _play8 _play9 _play10 [--retail --instance X]`, at a
-handoff and after landings in starbase or packet code. Two runs at once (retail and ours, other instances) may
+from -1' instead (`_play7`). The EA recordings (2026-12-14; reconstructed: real messages, a synthesised 20 ms
+pace) are named-only too: `_play5` (`/play 5`, Ace, three sessions, starbase 10601 / sector 1060 / starbase
+10601, to its end, about 350 s), `_play3` (`/play 3`, five of its fourteen sessions, `/stop` 21 s into the fifth's
+starbase 45151, about 350 s) and `_play4` (`/play 4`, seven of ten, `/stop` 300 s into the seventh, sector
+1060, about 510 s): `_play3`'s session 7 crashes retail and ours alike (HLodClass::Add_Sub_Object_To_Bone
+0x98E4DE under StarbaseViewClass::Init) and `_play4`'s session 8 faults retail (LoungeNPCPacketClass's
+constructor 0x897CE1), so both stop before; `_wip_play2` (`/play 2`, Heidl) crashes both clients as its first
+session's starbase loads (StarbaseInterface::One_Time 0x634140: the starbase has no avatar with the client's
+AvatarID, Karen's from the home login: a replay-server matter). Sessions shorter than the client's load (6-25 s
+after the LOGIN) get no shot. Run them by name, `e2e.py run _play8 _play9 _play10 [--retail --instance X]`
+(and `_play3 _play4 _play5`), at a handoff and after landings in starbase or packet code. Two runs at once (retail and ours, other instances) may
 start in the same second: the second's folder is `YYYYMMDD-HHMMSS-NAME-2`.
 
 **No timed waits where an event exists:** steps advance on events (the replay server's `VERSION_RESPONSE`,
@@ -753,7 +767,8 @@ the server) runs the `sb_*` scenarios (and only those; the default set leaves th
 server through antprox `/SERVER:SERVER /NET7BIN:DIR /OPCODES` instead of `/REPLAY`. SERVER defaults to
 `localhost`, `--net7bin` to the user's local 2010 server (`C:\EnBDevelopment\Net7\bin_local`, account admin /
 admin, safe for any scenario). `--antprox-arg ARG` (repeatable; `--antprox-arg=ARG` when ARG starts with `-`)
-appends ARG to antprox's command line. The proxy is machine.py's `antprox`, the same one replay runs use (since
+appends ARG to antprox's command line, under `/REPLAY` too (2026-12-14; antprox-rs 1.2's original profile, the
+replay's, refuses the Net-7 profile's `/DUMP:` with 'Unrecognized switch': a payload dump is live-only). The proxy is machine.py's `antprox`, the same one replay runs use (since
 2026-11-25: the store's antprox-rs.exe; the C# dev publish's role here, while the frozen 1.0.0 could not bind
 loopback (D253), has ended). Both clients run live: the retail copy (`--retail`) and ours (`--exe`, default
 this tree's build), which the C# dev publish launched unmodified on EA-UDP since it cannot patch an unknown build

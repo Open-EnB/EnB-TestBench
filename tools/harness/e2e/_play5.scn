@@ -1,0 +1,37 @@
+name: a recorded session played to its end: /play 5 on the Broadcast channel (Ace, EA live 2004-07-03 03:02), three sector sessions, then the replay's own hand-off home
+# Recording 5 (ea/capture_2, EA's live servers, reconstructed: real messages, synthesised transport and a 20 ms
+# pace): 3 sector sessions, 15204 messages: 1 starbase 10601 (13.5 s), 2 sector 1060 (306.5 s), 3 starbase 10601
+# (15.3 s); the last one's end antreplay answers with 'End of recording 5; back to Jupiter.' and a SERVER_HANDOFF
+# home, whose connection answers START_ACK. No /stop. About 370 s on retail (2026-12-14), hence the '_' prefix
+# (named only). The starbase sessions are shorter than the client's load (6-25 s after the LOGIN), so they get no
+# shot; sector 1060's at 30, 150 and 290 s of its playback (wait-since).
+timeout: 700
+messages: on
+include _login
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 5'
+key 0x0D
+expect-event antprox 'command "/play 5"' within 10
+expect-event antprox 'Playback of 5: .*ea/capture_2 ' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 5, sector session 1 of 3 \(.*sector 10601\)' within 180
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 5, sector session 2 of 3 \(.*sector 1060\)' within 133
+move 640,600
+wait-since antprox 'playback of 5, sector session 2 of 3 ' 30
+shot play5_s2_p30
+wait-since antprox 'playback of 5, sector session 2 of 3 ' 150
+shot play5_s2_p150
+wait-since antprox 'playback of 5, sector session 2 of 3 ' 290
+shot play5_s2_p290
+wait-event antprox 'Sector connection #[0-9]+: playback of 5, sector session 3 of 3 \(.*sector 10601\)' within 426
+move 640,600
+wait-event antprox 'Playback of 5: end of the recording; back to' within 135
+wait-event antprox 'sent SERVER_HANDOFF.*back to' within 10
+wait-event antprox 'Sector connection #[0-9]+: .* entry into Jupiter' within 60
+wait-event antprox 'Sector connection #[0-9]+: received START_ACK' within 120
+wait-quiet proxy 2 within 60
+alive 8
+shot play5_home

@@ -1,0 +1,36 @@
+name: a recorded session played to its end: /play 2 on the Broadcast channel (Heidl, EA live 2004-04-14 13:01), four sector sessions; crashes both clients in the first
+# Recording 2 (ea/alex7, EA's live servers, reconstructed from a dump: real datagrams, synthesised handshakes and
+# a 20 ms pace): 4 sector sessions, 2365 messages, the first starbase 45051 (731 messages over 34.2 s); the other
+# three never reached. Crashes retail (2 of 2 runs, 2026-12-14) and ours alike as session 1's starbase loads: an
+# access violation reading 0x1CC in FontSys::Change_Text (0x6CDBC0+0xCF) from StarbaseInterface::One_Time
+# (0x634140, ui_starbase.cpp: `UnknownC0.D->Avatar->Desc.First_Name`): Get_Avatar_Object(Client->AvatarID)
+# returns null, the client's own avatar (Karen's id from the home login) is not among the starbase's avatars
+# the recording sends (Heidl's). Recording 1 enters the same starbase 45051 for 4.1 s and is handed on before
+# One_Time. A replay-server matter (antreplay's avatar id in an EA starbase session), not a client one; named
+# only (`_wip_`) until antreplay maps it.
+timeout: 500
+messages: on
+include _login
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 2'
+key 0x0D
+expect-event antprox 'command "/play 2"' within 10
+expect-event antprox 'Playback of 2: .*ea/alex7 ' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 2, sector session 1 of 4 \(.*sector 45051\)' within 180
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 2, sector session 2 of 4 \(.*sector [0-9]+\)' within 154
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 2, sector session 3 of 4 \(.*sector [0-9]+\)' within 720
+move 640,600
+wait-event antprox 'Sector connection #[0-9]+: playback of 2, sector session 4 of 4 \(.*sector [0-9]+\)' within 720
+move 640,600
+wait-event antprox 'Playback of 2: end of the recording; back to' within 720
+wait-event antprox 'sent SERVER_HANDOFF.*back to' within 10
+wait-event antprox 'Sector connection #[0-9]+: .* entry into Jupiter' within 60
+wait-event antprox 'Sector connection #[0-9]+: received START_ACK' within 120
+wait-quiet proxy 2 within 60
+alive 8
+shot play2_home
