@@ -40,6 +40,17 @@ wait-since antprox 'playback of 4, sector session 7 of 10 ' 40
 shot play4_s7_p40
 wait-since antprox 'playback of 4, sector session 7 of 10 ' 150
 shot play4_s7_p150
+# the scanner's interrupt display (ui_interrupt.cpp, ui_scan.cpp 0x60F1A0): the recording's target 'Infiniti - Stop
+# Bot' 3806999 (SET_TARGET at +188.2 to +194.4) powers up at +191.1 (InterruptState 1, 'Mass Field' and the two bars
+# on tsi08c) and its skill goes off at +192.6 (state 4, 'Skill Activated!' for 2 s); times from the LOGIN of ea:1f11
+# (2026-12-14, retail: 393 and 570 ink in the box, at most 11 in this session's other shots; at +178.4 the earlier
+# bot 3807491, state 1 at +177.8, is a wreckage in the scanner already and shows no display)
+wait-since antprox 'playback of 4, sector session 7 of 10 ' 191.8
+shot play4_s7_int_power
+wait-since antprox 'playback of 4, sector session 7 of 10 ' 193.5
+shot play4_s7_int_done
+expect-ink play4_s7_int_power 1040,924,190,28 250
+expect-ink play4_s7_int_done 1040,924,190,28 250
 wait-since antprox 'playback of 4, sector session 7 of 10 ' 290
 shot play4_s7_p290
 wait-since antprox 'playback of 4, sector session 7 of 10 ' 300

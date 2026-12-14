@@ -804,8 +804,11 @@ was filled, not only that its packets went (sb_refinery's ore rows, sb_manufactu
 A+B+C BOX MIN` (2026-12-14) counts the box in each of those shots together: sb_jobs' three tabs, any of which the
 random board may leave empty. Lists checked so (2026-12-14, retail first): the vendor list (sb_vendor, sb_buysell: the
 cost lines of its first or second and its fifth row), the job board (sb_jobs: the three tabs' rows; sb_jobs_accept:
-the selected job's description, the selected row itself being drawn dim) and the target's nameplate in space (play1,
-`play1_p52`).
+the selected job's description, the selected row itself being drawn dim), the target's nameplate in space (play1,
+`play1_p52`) and the scanner's interrupt display (ui_interrupt, which Net-7 never shows: `_play4`'s
+`play4_s7_int_power` and `play4_s7_int_done` at +191.8 / +193.5 of session 7, the recording's own SET_TARGET on an
+'Infiniti - Stop Bot' powering up 'Mass Field', then 'Skill Activated!'; no input targets it: antreplay answers no
+REQUEST_TARGET, the recording's SET_TARGETs pick the target; retail, ours and the exact image 393 / 570-573 ink).
 
 **Station operations on a live server (2026-11-15):** `e2e.py --live [SERVER] [--retail] --instance NAME run
 sb_vendor sb_talk` (options before `run`: `--live` takes an optional SERVER, so `--live run` would read `run` as
