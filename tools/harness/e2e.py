@@ -9,6 +9,8 @@ r"""End-to-end scenarios for client builds (D237): an input script plus log-even
                                                        ours and retail at once, then compare: one line a scenario
     python tools/harness/e2e.py list                       the scenarios, in order, with their expected-fail notes
     python tools/harness/e2e.py check [NAME...]            parse only (no client)
+    python tools/harness/e2e.py gadgets RUN_DIR... [--exe PATH | --retail]   gadgets.txt against the lookups a run
+                                                       made (its gadgets_*.txt; test-plan C7)
 
 Each scenario is tools/harness/e2e/NAME.scn. A run is ONE client session for all its scenarios: antprox /REPLAY
 starts the client (tools/harness/clientrun.py's instance and antprox code; ours is the tree's one client build,
@@ -43,6 +45,16 @@ The format (one step a line, '#' comments, shell-style quoting):
                                   d3d8shot.log, or an older stand-in exe's in stubs.log; every scenario has it from
                                   the start)
     click gadget NAME | click X,Y   rclick ... | move ...    mouse at a gadget of e2e/gadgets.txt or client pixels
+                                  (test-plan C7: an entry with '@KEY' is looked up in the running client through the
+                                  proxy, uilookup.py; its table point is kept while it lies in the gadget's box, else
+                                  the lookup's point; the table's point when the lookup finds nothing)
+    click gadget @KEY             a gadget by the client's own names only (uilookup.py: WINDOW/MODEL, WINDOW/TIP,
+                                  WINDOW/CLASS), no gadgets.txt entry
+                                  ENB_E2E_GADGETS=check: every gadget click first asks which gadget a click at the
+                                  entry's point goes to (e2e.log 'gadget-check NAME X,Y: @KEY' and its box)
+    gadgets [STEP]                the check: every gadget the input reaches now, probed on a STEP-pixel grid (default
+                                  8), and each gadgets.txt entry against it (e2e.log: its key's box, or the gadget
+                                  under its point); the answer stays in the run folder as gadgets_*.txt
     down X,Y / up X,Y             the left button pressed at a point / moved there held and let go: a drag (the
                                   client's item windows move an item on the button-up, e.g. into a terminal's slot)
     click X,Y until SOURCE PATTERN [redo K] [every S] [within T]   the click (or key KEYS) again every S seconds (default 0.5)
@@ -430,8 +442,9 @@ class ScenarioError(Exception):
 
 # ---------------------------------------------------------------- the parser
 
-def load_gadgets(path=None):
-    """e2e/gadgets.txt: NAME X Y [# evidence] -> {NAME: (X, Y)} (client pixels at 1280x1024)."""
+def load_gadgets(path=None, keys=None):
+    """e2e/gadgets.txt: NAME X Y [@KEY] [# evidence] -> {NAME: (X, Y)} (client pixels at 1280x1024); KEY, the
+    gadget's name in the client (uilookup.py), goes into the dict keys when one is given."""
     path = path or os.path.join(SCN, 'gadgets.txt')
     g = {}
     if not os.path.exists(path):
@@ -443,13 +456,42 @@ def load_gadgets(path=None):
         if not line:
             continue
         parts = line.split()
-        if len(parts) != 3:
-            raise ScenarioError(f'{path}:{n}: NAME X Y expected')
+        if len(parts) not in (3, 4) or (len(parts) == 4 and not parts[3].startswith('@')):
+            raise ScenarioError(f'{path}:{n}: NAME X Y [@KEY] expected')
         g[parts[0]] = (int(parts[1]), int(parts[2]))
+        if keys is not None and len(parts) == 4:
+            keys[parts[0]] = parts[3][1:]
     return g
 
 
+GADGET_KEYS = {}        # gadgets.txt's NAME -> its @KEY (the client's name, uilookup.py), filled by load_gadgets
+
+
+def gadget_report(dump, step=8, gadgets=None, keys=None):
+    """Lines: each gadget the dump probed, then each gadgets.txt entry against it (by its @KEY, and the gadget in front
+    at its point). Entries whose key is not in this manager and whose point no gadget holds are left out."""
+    import uilookup
+    gadgets = gadgets if gadgets is not None else load_gadgets(keys=GADGET_KEYS)
+    keys = keys if keys is not None else GADGET_KEYS
+    out = [f'{g["index"]:3d} {uilookup.describe(g)}' for g in dump['gadgets'] if g['front']]
+    for name, (x, y) in gadgets.items():
+        key = keys.get(name)
+        g = uilookup.find(dump, key) if key else None
+        at = uilookup.front_at(dump, x, y, step)
+        if g is None and at is None:
+            continue
+        if g is not None:
+            ok = uilookup.inside(g, x, y, step)
+            out.append(f'{name} @{key}: {"ok" if ok else "MISMATCH"}: {uilookup.describe(g)}'
+                       + ('' if ok else f'; at {x},{y}: {at["key"] if at else "nothing"}'))
+        else:
+            out.append(f'{name} ({x},{y}): no key; the gadget there: @{at["key"]}')
+    return out
+
+
 def _point(args, gadgets, where):
+    if len(args) == 2 and args[0] == 'gadget' and args[1].startswith('@') and len(args[1]) > 1:
+        return None, None, args[1]                  # the client's name only: the lookup gives the point
     if len(args) == 2 and args[0] == 'gadget':
         if args[1] not in gadgets:
             raise ScenarioError(f'{where}: no gadget {args[1]!r} in gadgets.txt')
@@ -635,6 +677,15 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             if len(args) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', args[0]):
                 raise ScenarioError(f'{where}: shot NAME (letters, digits, - and _)')
             st['shot'] = args[0]
+        elif op == 'gadgets':
+            try:
+                if len(args) > 1:
+                    raise ValueError
+                st['step'] = int(args[0]) if args else 8
+                if st['step'] < 1:
+                    raise ValueError
+            except ValueError:
+                raise ScenarioError(f'{where}: gadgets [STEP] (the grid in client pixels, default 8)')
         elif op == 'db-avatars':
             if len(args) != 1 or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', args[0]):
                 raise ScenarioError(f'{where}: db-avatars NAME (letters, digits, - and _)')
@@ -746,7 +797,8 @@ def file_loader(name):
 
 
 def load(name, gadgets=None):
-    return parse(file_loader(name), name, gadgets if gadgets is not None else load_gadgets(), file_loader)
+    return parse(file_loader(name), name, gadgets if gadgets is not None else load_gadgets(keys=GADGET_KEYS),
+                 file_loader)
 
 
 def scenario_names(live=False):
@@ -1213,6 +1265,84 @@ class Session:
             return False
         return True
 
+    def _ui(self):
+        """The UI lookup (uilookup.Query) for this session's exe, or None (ENB_E2E_LOOKUP=0, no addresses)."""
+        if getattr(self, 'ui', None) is None and os.environ.get('ENB_E2E_LOOKUP', '1') != '0':
+            import uilookup
+            exe = None if self.retail and not getattr(self.args, 'exe', None) else self.inst.src_exe
+            try:
+                addr = uilookup.addresses(exe, self.retail)
+            except (OSError, RuntimeError) as e:
+                self.note(f'gadget lookup off: {e}')
+                self.ui = False
+                return None
+            self.note(f'gadget lookup: KernelClass::Instance {addr["kernel"]:08X}, LoginTaskClass '
+                      f'{addr["login"]:08X}, ClientTaskClass {addr["client"]:08X} ({addr["from"]})')
+            self.ui = uilookup.Query(self._trigger, self.out, addr, self.alive)
+        return self.ui or None
+
+    def _gadget_point(self, st, note):
+        try:
+            return self._gadget_point_of(st, note)
+        except Exception as e:                  # noqa: BLE001 - the lookup must never stop a run: the table's point
+            note(f'  gadget {st["gadget"]}: lookup failed ({type(e).__name__}: {e})')
+            if st.get('x') is None:
+                return st, f'{st["line"]}: gadget {st["gadget"]}: lookup failed, and no gadgets.txt entry'
+            return st, None
+
+    def _gadget_point_of(self, st, note):
+        """A step naming a gadget -> (the step with its point, failure or None). gadgets.txt's point stays while it
+        lies in the looked-up gadget's box (scenarios' expect lines name it); else the lookup's point."""
+        import uilookup
+        name = st['gadget']
+        key = name[1:] if name.startswith('@') else GADGET_KEYS.get(name)
+        table = None if name.startswith('@') else (st['x'], st['y'])
+        if table and os.environ.get('ENB_E2E_GADGETS') == 'check' and self._ui():
+            # the check at every click: the whole manager probed, the entry against it (finds an entry's key)
+            dump = self._ui().ask(f'at:{table[0]},{table[1]}', 4, within=60.0)
+            at = uilookup.clicked(dump)
+            note(f'  gadget-check {name} {table[0]},{table[1]}: ' + (f'@{at["key"]} {uilookup.describe(at)}' if at else
+                 'no gadget there' if dump else 'no answer'))
+        ui = self._ui() if key else None
+        g = None
+        if ui:
+            g, dump = ui.locate(key)
+            if dump is None:
+                note(f'  gadget {name}: no answer from the proxy (rebuild it: run_reference.py build)')
+            elif g is None:
+                note(f'  gadget {name}: no {key!r} among the {len(dump["gadgets"])} gadgets of the '
+                     f'{dump["source"]} manager')
+            elif not g['front']:
+                note(f'  gadget {name}: {uilookup.describe(g)}')
+                g = None
+        if g and table and uilookup.inside(g, *table):
+            note(f'  gadget {name}: {uilookup.describe(g)}; gadgets.txt\'s {table[0]},{table[1]} inside')
+            return st, None
+        if g:
+            note(f'  gadget {name}: {uilookup.describe(g)}'
+                 + (f'; gadgets.txt\'s {table[0]},{table[1]} OUTSIDE it: the lookup\'s point' if table else ''))
+            return dict(st, x=g['point'][0], y=g['point'][1]), None
+        if table:
+            return st, None
+        return st, f'{st["line"]}: gadget {name}: not found by the lookup, and no gadgets.txt entry'
+
+    def _gadgets_check(self, st, note):
+        """The gadgets step: the whole manager probed, and every gadgets.txt entry against it."""
+        import uilookup
+        ui = self._ui()
+        try:
+            dump = ui.ask('all', st['step'], within=60.0) if ui else None
+        except Exception as e:                  # noqa: BLE001 - a check, never a stop
+            note(f'  gadgets: lookup failed ({type(e).__name__}: {e})')
+            return
+        if dump is None:
+            note('  gadgets: no answer from the proxy' + ('' if ui else ' (lookup off)'))
+            return
+        note(f'  gadgets: {os.path.basename(dump["path"])}: {dump["source"]} manager, {len(dump["gadgets"])} '
+             f'gadgets, {dump["ms"]} ms')
+        for line in gadget_report(dump, st['step']):
+            note('    ' + line)
+
     def run(self, sc):
         ev, cp = self.ev, self.cp
         note = self.note
@@ -1384,6 +1514,11 @@ class Session:
                         fail = ('no tagged virtual input (d3d8shot.log has no "tagged input read" line): rebuild the '
                                 'proxy, python tools/harness/run_reference.py build')
                         break
+                    if st.get('gadget'):                      # test-plan C7: the point from the client's lookup
+                        st, f = self._gadget_point(st, note)
+                        if f:
+                            fail = f
+                            break
                     if 'x' in st and 'y' in st:               # a click: inside the client's area?
                         size = _client_size(self.hwnd)
                         if size and (st['x'] >= size[0] or st['y'] >= size[1]):
@@ -1501,6 +1636,10 @@ class Session:
                                     fail = tick()
                                     time.sleep(0.005)
                                 note(f'  at {ev.now() - t:.2f} s after the line at {t:.1f} s')
+                elif op == 'gadgets':
+                    fail = tick()
+                    if not fail:
+                        self._gadgets_check(st, note)
                 elif op == 'shot':
                     fail = tick()
                     if not fail:
@@ -2597,9 +2736,30 @@ def db_restore(path, net7bin, log=print, tag='e2e: --db-snapshot', restart=None,
     return done_('restart', ok and not bad, bad)
 
 
+def gadgets_command(args):
+    """e2e.py gadgets RUN_DIR...: gadgets.txt against every probed lookup (gadgets_*.txt) of those runs."""
+    sys.path.insert(0, HERE)
+    import glob
+    import uilookup
+    if not args.names:
+        print('e2e: gadgets RUN_DIR... (run folders with gadgets_*.txt; --exe PATH or --retail names the tables)')
+        return 2
+    addr = uilookup.addresses(None if args.retail and not args.exe else (args.exe or default_exe()), args.retail)
+    gadgets = load_gadgets(keys=GADGET_KEYS)
+    for d in args.names:
+        for path in sorted(glob.glob(os.path.join(d, 'gadgets_*.txt')), key=os.path.getmtime):
+            dump = uilookup.parse(path, addr)
+            if not any(g['probed'] for g in dump['gadgets']):
+                continue
+            print(f'{path}: {dump["source"]} manager, {len(dump["gadgets"])} gadgets')
+            for line in gadget_report(dump, 8, gadgets, GADGET_KEYS):
+                print('  ' + line)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail'])
+    ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--instance', default='e2e', help='clientrun.py instance name (default e2e)')
     ap.add_argument('--exe', help='our exe, its .map beside it (default: this tree\'s build/programs/client/client.exe)')
@@ -2645,6 +2805,8 @@ def main(argv=None):
         os.makedirs(OUT, exist_ok=True)
         sys.path.insert(0, HERE)
         return record(args)
+    if args.command == 'gadgets':
+        return gadgets_command(args)
     if args.command == 'compare':
         if len(args.names) != 2:
             print('e2e: compare DIR_OURS DIR_RETAIL (two run folders under .work/e2e)')
@@ -2662,7 +2824,7 @@ def main(argv=None):
         return retail_check(args)
     names = args.names or scenario_names(args.live)
     try:
-        gadgets = load_gadgets()
+        gadgets = load_gadgets(keys=GADGET_KEYS)
         scs = [load(n, gadgets) for n in names]
     except ScenarioError as e:
         print(f'e2e: {e}')

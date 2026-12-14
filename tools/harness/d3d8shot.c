@@ -21,7 +21,8 @@
 **   D3D8SHOT_TRIGGER a file path: when it exists at a Present (looked at every 8th), that frame is saved as
 **                   shot_<the file's first line>_NNNNN.bmp and the file deleted (tools/harness/e2e.py's 'shot' step:
 **                   a shot on an event, not at a frame number). A first line 'mark NAME' is a marker instead:
-**                   logged, and passed to the program's exported Stub_Log_Mark when it has one
+**                   logged, and passed to the program's exported Stub_Log_Mark when it has one. A first line
+**                   'gadgets ...' is the UI layout query (d3d8shot_ui.c, test-plan C7): its answer file, no shot
 **   D3D8SHOT_DRAWLOG 1: a trigger shot is taken one frame later, and that frame's draw calls, textures and view
 **                   and projection matrices go to shot_<name>_NNNNN.json beside it (the draw log, below
 **                   Log_Draw; test-plan C3). Off: nothing changes
@@ -129,6 +130,9 @@ static int				LogFrame = 0;
 static void Log_Set(DWORD state, const float *m);
 static int StableFrames;
 static void Stable_View(const float *m);
+
+/* The UI layout query (d3d8shot_ui.c, test-plan C7): a trigger line 'gadgets ...' */
+static void Ui_Request(void);
 
 /* The draw dump (D3D8SHOT_DUMP) */
 static void Log(const char *format, ...);
@@ -1344,6 +1348,11 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 			TriggerName[0] = 0;
 			return RealPresent(dev, src, dst, wnd, dirty);
 		}
+		if (!strncmp(TriggerName, "gadgets ", 8)) {		/* the UI layout query: its answer file, no shot */
+			Ui_Request();
+			TriggerName[0] = 0;
+			return RealPresent(dev, src, dst, wnd, dirty);
+		}
 		if (!strncmp(TriggerName, "mark ", 5)) {
 			/* a marker, not a shot: logged here, and passed to the program's own Stub_Log_Mark when it exports one
 			   (stubs/stub_log.cpp: the stand-ins' first-call flags start over, so each part of a session lists
@@ -1806,3 +1815,5 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	}
 	return TRUE;
 }
+
+#include "d3d8shot_ui.c"

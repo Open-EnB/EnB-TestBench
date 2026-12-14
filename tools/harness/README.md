@@ -642,9 +642,31 @@ window): antreplay plays a sector session at the recorded pace from the client's
 to load (6-25 s after it on retail and ours), so a shot S seconds after the playback line is at one point of the
 recording, where `wait-quiet` plus `alive 20` landed in its flight or its rest by load time; the step fails when it
 starts more than 1 s past its point. `alive S` remains as an assertion (the client runs, no `expect-no` line
-appears), not as a wait. Gadget names come from `e2e/gadgets.txt` (NAME X Y at 1280x1024, each with the replay or
-the tooltip in a shot that found it): the client does not log gadgets' names or rectangles, so a name is a table
-entry, not a lookup in the running client.
+appears), not as a wait. Gadget names come from `e2e/gadgets.txt` (NAME X Y [@KEY] at 1280x1024, each with the
+replay or the tooltip in a shot that found it).
+
+**The UI layout query (test-plan C7, 2026-12-14; `uilookup.py`, d3d8shot_ui.c):** the proxy walks the gadgets the
+client's input goes to, in the client's process: `KernelClass::Instance` (0xBDADBC; our build's and the exact image's
+from the `.map` beside the exe, e2e's instance copy; the retail install's from symbols.json) -> the focused task
+(+0x04) -> LoginTaskClass +0x10's view +0x2C, or ClientTaskClass +0x78's SpaceClientClass +0x1278: the
+GadgetListManager, its GroupLists walked as GadgetListIteratorClass does. For each gadget it gives its table, window
+(+0x08), its model's W3D name (As_RObjGadget, RObj +0x30, Get_Name), its tooltip name (+0x24) and text (+0x14), and,
+probed, the box of client pixels where it is the first gadget whose `Is_Over` answers (where a click lands on it:
+Process_Input 0x65F780's order) with a point inside. A gadget's key is the client's own names:
+`WINDOW/CONTAINER.MESH` ('PDAInterface/TSI14A.OPTIONS_BUT'), else `WINDOW/TOOLTIPNAME`
+('ChatPanelInterface/UI_COMBO_BOX_Chat_0'), else the model's or the gadget's class name, '#N' on repeats.
+A gadgets.txt entry with `@KEY` is looked up at its click: the table's point is kept while it lies in the gadget's
+box (the scenarios' `expect-event ... at X, Y` lines name it), else the lookup's point is clicked and e2e.log says
+`OUTSIDE`; a key the lookup cannot find, or a gadget under no point, falls back to the table's point. `click gadget
+@KEY` names a gadget by its key alone. The check: a `gadgets [STEP]` step (e2e/_gadgets.scn: the login screen,
+character select, the HUD, the options window) logs every gadget's key and box and each gadgets.txt entry against
+them (`ok` / `MISMATCH`, or the key of the gadget at an unkeyed entry's point); `ENB_E2E_GADGETS=check` asks at
+every gadget click which gadget a click at the entry's point goes to (`gadget-check NAME X,Y: @KEY`: the proxy's
+`at:X,Y` probe, the first gadget in the manager's order whose `Is_Over` answers there), and `e2e.py gadgets RUN_DIR... [--exe PATH | --retail]` prints
+it again from a run's `gadgets_*.txt`. `ENB_E2E_LOOKUP=0` turns the lookup off. Probing runs `Is_Over` inside
+Present on the client's thread (about 80-140 ms for the HUD's 150 gadgets on an 8-pixel grid); the overrides that
+keep hover state are asked once more at the virtual cursor afterwards. Reading is checked with VirtualQuery first,
+so no first-chance exception reaches the crash log. `python tools/harness/uilookup.py show FILE` lists an answer.
 
 **The draws-stable event (2026-12-14):** a window that opens no file let `wait-quiet proxy S` pass on its minimum, S
 seconds after the input, whether it was drawn or not. e2e runs the proxy with `D3D8SHOT_STABLE=30,300,1` (e2e.py

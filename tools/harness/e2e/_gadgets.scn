@@ -1,0 +1,31 @@
+name: the UI lookup's check (test-plan C7): gadgets.txt against the client's own gadgets on the login screen, character select, the world's HUD and the options window
+# Each 'gadgets' step asks the proxy (d3d8shot_ui.c) for every gadget the client's input reaches and probes them on
+# an 8-pixel grid; e2e.log lists each gadget's key and box, then each gadgets.txt entry against them ('ok' /
+# 'MISMATCH' by its @KEY, or the key of the gadget at its point). Named-only: run it after a change to gadgets.txt
+# or to the UI's layout, on retail and ours (e2e.py gadgets RUN_DIR prints the same from the run's answers).
+timeout: 400
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+click 640,512 until antprox 'Global connection #1: sent VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+gadgets
+click gadget login.username
+text tester
+click gadget login.password
+text secret
+click gadget login.ok
+wait-event antprox 'sent GLOBAL_AVATAR_LIST' within 30
+wait-quiet proxy 1.0 within 40
+gadgets
+click gadget select.slot0
+click gadget select.enter until antprox 'received GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 40
+gadgets
+click gadget hud.options
+expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+wait-quiet proxy 1.0 within 15
+gadgets
+click gadget hud.options
+wait-quiet proxy 1.0 within 15
+alive 3
