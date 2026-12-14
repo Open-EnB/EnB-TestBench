@@ -30,6 +30,8 @@ import machine  # noqa: E402
 
 EXACT = os.path.join(ROOT, 'build', 'programs', 'client-exact', 'client-exact.exe')
 
+# The account screens run unpatched (/NOPATCHES): antprox-rs patches retail's class names and flags for Net-7, and a
+# patched retail stores another character for the same clicks (test-plan UI-01).
 # (out name, restart Net7.exe before it: None = no restore at all, 0 = rows in place, 1 = restart, e2e arguments)
 SETS = [
     ('default', None, ['run']),
@@ -46,8 +48,8 @@ SETS = [
     ('sp_land', 1, ['--live', '--db-snapshot', '7', '--camera-track', 'run', 'sp_land']),
     ('sp_starmap', 1, ['--live', '--db-snapshot', '7', 'run', 'sp_starmap']),
     ('ui_cargo_equip', 1, ['--live', '--db-snapshot', '7', 'run', 'ui_cargo_equip']),
-    ('ui_charcreate', 0, ['--live', '--db-snapshot', 'schema', 'run', 'ui_charcreate']),
-    ('ui_account', 0, ['--live', '--db-snapshot', 'schema', 'run', 'ui_account']),
+    ('ui_charcreate', 0, ['--live', '--db-snapshot', 'schema', '--antprox-arg=/NOPATCHES', 'run', 'ui_charcreate']),
+    ('ui_account', 0, ['--live', '--db-snapshot', 'schema', '--antprox-arg=/NOPATCHES', 'run', 'ui_account']),
 ]
 
 
