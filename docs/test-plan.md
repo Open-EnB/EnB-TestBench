@@ -68,7 +68,7 @@ Two notes on running the client. When several instances run at once, the harness
 
 ## 4. New test cases
 
-Out of reach in retail (no caller in client.exe, 2026-12-14, `client.py callers`): AVI capture, DirectDraw (Prep_Direct_Draw, Set_Video_Mode), `AIL_open_3D_listener` (Get_Listener_Handle 0xA03A50) and, pending one vtable check, the GDI HTML viewer (HtmlFileLoaderClass::Open / Update, Set_Surface) with its GIF decode: no case is written for them. The petition terminal (ui_pterm 0x5DDCA0) is never built (B-10).
+Out of reach in retail (no caller in client.exe, 2026-12-14, `client.py callers`): AVI capture, DirectDraw (Prep_Direct_Draw, Set_Video_Mode), `AIL_open_3D_listener` (Get_Listener_Handle 0xA03A50) and the GDI HTML viewer with its GIF decode (HtmlFileLoaderClass's vtable 0xB043F0 is referenced only by its constructor 0x76E8A0, which has no caller; HTMLViewer's constructor 0x76FFD0 none either): no case is written for them, UI-11 and GDI text bounds included. The petition terminal (ui_pterm 0x5DDCA0) is never built (B-10).
 
 P0 before the port starts; P1 before the phase that needs it; P2 when convenient; Baseline: **R** retail, **O** our build
 
@@ -167,7 +167,7 @@ Replay issues an account and a ticket; it proves none of the failure paths. Net-
 |---|---|---|---|---|
 | IMG-01 | P0 | No exact pair lost: every landing's verify against the baseline (exists, D240) | `pairs_cmp.py`: lost outright is empty | R |
 | IMG-02 | P0 | Whole-image diff at every handoff: the one client build linked and compared with retail section by section. The figure only rises; a fall names the landing that caused it | `imagediff.py`: bytes in place, header fields, differing ranges, names in place and in client order | R |
-| IMG-04 | P1 | The executable's identity at every handoff: imports (DLLs, names, order, IAT addresses), resources (TYPELIB, the 9 dialogs, strings, version) and the section set of the exact image and of the one client build against retail; the one client build's intended differences listed (D286: 348 of 423 imports from 16 of 17 DLLs, no .rsrc) | a PE read; the exact image equal (2026-12-14) | R |
+| IMG-04 | P1 | The executable's identity at every handoff: imports (DLLs, names, order, IAT addresses), resources (TYPELIB, the 9 dialogs, strings, version) and the section set of the exact image and of the one client build against retail; the one client build's intended differences listed (D286: 348 of 423 imports from 16 of 17 DLLs, no .rsrc) | `tools/re/peidentity.py EXE` (exit 1 on an unlisted or stale difference; the one client build's list is its `CLIENT_INTENDED`): the exact image EQUAL, the one client build 92 listed differences, 0 unlisted (2026-12-14); run beside imagediff at every handoff | R |
 | IMG-03 | P1 | The link reproduced: section set, thunk table, object order, resources, relocations, debug record | `imagediff.py` reports IDENTICAL (the end goal) | R |
 
 ### Our-build tests (no retail oracle)
