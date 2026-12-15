@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+build/
+.work/
+tools/harness/machine.json
+*.dll
+*.exe
+*.pdb
+*.map
+*.obj
+*.lib
+*.exp
+*.log
+*.png
+*.bmp
+*.jsonl
+*.dgram
