@@ -3,6 +3,9 @@
     python tools/harness/machine.py        prints each key's resolved path, where it came from and whether it exists
 
 Keys (docs/test-plan.md section 1, "usable on any device"):
+    enb_root         the checkout of the reconstruction, Open-EnB/EnB: our client builds (build/programs/client,
+                     client-exact), its symbols and packet table (docs/data) and the VC6 tools (tools/vc6) that build
+                     the proxies; <base>/EnB by default
     client_data      ClientPOC: release\\ (the DLLs) and Data\\ (Net-7's edited data set) that clientrun.py runs over
     ea_data          ClientPOC_EA: the same over EA's final data set (--ea)
     retail_install   the game's install (read only, never a working directory: D69 / D143)
@@ -43,6 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 ENV = {
+    'enb_root': 'ENB_ROOT',
     'client_data': 'ENB_CLIENT_DATA',
     'ea_data': 'ENB_EA_DATA',
     'retail_install': 'ENB_RETAIL_INSTALL',
@@ -98,6 +102,7 @@ def base(root=ROOT):
 def defaults(root=ROOT):
     b = base(root)
     return {
+        'enb_root': os.path.join(b, 'EnB'),
         'client_data': os.path.join(b, 'ClientPOC'),
         'ea_data': os.path.join(b, 'ClientPOC_EA'),
         'retail_install': r'C:\Program Files (x86)\EA GAMES\Earth & Beyond',
@@ -165,6 +170,11 @@ def resolve(key, environ=None, root=ROOT):
             return os.path.join(d, DIR_EXES[key]), 'default (antprox_dir)'
         return v, 'default: no antprox_dir folder, the fallback'
     return v, 'default'
+
+
+def enb(*parts):
+    """A path in the reconstruction's checkout (enb_root): enb('build', 'programs', 'client', 'client.exe')."""
+    return os.path.join(get('enb_root'), *parts)
 
 
 def get(key):

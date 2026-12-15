@@ -218,6 +218,51 @@ class Store(unittest.TestCase):
         self.assertIn('scn: DIFF', out)
         self.assertIn('packets', out)
 
+    def test_verify_stored_run_leaves_itself_out(self):
+        # retail against retail from the store: a stored run given by its manifest.json is compared with the other
+        # stored runs and their own noise, not with itself (it would be its own best match, 0 cells); its nearest other
+        # (000003, 16x8) differs in 256 - 8 cells
+        odd = make_run(self.scen, '20261124-000004', box=(0, 0, 64, 64))
+        baseline.write_noise(self.scen)
+        rc, out = self.verify('--run', os.path.join(odd, 'manifest.json'))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF shot one 248 cells (noise max 8)', out)
+        self.assertIn('3 runs, the run itself left out', out)
+        self.assertIn('left out of its own comparison in 1', out)
+
+    def test_verify_stored_run_noise_is_the_others(self):
+        # the noise is measured over the other runs alone: 000002 (box 8x8) against 000001 (none) and 000003 (16x8)
+        # differs by 4 cells, within their 8; the stored noise.json (with 000002) would also allow 8, so the verdict
+        # holds and the line says the run was left out
+        rc, out = self.verify('--run', os.path.join(self.runs[1], 'manifest.json'))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME', out)
+        self.assertIn('2 runs, the run itself left out', out)
+        nz = baseline.scenario_noise([e for e in baseline.run_entries(self.scen, 'scn')
+                                      if not e['dir'].endswith('000002')])
+        self.assertEqual(nz['shots']['one']['max_differ'], 8)
+        self.assertEqual(nz['shots']['one']['runs'], ['20261124-000001', '20261124-000003'])
+
+    def test_verify_only_stored_run_has_nothing_to_compare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scen = os.path.join(tmp, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+            only = make_run(scen, '20261124-000001')
+            baseline.write_noise(scen)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = baseline.main(['verify', '--store', tmp, '--run', os.path.join(only, 'manifest.json')])
+            self.assertEqual(rc, 1, out.getvalue())
+            self.assertIn('no other stored run to compare with', out.getvalue())
+
+    def test_verify_run_outside_the_store_keeps_every_stored_run(self):
+        other = os.path.join(self.tmp.name, 'other')
+        same = make_run(other, 'a', box=(0, 0, 4, 4))
+        rc, out = self.verify('--run', os.path.join(same, 'manifest.json'), '--client', 'retail-00000000',
+                              '--env', 'box-64x64')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('3 runs]', out)
+        self.assertNotIn('left out', out)
+
     def test_verify_run_audio_only(self):
         # AU-01: --audio-only prints the audio verdict alone; packets and shots that differ do not count
         other = os.path.join(self.tmp.name, 'other')
