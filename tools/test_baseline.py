@@ -69,7 +69,7 @@ class Resolution(unittest.TestCase):
         os.makedirs(d)
         self.assertEqual(machine.resolve('antprox', env)[0], os.path.join(d, 'antprox-rs.exe'))
         self.assertEqual(machine.resolve('antreplay', env)[0], os.path.join(d, 'antreplay.exe'))
-        self.assertEqual(machine.resolve('antprox_replay', env)[0], os.path.join(d, 'antprox.exe'))
+        self.assertEqual(machine.resolve('antprox_replay', env)[0], os.path.join(d, 'antprox-rs.exe'))
         env['ENB_ANTREPLAY'] = r'Z:\r.exe'                           # each stays overridable on its own
         self.assertEqual(machine.resolve('antreplay', env)[0], r'Z:\r.exe')
         self.assertNotIn('antprox_live', machine.KEYS)
