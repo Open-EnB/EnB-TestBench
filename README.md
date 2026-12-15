@@ -1,29 +1,43 @@
 # EnB-TestBench
 
-Shared behavioural verification, end-to-end scenario, baseline comparison, and capture replay test harness for [Open-EnB/EnB](https://github.com/Open-EnB/EnB) and [Open-EnB/EnB-Next](https://github.com/Open-EnB/EnB-Next).
-
-Extracted with full git history from `Open-EnB/EnB` `master` at commit `a4d2fcd60c272c283790358edc34ccff3d351efb` (PR #641).
+The behavioural test harness for Earth & Beyond clients: end-to-end scenarios, a client runner, logging proxies for
+Direct3D 8 and the Miles sound system, and the baseline store's capture and comparison. It tests the reconstruction
+[Open-EnB/EnB](https://github.com/Open-EnB/EnB) and the cross-platform port
+[Open-EnB/EnB-Next](https://github.com/Open-EnB/EnB-Next), and is the only home of these tools: they moved out of
+`Open-EnB/EnB`'s `tools/harness` (history kept: this repository was extracted from EnB at `a4d2fcd60`).
 
 ## Layout
 
-- `tools/harness/`: scenario runner (`e2e.py`, `e2e/*.scn`), baseline store verification (`baseline.py`, `battery.py`), machine config resolution (`machine.py`, `machine.example.json`), D3D8 screenshot/draw-log proxy (`d3d8shot.c`, `d3d8shot_ui.c`), audio log proxy (`mss32log.c`, `audiolog.py`), UDP/AuxData replay tools (`udpreplay.py`, `auxreplay.py`, `convert.py`), UI/camera/SSIM/payload checks, and `tools/harness/README.md`.
-- `tools/re/roots.py`: shared local path overrides (`ENB_DEV_ROOT`, `ENB_EA_ROOT`, `ENB_SDK_ROOT`, `ENB_EA_REFERENCE`, `ENB_LIVE_ERA_DATA`, `ENB_RETAIL_INSTALL`).
-- `tools/test_*.py` and `tools/harness/test_*.py`: offline unit tests (standard library only; no client, server, Docker, or game assets required).
-- `docs/test-plan.md` and `docs/vidtest.md`: behavioural verification plan and video-test harness documentation.
+- `tools/harness/`: the scenario runner (`e2e.py`, `e2e/*.scn`), the client runner (`clientrun.py`), the baseline
+  store (`baseline.py`, `battery.py`), the per-machine config (`machine.py`, `machine.example.json`), the D3D8 shot and
+  draw-log proxy (`d3d8shot.c`, `d3d8shot_ui.c`, built by `run_reference.py build`), the audio log proxy (`mss32log.c`,
+  `audiolog.py`) and the checks over their logs (`audio3d.py`, `ssim.py`, `camtrack.py`, `texlife.py`, `pldcheck.py`,
+  `uilookup.py`, `gadgetkeys.py`, `drawdump.py`, `dumpcmp.py`). `tools/harness/README.md` documents each.
+- `tools/test_*.py`, `tools/harness/test_*.py`: offline unit tests (standard library only; no client, server or game
+  data).
+- `docs/test-plan.md`: the test plan (cases, the bug ledger, milestones).
 
-## Offline Verification
+## What it needs
 
-Run all 193 standalone unit tests without a game client or server:
+Each machine supplies its own game install and data; nothing from the game is ever committed here. Python 3.10+ on
+Windows runs the clients. `python tools/harness/machine.py` prints every path the harness reads and where it came from:
+
+- `enb_root`: a checkout of `Open-EnB/EnB`, by default `EnB` beside this checkout. The harness takes the client builds
+  (`build/programs/client`, `client-exact`), `docs/data` (symbols, the packet table) and `tools/vc6` (which builds the
+  two proxies with VC6) from it. `--exe PATH` runs any other client build.
+- `baselines`: the baseline store (`Open-EnB/baselines`, private: it holds the observations of runs).
+- the retail install, the client data folders, the proxy (`antprox-rs`) and the local Net-7 server for live runs.
+
+Set any of them in `~/.enb/machine.json` (copy `tools/harness/machine.example.json`; `ENB_MACHINE` names another file)
+or in its environment variable (`ENB_ROOT`, `ENB_BASELINES`, `ENB_NET7_BIN`, ... listed in `machine.py`).
+
+## Offline verification
 
 ```powershell
 python -m unittest discover -s tools -p "test_*.py"
 python -m unittest discover -s tools/harness -p "test_*.py"
 ```
 
-## Machine Configuration
-
-Copy `tools/harness/machine.example.json` to a local (untracked) `tools/harness/machine.json`, or set `ENB_MACHINE` / `ENB_BASELINE_DIR` / `ENB_NET7_BIN` in the environment. Never commit `machine.json`, captures, recordings, game assets, or compiled binaries.
-
 ## Licence
 
-Retains the upstream `LICENSE` (GPL-3.0-only) and commit attribution from `Open-EnB/EnB`.
+GPL-3.0-only (`LICENSE`), as `Open-EnB/EnB`, with its commit attribution.

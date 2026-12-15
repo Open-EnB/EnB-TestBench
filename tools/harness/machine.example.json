@@ -1,5 +1,6 @@
 {
   "comment": "Copy to ~/.enb/machine.json (or name it in ENB_MACHINE) and keep only the keys this machine moves; relative paths are relative to this file. tools/harness/machine.py prints what each key resolves to.",
+  "enb_root": "D:\\EnB\\EnB",
   "client_data": "D:\\EnB\\ClientPOC",
   "ea_data": "D:\\EnB\\ClientPOC_EA",
   "retail_install": "C:\\Program Files (x86)\\EA GAMES\\Earth & Beyond",

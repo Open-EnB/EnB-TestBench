@@ -1,0 +1,92 @@
+# Station (live server, a Net7.exe with /testjobs, 2026-12-15): sb_jobs_accept on a fixed job board. `/testjobs`
+# (SectorManager::SetTestJobs) replaces Joves Fury's random board (5-9 slots, random missions, sponsors and target
+# planets) with every job mission once, in the client's tab order, ids 900000.., level = the terminal's (10), the
+# sponsor by slot and the first planet of the station's sector as each job's target:
+#   900000 Looter Sweep (427, Combat), 900001 Manifest Delivery (425, Trade), 900002 Deploy Satellite (422, Explore),
+#   900003 Survey Scan (426, Explore)
+# so JOB_LIST and every JOB_DESCRIPTION are the same bytes on every run and every client, and each tab has a job.
+# The board stays 5 minutes (the refresh timer restarts at /testjobs); `/testjobs off` at the end puts a random
+# board back at once. Accepting Deploy Satellite and forfeiting it leaves the character as it came.
+#   e2e.py --live [--retail] --antprox-arg=/DUMP:0093 --antprox-arg=/DUMP:0094 run sb_jobs_fixed
+name: starbase job board (fixed board): the three tabs' jobs, a description, accept, forfeit
+timeout: 360
+include _sb_home
+key 0x0D
+wait-quiet proxy 0.5 within 10
+text '/testjobs'
+key 0x0D
+expect-event antprox 'received CLIENT_CHAT$' within 10
+wait-quiet proxy 1.0 within 20
+# room 1: the door to room 3 at -44,80
+walk-to -47,40
+walk-to -44.5,62
+face 90 tol 5
+hold 0x41 until msg 'Changing room from 1 to 3' within 15
+# room 3: from the door (0,-90) straight in clear of its frame, then round to the job terminal at -43,29
+walk-to -0.8,-68
+walk-to -6.8,-52.7
+walk-to -33.4,-39.1
+walk-to -40.9,-6.5
+walk-to -43,28
+face 93
+click 638,654 until antprox 'sent JOB_LIST' every 2 within 20
+wait-quiet proxy 1.0 within 20
+# the tabs: Combat, Trade, Explore, each with its first row clicked (STARBASE_REQUEST 7, the server's
+# JOB_DESCRIPTION): on the fixed board every tab has a job, so each one asserts
+click 100,380
+wait-quiet proxy 0.5 within 20
+click 400,436
+expect-event antprox 'sent JOB_DESCRIPTION' within 10
+wait-quiet proxy 1.0 within 20
+shot jobs_combat
+click 100,418
+wait-quiet proxy 0.5 within 20
+click 400,436
+expect-event antprox 'sent JOB_DESCRIPTION' within 10
+wait-quiet proxy 1.0 within 20
+shot jobs_trade
+click 100,456
+wait-quiet proxy 0.5 within 20
+click 400,436
+expect-event antprox 'sent JOB_DESCRIPTION' within 10
+wait-quiet proxy 1.0 within 20
+shot jobs_explore
+expect-ink jobs_explore 210,785,640,60 500
+# Accept Job on the Explore tab's first job (Deploy Satellite)
+click 1070,941
+expect-event antprox 'sent JOB_ACCEPT_REPLY' within 10
+wait-quiet proxy 2.0 within 20
+shot jobs_accepted
+click 1253,340
+expect-event antprox 'received STARBASE_REQUEST' within 10
+wait-quiet proxy 1.0 within 20
+# the PDA's missions (U): the accepted job is the third; its description's Forfeit, Yes
+key 0x55
+wait-quiet proxy 1.5 within 15
+click 165,700
+wait-quiet proxy 1.5 within 15
+shot mission_selected
+click 603,356
+wait-quiet proxy 1.0 within 15
+shot forfeit_ask
+click 500,405 until antprox 'received MISSION_FORFEIT' every 2 within 10
+wait-quiet proxy 1.5 within 15
+shot forfeited
+key 0x55
+wait-quiet proxy 1.0 within 15
+key 0x0D
+wait-quiet proxy 0.5 within 10
+text '/testjobs off'
+key 0x0D
+expect-event antprox 'received CLIENT_CHAT$' within 10
+wait-quiet proxy 1.0 within 20
+# back to room 3's door, then home
+walk-to -40.9,-6.5
+walk-to -33.4,-39.1
+walk-to -6.8,-52.7
+walk-to 0.5,-66
+face -90 tol 5
+hold 0x41 until msg 'Changing room from 3 to 1' within 15
+walk-to -44.5,62
+walk-to -47,40
+walk-to -48,5
