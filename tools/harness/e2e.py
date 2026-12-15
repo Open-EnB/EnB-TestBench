@@ -866,7 +866,8 @@ def opcode_names():
     if _OPCODES is None:
         _OPCODES = {}
         try:
-            with open(os.path.join(ROOT, 'docs', 'data', 'packet-factory.txt'), encoding='utf-8') as f:
+            import machine
+            with open(machine.enb('docs', 'data', 'packet-factory.txt'), encoding='utf-8') as f:
                 for line in f:
                     m = re.match(r'\s*\d+ 0x([0-9A-F]{4})\s+(\w+)', line)
                     if m:
@@ -2398,8 +2399,9 @@ def summary_line(res):
 
 
 def default_exe():
-    """This tree's one client build (a worktree's own build/ in a worktree); clientrun.py refuses a missing one."""
-    return os.path.join(ROOT, 'build', 'programs', 'client', 'client.exe')
+    """The reconstruction's one client build (machine.py's enb_root); clientrun.py refuses a missing one."""
+    import machine
+    return machine.enb('build', 'programs', 'client', 'client.exe')
 
 
 # --db-snapshot (D270): the live station scenarios change the character (a warhead bought, a job item per accepted

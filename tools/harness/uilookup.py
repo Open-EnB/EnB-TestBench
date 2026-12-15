@@ -33,7 +33,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-SYMBOLS = os.path.join(REPO, 'docs', 'data', 'symbols.json')
+sys.path.insert(0, HERE)
+import machine  # noqa: E402
+SYMBOLS = machine.enb('docs', 'data', 'symbols.json')
 RETAIL_KERNEL = 0xBDADBC        # KernelClass::Instance: Get_Instance 0x443250 'mov eax, [0xBDADBC]'
 
 KERNEL_SYM = '?Instance@KernelClass@@2PAV1@A'

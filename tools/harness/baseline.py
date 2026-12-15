@@ -253,9 +253,12 @@ def registry_settings():
             'effective': _merge(hklm, vs)}
 
 
-def git_state():
+def git_state(root=None):
+    """The commit of a checkout: the reconstruction's (enb_root) by default, or the harness's own (ROOT)."""
+    root = root or machine.get('enb_root')
+
     def git(*a):
-        return subprocess.run(['git', '-C', ROOT] + list(a), capture_output=True, text=True).stdout.strip()
+        return subprocess.run(['git', '-C', root] + list(a), capture_output=True, text=True).stdout.strip()
     try:
         return {'commit': git('rev-parse', 'HEAD'),
                 'dirty': bool(git('status', '--porcelain', '--untracked-files=no'))}
@@ -503,6 +506,7 @@ def capture(args):
         'antprox': antprox_used(bool(args.live)),
         'antreplay': antreplay_used(bool(args.live)),
         'enb': git_state(),
+        'testbench': git_state(ROOT),
         'server': dict({'mode': 'live', 'server': args.live}, **({'antprox_args': args.antprox_arg}
                                                                  if args.antprox_arg else {}))
         if args.live else {'mode': 'replay'},
@@ -2252,8 +2256,9 @@ def pe_link_time(path):
     return int(os.path.getmtime(path)), 'mtime'
 
 
-def source_commit_times(root=ROOT):
-    """Commit times (newest first) of every commit touching CLIENT_SOURCES in ROOT's checkout."""
+def source_commit_times(root=None):
+    """Commit times (newest first) of every commit touching CLIENT_SOURCES in the reconstruction's checkout."""
+    root = root or machine.get('enb_root')
     r = subprocess.run(['git', 'log', '--format=%ct', 'HEAD', '--'] + list(CLIENT_SOURCES), cwd=root,
                        capture_output=True, text=True)
     return [int(x) for x in r.stdout.split()] if r.returncode == 0 else []

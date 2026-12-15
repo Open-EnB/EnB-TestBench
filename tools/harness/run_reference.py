@@ -31,11 +31,11 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(REPO, 'tools', 'vc6'))
 sys.path.insert(0, HERE)
 import machine                  # noqa: E402  (retail_install: ENB_RETAIL_INSTALL, the machine config, the default)
+sys.path.insert(0, machine.enb('tools', 'vc6'))      # VC6 builds the proxy (the EnB tree's tools)
 INSTALL = os.path.join(machine.get('retail_install'), 'EBCONFIG')
-OUT = os.path.join(REPO, 'build', 'programs', 'vidtest')
+OUT = machine.enb('build', 'programs', 'vidtest')     # the reconstruction's vidtest folder
 DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 
 SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c')

@@ -169,7 +169,7 @@ PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
 AUDIO_PROXY = os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll')     # test-plan C2 (audiolog.py build)
 SHOTS = os.path.join(ROOT, '.work', 'poc', 'shots')
 # the one client build of this tree (a worktree's own build/ in a worktree): every run's default exe
-CLIENT_EXE = os.path.join(ROOT, 'build', 'programs', 'client', 'client.exe')
+CLIENT_EXE = machine.enb('build', 'programs', 'client', 'client.exe')     # the reconstruction's (enb_root)
 
 
 class Inst:
@@ -197,7 +197,7 @@ class Inst:
 
     def prepare(self):
         if not os.path.isfile(self.src_exe):
-            raise SystemExit(f'{self.src_exe}: missing (build it: python tools/vc6/build.py link --program client, '
+            raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client, '
                              f'or give --exe PATH)')
         if self.name:
             os.makedirs(self.dir, exist_ok=True)

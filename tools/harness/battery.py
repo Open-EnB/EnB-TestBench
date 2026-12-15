@@ -28,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import machine  # noqa: E402
 
-EXACT = os.path.join(ROOT, 'build', 'programs', 'client-exact', 'client-exact.exe')
+EXACT = machine.enb('build', 'programs', 'client-exact', 'client-exact.exe')
 
 # The account screens run unpatched (/NOPATCHES): antprox-rs patches retail's class names and flags for Net-7, and a
 # patched retail stores another character for the same clicks (test-plan UI-01).

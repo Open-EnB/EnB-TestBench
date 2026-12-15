@@ -142,7 +142,8 @@ def gen(dll):
 
 
 def build(pool):
-    sys.path.insert(0, os.path.join(REPO, 'tools', 'vc6'))
+    import machine
+    sys.path.insert(0, machine.enb('tools', 'vc6'))      # VC6 builds the proxy (the EnB tree's tools)
     import vc6
     import importer as I
     os.makedirs(OUT_DIR, exist_ok=True)
