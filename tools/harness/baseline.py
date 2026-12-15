@@ -33,6 +33,8 @@ or RETAIL-UNSTABLE (the only differences are audio streams / 3D sounds or draw l
 on among themselves, leave one out); then every scenario not compared, and why: the run's left out by NAME
 arguments, a stored set's the run has no result for (SKIP under --set). Exit 1 on any DIFF or problem, or a SKIP;
 2 a stale build; 4 RETAIL-UNSTABLE (no DIFF); 3 not comparable (neither); 0 all SAME.
+A stored run given as RUN (retail against retail) is left out of the stored runs it is compared with, and its noise
+is measured over the others (scenario_noise, noise.json's rule).
 
 inputs/ holds what a second device needs to repeat a run: captures/ (the replay set antprox /REPLAY reads, machine.py
 `recordings`), records/<YYYYMMDD-HHMMSS>/ (e2e record's tracks), db/ (the test account's row and its avatars'
@@ -2207,6 +2209,10 @@ def out_sessions(top, out=print):
     return run
 
 
+def _same_dir(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def _run_input(run):
     """RUN -> (e2e run folders, a stored manifest or None). An e2e --out folder stands for its newest run's session
     folders (out_sessions)."""
@@ -2330,6 +2336,8 @@ def verify_run(args):
                if (not client or c == client) and (not env or e == env)]
     bad, apart, used = 0, 0, set()
     audio_tally = {}
+    self_dir = dirs[0] if man is not None else None   # a stored run: left out of its own comparison
+    left_out = 0
     for name in names:
         # a set folder when --set names it; else a run of several scenarios prefers a set that ran this one, and a
         # run of one scenario the scenario's own folder
@@ -2348,6 +2356,19 @@ def verify_run(args):
         ents = run_entries(d, name, superseded)
         nz = read_json(os.path.join(d, 'noise.json'))
         nzs = nz['scenarios'].get(name, {}) if 'set' in nz else nz
+        # retail against retail (a stored run's manifest.json given as RUN): the run is left out of the runs it is
+        # compared with and its noise is measured over the others alone (scenario_noise, noise.json's rule); kept,
+        # it would be its own best match and widen its own noise
+        own = [en for en in ents if self_dir is not None and _same_dir(en['dir'], self_dir)]
+        if own:
+            ents = [en for en in ents if en not in own]
+            if not ents:
+                print(f'{name}: DIFF no other stored run to compare with (the run itself is left out)'
+                      f'  [{c}/{e}/{s}]')
+                bad += 1
+                continue
+            nzs = scenario_noise(ents)
+            left_out += 1
         what, notes, hard = [], [], []     # hard: differences no scenario order explains (the verdict, a shot)
         shaky = []                          # differences the stored retail runs share among themselves
         v = e2e.verdict(results[name])
@@ -2458,6 +2479,7 @@ def verify_run(args):
             head = ('DIFF ' + '; '.join(hard + what + [f'also {RETAIL_UNSTABLE}: {x}' for x in shaky])
                     if hard or what else 'SAME ' + line)
         print(f'{name}: {head}' + (f' ({"; ".join(notes)})' if notes else '') + f'  [{c}/{e}/{s}, {len(ents)} runs'
+              + (', the run itself left out' if own else '')
               + (f'; {len(superseded)} of an older {name}.scn left out' if superseded else '') + ']')
         bad += bool(hard or what) and not apart_here
         apart += apart_here
@@ -2473,7 +2495,8 @@ def verify_run(args):
           + (f', {unstable} {RETAIL_UNSTABLE} (differ only where the stored retail runs differ among themselves)'
              if unstable else '')
           + (f', {apart} not comparable (run after another scenario than stored)' if apart else '')
-          + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else ''))
+          + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
+          + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else ''))
     return 1 if bad or (missed and args.set) else 4 if unstable else 3 if apart else 0
 
 
