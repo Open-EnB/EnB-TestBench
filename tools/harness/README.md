@@ -616,15 +616,14 @@ items to show. play6 (`/play 6`, 2026-12-14: Zanor's Net-7 capture of 2026-10-19
 and is in the default set too: its last session ends in the recording's own SERVER_HANDOFF, so antreplay logs
 'the recording's last sector session handed off; the next login gets Jupiter: end of the recording' and sends
 no hand-off of its own (the home login's line, 'Karen's entry into Jupiter', is the one both endings log). The
-default set (and the per-landing smoke set) is these 26 scenarios. Four more, named-only
+default set (and the per-landing smoke set) is these 26 scenarios. Three more, named-only
 (the `_` prefix: not in the default set), play a recording to its end, no `/stop` (2026-11-14): `_play8`
-(`/play 8`, two sector sessions, about 380 s), `_play9` (`/play 9`, three, about 340 s), `_play10` (`/play 10`,
-six, about 260 s) and `_play7` (`/play 7`, eight, about 6400 s: its session 5 alone is 5738 s; not run to its end
-yet: e2e.py keeps every event line in memory and the assert flood of that hour outgrew the host, its header has the
-numbers); each waits on every session's playback line, then antreplay's 'end of the recording; back to' and the
+(`/play 8`, two sector sessions, about 380 s), `_play9` (`/play 9`, three, about 340 s) and `_play10` (`/play 10`,
+six, about 260 s); `_play7` (about 6400 s, mostly idle) was retired on 2026-12-14 (D324: replays are the smoke check
+and EA's content, anything a server must answer is tested live); each waits on every session's playback line, then antreplay's 'end of the recording; back to' and the
 home connection's START_ACK, and passes when the client is back in the home sector and alive. A session that
 starts docked logs no 'Render: Frame Rate' on either client: its entry waits on ui_starbase.cpp's 'Changing room
-from -1' instead (`_play7`). The EA recordings (2026-12-14; reconstructed: real messages, a synthesised 20 ms
+from -1' instead. The EA recordings (2026-12-14; reconstructed: real messages, a synthesised 20 ms
 pace) are named-only too: `_play5` (`/play 5`, Ace, three sessions, starbase 10601 / sector 1060 / starbase
 10601, to its end, about 350 s), `_play3` (`/play 3`, five of its fourteen sessions, `/stop` 21 s into the fifth's
 starbase 45151, about 350 s) and `_play4` (`/play 4`, seven of ten, `/stop` 300 s into the seventh, sector

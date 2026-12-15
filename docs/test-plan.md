@@ -28,7 +28,7 @@ A function is proven the client's by the lowest layer that can see it. Byte-exac
 | L0 | **Bytes.** Each function against the client's (42,760 exact pairs), and the whole linked image section by section | `verify.py`, `pairs_cmp.py`; `tools/re/imagediff.py` | Which object a relocated field names; anything NOT EXACT |
 | L1 | **Static audits.** Relocation targets, argument slots, field offsets, unadopted seed forms, read against the client's code | `relocaudit.py` (D281), the parameter-slot audit, `layoutdiff.py`, `seedcheck.py` | What the reader did not think to compare |
 | L2 | **Trace programs.** One subsystem driven with recorded input | udpreplay, auxreplay, kerneltest, clienttest | The UI, the renderer, sound |
-| L3 | **Replay scenarios.** The whole client against antprox `/REPLAY` | `e2e.py` (25 scenarios, `_play7-10`) | Anything the recording's server did not send; client input the server must answer |
+| L3 | **Replay scenarios.** The whole client against antprox `/REPLAY` | `e2e.py` (the default set, 26 scenarios, about 5 minutes; `_play3`-`_play10` named only; D324: the smoke check and EA's own server content, no further replay features) | Anything the recording's server did not send; client input the server must answer |
 | L4 | **Live scenarios.** The whole client against the local Net-7 server, retail first | `e2e.py --live` (sb_*, sp_*) | Content the local server lacks |
 
 ## 2. What exists today
@@ -43,7 +43,7 @@ A function is proven the client's by the lowest layer that can see it. Byte-exac
 | **movietest** | Movie opened, frames drawn, task removed | Asserts only | Bink-bound |
 | **vidtest / drawcheck** | Draw-call group tables for frame 900, pixel diff | Original VIDTEST.EXE, once | D3D8 proxy |
 | **e2e default set** (25 scenarios) | Event steps, packets, 16×16-cell shot compare, `expect-ink` | Retail re-run live | D3D8 proxy |
-| **_play7–10** recordings | Back home and alive, packets | Retail run | D3D8 proxy |
+| **_play3–10** recordings (`_play7` retired 2026-12-14) | Back home and alive, packets | Retail run | D3D8 proxy |
 | **sb_*** live station set (11) | Packet names, `expect-ink` | Retail on local Net-7 | D3D8 proxy |
 | **sp_*** live space set (5) | Packets, `expect-pose` (view matrix), draw dumps | Retail on local Net-7 | D3D8 proxy |
 | **CI** (`checks.yml`) | Docs, generated files, Python tests | n/a | no C++ build |
