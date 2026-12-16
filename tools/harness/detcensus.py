@@ -375,16 +375,82 @@ def lodtrace_at(rd, fn):
     return f'{fn:X},{fn + x.start():X},{u(oa):X},{u(no):X},{u(c.group(1)):X}'
 
 
+def map_addresses(lines, names):
+    """{name: address or None} from a link map's public lines ('seg:off symbol address ...'), for the functions
+    '?name@@...'. Only the symbol column is matched: a map of MSVC's current linker also lists each function's
+    '__ehfuncinfo$?name@@...' and '__unwindtable$?name@@...' data, which are not the function."""
+    found = dict.fromkeys(names)
+    for line in lines:
+        p = line.split()
+        if len(p) < 3 or not p[1].startswith('?'):
+            continue
+        for k in names:
+            if p[1].startswith('?' + k + '@@'):
+                found[k] = int(p[2], 16)
+    return found
+
+
+def loader_at(rd, fn, is_switch):
+    """detclock.c's D3D8SHOT_BARRIER_LOADER, 'SITE,QUEUE' (hex), for LoaderThreadClass::Thread_Function at fn: the
+    return address after its Switch_Thread call (is_switch(target)) and _BackgroundQueue's root node, which the loop
+    compares with itself. VC6: mov edi, QUEUE; cmp [QUEUE], edi. The current MSVC (the port's build): cmp dword
+    [QUEUE], QUEUE. None when either is not there."""
+    import struct
+    code = rd(fn, 0x200)
+    queue = re.search(rb'\xbf(....)\x39\x3d\1', code, re.S) or re.search(rb'\x81\x3d(....)\1', code, re.S)
+    if not queue:
+        return None
+    for i in range(len(code) - 4):
+        if code[i] == 0xE8 and is_switch(fn + i + 5 + struct.unpack_from('<i', code, i + 1)[0]):
+            return f'{fn + i + 5:X},{struct.unpack("<I", queue.group(1))[0]:X}'
+    return None
+
+
+def rebase_at(rd, fn):
+    """detclock.c's D3D8SHOT_CLOCK_REBASE, 'FLAG,ORIGIN' (hex), for Get_Milliseconds at fn: its first-call flag (1
+    until the first call) and the first reading it subtracts. VC6: mov al, [FLAG]; test al, al; je. The current MSVC:
+    cmp byte [FLAG], 0; je. Both then call [timeGetTime]; mov [ORIGIN], eax. None when neither matches."""
+    import struct
+    code = rd(fn, 0x20)
+    w = (re.match(rb'\xa0(....)\x84\xc0\x74.\xff\x15....\xa3(....)', code, re.S)
+         or re.match(rb'\x80\x3d(....)\x00\x74.\xff\x15....\xa3(....)', code, re.S))
+    if not w:
+        return None
+    return f'{struct.unpack("<I", w.group(1))[0]:X},{struct.unpack("<I", w.group(2))[0]:X}'
+
+
+def loadpresent_at(rd, packets, render):
+    """detclock.c's D3D8SHOT_CLOCK_LOADPRESENT, 'PACKETS,FRAME' (hex): the return addresses after the loading view's
+    render in SpaceClientClass::Process_Packets (at packets) and in SpaceClientClass::Render (at render), each call
+    [vtable+0xC](1) of the object at this+X with the same X. VC6 (X 0x1368): packets 'mov ecx, [esi+X]; mov al,
+    [ecx+0x68]; test al, al; je; mov edx, [ecx]; push 1; call [edx+0xC]', frame 'mov ecx, [esi+X]; push 1; mov edx,
+    [ecx]; call [edx+0xC]'. The current MSVC: 'cmp byte [ecx+0x68], 0; je; mov eax, [ecx]; push 1; call [eax+0xC]' and
+    'mov ecx, [esi+X]; push 1; mov eax, [ecx]; call [eax+0xC]'. (PACKETS, FRAME) or (None, None) with what was found."""
+    pp, rr = rd(packets, 0x100), rd(render, 0x100)
+    w = (re.search(rb'\x8b\x8e(....)\x8a\x41\x68\x84\xc0\x74.\x8b\x11\x6a\x01\xff\x52\x0c', pp, re.S)
+         or re.search(rb'\x8b\x8e(....)\x80\x79\x68\x00\x74.\x8b\x01\x6a\x01\xff\x50\x0c', pp, re.S))
+    if not w:
+        return None, None
+    view = re.escape(w.group(1))
+    w2 = (re.search(rb'\x8b\x8e' + view + rb'\x6a\x01\x8b\x11\xff\x52\x0c', rr, re.S)
+          or re.search(rb'\x8b\x8e' + view + rb'\x6a\x01\x8b\x01\xff\x50\x0c', rr, re.S))
+    return packets + w.end(), render + w2.end() if w2 else None
+
+
 def release_at(rd, fn):
     """detclock.c's D3D8SHOT_BARRIER_RELEASE for WWAudioThreadsClass::Delayed_Release_Thread_Proc at fn (wwaudio
-    Threads.cpp): 'START,SITE,SITE' (hex), or None. The function keeps WaitForSingleObject's import in ebx
-    (mov ebx, [imp]) and waits twice, before the loop and at its end, as mov edx, [m_hDelayedReleaseEvent]; push edx;
-    call ebx, each after push edx of 2000 + rand() % 1000 (add edx, 0x7D0): the return addresses after both calls.
-    Retail 9FBA30,9FBA57,9FBB49."""
-    code = rd(fn, 0x140)
-    if not re.search(rb'\x8b\x1d....', code[:0x20], re.S):
+    Threads.cpp): 'START,SITE,SITE' (hex), or None. The function keeps WaitForSingleObject's import in a register
+    (mov ebx, [imp]; the current MSVC: edi) and waits twice, before the loop and at its end, each after push edx of
+    2000 + rand() % 1000 (add edx, 0x7D0): VC6 mov edx, [m_hDelayedReleaseEvent]; push edx; call ebx, the current MSVC
+    push [m_hDelayedReleaseEvent]; call edi. The return addresses after both calls. Retail 9FBA30,9FBA57,9FBB49."""
+    code = rd(fn, 0x200)
+    if re.search(rb'\x8b\x1d....', code[:0x40], re.S):
+        wait = rb'\x81\xc2\xd0\x07\x00\x00\x52\x8b\x15(....)\x52\xff\xd3'
+    elif re.search(rb'\x8b\x3d....', code[:0x40], re.S):
+        wait = rb'\x81\xc2\xd0\x07\x00\x00\x52\xff\x35(....)\xff\xd7'
+    else:
         return None
-    sites = list(re.finditer(rb'\x81\xc2\xd0\x07\x00\x00\x52\x8b\x15(....)\x52\xff\xd3', code, re.S))
+    sites = list(re.finditer(wait, code, re.S))
     events = {m.group(1) for m in sites}
     if len(sites) != 2 or len(events) != 1:
         return None
@@ -396,79 +462,90 @@ def barrier(a):
     exe = a.exe or os.path.join(_retail_release(), 'client.exe')
     rd = image_reader(exe)
     addr = dict(RETAIL)
-    if a.map:
-        for line in open(a.map, encoding='latin1'):
-            for k in addr:
-                if '?' + k + '@@' in line:
-                    addr[k] = int(line.split()[2], 16)
+    manual_lightmap = False
+    if a.map:       # another build: only what its own map names (retail's addresses mean nothing in it)
+        with open(a.map, encoding='latin1') as f:
+            lines = f.readlines()
+        addr = map_addresses(lines, list(RETAIL))
+        manual_lightmap = map_addresses(lines, ['Update_Lightmap_ManualThreaded@LandClass'])[
+            'Update_Lightmap_ManualThreaded@LandClass'] is not None
 
     def target(va):                 # a call's target, through an incremental-link thunk (jmp rel32)
         b = rd(va, 5)
         return va + 5 + struct.unpack('<i', b[1:])[0] if b[:1] == b'\xe9' else va
-    fn = addr['Thread_Function@LoaderThreadClass']
-    code = rd(fn, 0x100)
+
+    def fn(name):
+        if addr[name] is None:
+            print(f'# {name}: not in the map')
+        return addr[name]
+
+    def is_switch(t):
+        sw = addr['Switch_Thread@ThreadClass']
+        return sw is not None and (t == sw or target(t) == sw)
+
     out = []
-    m = re.search(rb'\xbf(....)\x39\x3d\1', code, re.S)
-    site = None
-    for i in range(len(code) - 5):
-        if code[i] == 0xE8:
-            t = fn + i + 5 + struct.unpack_from('<i', code, i + 1)[0]
-            if target(t) == addr['Switch_Thread@ThreadClass'] or t == addr['Switch_Thread@ThreadClass']:
-                site = fn + i + 5
-    if m and site:
-        out.append(f'D3D8SHOT_BARRIER_LOADER={site:X},{struct.unpack("<I", m.group(1))[0]:X}')
-    else:
-        print(f'# the loader: not found at {fn:X} (queue {"found" if m else "not found"}, Switch_Thread call '
-              f'{"found" if site else "not found"})')
+    loader = fn('Thread_Function@LoaderThreadClass')
+    if loader is not None:
+        v = loader_at(rd, loader, is_switch)
+        if v:
+            out.append(f'D3D8SHOT_BARRIER_LOADER={v}')
+        else:
+            print(f'# the loader: queue or Switch_Thread call not found at {loader:X}')
     lm = addr['Update_Lightmap_Threaded@LandClass']
-    code = rd(lm, 0x400)
-    for w in re.finditer(rb'\x68(....)\x53\x53', code, re.S):
-        v = struct.unpack('<I', w.group(1))[0]
-        if rd(v, 1) == b'\xe9':
-            out.append(f'D3D8SHOT_BARRIER_EXIT={v:X}')
-            break
+    if lm is not None:
+        code = rd(lm, 0x400)
+        for w in re.finditer(rb'\x68(....)\x53\x53', code, re.S):
+            v = struct.unpack('<I', w.group(1))[0]
+            if rd(v, 1) == b'\xe9':
+                out.append(f'D3D8SHOT_BARRIER_EXIT={v:X}')
+                break
+    elif manual_lightmap:
+        # no worker to hold: the land's lightmap is updated on the main thread (Update_Lightmap_ManualThreaded)
+        print('# no Update_Lightmap_Threaded: this build updates the lightmap on the main thread, no one-shot worker')
+        out.append('D3D8SHOT_BARRIER_EXIT=0')
     # the lock spin (FastCriticalSectionClass::Thread_Safe_Set_Flag: lock bts [ebx], 0; jb; jmp; call Switch_Thread):
     # the return address after its Switch_Thread call (detclock.c D3D8SHOT_CLOCK_NOADVANCE)
-    fs = addr['Thread_Safe_Set_Flag@FastCriticalSectionClass']
-    code = rd(fs, 0x40)
-    w = re.search(rb'\xf0\x0f\xba\x2b\x00\x72\x02\xeb.\xe8(....)', code, re.S)
-    if w:
-        call = fs + w.start() + 9
-        t = call + 5 + struct.unpack('<i', w.group(1))[0]
-        if target(t) == addr['Switch_Thread@ThreadClass'] or t == addr['Switch_Thread@ThreadClass']:
-            out.append(f'D3D8SHOT_CLOCK_NOADVANCE={call + 5:X}')
-    # Get_Milliseconds: mov al, [flag]; test al, al; je; call [timeGetTime]; mov [origin], eax (detclock.c
-    # D3D8SHOT_CLOCK_REBASE)
-    w = re.match(rb'\xa0(....)\x84\xc0\x74.\xff\x15....\xa3(....)', rd(addr['Get_Milliseconds'], 0x20), re.S)
-    if w:
-        out.append(f'D3D8SHOT_CLOCK_REBASE={struct.unpack("<I", w.group(1))[0]:X},{struct.unpack("<I", w.group(2))[0]:X}')
-    else:
-        print(f'# Get_Milliseconds: not found at {addr["Get_Milliseconds"]:X}')
-    # the loading view's render once per packet (SpaceClientClass::Process_Packets: mov ecx, [esi+0x1368] (LoadingView);
-    # mov al, [ecx+0x68] (IsLoading); test; je; mov edx, [ecx]; push 1; call [edx+0xC]) and the frame's own
-    # (SpaceClientClass::Render: mov ecx, [esi+0x1368]; push 1; mov edx, [ecx]; call [edx+0xC]): the return addresses
-    # after both calls (detclock.c D3D8SHOT_CLOCK_LOADPRESENT)
-    pp = addr['Process_Packets@SpaceClientClass']
-    w = re.search(rb'\x8b\x8e\x68\x13\x00\x00\x8a\x41\x68\x84\xc0\x74.\x8b\x11\x6a\x01\xff\x52\x0c', rd(pp, 0x100), re.S)
-    rr = addr['Render@SpaceClientClass']
-    w2 = re.search(rb'\x8b\x8e\x68\x13\x00\x00\x6a\x01\x8b\x11\xff\x52\x0c', rd(rr, 0x100), re.S)
-    if w and w2:
-        out.append(f'D3D8SHOT_CLOCK_LOADPRESENT={pp + w.end():X},{rr + w2.end():X}')
-    else:
-        print(f'# the loading view\'s renders: not found (Process_Packets {pp:X}: {"found" if w else "not found"}, '
-              f'Render {rr:X}: {"found" if w2 else "not found"})')
-    rel = release_at(rd, addr['Delayed_Release_Thread_Proc@WWAudioThreadsClass'])
-    if rel:
-        out.append(f'D3D8SHOT_BARRIER_RELEASE={rel}')
-    else:
-        print(f'# Delayed_Release_Thread_Proc: not found at {addr["Delayed_Release_Thread_Proc@WWAudioThreadsClass"]:X}')
-    lod = lodtrace_at(rd, addr['Optimize_LODs@PredictiveLODOptimizerClass'])
-    if lod:
-        out.append(f'D3D8SHOT_LODTRACE_AT={lod}')
-    else:
-        print(f'# Optimize_LODs: not found at {addr["Optimize_LODs@PredictiveLODOptimizerClass"]:X}')
-    if not any(o.startswith('D3D8SHOT_CLOCK_NOADVANCE') for o in out):
-        print(f'# the lock spin: not found at {fs:X}')
+    fs = fn('Thread_Safe_Set_Flag@FastCriticalSectionClass')
+    if fs is not None:
+        code = rd(fs, 0x40)
+        w = re.search(rb'\xf0\x0f\xba\x2b\x00\x72\x02\xeb.\xe8(....)', code, re.S)
+        if w:
+            call = fs + w.start() + 9
+            if is_switch(call + 5 + struct.unpack('<i', w.group(1))[0]):
+                out.append(f'D3D8SHOT_CLOCK_NOADVANCE={call + 5:X}')
+        if not any(o.startswith('D3D8SHOT_CLOCK_NOADVANCE') for o in out):
+            print(f'# the lock spin: not found at {fs:X}')
+    # Get_Milliseconds' first-call flag and origin (detclock.c D3D8SHOT_CLOCK_REBASE)
+    gm = fn('Get_Milliseconds')
+    if gm is not None:
+        v = rebase_at(rd, gm)
+        if v:
+            out.append(f'D3D8SHOT_CLOCK_REBASE={v}')
+        else:
+            print(f'# Get_Milliseconds: not found at {gm:X}')
+    # the loading view's render once per packet and the frame's own (detclock.c D3D8SHOT_CLOCK_LOADPRESENT)
+    pp, rr = fn('Process_Packets@SpaceClientClass'), fn('Render@SpaceClientClass')
+    if pp is not None and rr is not None:
+        a1, a2 = loadpresent_at(rd, pp, rr)
+        if a1 and a2:
+            out.append(f'D3D8SHOT_CLOCK_LOADPRESENT={a1:X},{a2:X}')
+        else:
+            print(f'# the loading view\'s renders: not found (Process_Packets {pp:X}: {"found" if a1 else "not found"}, '
+                  f'Render {rr:X}: {"found" if a2 else "not found"})')
+    rp = fn('Delayed_Release_Thread_Proc@WWAudioThreadsClass')
+    if rp is not None:
+        rel = release_at(rd, rp)
+        if rel:
+            out.append(f'D3D8SHOT_BARRIER_RELEASE={rel}')
+        else:
+            print(f'# Delayed_Release_Thread_Proc: not found at {rp:X}')
+    opt = fn('Optimize_LODs@PredictiveLODOptimizerClass')
+    if opt is not None:
+        lod = lodtrace_at(rd, opt)
+        if lod:
+            out.append(f'D3D8SHOT_LODTRACE_AT={lod}')
+        else:
+            print(f'# Optimize_LODs: not found at {opt:X}')
     for line in out:
         print(line)
 

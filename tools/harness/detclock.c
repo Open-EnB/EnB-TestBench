@@ -52,7 +52,7 @@
 ** that looks one up dynamically gets the hook too. A slot whose value is not the system function (another hook,
 ** e.g. d3d8shot's own GetProcAddress for D3D8SHOT_NOREGISTER, installed later over ours) is left alone.
 **   kernel32: GetTickCount, QueryPerformanceCounter / Frequency, GetSystemTime, GetSystemTimeAsFileTime,
-**             GetLocalTime, GetTimeZoneInformation, Sleep, SleepEx, WaitForSingleObject, WaitForMultipleObjects,
+**             GetSystemTimePreciseAsFileTime (the current UCRT's _ftime), GetLocalTime, GetTimeZoneInformation, Sleep, SleepEx, WaitForSingleObject, WaitForMultipleObjects,
 **             CreateThread (the static CRT's _beginthread calls it: client.exe 0xA26C2C passes threadstart and its
 **             _tiddata, whose +0x48 is the real start, recorded as the thread's crt_start)
 **   winmm:    timeGetTime          user32: GetMessageTime
@@ -148,7 +148,7 @@ enum {
 	F_TIMEGETTIME, F_GETTICKCOUNT, F_QPC, F_QPF, F_GETSYSTEMTIME, F_GETSYSTEMTIMEASFILETIME, F_GETLOCALTIME,
 	F_GETTIMEZONEINFORMATION, F_GETMESSAGETIME, F_SLEEP, F_SLEEPEX, F_WAITFORSINGLEOBJECT, F_WAITFORMULTIPLEOBJECTS,
 	F_CREATETHREAD, F_LOADLIBRARYA, F_LOADLIBRARYW, F_LOADLIBRARYEXA, F_LOADLIBRARYEXW, F_FREELIBRARY,
-	F_GETPROCADDRESS, F_COUNT
+	F_GETPROCADDRESS, F_GETSYSTEMTIMEPRECISEASFILETIME, F_COUNT
 };
 
 /* family: 0 kernel32, 1 winmm, 2 user32; clock: a read of the clock (the spin guard counts it); dyn: handed out
@@ -544,6 +544,15 @@ static void WINAPI H_GetSystemTimeAsFileTime(FILETIME *ft)
 	REAL(F_GETSYSTEMTIMEASFILETIME, void (WINAPI *)(FILETIME *))(ft);
 }
 
+/* the current UCRT's _ftime (and its system clock) reads the precise time, looked up with GetProcAddress: without
+   this hook an exe built with it (the port's) reads the real wall clock under --det */
+static void WINAPI H_GetSystemTimePreciseAsFileTime(FILETIME *ft)
+{
+	unsigned __int64 now = Count(F_GETSYSTEMTIMEPRECISEASFILETIME, ((DWORD *)&ft) - 1, 1, 0, 0);
+	if (Mode == 2) { Virtual_FileTime(now, ft); return; }
+	REAL(F_GETSYSTEMTIMEPRECISEASFILETIME, void (WINAPI *)(FILETIME *))(ft);
+}
+
 static void WINAPI H_GetSystemTime(SYSTEMTIME *st)
 {
 	unsigned __int64 now = Count(F_GETSYSTEMTIME, ((DWORD *)&st) - 1, 1, 0, 0);
@@ -928,16 +937,24 @@ static DWORD WINAPI H_WaitForMultipleObjects(DWORD n, const HANDLE *hs, BOOL all
 	return REAL(F_WAITFORMULTIPLEOBJECTS, DWORD (WINAPI *)(DWORD, const HANDLE *, BOOL, DWORD))(n, hs, all, ms);
 }
 
+/* whether a CRT thread block names start as the thread's function: the static CRT of VC6 keeps it at +0x48 of its
+   _tiddata, the current UCRT (the port's build) first in its __acrt_thread_parameter */
+static int Start_In(void *param, DWORD start)
+{
+	if (Readable(param, 4) && Thunk_Target(*(DWORD *)param) == start) return 1;
+	return Readable((char *)param + 0x48, 4) && Thunk_Target(*(DWORD *)((char *)param + 0x48)) == start;
+}
+
 static HANDLE WINAPI H_CreateThread(LPSECURITY_ATTRIBUTES sa, DWORD stack, LPTHREAD_START_ROUTINE start, LPVOID param,
 	DWORD flags, LPDWORD tidp)
 {
 	DWORD tid = 0, ra = ((DWORD *)&sa)[-1];
 	HANDLE h;
 	unsigned __int64 now = Count(F_CREATETHREAD, ((DWORD *)&sa) - 1, 6, 0, 0);
-	/* the release thread (the static CRT's _beginthread: its _tiddata's start at +0x48): its creation's clock, read
+	/* the release thread (the static CRT's _beginthread: its thread block's start, Start_In): its creation's clock, read
 	   before it can run, is its first wait's base */
 	if (RelGo && !RelCreator && param && Module_Of((DWORD)start) >= 0 && Module_Of((DWORD)param) < 0
-		&& Readable((char *)param + 0x48, 4) && Thunk_Target(*(DWORD *)((char *)param + 0x48)) == RelStart) {
+		&& Start_In(param, RelStart)) {
 		EnterCriticalSection(&Lock);
 		RelCreator = GetCurrentThreadId();
 		RelBorn = now;
@@ -958,8 +975,9 @@ static HANDLE WINAPI H_CreateThread(LPSECURITY_ATTRIBUTES sa, DWORD stack, LPTHR
 		Threads[slot].created = 1;
 		/* the static CRT's _beginthread: CreateThread(threadstart, _tiddata) with _initaddr at +0x48 (client.exe
 		   0xA26C59) */
-		if (m >= 0 && param && Module_Of((DWORD)param) < 0 && Readable((char *)param + 0x48, 4)) {
-			DWORD init = *(DWORD *)((char *)param + 0x48);
+		if (m >= 0 && param && Module_Of((DWORD)param) < 0) {
+			DWORD init = Readable(param, 4) ? *(DWORD *)param : 0;
+			if (Module_Of(init) != m && Readable((char *)param + 0x48, 4)) init = *(DWORD *)((char *)param + 0x48);
 			if (Module_Of(init) == m) Threads[slot].crt_start = init;
 		}
 		for (m = 0; m < ExitStartCount; m++) {
@@ -1034,7 +1052,9 @@ static FARPROC WINAPI H_GetProcAddress(HMODULE module, LPCSTR name)
 	int i;
 	if (!p) return p;
 	for (i = 0; i < F_COUNT; i++) {
-		if (Funcs[i].dyn && Funcs[i].real == (void *)p) {
+		/* by name too: the UCRT asks an API set module, whose answer is not kernel32's address */
+		if (Funcs[i].dyn && (Funcs[i].real == (void *)p || (i == F_GETSYSTEMTIMEPRECISEASFILETIME && Funcs[i].real
+			&& HIWORD(name) && !strcmp(name, Funcs[i].name)))) {
 			DWORD ra = ((DWORD *)&module)[-1], err = GetLastError();
 			int k;
 			EnterCriticalSection(&Lock);
@@ -1584,6 +1604,8 @@ void Detclock_Init(HMODULE self)
 	Set_Func(F_LOADLIBRARYEXW, "LoadLibraryExW", 0, 0, 0, (void *)H_LoadLibraryExW);
 	Set_Func(F_FREELIBRARY, "FreeLibrary", 0, 0, 0, (void *)H_FreeLibrary);
 	Set_Func(F_GETPROCADDRESS, "GetProcAddress", 0, 0, 0, (void *)H_GetProcAddress);
+	Set_Func(F_GETSYSTEMTIMEPRECISEASFILETIME, "GetSystemTimePreciseAsFileTime", 0, 1, 1,
+		(void *)H_GetSystemTimePreciseAsFileTime);
 	Resolve_Reals();
 
 	/* the threads already running: marked before_init */
