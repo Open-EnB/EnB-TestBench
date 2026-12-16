@@ -380,7 +380,8 @@ included, `quit_menu`: 193 draws), 1 of 732 server lines (LOGIN's client bytes; 
 also byte 128), the same anchors and input lines. ts_account tonight, 14 runs (11 retail, 3 ours): 5 one path, 9 the
 other.
 
-What still differs, each attributed:
+What still differs, each attributed (section 10: what the exact comparison has since left out, and LOGIN byte
+128 and bytes 528-538 explained):
 - **Client bytes, not time**: GLOBAL_CREATE_CHARACTER bytes 87-103 (after the first and last names' NULs: what the
   client's buffers held; the server echoes them in GLOBAL_AVATAR_LIST 891-907), LOGIN bytes 96-103 (two heap
   pointers, the same value twice) and, ours only, LOGIN byte 128 (0x60 against retail's 0xB8 in every run) and
@@ -422,3 +423,58 @@ The earlier runs of the night, before the merge of clock2's layer (same gate): t
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
 (1.1-1.2 M pixels, equal draw logs), LOGIN's TimeSent carried the host's uptime, and a model's turn on character
 select (draws 164 / 169) its phase.
+
+## 10. The client's garbage bytes: what the exact comparison does not compare
+
+`baseline.py verify --exact` and `compare-runs` leave out the message bytes the retail client never wrote and no
+server reads. The table is `tools/harness/pktmask.py` (`MASKS`), by message, field and rule, applied to retail and
+ours alike; a byte belongs there only with both kinds of evidence below. Each scenario's line says what was masked
+(`masked: LOGIN 24 bytes of 3 messages (22 differed)`; on a DIFF line in parentheses), and `compare-runs` ends with
+the total; "differed" counts the masked bytes that were unequal between the two runs. A masked byte reads `--` in
+the payload. `logcmp.py` masks none of them.
+
+| Message | Field (payload bytes) | Rule | Why the client's bytes are garbage | Test server | Net-7 (r2935 and local changes) |
+|---|---|---|---|---|---|
+| LOGIN (received, 137 bytes) | `Name[28..35]` (96-103) | `pointer_pair`: only while `Name[0]` is NUL and the two halves are equal | `ClientTaskClass::Redirect_To` builds the packet on the stack with no `-GM_NAME`; `LoginPacketClass` then writes `Name[0]` and `Name[64]` only (`app/packets/pklogin.cpp`). The 8 bytes are one heap pointer twice, left on the stack | reads the ticket, TimeSent and the name up to its NUL (`main.cpp`; `playback.cpp` `on_login` bytes 64-67) | `Connection::HandleLogin` and `Player::HandleLogin` read `join_data` and `TimeSent`; nothing reads `login_data` (bytes 68-132) |
+| GLOBAL_CREATE_CHARACTER (received, 539) | `first_name[20]` (77-96), `last_name[20]` (97-116) | `after_nul` | the creation screen writes the names with `Safe_Strncpy` / a NUL (`AvatarDescriptionClass`), which leaves what the buffer held; `Encode` sends all 20 bytes | keeps the 20 bytes and echoes them in the avatar list; reads up to the NUL (its log) | `AccountManager::CreateCharacter` reads them as C strings (`strlen`, the name checks, the SQL `AddData`); the avatar list is built from the database over a zeroed struct |
+| GLOBAL_AVATAR_LIST (sent, 1958) | the same two fields of each of the 5 slots (133 + 374 i, 153 + 374 i) | `after_nul` | the test server's echo of the row above | (writes it) | (builds the list from its database: `strcpy_s` into a zeroed struct) |
+
+The `after_nul` rule compares the text and its NUL; a field with no NUL is compared whole. A message of another size is
+not masked at all.
+
+**Differences left compared** (every other payload byte that differed between two retail runs of 2026-12-16, in
+`.work/detrun/final-gate` and in the det/gate, det/seed, det/tsrv and det/defset runs):
+
+| Bytes | What they are | When they differed |
+|---|---|---|
+| LOGIN 64-67, REQUEST_TIME 0-3, CLIENT_SET_TIME | the client's clock (read by the server and echoed) | a run that took another path, or one from before the virtual clock and its rebase |
+| LOGIN 104-107 and 108-125 | stale stack, but not random: a `time_t` of the client's wall clock and its date string (`03/16/04 12:00:20`); no server reads them (Net-7 names 108-125 `timestamp`) | with the wall clock (det/tsrv), a local time zone (det/gate before the UTC fix) or another virtual second |
+| ADVANCED_POSITIONAL_UPDATE, AUX_DATA (sent) | the playback's times, rebased on the client's clock | with the LOGIN times |
+| CLIENT_CHAT_REQUEST 0-3 (type 0x1E) | `PlayerID`, which is `rand()` after `srand(timeGetTime())` until the server's ID arrives (`client.h`) | another path or clock |
+| VERB_REQUEST 4-7, STARBASE_AVATAR_CHANGE 12-23 | the object acted on, the avatar's position: behaviour | playback timing, wall-clock runs |
+| MASTER_JOIN, GLOBAL_TICKET, SERVER_HANDOFF 16-23, GLOBAL_AVATAR_LIST sector (slot 2) | the server's own ticket and scenario | two builds of the test server |
+
+**Ours' two differences stay DIFFs** (`test_pktmask.py` holds both), and neither looks like a field the
+reconstruction forgot:
+
+- **LOGIN 128** (0x60, retail 0xB8, every run). Bytes 128-131 are a pointer left on the stack, to the client's UDP message
+  buffer (`udpconn.cpp`'s `Buffer`): 0x00BE96B8 in retail and 0x00BE9660 in client-exact, where the same five
+  instructions (0x82D5E5, 0x82D9B2, 0x82DA79, 0x82DC06, 0x82DC34) refer to it. The difference is where client-exact's
+  data lands.
+- **GLOBAL_CREATE_CHARACTER 528-538** (ours nonzero in one run of three, retail zero in every run): the padding
+  behind the ship, sized for a 27-byte skeleton name, which `Encode` never writes (EnB-Next's
+  `GlobalCreateCharacterPacket` says the same of the retail sender): the packet buffer's old contents in both
+  clients.
+
+**Measured** (2026-12-16's runs compared again, no new client runs):
+
+| Compared | Before | After |
+|---|---|---|
+| final-gate, retail-1 / retail-2 (26 scenarios) | 11 SAME; 3 with a LOGIN difference | 11 SAME; no payload byte differs in the 8,872 messages |
+| final-gate, retail-1 / ours-1 (26) | 22 SAME; 3 with LOGIN differences | 22 SAME; LOGIN byte 128 only (10 messages) |
+| `ts_charcreate`, retail / retail (det/seed S1 against S2, T1, T2; det/gate R c1 against c2, c3) | 0 of 5 SAME | 5 of 5 SAME |
+| `ts_charcreate`, retail / ours (det/gate R c1 against O c1, c2, c3) | 0 of 3 | 0 of 3: 528-538 (c1), LOGIN 128 (c2, c3) |
+| `ts_account`, retail / retail, one path of the slot click (det/gate R a1 / a3) | DIFF (LOGIN) | SAME |
+
+The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
+logs or audio (section 11 of the test plan, items 1 and 2).

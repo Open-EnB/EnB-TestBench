@@ -35,6 +35,9 @@ or RETAIL-UNSTABLE (the only differences are audio streams / 3D sounds or draw l
 on among themselves, leave one out); then every scenario not compared, and why: the run's left out by NAME
 arguments, a stored set's the run has no result for (SKIP under --set). Exit 1 on any DIFF or problem, or a SKIP;
 2 a stale build; 4 RETAIL-UNSTABLE (no DIFF); 3 not comparable (neither); 0 all SAME.
+verify --exact and compare-runs take no tolerance: every shot, draw log, audio item and message must be equal, but
+for the message bytes the client fills with garbage (pktmask.py's table, by message and field, counted on each line;
+docs/test-server.md section 10).
 A stored run given as RUN (retail against retail) is left out of the stored runs it is compared with, and its noise
 is measured over the others (scenario_noise, noise.json's rule).
 
@@ -73,6 +76,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import machine                                  # noqa: E402
+import pktmask                                  # noqa: E402  (the client's garbage bytes in messages)
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
 import logcmp                                   # noqa: E402  (the test server's log: masking, byte ranges)
 
@@ -2950,9 +2954,10 @@ def _load_run_exact(run_arg, cut=None):
             'audio_cut': e2e_cut, 'scenarios': scenarios}
 
 
-def exact_compare_scenario(a, b, mask=None, audio_cut='end'):
-    """Compare one scenario of run A against run B with zero tolerance.
-    Returns (same_bool, diffs_list, summary_str)."""
+def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None):
+    """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
+    with garbage (pktmask.MASKS), counted into MASKED when given.
+    Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked."""
     import e2e
     if mask is None:
         mask = e2e.load_shot_mask()
@@ -2964,6 +2969,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end'):
     use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
     pa = a['packets_2way'] if use_2way else a['packets_1way']
     pb = b['packets_2way'] if use_2way else b['packets_1way']
+    pa, pb, report = pktmask.mask_packets(pa, pb)
+    if masked is not None:
+        pktmask.add(masked, report)
     pdiff = packet_exact_diff(pa, pb)
     if pdiff:
         diffs.append(pdiff)
@@ -3014,11 +3022,13 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end'):
         if d_ok is False:
             diffs.append(f'database: {d_text}')
     if diffs:
-        return False, diffs, ''
+        return False, diffs, pktmask.report_text(report)
     summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
     summary += f', audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else ', no audio (0 items)'
     summary += f', database equal ({len(a["db"])} dumps)' if a['db'] or b['db'] else ', 0 database dumps'
     summary += f', of the shots {a.get("frames", 0)} fixed frames'
+    if report:
+        summary += f', {pktmask.report_text(report)}'
     return True, [], summary
 
 
@@ -3095,7 +3105,8 @@ def verify_exact_run(args):
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
-            print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{tag}')
+            masked = f' ({best[3]})' if best[3] else ''
+            print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{masked}{tag}')
             bad += 1
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
     print(f'baseline verify --exact --run: {len(names) - bad} of {len(names)} scenarios the same as the baseline'
@@ -3124,7 +3135,7 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad = 0
+    bad, masked = 0, {}
     for name in names:
         if name not in lb['scenarios']:
             print(f'{name}: DIFF missing in second run')
@@ -3135,12 +3146,14 @@ def compare_runs_cmd(args):
             bad += 1
             continue
         same, diffs, summary = exact_compare_scenario(la['scenarios'][name], lb['scenarios'][name],
-                                                      mask=mask, audio_cut=cut)
+                                                      mask=mask, audio_cut=cut, masked=masked)
         if same:
             print(f'{name}: SAME {summary}')
         else:
-            print(f'{name}: DIFF {"; ".join(diffs)}')
+            print(f'{name}: DIFF {"; ".join(diffs)}' + (f' ({summary})' if summary else ''))
             bad += 1
+    if masked:
+        print(f'baseline compare-runs: client garbage, all scenarios: {pktmask.report_text(masked)}')
     print(f'baseline compare-runs: {len(names) - bad} of {len(names)} scenarios the same')
     return 1 if bad else 0
 

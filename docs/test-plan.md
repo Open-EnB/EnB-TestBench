@@ -521,9 +521,14 @@ What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout
 Open, in order:
 1. The 1-frame jitter (the UI sound in pda_pages; the slot-click split in ts_account; probably one cause).
 2. The flight under the virtual clock (play1's warp target): the clock changes what the client does there.
-3. The client's own garbage bytes in messages (LOGIN 96-103, GLOBAL_CREATE_CHARACTER's name leftovers): mask them
-   by message field in the exact compare, with evidence that the server ignores them.
-4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 (garbage in one run of three, zero in retail): an
-   uninitialized field in the reconstruction? (EnB §4 F).
+3. Done (2026-12-16): the exact comparison leaves out the client's garbage bytes by message and field
+   (`tools/harness/pktmask.py`; LOGIN's stale heap pointers at 96-103, the leftovers after GLOBAL_CREATE_CHARACTER's
+   first and last names and their echo in GLOBAL_AVATAR_LIST), counted on every scenario's line; no server reads
+   them. The same runs compared again: retail against retail has no differing message byte left in the default set
+   (11 / 26 SAME as before: those scenarios also differ in pictures or audio), `ts_charcreate` 5 of 5 SAME
+   (`docs/test-server.md` section 10).
+4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 stay DIFFs. Byte 128 is part of a pointer left on the stack,
+   to the UDP message buffer, which sits at another address in client-exact; 528-538 is padding no client writes
+   (`docs/test-server.md` section 10). To decide (EnB §4 F): close both as not the reconstruction's, or mask them.
 5. The store captured again under `--det` (phase 6) once 1-2 are fixed; then the live scenarios moved to the test
    server in the order they need it.
