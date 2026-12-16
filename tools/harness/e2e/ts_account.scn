@@ -1,0 +1,135 @@
+name: TS-05 account screens against the test server (UI-02's steps): the Account Management menu and the registration pages, each left by its own back-out; character select's slots; every Previous out of creation; the server list; Previous to the login screen; the world (the recorded Jupiter entry) and Quit to Login
+# test-plan §11 phase 3S: UI-02 (ui_account.scn) on the test server. e2e.py --testserver jupiter_karen run ts_account.
+# Changed from ui_account: the server's log lines; the world is space (Karen's recorded Jupiter entry), not a
+# station, and never goes draws-stable, so a fixed pause stands for its wait.
+timeout: 480
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+move gadget login.account
+alive 1
+click gadget login.account
+wait-quiet proxy 1.0 within 20
+shot acct_menu
+click gadget acct.edit
+wait-quiet proxy 1.0 within 20
+shot acct_edit_box
+click gadget acct.edit.no
+wait-quiet proxy 1.0 within 20
+shot acct_edit_no
+click gadget acct.cancel
+wait-quiet proxy 1.0 within 20
+shot acct_closed
+move gadget login.account
+alive 1
+click gadget login.account
+wait-quiet proxy 1.0 within 20
+click gadget acct.register
+wait-quiet proxy 1.5 within 30
+shot reg_notice
+click gadget reg.continue
+wait-quiet proxy 1.5 within 30
+shot reg_page2
+click gadget reg.cancel
+wait-quiet proxy 1.5 within 30
+shot reg_cancelled
+move gadget login.account
+alive 1
+click gadget login.account
+wait-quiet proxy 1.0 within 20
+click gadget acct.code
+wait-quiet proxy 1.5 within 30
+shot code_page
+click gadget reg.back
+wait-quiet proxy 1.5 within 30
+shot code_back
+click gadget acct.cancel
+wait-quiet proxy 1.0 within 20
+include _login_ts_relogin
+alive 2
+shot account_select
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+shot slot0
+click gadget select.slot1
+wait-quiet proxy 1.0 within 20
+click gadget select.slot2
+wait-quiet proxy 1.0 within 20
+shot slot2
+click gadget select.slot3
+wait-quiet proxy 1.0 within 20
+shot slot3
+click gadget select.enter
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_class
+click gadget create.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_to_select
+click gadget select.slot3
+wait-quiet proxy 1.0 within 20
+click gadget select.enter
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.next
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_avatar_to_class
+click gadget create.next
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.next
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_ship_to_avatar
+click gadget create.next
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.next
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget name.server0
+wait-quiet proxy 1.0 within 20
+shot server_list
+click gadget name.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_name_to_ship
+click gadget create.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget create.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_all_to_select
+move gadget select.previous
+alive 1
+click gadget select.previous
+wait-quiet proxy 1.5 within 40
+alive 3
+shot back_to_login
+include _login_ts_relogin
+alive 2
+shot select_again
+click gadget select.slot0
+click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'START_ACK' within 120
+alive 8
+key esc
+alive 2
+shot quit_menu
+click gadget quit.login
+wait-quiet proxy 2.0 within 60
+shot quit_to_login
+alive 2

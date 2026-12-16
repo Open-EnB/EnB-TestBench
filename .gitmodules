@@ -1,0 +1,3 @@
+[submodule "tools/testserver/external/EnB-Next"]
+	path = tools/testserver/external/EnB-Next
+	url = https://github.com/Open-EnB/EnB-Next.git

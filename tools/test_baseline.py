@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'harness'))
 import baseline  # noqa: E402
 import bmp2png  # noqa: E402
+import e2e  # noqa: E402
 import machine  # noqa: E402
 
 
@@ -1211,6 +1213,200 @@ class StaleGuard(unittest.TestCase):
         ok, lines = self.guard([1])
         self.assertFalse(ok)
         self.assertIn('not found', lines[0])
+
+
+class ExactMode(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run_dir(self, parent, name, scenario='scn', pixel=None, world_x=0, audio_items=None,
+                 events_pkts=None, stored=False, box=None):
+        d = os.path.join(parent, name)
+        os.makedirs(d, exist_ok=True)
+        shot_name = 'shot_one_00010.png'
+        shot_path = os.path.join(d, shot_name)
+        rows = []
+        for y in range(64):
+            row = bytearray([10] * (3 * 64))
+            if box and box[1] <= y < box[3]:
+                for x in range(box[0], box[2]):
+                    row[3 * x: 3 * x + 3] = b'\xff\xff\xff'
+            if pixel and y == pixel[1]:
+                x = pixel[0]
+                row[3 * x: 3 * x + 3] = b'\xfe\x00\x00'
+            rows.append(bytes(row))
+        bmp2png.write_png(shot_path, 64, 64, rows)
+        lg = drawlog()
+        lg['draws'][0]['world'] = list(IDENT[:12]) + [world_x] + list(IDENT[13:])
+        baseline.write_json(os.path.join(d, 'shot_one_00010.json'), lg)
+        with open(os.path.join(d, 'e2e.log'), 'w', encoding='utf-8') as f:
+            f.write(f'00:00:00 scenario {scenario}\n00:00:01   shot one taken\n')
+        with open(os.path.join(d, f'result-{scenario}.json'), 'w', encoding='utf-8') as f:
+            json.dump({'name': scenario, 'passed': True, 'expected_fail': None, 'tick_end': 500}, f)
+        if events_pkts is None:
+            events_pkts = [
+                '00:00:00.100 Sector connection #1: received LOGIN 0x0002, 137 bytes',
+                '00:00:00.110 Sector connection #1: sent CLIENT_SET_TIME 0x0034, 12 bytes',
+                '00:00:00.120 Sector connection #1: received KEEP_ALIVE 0x0001, 4 bytes',
+                '00:00:00.130 Sector connection #1: sent START 0x0005, 4 bytes',
+            ]
+        with open(os.path.join(d, 'events.log'), 'w', encoding='utf-8') as f:
+            f.write(f'  0.01 e2e     scenario {scenario}\n')
+            for line in events_pkts:
+                f.write(f'  0.10 antprox 15/12/26 {line}\n')
+        baseline.write_json(os.path.join(d, 'packets.json'), {scenario: ['LOGIN 137']})
+        if audio_items is None:
+            audio_items = [
+                {'ev': 'open', 'h': 'm1', 'file': '1492_00_323Se.mp3', 'tick': 100, 'f': 1, 't': 10},
+                {'ev': 'start', 'h': 'm1', 'snd': '1492_00_323Se.mp3', 'tick': 110, 'f': 1, 't': 20},
+                {'ev': 'start', 'h': 's1', 'snd': 'aa:10', 'tick': 120, 'f': 2, 't': 30},
+            ]
+        with open(os.path.join(d, 'audio.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'ev': 'load', 'hash': 'aa', 'size': 10, 'type': 'click.wav'}) + '\n')
+            for ev in audio_items:
+                f.write(json.dumps(ev) + '\n')
+        if stored:
+            aud_file = f'audio-{scenario}.json'
+            summ = baseline.session_audio(d, [(scenario, {'tick_end': 500})], 'end')[0][scenario]
+            baseline.write_json(os.path.join(d, aud_file), summ)
+            files = {fn: {'sha256': baseline.sha256_file(os.path.join(d, fn)),
+                          'bytes': os.path.getsize(os.path.join(d, fn))}
+                     for fn in sorted(os.listdir(d))}
+            baseline.write_json(os.path.join(d, 'manifest.json'), {
+                'schema': 1, 'scenario': scenario, 'verdict': 'PASS',
+                'client': {'name': 'retail-00000000'}, 'env': 'box-64x64',
+                'shots': [['one', shot_name]], 'drawlogs': [['one', 'shot_one_00010.json']],
+                'audio': aud_file, 'files': files,
+            })
+        return d
+
+    def _run_cli(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main(list(argv))
+        return rc, out.getvalue()
+
+    def test_compare_runs_copy_is_same(self):
+        a = self._run_dir(self.tmp.name, 'a')
+        b = os.path.join(self.tmp.name, 'b')
+        shutil.copytree(a, b)
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME', out)
+        self.assertIn('4 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items)', out)
+        self.assertIn('baseline compare-runs: 1 of 1 scenarios the same', out)
+
+    def test_diff_one_pixel_and_shot_mask(self):
+        a = self._run_dir(self.tmp.name, 'a')
+        b = self._run_dir(self.tmp.name, 'b', pixel=(10, 20))
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF', out)
+        self.assertIn('shot one: 1 pixel(s) differ, box 10,20-11,21', out)
+        # pure-Python fallback matches numpy path
+        pa = os.path.join(a, 'shot_one_00010.png')
+        pb = os.path.join(b, 'shot_one_00010.png')
+        wa, ha, na, ra = e2e.read_shot(pa)
+        wb, hb, nb, rb = e2e.read_shot(pb)
+        self.assertEqual(baseline.shot_exact_diff(pa, pb), {'differ': 1, 'box': (10, 20, 11, 21)})
+        self.assertEqual(baseline._shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb),
+                         (1, (10, 20, 11, 21)))
+        # pixel inside shot_mask is ignored, pixel outside is reported
+        self.assertEqual(baseline.shot_exact_diff(pa, pb, ignore=[(8, 16, 16, 24)]),
+                         {'differ': 0, 'box': None})
+        self.assertEqual(baseline._shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=[(8, 16, 16, 24)]),
+                         (0, None))
+
+    def test_diff_matrix_value_no_slack_no_multiset(self):
+        a = self._run_dir(self.tmp.name, 'a')
+        b = self._run_dir(self.tmp.name, 'b', world_x=1e-6)
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('draw log one: draw 0 world[12]: 0 vs 1e-06', out)
+        # draw order / extra draw is DIFF (no multiset fallback)
+        c = self._run_dir(self.tmp.name, 'c')
+        baseline.write_json(os.path.join(c, 'shot_one_00010.json'), drawlog(extra_at=0))
+        rc, out = self._run_cli('compare-runs', a, c)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('draw log one: draw 1 call:', out)
+
+    def test_diff_audio_item_strict_2d_and_random_set(self):
+        a = self._run_dir(self.tmp.name, 'a')
+        # 2D item changed (click.wav -> other): exact mode catches it
+        b = self._run_dir(self.tmp.name, 'b', audio_items=[
+            {'ev': 'open', 'h': 'm1', 'file': '1492_00_323Se.mp3', 'tick': 100, 'f': 1, 't': 10},
+            {'ev': 'start', 'h': 'm1', 'snd': '1492_00_323Se.mp3', 'tick': 110, 'f': 1, 't': 20},
+            {'ev': 'stop', 'h': 's1', 'snd': 'aa:10', 'tick': 120, 'f': 2, 't': 30},
+        ])
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('audio: item 2: start s click.wav vs stop s click.wav', out)
+        # AUDIO_RANDOM_SETS variant (323Se vs 324Se) is NOT tolerated in exact mode
+        c = self._run_dir(self.tmp.name, 'c', audio_items=[
+            {'ev': 'open', 'h': 'm1', 'file': '1492_00_324Se.mp3', 'tick': 100, 'f': 1, 't': 10},
+            {'ev': 'start', 'h': 'm1', 'snd': '1492_00_324Se.mp3', 'tick': 110, 'f': 1, 't': 20},
+            {'ev': 'start', 'h': 's1', 'snd': 'aa:10', 'tick': 120, 'f': 2, 't': 30},
+        ])
+        rc, out = self._run_cli('compare-runs', a, c)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('audio: item 0: open m 1492_00_323Se.mp3 vs open m 1492_00_324Se.mp3', out)
+
+    def test_diff_packet_both_ways_and_keepalive(self):
+        a = self._run_dir(self.tmp.name, 'a')
+        # server -> client ('sent') packet changed
+        b = self._run_dir(self.tmp.name, 'b', events_pkts=[
+            '00:00:00.100 Sector connection #1: received LOGIN 0x0002, 137 bytes',
+            '00:00:00.110 Sector connection #1: sent CLIENT_SET_TIME 0x0034, 16 bytes',
+            '00:00:00.120 Sector connection #1: received KEEP_ALIVE 0x0001, 4 bytes',
+            '00:00:00.130 Sector connection #1: sent START 0x0005, 4 bytes',
+        ])
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('packets 4 vs 4: message 1: sent CLIENT_SET_TIME 12 vs sent CLIENT_SET_TIME 16', out)
+        # KEEP_ALIVE is not skipped in exact mode
+        c = self._run_dir(self.tmp.name, 'c', events_pkts=[
+            '00:00:00.100 Sector connection #1: received LOGIN 0x0002, 137 bytes',
+            '00:00:00.110 Sector connection #1: sent CLIENT_SET_TIME 0x0034, 12 bytes',
+            '00:00:00.130 Sector connection #1: sent START 0x0005, 4 bytes',
+        ])
+        rc, out = self._run_cli('compare-runs', a, c)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('packets 4 vs 3: message 2: received KEEP_ALIVE 4 vs sent START 4', out)
+
+    def test_verify_exact_run_against_store_and_set(self):
+        store = os.path.join(self.tmp.name, 'store')
+        scen_dir = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        # Note: intentionally no noise.json written; verify --exact must not need it
+        s1 = self._run_dir(scen_dir, '20261216-000001', stored=True)
+        self._run_dir(scen_dir, '20261216-000002', stored=True)
+        mine = self._run_dir(self.tmp.name, 'mine')
+        rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine,
+                                '--client', 'retail-00000000', '--env', 'box-64x64')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME', out)
+        self.assertIn('2 runs]', out)
+        # stored run leaves itself out and still passes against the other identical stored run
+        rc, out = self._run_cli('verify', '--exact', '--store', store,
+                                '--run', os.path.join(s1, 'manifest.json'))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('1 runs, the run itself left out', out)
+        # set mode with missing scenario fails
+        set_dir = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'myset')
+        make_set_run(set_dir, '20261216-000003', order=('a', 'b'), logs=drawlog())
+        partial = make_set_run(self.tmp.name, 'partial', order=('a',), stored=False, logs=drawlog())
+        rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', partial, '--set', 'myset')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('a: SAME', out)
+        self.assertIn('SKIP: b', out)
+
+    def test_cli_validation(self):
+        with self.assertRaises(SystemExit):
+            baseline.main(['verify', '--exact'])
+        with self.assertRaises(SystemExit):
+            baseline.main(['compare-runs', 'only_one'])
 
 
 if __name__ == '__main__':

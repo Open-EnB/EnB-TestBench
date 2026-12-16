@@ -14,8 +14,8 @@
 **   D3D8SHOT_DIR    folder for the log and the screenshots (default: the current directory)
 **   D3D8SHOT_EVERY  save every Nth presented frame (default 0: none)
 **   D3D8SHOT_FRAMES also save these frames, comma-separated (1 = the first frame presented); with D3D8SHOT_DRAWLOG=1
-**                   each is draw-logged too, as shot_frame_NNNNN.json and .bmp (a shot at a fixed frame: what the
-**                   clock layer's runs are compared at, detclock.c)
+**                   and the clock layer on (D3D8SHOT_CLOCK) each is draw-logged too, as shot_frame_NNNNN.json and .bmp
+**                   (a shot at a fixed frame: what the clock layer's runs are compared at, detclock.c)
 **   D3D8SHOT_MAX    at most this many screenshots (default 200)
 **   D3D8SHOT_DUMP   dump every draw call of these frames, comma-separated (M2.4: the land's geometry). With it set
 **                   (0: no frame, only the buffers shadowed from the start), a trigger shot named dump_* also dumps
@@ -1381,7 +1381,7 @@ static void Frame_Present(void *dev)
 		TriggerName[0] = 0;
 		return;
 	}
-	if (DrawLog && !LogFrame && Listed(Presented + 1)) {	/* a listed frame next: draw-logged as shot_frame_N */
+	if (DrawLog && !LogFrame && Detclock_Mode() && Listed(Presented + 1)) {	/* a listed frame next: draw-logged as shot_frame_N */
 		strcpy(TriggerName, "frame");
 		FrameLog = 1;
 		Start_Draw_Log(Presented + 1);
@@ -1936,6 +1936,7 @@ unsigned long WINAPI D3d8shot_Frame(void)
 	return (unsigned long)(Presented + 1);
 }
 
+static void Detnet_Init(void);
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
@@ -1945,6 +1946,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
 		Hook_Safety();
 		Detclock_Init(inst);
+		Detnet_Init();		/* the test server redirect (detnet.c), off without DETNET_SERVER */
 	}
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
@@ -1957,3 +1959,4 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 }
 
 #include "d3d8shot_ui.c"
+#include "detnet.c"

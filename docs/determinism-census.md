@@ -1,4 +1,4 @@
-# Determinism census and the virtual clock (test-plan section 11, phases 0-1)
+# Determinism census, the virtual clock and the frame barrier (test-plan section 11, phases 0-2)
 
 Where the client reads time, sleeps, waits and starts threads; what the clock layer (`tools/harness/detclock.c`,
 built into the d3d8shot proxy) does with each; and what two runs under it measure. Retail is the Net-7-era
@@ -15,6 +15,10 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 | `D3D8SHOT_CLOCK=virtual` | counted, and answered from the virtual clock (below) |
 | `D3D8SHOT_CLOCK=virtual-fast` | virtual, without real sleeps or pacing (e2e misses its first event with it: below) |
 | `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` | the frame barrier for the texture loader (phase 2, below): retail `94A070,C01280`, ours (client-exact of 2026-12-14) `94A080,C00FA0` |
+| `D3D8SHOT_BARRIER_EXIT=START,...` | one-shot workers finished at the next Present (below): retail `40C39C`, ours `40561E` (the lightmap worker) |
+
+`python tools/harness/detcensus.py barrier [--exe EXE --map MAP]` prints both for an exe from its code (retail
+without a map; ours moves them at every link, so give its map).
 | `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` |
 | `D3D8SHOT_FRAMES=F,...` with e2e | fixed-frame shots, each draw-logged (`shot_frame_NNNNN.json` / `.png`) |
 
@@ -88,7 +92,11 @@ Threads (retail and ours alike; `detcensus.py show`, `all_threads`):
 | Bink I/O (two) | binkw32+0x1D940 | binkw32 | **harmless** (the movie's frames are equal in every virtual run) |
 | WWAudio delayed release | `WWAudioThreadsClass::Delayed_Release_Thread_Proc` 0x9FBA30 | `beginthread` <- `Add_Delayed_Release_Object` | **harmless** (frees sounds) |
 | system threads (ntdll thread pool, the driver, COM) | ntdll+0x54F80 etc. | Windows | not patched; read the real clock |
-| not started in world_entry | `LandClass::Update_Lightmap_Threaded` 0x46DDD0, `SettingsStoreClass::Start_Check_Thread` 0x7CB8A0, `RenderStateClass` 0x4580D0, `ThreadFactory::startThread` 0x8B52D0 / 0x8B5360, UDP 0x8C1C0C | - | not checked (space / land scenarios) |
+| never started in retail | `LandClass::Update_Lightmap_Threaded` 0x46DDD0 (its worker `Lightmap_Thread` 0x46D880, thunk 0x40C39C) and `SettingsStoreClass::Start_Check_Thread` 0x7CB8A0: no reference to either function or to its thunk (0x404958, 0x40D7E7) anywhere in client.exe | - | **harmless** (dead code; the exit barrier below would serve the lightmap worker in a build that calls it) |
+| the lkey check | `Check_Thread_Proc` (thunk 0x406E56), created by `SettingsStoreClass::Unknown_7CB6F0`'s CreateThread 0x7CB816, polled with GetExitCodeThread every frame of the login and game tasks | 0x7CB6F0 | first 90 minutes (virtual) after the settings store is made (`NextLKeyCheckTime = now + 5400000`), then every 15-115: no scenario reaches it. **gate** (an HTTP check) and the exit barrier (`D3D8SHOT_BARRIER_EXIT=406E56`) |
+| not started in world_entry or play1 | `RenderStateClass` 0x4580D0, `ThreadFactory::startThread` 0x8B52D0 / 0x8B5360, UDP 0x8C1C0C | - | not checked |
+
+play1 (a recorded session in space, census run p1) starts the same six client threads as world_entry and no other.
 
 ## Measurements
 
@@ -103,6 +111,7 @@ typed; the only outside input is the version check). 18 fixed frames 30..3000, e
 | ip1 / ip2 | census60 (real clock, 60 Hz) | 9 / 18 (frames 200-1200, 2400 differ) | 9 / 18 |
 | o1 / o2 (ours) | virtual | 18 / 18 | 18 / 18 |
 | i1 / o1 (retail / ours) | virtual | 18 / 18 | 18 / 18 |
+| f1 / f2, i1 / f1, f1 / f3 (ours), i1 / bi1 | virtual with the barriers on (the final build, commit c33b1e2's DLL) | 18 / 18 each | 18 / 18 each |
 
 (An unpaced census control, ic1 / ic2, also matched 18 / 18: unthrottled at ~2200 frames a second its frames
 30-3000 cover only the first 1.4 s, the splash. census60 is the fair control.) Frame counts: every virtual run has
@@ -130,7 +139,7 @@ time, as today):
 - c1 / c2 (census, real clock): the same 170 draws in the same order; the planet and the blink differ too.
 
 **The pointer-keyed-container question.** No draw-order difference was seen between any two runs: the world's 170
-draws came in the same order in v7, v8, v9, v10, ov1, c1 and c2 (`.work/drawdiff.py`: "same multiset, equal in
+draws came in the same order in v7, v8, v9, v10, ov1, c1 and c2 (`detcensus.py draws`: "same multiset, equal in
 place without the world matrix: 170 of 170"); the login and movie frames' draws too. Heap addresses do differ
 between runs (other threads allocate at their own pace), so a container keyed by pointer that orders draws would
 show here; none does in these scenes. Not checked: scenes with many objects of one kind (space with ships,
@@ -154,12 +163,12 @@ main thread until the loader is parked with the queue empty (real time; given up
 `timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
 
 Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
-`.work/align.py`), the main thread's sleep ms and the virtual-clock step per frame after it:
+`detcensus.py align`), the main thread's sleep ms and the virtual-clock step per frame after it:
 
 | Runs | Barrier | The frame after the load's flush (sleep ms, step) | Aligned frames equal after the load |
 |---|---|---|---|
 | v7, v8, v9, v10 | off | (17, 33.3), (18, 33.3), (21, 33.3), (18, 33.3): the main thread waits on the loader as long as it takes, and the clock skips a frame | 255-264 of 255-268, differing exactly there |
-| b1, b2, b3 (retail) | on | (2, 16.7) in all three | b2 / b3 267 of 268 (one frame later a replay packet: 39 calls, +1 wait) |
+| b1, b2, b3, fw1, fw2 (retail) | on | (2, 16.7) in all five | b2 against fw1, fw2: 268 of 268; b3 267 of 268 (one frame, a replay packet: 39 calls, +1 wait); b1 242 of 244 (its load took 602 cycles) |
 | bo1, bo2 (ours) | on | (2, 16.7) | equal to retail b2 in all 259 / 268 |
 
 b2 and b3 happened to take the clicks at the same frames (the load at frame 933, the trigger shot at 1073 in
@@ -168,10 +177,18 @@ pixels too; frame 1150 differs only in the planet's matrix (a server time correc
 with the barrier on (bi1) is unchanged (18 / 18 against i1). The load itself took 601 one-ms cycles in b2, b3, bo1,
 bo2, v8-v10 and 602 in b1 and v7: not attributed (the sector's packets arriving during it, not checked).
 
+**One-shot workers** (`D3D8SHOT_BARRIER_EXIT=START,...`, the address CreateThread is given): such a thread finishes,
+as the main thread sees it, at the first Present after its creation; a zero-timeout `WaitForSingleObject` on its
+handle in the frame it was created answers WAIT_TIMEOUT without asking (`Update_Lightmap_Threaded` polls right
+after CreateThread), and at the next Present the main thread waits for it to exit (10 s bound). Built for the
+lightmap worker (retail 40C39C, ours 40561E: both jump to 0x46D880) and the lkey check (406E56); **not exercised**:
+no scenario starts either (a 330 s virtual-fast idle run reached 13.9 virtual minutes, not the lkey check's 90).
+
 Not settled by the barrier: the texture kinds 17 (64x64 DXT, 2 levels) and 18 (32x32 A8R8G8B8) are first created in
 either order (retail c1, c2, v7, b1-b3 and ours oc1, ov1, bo1 one way; v8-v10 and ours bo2 the other): it varies
 with the barrier on, so it is not the loader thread. Every virtual run creates 1825 textures by the world shot, every
-census run 1824 (not checked which one).
+census run 1824: one more 64x64 one-level DXT2 texture (5 created against 4, 3 released in both; not checked
+which).
 
 ## What is left (the census's verdicts)
 

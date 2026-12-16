@@ -1,0 +1,93 @@
+// One EA-UDP (CORD) service of the test server, the master or a sector: a handshake port where SYN1 and SYN2
+// arrive and a data port announced in ACK2, both on the server's address, and a CordConnection (EnB-Next,
+// server side) per client port. ACK1 and ACK2 leave from the handshake port, everything else from the data port
+// (the client checks: EnB-Next's net_tests). Each CORD message holds game packets ({u16 size, u16 opcode,
+// payload}); every packet in and out is logged, the datagrams and acks under them are not.
+#pragma once
+
+#include "clock.h"
+#include "msglog.h"
+
+#include "crypto/rsa.h"
+#include "net/cord_connection.h"
+#include "packets/packet_codec.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+
+namespace testserver {
+class CordService;
+
+class CordPeer : public enb::DatagramSink {
+public:
+    CordPeer(CordService &service, std::string name, std::uint32_t address, std::uint16_t port)
+        : service_(service), name_(std::move(name)), address_(address), port_(port) {}
+    void send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) override;
+
+    CordService &service_;
+    std::string name_;
+    std::uint32_t address_; // the client's, host order: replies go where its datagrams came from
+    std::uint16_t port_;
+    std::optional<enb::CordConnection> conn;
+    std::optional<std::uint16_t> channel; // the server's reliable ordered channel, opened on the first send
+    bool opened = false;
+};
+
+class CordService {
+public:
+    // A packet from a client: (peer, opcode, payload)
+    using Handler = std::function<void(CordPeer &, std::uint16_t, std::span<const std::uint8_t>)>;
+
+    CordService(std::string name, const TestClock &clock, MessageLog &log, const enb::RsaPrivateKey &key,
+                std::uint32_t cookie_seed)
+        : name_(std::move(name)), clock_(clock), log_(log), key_(key), cookie_(cookie_seed) {}
+    ~CordService() { close(); }
+
+    bool open(std::uint32_t address, std::uint16_t handshake_port, std::uint16_t data_port);
+    void close();
+    void add_reads(fd_set &reads) const;
+    void serve(const fd_set &reads);
+    // Every connection's resends, acks and keep-alive (EnB-Next asks for about every 100 ms)
+    void pump();
+    void send_frame(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload, const std::string &what);
+    template <typename P> void send(CordPeer &peer, const P &packet, const std::string &what) {
+        const auto payload = enb::encode_payload(packet);
+        if (!payload.value) {
+            log_.event(peer.name_, what + ": not encoded");
+            return;
+        }
+        send_frame(peer, static_cast<std::uint16_t>(P::opcode), *payload.value, what);
+    }
+
+    Handler on_packet;
+    [[nodiscard]] std::uint32_t address() const { return address_; }
+    [[nodiscard]] std::uint16_t handshake_port() const { return handshake_port_; }
+
+private:
+    friend class CordPeer;
+    void receive(SOCKET s, bool handshake);
+    void read_messages(CordPeer &peer);
+
+    std::string name_;
+    const TestClock &clock_;
+    MessageLog &log_;
+    const enb::RsaPrivateKey &key_;
+    std::uint32_t cookie_;
+    std::uint32_t address_ = 0;
+    std::uint16_t handshake_port_ = 0;
+    std::uint16_t data_port_ = 0;
+    SOCKET handshake_ = INVALID_SOCKET;
+    SOCKET data_ = INVALID_SOCKET;
+    std::map<std::uint64_t, std::unique_ptr<CordPeer>> peers_; // by the client's address << 16 | port
+    int count_ = 0;
+    std::uint64_t last_pump_ = 0;
+};
+} // namespace testserver

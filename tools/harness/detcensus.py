@@ -8,6 +8,17 @@
     python tools/harness/detcensus.py frames RUN_A RUN_B
         detclock_frames.txt of two runs: the first frame where the virtual clock, the main thread's hooked-call
         sequence (hash) or its sleeps part, and how many frames agree.
+    python tools/harness/detcensus.py align RUN RUN...
+        the runs aligned at the sector load (the first frame whose main-thread sleep is >= 500 ms: the 1 ms waits while
+        the sector initializes), then the main thread's sleep ms and the clock's step per frame after it compared
+        with the first run's
+    python tools/harness/detcensus.py draws A.json B.json
+        two draw logs' draws classified: equal in place, the same multiset (order), or differing only in the world
+        matrix (which draws), and the views and texture_life
+    python tools/harness/detcensus.py barrier [--exe EXE] [--map MAP]
+        the frame barrier's environment for an exe (detclock.c): D3D8SHOT_BARRIER_LOADER=SITE,QUEUE and
+        D3D8SHOT_BARRIER_EXIT=START, found in the exe's code (retail's addresses without --map; with the exe's VC6
+        map, its own: ours moves them at every link). Prints the assignments, or says what it could not find.
     python tools/harness/detcensus.py shots RUN_A RUN_B
         every shot_*.json / *.png / frame_*.bmp pair of the two runs by name: draw logs byte for byte, pixels exactly
         (the PNG's decoded rows), and the frame numbers.
@@ -278,6 +289,114 @@ def shots(a):
     print(f'{same} of {total} equal')
 
 
+def align(a):
+    def rd(run):
+        rows = read_frames(run)
+        start = next(i for i, x in enumerate(rows) if int(x[4]) >= 500 and int(x[0]) > 10)
+        seq = [(int(x[4]), round(float(x[1]) - float(rows[i - 1][1]), 2)) for i, x in enumerate(rows) if i >= start]
+        return int(rows[start][0]), seq
+    data = [(r, rd(r)) for r in a.runs]
+    for r, (load, seq) in data:
+        print(f'{r}: the load at frame {load}; (sleep ms, step ms) from it: {seq[:5]} ... ({len(seq)} frames)')
+    base = data[0][1][1]
+    for r, (load, seq) in data[1:]:
+        n = min(len(base), len(seq))
+        diff = [i for i in range(n) if base[i] != seq[i]]
+        print(f'  against the first: {n - len(diff)} of {n} aligned frames equal; differing offsets {diff[:12]}')
+
+
+def draws(a):
+    def load_log(p):
+        j = json.load(open(p))
+        tex = j['textures']
+
+        def key(d, world):
+            t = tuple(tex[i]['hash'] if i is not None and 0 <= i < len(tex) else None for i in (d.get('tex') or []))
+            k = (d['call'], d['prim'], d['prims'], d['verts'], d['stride'], d['fvf'], t, tuple(d['rs']), json.dumps(d['ts']))
+            return repr(k + ((tuple(round(x, 3) for x in d['world']),) if world else ()))
+        return j, [key(d, False) for d in j['draws']], [key(d, True) for d in j['draws']]
+    ja, a0, a1 = load_log(a.a)
+    jb, b0, b1 = load_log(a.b)
+    n = min(len(a0), len(b0))
+    print(f"frames {ja['frame']} / {jb['frame']}, draws {len(a0)} / {len(b0)}")
+    print(f'  equal in place without the world matrix: {sum(1 for i in range(n) if a0[i] == b0[i])} of {n}; '
+          f'the same multiset: {sorted(a0) == sorted(b0)}')
+    print(f'  equal in place with it: {sum(1 for i in range(n) if a1[i] == b1[i])}; differing only in the world matrix: '
+          f'{[i for i in range(n) if a0[i] == b0[i] and a1[i] != b1[i]][:20]}')
+    print(f"  views equal: {ja['views'] == jb['views']}; texture_life equal: {ja.get('texture_life') == jb.get('texture_life')}")
+
+
+RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
+          'Update_Lightmap_Threaded@LandClass': 0x46DDD0}
+
+
+def image_reader(path):
+    """VA -> bytes of a PE image (sections as on disk)."""
+    import struct
+    d = open(path, 'rb').read()
+    pe = struct.unpack_from('<I', d, 0x3c)[0]
+    ns = struct.unpack_from('<H', d, pe + 6)[0]
+    osz = struct.unpack_from('<H', d, pe + 20)[0]
+    base = struct.unpack_from('<I', d, pe + 24 + 28)[0]
+    secs = [struct.unpack_from('<8sIIII', d, pe + 24 + osz + i * 40) for i in range(ns)]
+
+    def rd(va, n):
+        for _, vs, v, rs, ra in secs:
+            if v <= va - base < v + max(vs, rs):
+                o = va - base - v + ra
+                return d[o:o + n]
+        return b''
+    return rd
+
+
+def barrier(a):
+    import struct
+    exe = a.exe or os.path.join(_retail_release(), 'client.exe')
+    rd = image_reader(exe)
+    addr = dict(RETAIL)
+    if a.map:
+        for line in open(a.map, encoding='latin1'):
+            for k in addr:
+                if '?' + k + '@@' in line:
+                    addr[k] = int(line.split()[2], 16)
+
+    def target(va):                 # a call's target, through an incremental-link thunk (jmp rel32)
+        b = rd(va, 5)
+        return va + 5 + struct.unpack('<i', b[1:])[0] if b[:1] == b'\xe9' else va
+    fn = addr['Thread_Function@LoaderThreadClass']
+    code = rd(fn, 0x100)
+    out = []
+    m = re.search(rb'\xbf(....)\x39\x3d\1', code, re.S)
+    site = None
+    for i in range(len(code) - 5):
+        if code[i] == 0xE8:
+            t = fn + i + 5 + struct.unpack_from('<i', code, i + 1)[0]
+            if target(t) == addr['Switch_Thread@ThreadClass'] or t == addr['Switch_Thread@ThreadClass']:
+                site = fn + i + 5
+    if m and site:
+        out.append(f'D3D8SHOT_BARRIER_LOADER={site:X},{struct.unpack("<I", m.group(1))[0]:X}')
+    else:
+        print(f'# the loader: not found at {fn:X} (queue {"found" if m else "not found"}, Switch_Thread call '
+              f'{"found" if site else "not found"})')
+    lm = addr['Update_Lightmap_Threaded@LandClass']
+    code = rd(lm, 0x400)
+    for w in re.finditer(rb'\x68(....)\x53\x53', code, re.S):
+        v = struct.unpack('<I', w.group(1))[0]
+        if rd(v, 1) == b'\xe9':
+            out.append(f'D3D8SHOT_BARRIER_EXIT={v:X}')
+            break
+    for line in out:
+        print(line)
+
+
+def _retail_release():
+    try:
+        import machine
+        return os.path.join(machine.get('retail_install'), 'release')
+    except Exception:       # noqa: BLE001 - the usual install
+        return r'C:\Program Files (x86)\EA GAMES\Earth & Beyond\release'
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -290,11 +409,19 @@ def main():
     f = sub.add_parser('frames')
     f.add_argument('a')
     f.add_argument('b')
+    al = sub.add_parser('align')
+    al.add_argument('runs', nargs='+')
+    dr = sub.add_parser('draws')
+    dr.add_argument('a')
+    dr.add_argument('b')
+    br = sub.add_parser('barrier')
+    br.add_argument('--exe')
+    br.add_argument('--map')
     h = sub.add_parser('shots')
     h.add_argument('a')
     h.add_argument('b')
     a = ap.parse_args()
-    {'show': show, 'frames': frames, 'shots': shots}[a.cmd](a)
+    {'show': show, 'frames': frames, 'shots': shots, 'barrier': barrier, 'align': align, 'draws': draws}[a.cmd](a)
 
 
 if __name__ == '__main__':

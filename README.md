@@ -15,6 +15,9 @@ Direct3D 8 and the Miles sound system, and the baseline store's capture and comp
   `uilookup.py`, `gadgetkeys.py`, `drawdump.py`, `dumpcmp.py`). `tools/harness/README.md` documents each.
 - `tools/test_*.py`, `tools/harness/test_*.py`: offline unit tests (standard library only; no client, server or game
   data).
+- `tools/testserver/`: the test server (C++20 on EnB-Next, a submodule: `git submodule update --init`), started with
+  a client by `run.py` or `e2e.py --testserver SCENARIO`; the client is pointed at it by `tools/harness/detnet.c`
+  in the d3d8shot proxy. `docs/test-server.md` documents both.
 - `docs/test-plan.md`: the test plan (cases, the bug ledger, milestones).
 
 ## What it needs
@@ -37,6 +40,17 @@ or in its environment variable (`ENB_ROOT`, `ENB_BASELINES`, `ENB_NET7_BIN`, ...
 python -m unittest discover -s tools -p "test_*.py"
 python -m unittest discover -s tools/harness -p "test_*.py"
 ```
+
+## Exact baseline comparison (deterministic layer)
+
+For runs captured under the deterministic layer (`docs/test-plan.md` §11), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent):
+
+```powershell
+python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
+python tools/harness/baseline.py compare-runs A B
+```
+
+Every scenario is reported as `SAME` or `DIFF` with the first differing pixel count/box, draw/field, audio item, and packet message.
 
 ## Licence
 
