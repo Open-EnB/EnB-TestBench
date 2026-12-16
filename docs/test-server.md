@@ -134,8 +134,14 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
 - One thread: one `select` loop over every socket. Time is `TestClock` only (`advance(ms)`); the loop's pacing
   driver moves it by the host's elapsed time with `--pace wall`, or only on the control port's `advance N` with
   `--pace manual` (the hook for the network gate of §11's design, point 4).
-- Listeners on its address: the account login (HTTP, 3800), the global server (TCP 3805), the master (UDP 3801:
-  bound and logged, not served yet), the control port (TCP 3899: `advance N`, `time`, `quit`).
+- Listeners on its address: the account login (HTTP, 3800), the global server (TCP 3805), the master (EA-UDP:
+  handshake port 3801, data port 3101), a sector (EA-UDP: 3500, data 3102), the control port (TCP 3899:
+  `advance N`, `time`, `quit`). The two EA-UDP services (`src/cord_service.*`) run EnB-Next's `CordConnection`
+  server side per client port: ACK1 / ACK2 leave from the handshake port, everything else from the data port; the
+  cookies come from a counter, so every run sends the same. Each CORD message holds game packets (the TCP frame
+  layout); every packet is logged, the datagrams and acks under them are not. The master answers MASTER_JOIN (0x35)
+  with CLIENT_REDIRECT (0x36: the ticket's sector, the server's address, the sector port); the sector logs the
+  client's LOGIN (0x02). The world (what a sector sends after LOGIN) is not served yet.
 - A scenario is an INI file (`scenarios/*.ini`, read with EnB-Next's Westwood INI reader): `[Account]` (Name and
   Password: empty accepts any; the Ticket handed out), `[GlobalLogin]`, `[Galaxy]`, `[Slot0]` .. `[Slot4]` (a
   character each: CharacterInfo and AvatarDescription fields by name; no section, an empty slot). Created and

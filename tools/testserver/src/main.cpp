@@ -1,9 +1,11 @@
 // The test server (test-plan §11, phase 3S): the account login (plain HTTP, the client's authlogin.dll pointed
 // at it by tools/harness/detnet.c), the global server (Westwood TCP: RSA key exchange, RC4, the login messages
-// to character select) and a bound master port, for one client, on one thread. Time is TestClock's only.
+// to character select and creation), the master over EA-UDP (MASTER_JOIN answered with CLIENT_REDIRECT) and a
+// sector that takes the client's LOGIN (the world is not served yet), for one client, on one thread. Time is
+// TestClock's only.
 //
-//   testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE]
-//              [--pace wall|manual] [--auth-port N] [--global-port N] [--master-port N] [--control-port N]
+//   testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE] [--pace wall|manual]
+//              [--auth-port N] [--global-port N] [--master-port N] [--sector-port N] [--control-port N]
 //
 // --bind auto (the default) takes the first of 127.0.0.2 .. 127.0.0.254 where every listener binds, as antprox
 // does, so each server (and the client pointed at it) has a loopback address of its own. --ready names a file
@@ -11,6 +13,7 @@
 // by the host's elapsed time (the driver below, standing in until the client's virtual clock drives it);
 // --pace manual advances it only on the control port's "advance N" (lines: "advance N", "time", "quit").
 #include "clock.h"
+#include "cord_service.h"
 #include "msglog.h"
 #include "scenario.h"
 
@@ -47,6 +50,9 @@ struct Options {
     std::uint16_t auth_port = 3800;
     std::uint16_t global_port = 3805;
     std::uint16_t master_port = 3801;
+    std::uint16_t master_data_port = 3101;
+    std::uint16_t sector_port = 3500;
+    std::uint16_t sector_data_port = 3102;
     std::uint16_t control_port = 3899;
 };
 
@@ -189,12 +195,19 @@ class Server {
 public:
     Server(const Options &options, TestClock &clock, MessageLog &log, Scenario &scenario,
            const enb::RsaPrivateKey &key)
-        : options_(options), clock_(clock), log_(log), scenario_(scenario), key_(key) {}
+        : options_(options), clock_(clock), log_(log), scenario_(scenario), key_(key),
+          master_("master", clock, log, key, 0), sector_("sector", clock, log, key, 100) {
+        master_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+            handle_master(peer, op, payload);
+        };
+        sector_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+            handle_sector(peer, op, payload);
+        };
+    }
 
     ~Server() {
         close_socket(auth_);
         close_socket(global_);
-        close_socket(master_);
         close_socket(control_);
         for (auto &h : http_) {
             close_socket(h.socket);
@@ -208,14 +221,15 @@ public:
     bool listen_at(std::uint32_t address) {
         auth_ = open_listener(address, options_.auth_port, SOCK_STREAM);
         global_ = open_listener(address, options_.global_port, SOCK_STREAM);
-        master_ = open_listener(address, options_.master_port, SOCK_DGRAM);
         control_ = open_listener(address, options_.control_port, SOCK_STREAM);
-        if (auth_ == INVALID_SOCKET || global_ == INVALID_SOCKET || master_ == INVALID_SOCKET ||
-            control_ == INVALID_SOCKET) {
+        if (auth_ == INVALID_SOCKET || global_ == INVALID_SOCKET || control_ == INVALID_SOCKET ||
+            !master_.open(address, options_.master_port, options_.master_data_port) ||
+            !sector_.open(address, options_.sector_port, options_.sector_data_port)) {
             close_socket(auth_);
             close_socket(global_);
-            close_socket(master_);
             close_socket(control_);
+            master_.close();
+            sector_.close();
             return false;
         }
         address_ = address;
@@ -234,7 +248,8 @@ public:
         FD_ZERO(&writes);
         FD_SET(auth_, &reads);
         FD_SET(global_, &reads);
-        FD_SET(master_, &reads);
+        master_.add_reads(reads);
+        sector_.add_reads(reads);
         FD_SET(control_, &reads);
         for (auto &h : http_) {
             FD_SET(h.socket, h.reply.empty() ? &reads : &writes);
@@ -249,7 +264,10 @@ public:
             FD_SET(c.socket, &reads);
         }
         timeval tv{0, wait_ms * 1000};
-        if (select(0, &reads, &writes, nullptr, &tv) <= 0) {
+        const int ready = select(0, &reads, &writes, nullptr, &tv);
+        master_.pump();
+        sector_.pump();
+        if (ready <= 0) {
             return;
         }
         if (FD_ISSET(auth_, &reads)) {
@@ -258,9 +276,8 @@ public:
         if (FD_ISSET(global_, &reads)) {
             accept_global();
         }
-        if (FD_ISSET(master_, &reads)) {
-            read_master();
-        }
+        master_.serve(reads);
+        sector_.serve(reads);
         if (FD_ISSET(control_, &reads)) {
             accept_control();
         }
@@ -519,9 +536,16 @@ private:
                 s.avatar = request.value->avatar;
                 scenario_.tickets[slot] = {};
                 scenario_.tickets[slot].character_id = 0x40000000 | s.character.id;
+                s.character.sector = scenario_.create_sector;
+                (void)s.character.sector_name.assign(scenario_.create_sector_name);
+                scenario_.tickets[slot].unknown_18[0] = scenario_.create_sector;
                 scenario_.used[slot] = true;
-                log_.event(g.name_, "created \"" + std::string(request.value->name.view()) + "\" in slot " +
-                                        std::to_string(slot));
+                // the request's name is the account's (LoginTaskClass::Unknown_48 sends Username); the character's
+                // is the avatar's first name
+                log_.event(g.name_, "created \"" + std::string(request.value->avatar.first_name.view()) +
+                                        "\" in slot " + std::to_string(slot) + " (account \"" +
+                                        std::string(request.value->name.view()) + "\", galaxy " +
+                                        std::to_string(request.value->galaxy) + ")");
             } else {
                 log_.event(g.name_, "GLOBAL_CREATE_CHARACTER not decoded");
             }
@@ -534,16 +558,37 @@ private:
         }
     }
 
-    // ---- the master (EA-UDP): bound, so the client's first datagram is seen; not served yet ----
-    void read_master() {
-        char buffer[2048];
-        sockaddr_in from{};
-        int size = sizeof(from);
-        const int got = recvfrom(master_, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr *>(&from), &size);
-        if (got > 0) {
-            log_.message("master", "<-", "datagram, " + std::to_string(got) + " bytes (not served yet)",
-                         std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(buffer), got));
+    // ---- the master and the sector (EA-UDP, CordService) ----
+    void handle_master(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        if (op != static_cast<std::uint16_t>(enb::PacketOpcode::master_join)) {
+            log_.event(peer.name_, "ignored");
+            return;
         }
+        const auto join = enb::decode_payload<enb::MasterJoinPacket>(payload);
+        if (!join.value) {
+            log_.event(peer.name_, "MASTER_JOIN not decoded");
+            return;
+        }
+        // the sector the ticket names (GLOBAL_TICKET's), on this server's sector port
+        enb::ClientRedirectPacket redirect;
+        redirect.sector = join.value->ticket.unknown_18[0];
+        redirect.ip = address_;
+        redirect.port = options_.sector_port;
+        log_.event(peer.name_, "MASTER_JOIN for character " + std::to_string(join.value->ticket.character_id));
+        master_.send(peer, redirect, "(sector " + std::to_string(redirect.sector) + " at " + dotted(address_) + ":" +
+                                         std::to_string(redirect.port) + ")");
+    }
+
+    void handle_sector(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        if (op == static_cast<std::uint16_t>(enb::PacketOpcode::login)) {
+            const auto login = enb::decode_payload<enb::LoginPacket>(payload);
+            log_.event(peer.name_, login.value ? "LOGIN of \"" + std::string(login.value->name.view()) +
+                                                     "\", character " + std::to_string(login.value->ticket.character_id) +
+                                                     ": the world is not served yet"
+                                               : std::string("LOGIN not decoded"));
+            return;
+        }
+        log_.event(peer.name_, "ignored");
     }
 
     // ---- the control port: the test's clock ----
@@ -599,7 +644,8 @@ private:
     std::uint32_t address_ = 0;
     SOCKET auth_ = INVALID_SOCKET;
     SOCKET global_ = INVALID_SOCKET;
-    SOCKET master_ = INVALID_SOCKET;
+    CordService master_;
+    CordService sector_;
     SOCKET control_ = INVALID_SOCKET;
     std::vector<HttpConnection> http_;
     std::vector<HttpConnection> controls_;
@@ -660,6 +706,7 @@ int run(int argc, char **argv) {
         else if (a == "--auth-port") o.auth_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--global-port") o.global_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--master-port") o.master_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--sector-port") o.sector_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--control-port") o.control_port = static_cast<std::uint16_t>(std::stoi(v));
         else return usage();
     }
@@ -698,12 +745,13 @@ int run(int argc, char **argv) {
     const std::string where = dotted(server.address());
     log.event("server", "scenario \"" + scenario->name + "\", listening on " + where + ": auth " +
                             std::to_string(o.auth_port) + ", global " + std::to_string(o.global_port) + ", master " +
-                            std::to_string(o.master_port) + ", control " + std::to_string(o.control_port) +
+                            std::to_string(o.master_port) + " (data " + std::to_string(o.master_data_port) + "), sector " +
+                            std::to_string(o.sector_port) + " (data " + std::to_string(o.sector_data_port) + "), control " + std::to_string(o.control_port) +
                             ", pace " + o.pace);
     if (!o.ready.empty()) {
         std::ofstream ready(o.ready, std::ios::binary);
         ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port
-              << "\nmaster_port=" << o.master_port << "\ncontrol_port=" << o.control_port << "\n";
+              << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\ncontrol_port=" << o.control_port << "\n";
     }
     std::printf("testserver listening on %s\n", where.c_str());
     std::fflush(stdout);

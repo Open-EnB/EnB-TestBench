@@ -130,6 +130,12 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.password = ini.get_string("Account", "Password");
     s.ticket = ini.get_string("Account", "Ticket", s.ticket);
     s.version_status = ini.get_int("Global", "VersionStatus", 0);
+    s.create_sector = ini.get_int("Create", "Sector", 0);
+    s.create_sector_name = ini.get_string("Create", "SectorName");
+    if (s.create_sector_name.size() >= 81) {
+        error = "Create.SectorName: longer than 80 characters";
+        return std::nullopt;
+    }
 
     auto &l = s.login;
     l.ea_customer = ini.get_string("GlobalLogin", "EACustomer");

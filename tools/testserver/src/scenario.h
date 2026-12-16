@@ -17,6 +17,8 @@ struct Scenario {
     std::string password; // empty: any password is accepted
     std::string ticket = "testbench-1";
     std::int32_t version_status = 0; // VERSION_RESPONSE: 0 accepted, 1 too old, 2 too new
+    std::int32_t create_sector = 0;  // [Create] Sector: where a created character starts
+    std::string create_sector_name;  // [Create] SectorName: its location on character select
     enb::GlobalLoginPacket login;
     enb::GalaxyInfo galaxy; // address filled from the server's bind address
     std::array<enb::AvatarSlot, enb::avatar_list_slots> slots{};

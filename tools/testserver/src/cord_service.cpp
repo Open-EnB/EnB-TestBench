@@ -1,0 +1,195 @@
+#include "cord_service.h"
+
+#include "protocol/message_time.h"
+
+namespace testserver {
+namespace {
+SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        return s;
+    }
+    BOOL exclusive = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof(exclusive));
+    // a client port gone away must not end the socket's reads (WSAECONNRESET on the next recvfrom)
+    BOOL no_reset = FALSE;
+    DWORD returned = 0;
+    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &no_reset, sizeof(no_reset), nullptr, 0, &returned,
+             nullptr, nullptr);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(address);
+    a.sin_port = htons(port);
+    if (bind(s, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    u_long on = 1;
+    ioctlsocket(s, FIONBIO, &on);
+    return s;
+}
+
+std::string frame_name(std::uint16_t op) {
+    switch (op) {
+    case 2: return "LOGIN";
+    case 53: return "MASTER_JOIN";
+    case 54: return "CLIENT_REDIRECT";
+    case 58: return "SERVER_HANDOFF";
+    case 59: return "SERVER_READY";
+    default: return "OPCODE_" + std::to_string(op);
+    }
+}
+
+std::string label(std::uint16_t op, std::size_t size) {
+    char text[80];
+    std::snprintf(text, sizeof(text), "%s (0x%04x) %zu bytes", frame_name(op).c_str(), op, size);
+    return text;
+}
+} // namespace
+
+void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) {
+    const bool handshake = !datagram.empty() && datagram[0] < 4; // ACK1 / ACK2 from the listening port
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(service_.address_);
+    to.sin_port = htons(peer_port);
+    sendto(handshake ? service_.handshake_ : service_.data_, reinterpret_cast<const char *>(datagram.data()),
+           static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+}
+
+bool CordService::open(std::uint32_t address, std::uint16_t handshake_port, std::uint16_t data_port) {
+    handshake_ = open_udp(address, handshake_port);
+    data_ = open_udp(address, data_port);
+    if (handshake_ == INVALID_SOCKET || data_ == INVALID_SOCKET) {
+        close();
+        return false;
+    }
+    address_ = address;
+    handshake_port_ = handshake_port;
+    data_port_ = data_port;
+    return true;
+}
+
+void CordService::close() {
+    peers_.clear();
+    if (handshake_ != INVALID_SOCKET) {
+        closesocket(handshake_);
+        handshake_ = INVALID_SOCKET;
+    }
+    if (data_ != INVALID_SOCKET) {
+        closesocket(data_);
+        data_ = INVALID_SOCKET;
+    }
+}
+
+void CordService::add_reads(fd_set &reads) const {
+    FD_SET(handshake_, &reads);
+    FD_SET(data_, &reads);
+}
+
+void CordService::serve(const fd_set &reads) {
+    if (FD_ISSET(handshake_, &reads)) {
+        receive(handshake_, true);
+    }
+    if (FD_ISSET(data_, &reads)) {
+        receive(data_, false);
+    }
+}
+
+void CordService::receive(SOCKET s, bool handshake) {
+    std::uint8_t buffer[2048];
+    for (;;) {
+        sockaddr_in from{};
+        int size = sizeof(from);
+        const int got = recvfrom(s, reinterpret_cast<char *>(buffer), sizeof(buffer), 0,
+                                 reinterpret_cast<sockaddr *>(&from), &size);
+        if (got <= 0) {
+            return;
+        }
+        const std::uint16_t port = ntohs(from.sin_port);
+        std::span<const std::uint8_t> datagram(buffer, static_cast<std::size_t>(got));
+        auto it = peers_.find(port);
+        if (it == peers_.end() || !it->second->conn || it->second->conn->is_closed()) {
+            if (!handshake) {
+                log_.event(name_, "a datagram from a client port with no session: ignored");
+                continue;
+            }
+            // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
+            auto peer = std::make_unique<CordPeer>(*this, name_ + "#" + std::to_string(++count_), port);
+            enb::CordServerHandshake hs{&key_, 0x5EB0000u + cookie_ * 2 + 1, 0x7E57u + cookie_, data_port_};
+            ++cookie_;
+            enb::CordConfig config{};
+            config.local_port = data_port_;
+            peer->conn = enb::CordConnection::server(hs, config, clock_, *peer);
+            if (!peer->conn) {
+                log_.event(name_, "no CORD connection could be made");
+                continue;
+            }
+            log_.event(peer->name_, "a client: waiting for its handshake");
+            it = peers_.insert_or_assign(port, std::move(peer)).first;
+        }
+        CordPeer &peer = *it->second;
+        const auto result = peer.conn->receive(datagram, port);
+        if (result == enb::CordReceiveResult::rejected) {
+            log_.event(peer.name_, std::string("a ") + (handshake ? "handshake" : "data") + " datagram rejected");
+        }
+        if (!peer.opened && peer.conn->state() == enb::CordState::open) {
+            peer.opened = true;
+            log_.event(peer.name_, "handshake done (session key exchanged with the server's RSA key)");
+        }
+        read_messages(peer);
+    }
+}
+
+void CordService::read_messages(CordPeer &peer) {
+    while (auto message = peer.conn->read()) {
+        std::span<const std::uint8_t> rest(message->data);
+        while (rest.size() >= enb::packet_header_size) {
+            const auto header = enb::decode_packet_header(rest);
+            if (!header || header->size < enb::packet_header_size || header->size > rest.size()) {
+                log_.message(peer.name_, "<-", "a message of " + std::to_string(message->data.size()) +
+                                                    " bytes that is no packet", message->data);
+                break;
+            }
+            const auto payload = rest.subspan(enb::packet_header_size, header->size - enb::packet_header_size);
+            log_.message(peer.name_, "<-", label(header->opcode, payload.size()) + " on channel " +
+                                               std::to_string(message->channel), payload);
+            if (on_packet) {
+                on_packet(peer, header->opcode, payload);
+            }
+            rest = rest.subspan(header->size);
+        }
+    }
+    if (peer.conn->is_closed()) {
+        log_.event(peer.name_, "closed");
+    }
+}
+
+void CordService::pump() {
+    if (clock_.now_ms() - last_pump_ < 50) {
+        return;
+    }
+    last_pump_ = clock_.now_ms();
+    for (auto &[port, peer] : peers_) {
+        if (peer->conn && !peer->conn->is_closed()) {
+            peer->conn->pump();
+            read_messages(*peer);
+        }
+    }
+}
+
+void CordService::send_frame(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload,
+                             const std::string &what) {
+    if (!peer.channel) {
+        peer.channel = peer.conn->open_channel(enb::CordChannelMode::reliable_ordered);
+    }
+    std::vector<std::uint8_t> frame;
+    const auto header = enb::encode_packet_header(
+        {static_cast<std::uint16_t>(payload.size() + enb::packet_header_size), opcode});
+    frame.insert(frame.end(), header.begin(), header.end());
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    const bool queued = peer.channel && peer.conn->write(*peer.channel, frame);
+    log_.message(peer.name_, "->", label(opcode, payload.size()) + " " + what + (queued ? "" : " NOT SENT"), payload);
+    peer.conn->pump();
+}
+} // namespace testserver

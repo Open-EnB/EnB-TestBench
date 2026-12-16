@@ -7,7 +7,7 @@ project(EnBTestServer LANGUAGES CXX)
 
 add_subdirectory(external/EnB-Next EXCLUDE_FROM_ALL)
 
-add_executable(testserver src/main.cpp src/msglog.cpp src/scenario.cpp)
+add_executable(testserver src/main.cpp src/msglog.cpp src/scenario.cpp src/cord_service.cpp)
 target_compile_features(testserver PRIVATE cxx_std_20)
 target_link_libraries(testserver PRIVATE enb_net enb_packets enb_ini ws2_32)
 if(MSVC)
