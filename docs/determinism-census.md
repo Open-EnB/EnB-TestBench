@@ -14,6 +14,7 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 | `D3D8SHOT_CLOCK=census60` | census, and Present paced to 60 a real second (the real clock's control for fixed-frame shots) |
 | `D3D8SHOT_CLOCK=virtual` | counted, and answered from the virtual clock (below) |
 | `D3D8SHOT_CLOCK=virtual-fast` | virtual, without real sleeps or pacing (e2e misses its first event with it: below) |
+| `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` | the frame barrier for the texture loader (phase 2, below): retail `94A070,C01280`, ours (client-exact of 2026-12-14) `94A080,C00FA0` |
 | `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` |
 | `D3D8SHOT_FRAMES=F,...` with e2e | fixed-frame shots, each draw-logged (`shot_frame_NNNNN.json` / `.png`) |
 
@@ -140,12 +141,44 @@ stations with NPCs), where a sort by pointer would first show.
 main thread (`WaitForSingleObject` mss32+0x12704 / +0x13E9A INFINITE, its mutex; QPC mss32+0x20F7 / +0x2157) at
 frames set by the Miles timer thread: audio, phase 5.
 
+## Phase 2: the frame barrier for the texture loader
+
+The loader (`LoaderThreadClass::Thread_Function` 0x949FA0) pops one task from `_BackgroundQueue` a loop, loads it,
+and waits 1 ms in `ThreadClass::Switch_Thread` (0x9DF050); the main thread's `TextureLoader::Update` (each frame)
+finishes what it finds done. With `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` the layer finds the loader's thread by its
+wait (SITE: the return address in Thread_Function after the Switch_Thread call, 0x94A070 retail; QUEUE: the
+queue's root node, empty when `[QUEUE] == QUEUE`, 0xC01280 retail, read from `mov edi, 0xC01280; cmp [0xC01280],
+edi` at 0x949FB7; ours 0x94A080 / 0xC00FA0 from its map and the same pattern), marks it parked while it is in that
+wait, and at each Present and before each of the main thread's sleeps and timed waits moves the clock, holds the
+main thread until the loader is parked with the queue empty (real time; given up after 2 s, never needed:
+`timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
+
+Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
+`.work/align.py`), the main thread's sleep ms and the virtual-clock step per frame after it:
+
+| Runs | Barrier | The frame after the load's flush (sleep ms, step) | Aligned frames equal after the load |
+|---|---|---|---|
+| v7, v8, v9, v10 | off | (17, 33.3), (18, 33.3), (21, 33.3), (18, 33.3): the main thread waits on the loader as long as it takes, and the clock skips a frame | 255-264 of 255-268, differing exactly there |
+| b1, b2, b3 (retail) | on | (2, 16.7) in all three | b2 / b3 267 of 268 (one frame later a replay packet: 39 calls, +1 wait) |
+| bo1, bo2 (ours) | on | (2, 16.7) | equal to retail b2 in all 259 / 268 |
+
+b2 and b3 happened to take the clicks at the same frames (the load at frame 933, the trigger shot at 1073 in
+both): their world draw logs are **byte-identical at 6 of the 7 fixed frames 1100-1400 and at the trigger shot**,
+pixels too; frame 1150 differs only in the planet's matrix (a server time correction: network). The idle scenario
+with the barrier on (bi1) is unchanged (18 / 18 against i1). The load itself took 601 one-ms cycles in b2, b3, bo1,
+bo2, v8-v10 and 602 in b1 and v7: not attributed (the sector's packets arriving during it, not checked).
+
+Not settled by the barrier: the texture kinds 17 (64x64 DXT, 2 levels) and 18 (32x32 A8R8G8B8) are first created in
+either order (retail c1, c2, v7, b1-b3 and ours oc1, ov1, bo1 one way; v8-v10 and ours bo2 the other): it varies
+with the barrier on, so it is not the loader thread. Every virtual run creates 1825 textures by the world shot, every
+census run 1824 (not checked which one).
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
 |---|---|
 | virtualize: done | every clock read above, the main thread's sleeps and timed waits; Bink's and Miles' clocks |
-| barrier (phase 2) | the texture loader (`_BackgroundQueue` empty and the loader parked at each Present); the lightmap thread and the settings-store thread when a scenario starts them |
+| barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
 | gate (phase 3) | the server's packets: arrival frame, `ServerTimeOffset` (the planet's phase), whatever the server's state starts (the blink's phase: to check) |
 | input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair) |
 | harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads |

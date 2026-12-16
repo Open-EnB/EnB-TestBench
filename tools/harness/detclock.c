@@ -14,6 +14,10 @@
 **   D3D8SHOT_CLOCK_TRACE A-B: every hooked call of the main thread in frames A..B (1 = the frame before the first
 **                   Present) to detclock_calls.txt: frame, function, caller, argument (to attribute a frame two runs
 **                   disagree on: tools/harness/detcensus.py calls)
+**   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
+**                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
+**                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
+**                   points at itself). Retail 94A070,C01280; ours (client-exact) 94A080,C00FA0 (its map and code)
 **   D3D8SHOT_DIR    where detclock.json (the census), detclock_frames.txt (one line per Present) and detclock.log go
 **
 ** Reach. The import tables of the program and of every module loaded from the program's folder (its DLLs: binkw32,
@@ -51,6 +55,13 @@
 ** the main thread sleeps until the real time catches up, so the virtual clock never runs ahead of the wall clock
 ** (the network and the harness's waits are real: 2026-12-15, unpaced, the login screen ran at 1155 frames a
 ** second, 19 virtual seconds a real one). It changes no virtual value, only how fast the frames come.
+** The frame barrier (D3D8SHOT_BARRIER_LOADER): the texture loader runs one task a loop and waits 1 ms between loops
+** (LoaderThreadClass::Thread_Function 0x949FA0, ThreadClass::Switch_Thread 0x9DF050). Its thread is the first whose
+** WaitForSingleObject has SITE above it; while it is in that wait it is parked. At each Present and before each of
+** the main thread's timed waits and sleeps moves the clock, the main thread waits until the loader is parked and the
+** background queue is empty: every task queued until then is loaded before the virtual clock moves, so the
+** foreground step (TextureLoader::Update, main thread) finds the same tasks done at the same frame in every run. A
+** wait over 2 real seconds is given up (counted, logged).
 ** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
 ** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart.
@@ -171,6 +182,11 @@ static unsigned long	FrameHash = 2166136261UL;
 static DWORD			OffPresentCalls = 0;
 static FILE *			CallFile = NULL;
 static LARGE_INTEGER	RealFreq, RealStart;
+static DWORD			LoaderSite = 0, LoaderQueue = 0, LoaderTid = 0;
+static volatile LONG	LoaderParked = 0;
+static DWORD			BarrierWaits = 0, BarrierTimeouts = 0, BarrierCalls = 0;
+static double			BarrierMs = 0;
+static DWORD			FrameBarrierWaits = 0;
 static volatile LONG	WatchPresents = 0;
 static DWORD			TraceFrom = 0, TraceTo = 0;
 
@@ -186,6 +202,7 @@ static LdrUnlockType				LdrUnlockLoaderLock_ = NULL;
 static GetModuleHandleExAType		GetModuleHandleExA_ = NULL;
 
 static void Write_Census(void);
+static void Barrier(void);
 
 /* ------------------------------------------------------------------------------------------------------------ */
 
@@ -300,6 +317,10 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 		if (m >= 0 && *p != ra && Looks_Like_Return(*p, m)) { ra2 = *p; ra2mod = m; break; }
 	}
 	Threads[slot].calls++;
+	if (LoaderSite && !LoaderTid && fn == F_WAITFORSINGLEOBJECT && ra2 == LoaderSite && Threads[slot].tid != MainTid) {
+		LoaderTid = Threads[slot].tid;
+		Clog("barrier: the texture loader is thread %lu (its wait at %08lX)\n", LoaderTid, ra);
+	}
 	h = (ra * 2654435761UL) ^ (ra2 * 40503UL) ^ ((DWORD)fn << 20) ^ ((DWORD)slot << 8);
 	h ^= h >> 15;
 	for (i = 0; i < ENTRIES; i++) {
@@ -485,6 +506,7 @@ static int Main_Sleep(DWORD ms)
 	DWORD err;
 	if (Mode != 2 || ms == INFINITE || GetCurrentThreadId() != MainTid) return 0;
 	err = GetLastError();
+	Barrier();
 	EnterCriticalSection(&Lock);
 	Now += (unsigned __int64)ms * U_PER_MS;
 	SleepAdvance += (unsigned __int64)ms * U_PER_MS;
@@ -497,12 +519,39 @@ static int Main_Sleep(DWORD ms)
 	return 1;
 }
 
+/* the frame barrier: the main thread waits until the loader is parked with nothing queued (real time, bounded) */
+static void Barrier(void)
+{
+	LARGE_INTEGER t0, t;
+	int spins = 0;
+	if (!LoaderTid || !LoaderQueue || GetCurrentThreadId() != MainTid) return;
+	BarrierCalls++;
+	if (LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue) return;
+	BarrierWaits++;
+	FrameBarrierWaits++;
+	QueryPerformanceCounter(&t0);
+	for (;;) {
+		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
+		if (LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue) break;
+		QueryPerformanceCounter(&t);
+		if ((t.QuadPart - t0.QuadPart) * 1000 / RealFreq.QuadPart > 2000) {
+			BarrierTimeouts++;
+			Clog("barrier: the loader not parked after 2 s at Present %lu (parked %ld, queue %s): given up\n", Presents,
+				LoaderParked, *(volatile DWORD *)LoaderQueue == LoaderQueue ? "empty" : "not empty");
+			break;
+		}
+	}
+	QueryPerformanceCounter(&t);
+	BarrierMs += (double)((t.QuadPart - t0.QuadPart) * 1000) / (double)RealFreq.QuadPart;
+}
+
 /* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real) */
 static void Main_Wait(DWORD ms)
 {
 	DWORD err;
 	if (Mode != 2 || ms == 0 || ms == INFINITE || GetCurrentThreadId() != MainTid) return;
 	err = GetLastError();
+	Barrier();
 	EnterCriticalSection(&Lock);
 	Now += (unsigned __int64)ms * U_PER_MS;
 	SleepAdvance += (unsigned __int64)ms * U_PER_MS;
@@ -529,7 +578,14 @@ static DWORD WINAPI H_SleepEx(DWORD ms, BOOL alertable)
 
 static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 {
+	DWORD r;
 	Count(F_WAITFORSINGLEOBJECT, ((DWORD *)&h) - 1, 2, ms, 1);
+	if (LoaderTid && GetCurrentThreadId() == LoaderTid) {
+		InterlockedExchange((LONG *)&LoaderParked, 1);
+		r = REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
+		InterlockedExchange((LONG *)&LoaderParked, 0);
+		return r;
+	}
 	Main_Wait(ms);
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
@@ -800,9 +856,10 @@ static void Write_Census(void)
 	EnterCriticalSection(&Lock);
 	fprintf(f, "{\n\"mode\": \"%s\", \"main_tid\": %lu, \"presents\": %lu, \"virtual_ms\": %.3f, \"sleep_advance_ms\": %lu,\n"
 		"\"spin_advances\": %lu, \"present_advance_ms\": %.3f, \"entries\": %d, \"entries_lost\": %d, \"threads_lost\": %d,\n"
-		"\"present_off_main\": %lu,\n",
+		"\"present_off_main\": %lu, \"barrier\": {\"loader_tid\": %lu, \"calls\": %lu, \"waits\": %lu, \"timeouts\": %lu, \"ms\": %.1f},\n",
 		Mode == 2 ? "virtual" : "census", MainTid, Presents, (double)(__int64)Now / U_PER_MS, SleepAdvanceMs, SpinTotal,
-		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls);
+		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls,
+		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs);
 	fprintf(f, "\"modules\": [");
 	for (i = 0; i < ModuleCount; i++) {
 		fprintf(f, "%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
@@ -970,7 +1027,7 @@ void Detclock_Init(HMODULE self)
 	FrameFile = fopen(p, "w");
 	if (FrameFile) {
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
-		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls\n");
+		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits\n");
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_TRACE", v, sizeof(v)) && strchr(v, '-')) {
 		TraceFrom = (DWORD)atol(v);
@@ -979,6 +1036,10 @@ void Detclock_Init(HMODULE self)
 		p[sizeof(p) - 1] = 0;
 		CallFile = fopen(p, "w");
 		if (CallFile) setvbuf(CallFile, NULL, _IOFBF, 1 << 16);
+	}
+	if (GetEnvironmentVariableA("D3D8SHOT_BARRIER_LOADER", v, sizeof(v)) && strchr(v, ',')) {
+		LoaderSite = strtoul(v, NULL, 16);
+		LoaderQueue = strtoul(strchr(v, ',') + 1, NULL, 16);
 	}
 	NtQueryInformationThread_ = (NtQueryInformationThreadType)GetProcAddress(ntdll, "NtQueryInformationThread");
 	LdrLockLoaderLock_ = (LdrLockType)GetProcAddress(ntdll, "LdrLockLoaderLock");
@@ -1037,8 +1098,8 @@ void Detclock_Init(HMODULE self)
 		}
 		CloseHandle(snap);
 	}
-	Clog("detclock: %s; main thread %lu; program folder %S; %d threads before init\n", Mode == 2 ? "virtual" : "census",
-		MainTid, ExeDir, ThreadCount);
+	Clog("detclock: %s; main thread %lu; program folder %S; %d threads before init; loader barrier %08lX,%08lX\n",
+		Mode == 2 ? "virtual" : "census", MainTid, ExeDir, ThreadCount, LoaderSite, LoaderQueue);
 	QueryPerformanceFrequency(&RealFreq);
 	QueryPerformanceCounter(&RealStart);
 	Patch_All();
@@ -1055,6 +1116,7 @@ void Detclock_Present(void)
 	DWORD tid = GetCurrentThreadId();
 	unsigned __int64 before;
 	if (!Mode) return;
+	Barrier();
 	EnterCriticalSection(&Lock);
 	if (!MainChecked) {
 		MainChecked = 1;
@@ -1073,10 +1135,11 @@ void Detclock_Present(void)
 		SpinReads = 0;
 	}
 	if (FrameFile) {
-		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
-			FrameSleepMs, SpinAdvances, FrameOther);
+		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
+			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits);
 	}
 	FrameCalls = 0;
+	FrameBarrierWaits = 0;
 	FrameOther = 0;
 	FrameSleepMs = 0;
 	SpinAdvances = 0;
