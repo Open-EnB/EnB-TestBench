@@ -73,6 +73,21 @@ class DrawTraceTest(unittest.TestCase):
         self.assertEqual([d.verts for d in found['presence'][1]['only_a']], [69])
         self.assertEqual(found['presence'][1]['only_b'], [])
 
+    def test_counts_the_mesh_at_any_place(self):
+        other = PLANET[:6] + ('dd', (900.0, 0.0, 0.0))
+        p = (PLANET, offset('3f000000', '00000000'), 'v1')
+        o = (other, offset('3f000000', '00000000'), 'v1')
+        a, b = self.write('a', trace({1: [p], 2: [p]})), self.write('b', trace({1: [p, o], 2: [p]}))
+        key = drawtrace.obj(next(drawtrace.frames(a))[1][0])
+        r = drawtrace.follow(a, b, {key: None})[key]
+        self.assertEqual((r['only_a'], r['only_b'], r['mesh_a'], r['mesh_b']), ([], [], [], [1]))
+
+    def test_a_mesh_under_two_views_is_paired_by_view(self):
+        a = {1: [(PLANET, offset('3f000000', '00000000'), 'v1'), (PLANET, offset('3f000000', '00000000'), 'v2')]}
+        b = {1: [a[1][1], a[1][0]]}
+        found, _ = drawtrace.first_differences(self.write('a', trace(a)), self.write('b', trace(b)))
+        self.assertNotIn('camera', found)
+
     def test_follows_the_objects_that_differ(self):
         p = lambda u: (PLANET, offset(u, '00000000'), 'v1')
         spark = (SPARK, offset('00000000', '3b8d0000'), 'v1')
@@ -87,6 +102,7 @@ class DrawTraceTest(unittest.TestCase):
         self.assertEqual((r['only_a'], r['only_b']), ([2], []))
         self.assertEqual(r['s0'], (3, ['3f100000,00000000'], ['3f100001,00000000']))
         self.assertIsNone(r['s1'])
+        self.assertEqual((r['mesh_a'], r['mesh_b']), ([2], []))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(drawtrace.main(['diff', a, b, '--at', '4']), 0)

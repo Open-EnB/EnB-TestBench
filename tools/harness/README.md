@@ -260,7 +260,9 @@ It is buffered and closed at frame LAST (about 200 MB for play1's frames 1800-55
 proxy does nothing for it. `python tools/harness/drawtrace.py diff A B [--at FRAME]` (A, B: run folders or files)
 compares two runs under the same virtual clock (`e2e.py --det`, retail against ours): the first frame whose draws
 differ in presence, order, camera or texture offset, and, for each object whose offsets differ at FRAME, the frames
-it was drawn in and the first frame its offsets differ (unit tests: `tools/harness/test_drawtrace.py`).
+it was drawn in, the frames its mesh was drawn a different number of times at any place (instances of a mesh share
+its material, so its offset depends on all of them) and the first frame its offsets differ (unit tests:
+`tools/harness/test_drawtrace.py`).
 **Textures created against released (2026-11-26, CS8; test-plan SP-05, B-12):** with the draw log the proxy also
 hooks IDirect3DDevice8::CreateTexture (slot 20) and the texture vtable's Release (patched once per vtable), and each
 draw log carries `texture_life`: every texture created since the device's creation and every one whose last Release

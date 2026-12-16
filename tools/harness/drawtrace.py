@@ -77,19 +77,26 @@ def bits(s):
 
 
 def match(a, b):
-    """Pairs the draws of one frame by ident, in order of occurrence: (pairs, only in a, only in b)."""
-    left = collections.defaultdict(collections.deque)
-    for d in b:
-        left[ident(d)].append(d)
+    """Pairs the draws of one frame by ident, in order of occurrence: (pairs, only in a, only in b). A mesh drawn under
+    several views is paired view by view; what is left is paired whatever its view (the camera differs)."""
     pairs, only_a = [], []
-    for d in a:
-        q = left.get(ident(d))
-        if q:
-            pairs.append((d, q.popleft()))
-        else:
-            only_a.append(d)
-    only_b = sorted((d for q in left.values() for d in q), key=lambda d: d.i)
-    return pairs, only_a, only_b
+    left = list(b)
+    rest = list(a)
+    for key in (lambda d: (ident(d), d.view), ident):
+        queues = collections.defaultdict(collections.deque)
+        for d in left:
+            queues[key(d)].append(d)
+        unpaired = []
+        for d in rest:
+            q = queues.get(key(d))
+            if q:
+                pairs.append((d, q.popleft()))
+            else:
+                unpaired.append(d)
+        rest = unpaired
+        left = sorted((d for q in queues.values() for d in q), key=lambda d: d.i)
+    pairs.sort(key=lambda p: p[0].i)
+    return pairs, rest, left
 
 
 def describe(d):
@@ -159,17 +166,27 @@ def differing_at(path_a, path_b, at):
 
 
 def follow(path_a, path_b, objects):
-    """For each object key: first frame drawn per trace, the frames whose draw counts differ, and per stage the first
-    frame where the offsets (compared as sorted lists when the counts are equal) differ."""
+    """For each object key: first frame drawn per trace, the frames whose draw counts differ, per stage the first
+    frame where the offsets (compared as sorted lists when the counts are equal) differ, and the frames where the
+    object's mesh, at any place, is drawn a different number of times (instances of a mesh share its material, so its
+    texture offset depends on all of them)."""
     out = {k: {'first_a': None, 'first_b': None, 'frames_a': 0, 'frames_b': 0, 'only_a': [], 'only_b': [],
-               's0': None, 's1': None} for k in objects}
+               's0': None, 's1': None, 'mesh_a': [], 'mesh_b': []} for k in objects}
+    meshes = {k[:-1] for k in objects}
     for n, a, b in both(path_a, path_b):
         here = [collections.defaultdict(list), collections.defaultdict(list)]
+        mesh = [collections.Counter(), collections.Counter()]
         for side, draws in enumerate((a, b)):
             for d in draws:
                 k = obj(d)
                 if k in out:
                     here[side][k].append(d)
+                if k[:-1] in meshes:
+                    mesh[side][k[:-1]] += 1
+        for k, r in out.items():
+            x, y = mesh[0][k[:-1]], mesh[1][k[:-1]]
+            if x != y:
+                r['mesh_a' if x > y else 'mesh_b'].append(n)
         for k, r in out.items():
             x, y = here[0].get(k, []), here[1].get(k, [])
             if x:
@@ -238,6 +255,8 @@ def report(path_a, path_b, at=None, limit=12, say=print):
             say(f'  at {at}: A s0 {offsets(x.s0)}  B s0 {offsets(y.s0)}')
             say(f'  first drawn: A {r["first_a"]} ({r["frames_a"]} frames), B {r["first_b"]} ({r["frames_b"]} frames)')
             say(f'  drawn more often in A: {ranges(r["only_a"]) or "never"}; in B: {ranges(r["only_b"]) or "never"}')
+            say(f'  its mesh, at any place, drawn more often in A: {ranges(r["mesh_a"]) or "never"}; in B: '
+                f'{ranges(r["mesh_b"]) or "never"}')
             for stage in ('s0', 's1'):
                 if r[stage]:
                     n, u, v = r[stage]
