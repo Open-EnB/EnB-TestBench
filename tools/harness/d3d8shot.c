@@ -13,7 +13,9 @@
 ** Environment:
 **   D3D8SHOT_DIR    folder for the log and the screenshots (default: the current directory)
 **   D3D8SHOT_EVERY  save every Nth presented frame (default 0: none)
-**   D3D8SHOT_FRAMES also save these frames, comma-separated (1 = the first frame presented)
+**   D3D8SHOT_FRAMES also save these frames, comma-separated (1 = the first frame presented); with D3D8SHOT_DRAWLOG=1
+**                   each is draw-logged too, as shot_frame_NNNNN.json and .bmp (a shot at a fixed frame: what the
+**                   clock layer's runs are compared at, detclock.c)
 **   D3D8SHOT_MAX    at most this many screenshots (default 200)
 **   D3D8SHOT_DUMP   dump every draw call of these frames, comma-separated (M2.4: the land's geometry). With it set
 **                   (0: no frame, only the buffers shadowed from the start), a trigger shot named dump_* also dumps
@@ -67,6 +69,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
+#include "detclock.h"		/* the clock layer (D3D8SHOT_CLOCK, test-plan section 11) */
 
 /* IDirect3D8 slot 15 CreateDevice; IDirect3DDevice8 slots 15 Present, 16 GetBackBuffer,
    27 CreateImageSurface, 28 CopyRects; IDirect3DSurface8 slots 2 Release, 8 GetDesc,
@@ -1184,6 +1187,15 @@ static void Patch(void **slot, void *value)
 	VirtualProtect(slot, sizeof(void *), old, &old);
 }
 
+static int FrameLog = 0;		/* the pending draw log is a listed frame's, not a trigger's */
+static int Listed(int frame)
+{
+	int i;
+	if (Saved >= Max) return 0;
+	for (i = 0; i < FrameCount; i++) if (Frames[i] == frame) return 1;
+	return 0;
+}
+
 static int Wanted(int frame)
 {
 	int i;
@@ -1296,6 +1308,7 @@ static void Save_Back_Buffer(void *dev, int frame)
 
 static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
 {
+	Detclock_Present();
 	Presented++;
 	if (Camera[0]) {
 		HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
@@ -1323,14 +1336,21 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 		HOOK(dev, SLOT_SETTEXTURE, RealSetTexture, SetTextureType, Hook_Set_Texture);
 		Stable_Present();
 	}
-	if (Wanted(Presented)) {
+	if (Wanted(Presented) && !(FrameLog && LogFrame == Presented)) {
 		Save_Back_Buffer(dev, Presented);
 	}
 	if (LogFrame && LogFrame <= Presented) {	/* the logged frame is the one being presented: its log, then its shot */
 		Write_Draw_Log(Presented);
 		Save_Back_Buffer(dev, Presented);
-		DeleteFileA(Trigger);
+		if (!FrameLog) DeleteFileA(Trigger);
+		FrameLog = 0;
 		TriggerName[0] = 0;
+		return RealPresent(dev, src, dst, wnd, dirty);
+	}
+	if (DrawLog && !LogFrame && Listed(Presented + 1)) {	/* a listed frame next: draw-logged as shot_frame_N */
+		strcpy(TriggerName, "frame");
+		FrameLog = 1;
+		Start_Draw_Log(Presented + 1);
 		return RealPresent(dev, src, dst, wnd, dirty);
 	}
 	if (Trigger[0] && !LogFrame && (Presented & 7) == 0 && GetFileAttributesA(Trigger) != (DWORD)-1) {
@@ -1806,7 +1826,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		char self[MAX_PATH];
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
 		Hook_Safety();
+		Detclock_Init(inst);
 	}
+	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Log("detach: %d frames presented, %d saved\n", Presented, Saved);

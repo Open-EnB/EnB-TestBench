@@ -1,0 +1,301 @@
+"""The clock layer's census and frame traces, named and compared (tools/harness/detclock.c; test-plan section 11).
+
+    python tools/harness/detcensus.py show RUN_DIR [--map MAP] [--fn NAME] [--top N] [--md]
+        detclock.json of a run, named: per function, its callers (thread, caller, the caller's caller) with counts,
+        sleeps' and waits' zero / INFINITE / finite-ms figures, and the threads. client.exe's addresses are named
+        with the EnB tree's tools/re/client.py (retail) or with --map (ours: the exe's VC6 map, e.g.
+        build/programs/client-exact/client-exact.map of the EnB tree); other modules' as module+offset.
+    python tools/harness/detcensus.py frames RUN_A RUN_B
+        detclock_frames.txt of two runs: the first frame where the virtual clock, the main thread's hooked-call
+        sequence (hash) or its sleeps part, and how many frames agree.
+    python tools/harness/detcensus.py shots RUN_A RUN_B
+        every shot_*.json / *.png / frame_*.bmp pair of the two runs by name: draw logs byte for byte, pixels exactly
+        (the PNG's decoded rows), and the frame numbers.
+
+RUN_DIR is the folder holding detclock.json (an e2e scenario folder, e.g. .work/runs/X/20261215-232211-world_entry).
+"""
+import argparse
+import collections
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+
+def enb_root():
+    try:
+        import machine
+        return machine.enb()
+    except Exception:       # noqa: BLE001 - the default tree
+        return r'C:\EnBDevelopment\EnB'
+
+
+class Namer:
+    """client.exe+0xNNN -> a function name: client.py for retail (batched), a VC6 map for ours."""
+
+    def __init__(self, mapfile=None):
+        self.map = None
+        self.cache = {}
+        if mapfile:
+            import symbolize
+            self.map = symbolize.load(mapfile)
+            self.symbolize = symbolize
+
+    def prepare(self, addrs):
+        addrs = sorted({a for a in addrs if a and a not in self.cache})
+        if self.map is not None or not addrs:
+            return
+        tool = os.path.join(enb_root(), 'tools', 're', 'client.py')
+        for i in range(0, len(addrs), 200):
+            chunk = addrs[i:i + 200]
+            out = subprocess.run([sys.executable, tool, 'name'] + [f'0x{a:X}' for a in chunk],
+                                 capture_output=True, text=True, cwd=enb_root()).stdout
+            for line in out.splitlines():
+                m = re.match(r'^0x([0-9A-Fa-f]+)\s+\S+\s+(.*)$', line.strip())
+                if m:
+                    name = m.group(2).strip()
+                    name = re.sub(r'^in ', '', name)
+                    self.cache[int(m.group(1), 16)] = name
+
+    def name(self, where, addr):
+        if not where:
+            return ''
+        if not where.lower().startswith('client') or not addr:
+            return where
+        if self.map is not None:
+            n = self.symbolize.name_of(self.map, addr)
+            return f'{n} [{addr:X}]'
+        n = self.cache.get(addr)
+        return f'{n}' if n and n != '?' else where
+
+
+def load(run):
+    p = run if run.endswith('.json') else os.path.join(run, 'detclock.json')
+    return json.load(open(p, encoding='latin1'))
+
+
+def hexint(s):
+    return int(s, 16) if s else 0
+
+
+def show(a):
+    d = load(a.run)
+    namer = Namer(a.map)
+    addrs = []
+    for e in d['calls']:
+        for k in ('ra', 'ra2'):
+            if e[k + '_where'].lower().startswith('client'):
+                addrs.append(hexint(e[k]))
+    for t in d['threads']:
+        for k in ('start', 'crt_start', 'creator'):
+            addrs.append(hexint(t[k]))
+    namer.prepare(addrs)
+    threads = {}
+    for t in d['threads']:
+        start = hexint(t['crt_start']) or hexint(t['start'])
+        label = namer.name(t['start_where'], start) or '?'
+        if t['main']:
+            label = 'main'
+        threads[t['slot']] = label
+    print(f"mode {d['mode']}, {d['presents']} Presents, virtual {d['virtual_ms']:.0f} ms (sleep {d['sleep_advance_ms']} ms, "
+          f"present {d['present_advance_ms']:.0f} ms, spin guard {d['spin_advances']} ms), {d['entries']} entries "
+          f"({d['entries_lost']} lost), Present off the main thread {d['present_off_main']}")
+    print('modules: ' + ', '.join(m['name'] + (' (gone)' if m['dead'] else '') for m in d['modules']))
+    print()
+    print('threads (the census\'s; before_init: running when d3d8.dll was loaded):')
+    for t in d['threads']:
+        start = hexint(t['crt_start']) or hexint(t['start'])
+        print(f"  [{t['slot']}] tid {t['tid']}{' MAIN' if t['main'] else ''}{' before-init' if t['before_init'] else ''}: "
+              f"{namer.name(t['start_where'], start)}"
+              f"{'  created by ' + namer.name(t['creator_where'], hexint(t['creator'])) if t['created'] else ''}; "
+              f"{t['calls']} calls")
+    by_fn = collections.defaultdict(list)
+    for e in d['calls']:
+        by_fn[e['fn']].append(e)
+    print()
+    order = sorted(by_fn, key=lambda f: -sum(e['count'] for e in by_fn[f]))
+    rows = []
+    for fn in order:
+        if a.fn and fn not in a.fn:
+            continue
+        es = sorted(by_fn[fn], key=lambda e: -e['count'])
+        total = sum(e['count'] for e in es)
+        per_thread = collections.Counter()
+        for e in es:
+            per_thread[threads.get(e['thread'], '?')] += e['count']
+        print(f"{fn}: {total} calls; threads: " + ', '.join(f'{k} {v}' for k, v in per_thread.most_common()))
+        for e in es[:a.top]:
+            extra = ''
+            if fn in ('Sleep', 'SleepEx', 'WaitForSingleObject', 'WaitForMultipleObjects'):
+                extra = f"  (0 ms x{e['zero']}, INFINITE x{e['inf']}, finite {e['ms']:.0f} ms)"
+            print(f"    {e['count']:8d}  [{threads.get(e['thread'], '?')}]  {namer.name(e['ra_where'], hexint(e['ra']))}"
+                  f"  <- {namer.name(e['ra2_where'], hexint(e['ra2'])) or '-'}{extra}")
+            rows.append((fn, threads.get(e['thread'], '?'), namer.name(e['ra_where'], hexint(e['ra'])),
+                         namer.name(e['ra2_where'], hexint(e['ra2'])), e['count']))
+    if d.get('dynamic'):
+        print('GetProcAddress handed out hooks: ' + ', '.join(f"{x['fn']} to {x['ra_where']} x{x['count']}" for x in d['dynamic']))
+    print()
+    print('all threads at the last write:')
+    for t in d['all_threads']:
+        print(f"  tid {t['tid']}: {namer.name(t['start_where'], hexint(t['start']))} (priority {t['priority']})")
+
+
+def read_frames(run):
+    rows = []
+    for line in open(os.path.join(run, 'detclock_frames.txt')):
+        if line.startswith('#'):
+            continue
+        p = line.split()
+        rows.append(p)
+    return rows
+
+
+def frames(a):
+    ra, rb = read_frames(a.a), read_frames(a.b)
+    n = min(len(ra), len(rb))
+    first = {}
+    for i in range(n):
+        x, y = ra[i], rb[i]
+        for k, name in ((1, 'virtual ms'), (3, 'main hash'), (2, 'main calls'), (4, 'main sleep'), (5, 'spin')):
+            if x[k] != y[k] and name not in first:
+                first[name] = i
+    print(f'{len(ra)} and {len(rb)} frames; {n} compared')
+    for name in ('virtual ms', 'main calls', 'main hash', 'main sleep', 'spin'):
+        if name in first:
+            i = first[name]
+            print(f'  {name}: first differs at frame {ra[i][0]}: {" ".join(ra[i])}  |  {" ".join(rb[i])}')
+        else:
+            print(f'  {name}: equal in all {n}')
+    same = sum(1 for i in range(n) if ra[i][1:5] == rb[i][1:5])
+    print(f'  frames equal in (ms, calls, hash, sleep): {same} of {n}')
+
+
+def png_rows(path):
+    """Decoded pixel rows of a PNG (8-bit RGB/RGBA, non-interlaced: what bmp2png writes), filters undone."""
+    data = open(path, 'rb').read()
+    pos, idat, w, h, ct = 8, b'', 0, 0, 0
+    while pos < len(data):
+        ln = int.from_bytes(data[pos:pos + 4], 'big')
+        typ = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + ln]
+        if typ == b'IHDR':
+            w, h, ct = int.from_bytes(body[0:4], 'big'), int.from_bytes(body[4:8], 'big'), body[9]
+        elif typ == b'IDAT':
+            idat += body
+        pos += 12 + ln
+    raw = zlib.decompress(idat)
+    bpp = 4 if ct == 6 else 3
+    stride = w * bpp
+    prev = bytearray(stride)
+    out = []
+    i = 0
+    for _ in range(h):
+        f = raw[i]
+        line = bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        for x in range(stride):
+            a_ = line[x - bpp] if x >= bpp else 0
+            b_ = prev[x]
+            c_ = prev[x - bpp] if x >= bpp else 0
+            if f == 1:
+                line[x] = (line[x] + a_) & 255
+            elif f == 2:
+                line[x] = (line[x] + b_) & 255
+            elif f == 3:
+                line[x] = (line[x] + ((a_ + b_) >> 1)) & 255
+            elif f == 4:
+                p = a_ + b_ - c_
+                pa, pb, pc = abs(p - a_), abs(p - b_), abs(p - c_)
+                line[x] = (line[x] + (a_ if pa <= pb and pa <= pc else b_ if pb <= pc else c_)) & 255
+        out.append(bytes(line))
+        prev = line
+    return w, h, out
+
+
+def pixels_equal(pa, pb):
+    if open(pa, 'rb').read() == open(pb, 'rb').read():
+        return True, 0
+    wa, ha, ra = png_rows(pa)
+    wb, hb, rb = png_rows(pb)
+    if (wa, ha) != (wb, hb):
+        return False, -1
+    diff = 0
+    for x, y in zip(ra, rb):
+        if x != y:
+            diff += sum(1 for i in range(0, len(x), 3) if x[i:i + 3] != y[i:i + 3])
+    return diff == 0, diff
+
+
+def shot_key(f):
+    m = re.match(r'^(shot_.*)_(\d+)\.(json|png)$', f)
+    if m and m.group(1) == 'shot_frame':          # a fixed frame's (D3D8SHOT_FRAMES with the draw log): keyed by its number
+        return f'shot_frame_{int(m.group(2)):05d}', int(m.group(2)), m.group(3)
+    if m:
+        return m.group(1), int(m.group(2)), m.group(3)
+    m = re.match(r'^(frame)_(\d+)\.(png)$', f)
+    if m:
+        return f'frame_{int(m.group(2)):05d}', int(m.group(2)), m.group(3)
+    return None
+
+
+def shots(a):
+    def index(run):
+        idx = {}
+        for f in os.listdir(run):
+            k = shot_key(f)
+            if k:
+                idx[(k[0], k[2])] = (k[1], os.path.join(run, f))
+        return idx
+    ia, ib = index(a.a), index(a.b)
+    same = total = 0
+    for key in sorted(set(ia) | set(ib)):
+        name, kind = key
+        if key not in ia or key not in ib:
+            print(f'  {name}.{kind}: only in {"A" if key in ia else "B"}')
+            continue
+        (fa, pa), (fb, pb) = ia[key], ib[key]
+        total += 1
+        if kind == 'json':
+            eq = open(pa, 'rb').read() == open(pb, 'rb').read()
+            detail = ''
+            if not eq:
+                ja, jb = json.load(open(pa)), json.load(open(pb))
+                da, db = ja.get('draws', []), jb.get('draws', [])
+                firstd = next((i for i in range(min(len(da), len(db))) if da[i] != db[i]), None)
+                keys = [k for k in set(ja) | set(jb) if ja.get(k) != jb.get(k)]
+                detail = f' (draws {len(da)} / {len(db)}, first differing draw {firstd}; differing keys {sorted(keys)[:8]})'
+        else:
+            eq, n = pixels_equal(pa, pb)
+            detail = '' if eq else f' ({n} pixels differ)' if n >= 0 else ' (sizes differ)'
+        same += eq
+        print(f'  {name}.{kind}: frames {fa} / {fb}: {"EQUAL" if eq else "DIFFERENT"}{detail}')
+    print(f'{same} of {total} equal')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    s = sub.add_parser('show')
+    s.add_argument('run')
+    s.add_argument('--map')
+    s.add_argument('--fn', action='append')
+    s.add_argument('--top', type=int, default=8)
+    s.add_argument('--md', action='store_true')
+    f = sub.add_parser('frames')
+    f.add_argument('a')
+    f.add_argument('b')
+    h = sub.add_parser('shots')
+    h.add_argument('a')
+    h.add_argument('b')
+    a = ap.parse_args()
+    {'show': show, 'frames': frames, 'shots': shots}[a.cmd](a)
+
+
+if __name__ == '__main__':
+    main()
