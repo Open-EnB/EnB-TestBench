@@ -38,6 +38,17 @@ python -m unittest discover -s tools -p "test_*.py"
 python -m unittest discover -s tools/harness -p "test_*.py"
 ```
 
+## Exact baseline comparison (deterministic layer)
+
+For runs captured under the deterministic layer (`docs/test-plan.md` §11), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent):
+
+```powershell
+python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
+python tools/harness/baseline.py compare-runs A B
+```
+
+Every scenario is reported as `SAME` or `DIFF` with the first differing pixel count/box, draw/field, audio item, and packet message.
+
 ## Licence
 
 GPL-3.0-only (`LICENSE`), as `Open-EnB/EnB`, with its commit attribution.
