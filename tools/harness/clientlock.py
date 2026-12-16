@@ -9,16 +9,23 @@ there speaks the exclusive half and waits for the slots as for any holder). It l
 (C:/EnBDevelopment/EnB/.work/coord, ENB_CLIENTLOCK_ROOT overrides):
 
 - client.lockdir (atomic mkdir, owner.json {id, pid, t}) is held by an exclusive run, or by the slot holders as a
-  group (owner.json mode "slots", its pid a live holder's). t is refreshed every HEARTBEAT seconds by a live
-  holder, so a waiting script (this one or the older copy, whose rule is "older than 25 minutes or its pid gone")
-  takes the lock over only when its holder's pid is gone.
-- client.slots/K.lockdir (K = 0 .. N-1) is one slot holder each. N is ENB_CLIENT_SLOTS, else SLOTS (4).
-- client.meta.lockdir is held for the moment a slot joins or leaves (so the last one out and a new one in never
-  race on client.lockdir); stale after 30 s.
-- client.queue/ holds a ticket per waiter (its start time, pid and kind, refreshed while it waits): the lock goes in
-  order. An exclusive request waits for every older live ticket, a slot request for every older exclusive one (slot
-  requests share). A waiter of the older script has no ticket and still takes the lock when it finds it free, as
-  before; a ticket whose pid is gone or that was not refreshed for TICKET_FRESH seconds is dropped.
+  group (owner.json mode "slots", its pid a live holder's). t is refreshed every HEARTBEAT seconds by a live holder.
+- client.slots/K.lockdir (K = 0 .. N-1) is one slot holder each: a file pid-<PID> (created once) names its process.
+  N is ENB_CLIENT_SLOTS, else SLOTS (4).
+- client.meta.lockdir is held for the moment a slot joins or leaves, or a dead holder is taken over (so the last one
+  out and a new one in never race on client.lockdir); stale after META_STALE seconds.
+- client.queue/ holds a ticket per waiter, <start time>-<pid>-<kind>.ticket, created once (O_EXCL) and kept fresh by
+  its modification time while it waits: the lock goes in order. An exclusive request waits for every older live
+  ticket, a slot request for every older exclusive one (slot requests share). A ticket whose pid is gone or that was
+  not touched for TICKET_FRESH seconds is dropped. A waiter of the older script has no ticket and still takes the lock
+  when it finds it free.
+
+A holder is taken over only when it is gone: its owner file names a pid that does not exist, seen twice CONFIRM
+seconds apart (or the owner file has been missing that long and the lock directory is older than a minute). A
+holder that is alive is never taken over, however long it holds the lock; an owner file that cannot be read at the
+moment (another process replacing it) counts as alive. Files other processes read are never replaced in place where
+a failure could matter: owner.json is moved over (atomic) and retried while Windows refuses the move over a file
+another process has open; tickets and slot files are created once and never rewritten.
 
 A slot run is a client that does not need the screen to itself: virtual input (D3D8SHOT_INPUT), an instance of its
 own, a test server of its own (e2e.py --det --testserver; detrun.py --parallel takes one slot per run). Anything
@@ -33,12 +40,14 @@ import threading
 import time
 
 LOCK_ROOT = os.environ.get('ENB_CLIENTLOCK_ROOT') or r'C:\EnBDevelopment\EnB\.work\coord'
-STALE = 25 * 60             # an exclusive holder older than this is taken over (the old script's rule)
-HEARTBEAT = 60              # the slot group's owner.json refresh
+HEARTBEAT = 60              # a holder's owner.json time refresh
 META_STALE = 30
-TICKET_FRESH = 60           # a waiter's ticket counts this long after its last refresh
+TICKET_FRESH = 60           # a waiter's ticket counts this long after its last touch
+CONFIRM = 2.0               # a holder is gone when found gone twice this far apart
+MISSING_GRACE = 60          # a lock directory without owner file is taken over only when older than this
 SLOTS = 4
 POLL = 5                    # seconds; a waiter looks every POLL / 5
+_HELD = set()               # this process's holds: ('exclusive', None) or ('slot', K)
 
 
 def paths(root=None):
@@ -58,23 +67,33 @@ def slot_count():
 
 
 def pid_alive(pid):
-    if not pid:
+    """False only when the system says there is no such process; any other answer counts as alive."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
         return False
     if sys.platform == 'win32':
         import ctypes
-        k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, int(pid))         # PROCESS_QUERY_LIMITED_INFORMATION
+        k = ctypes.WinDLL('kernel32', use_last_error=True)
+        h = k.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
-            return ctypes.GetLastError() == 5               # access denied: it exists
-        code = ctypes.c_ulong()
-        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
-        k.CloseHandle(h)
-        return bool(ok) and code.value == 259               # STILL_ACTIVE
+            return ctypes.get_last_error() != 87            # ERROR_INVALID_PARAMETER: no such process
+        try:
+            code = ctypes.c_ulong()
+            if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+                return True
+            return code.value == 259                        # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
     try:
-        os.kill(int(pid), 0)
+        os.kill(pid, 0)
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except OSError:
+        return True
 
 
 def read_json(path):
@@ -85,18 +104,36 @@ def read_json(path):
         return None
 
 
+def read_owner(path, tries=5):
+    """('missing', None), ('ok', dict) or ('unreadable', None) after a few tries (being replaced, or torn)."""
+    for i in range(tries):
+        try:
+            with open(path) as f:
+                return 'ok', json.load(f)
+        except FileNotFoundError:
+            return 'missing', None
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    return 'unreadable', None
+
+
 def write_json(path, obj, tries=40):
     """Atomic: a temporary file moved over path. On Windows the move fails while another process has path open (a
-    reader); it is tried again for up to about 2 s. True when written; False (the temporary file removed) if not."""
-    tmp = f'{path}.{os.getpid()}.tmp'
-    with open(tmp, 'w') as f:
-        json.dump(obj, f)
+    reader); it is tried again, tries times 50 ms. True when written; False (the temporary file removed) if not."""
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+    try:
+        with open(tmp, 'w') as f:
+            json.dump(obj, f)
+    except OSError:
+        return False
     for i in range(tries):
         try:
             os.replace(tmp, path)
             return True
         except PermissionError:
             time.sleep(0.05)
+        except OSError:
+            break
     try:
         os.remove(tmp)
     except OSError:
@@ -104,21 +141,56 @@ def write_json(path, obj, tries=40):
     return False
 
 
-def _rmdir_with(d, *files):
-    for f in files:
+def write_owner(p, obj):
+    """The lock's owner file: written for sure (old scripts take a lock without one over after a while)."""
+    end = time.time() + 30
+    while not write_json(p['owner'], obj):
+        if time.time() > end or not os.path.isdir(p['lock']):
+            return False
+    return True
+
+
+def _remove(path, secs=5.0):
+    """Removes a file, trying again while Windows refuses because another process has it open (a reader holds it
+    for a moment); True when it is gone."""
+    end = time.time() + secs
+    while True:
         try:
-            os.remove(os.path.join(d, f))
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return True
         except OSError:
-            pass
+            if time.time() > end:
+                return False
+            time.sleep(0.02)
+
+
+def _rmdir_with(d, *files, secs=5.0):
+    """Removes the files named and any leftover .tmp in d, then d; True when d is gone."""
+    for f in files:
+        _remove(os.path.join(d, f), secs)
     try:
-        os.rmdir(d)
-        return True
+        for f in os.listdir(d):
+            if f.endswith('.tmp') or f.startswith('pid-'):
+                _remove(os.path.join(d, f), secs)
     except OSError:
-        return False
+        pass
+    end = time.time() + secs
+    while True:
+        try:
+            os.rmdir(d)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if time.time() > end:
+                return False
+            time.sleep(0.02)
 
 
 class Meta:
-    """The short mutex around a slot's join and leave."""
+    """The short mutex around a slot's join and leave, and a dead holder's takeover."""
 
     def __init__(self, p):
         self.p = p
@@ -136,6 +208,8 @@ class Meta:
                 except OSError:
                     pass
                 time.sleep(0.05)
+            except PermissionError:
+                time.sleep(0.05)
 
     def __exit__(self, *exc):
         try:
@@ -144,16 +218,35 @@ class Meta:
             pass
 
 
-def _owner_stale(o, lock_dir):
-    """The old script's rule for an exclusive holder; a slot group is stale only when none of its slots lives."""
-    age = time.time() - (o or {}).get('t', os.path.getmtime(lock_dir))
-    if o is None:
-        return age >= 10
-    return age > STALE or not pid_alive(o.get('pid', 0))
+def _gone_once(p):
+    """(gone?, what was seen) for the holder of client.lockdir now."""
+    state, o = read_owner(p['owner'])
+    if state == 'unreadable':
+        return False, None
+    if state == 'missing':
+        try:
+            return time.time() - os.path.getmtime(p['lock']) > MISSING_GRACE, None
+        except OSError:
+            return False, None                              # the directory went away: nothing to take over
+    if o.get('mode') == 'slots':
+        return not live_slots(p), ('slots',)
+    if o.get('pid') == os.getpid() and not _HELD:
+        return True, (o.get('pid'), o.get('t'))            # this process's own hold, released, its file left behind
+    return not pid_alive(o.get('pid')), (o.get('pid'), o.get('t'))
 
 
-def live_slots(p, n=None):
-    """{K: owner} of the slots held by a live process."""
+def holder_gone(p, confirm=None):
+    """The lock's holder is gone: seen gone twice, CONFIRM seconds apart, the same holder both times."""
+    gone, seen = _gone_once(p)
+    if not gone:
+        return False
+    time.sleep(CONFIRM if confirm is None else confirm)
+    gone2, seen2 = _gone_once(p)
+    return gone2 and seen2 == seen
+
+
+def live_slots(p):
+    """{K: {'pid': PID}} of the slots held by a live process; a dead holder's slot is removed."""
     out = {}
     if not os.path.isdir(p['slots']):
         return out
@@ -161,14 +254,30 @@ def live_slots(p, n=None):
         if not name.endswith('.lockdir'):
             continue
         d = os.path.join(p['slots'], name)
-        o = read_json(os.path.join(d, 'owner.json'))
-        if o and pid_alive(o.get('pid')):
+        try:
+            k = int(name.split('.')[0])
+            pids = [int(f[4:]) for f in os.listdir(d) if f.startswith('pid-') and f[4:].isdigit()]
+        except (ValueError, OSError):
+            continue
+        if pids and pid_alive(pids[0]):
+            out[k] = {'pid': pids[0]}
+            continue
+        try:
+            young = time.time() - os.path.getmtime(d) < MISSING_GRACE
+        except OSError:
+            continue
+        if not pids and young:
+            out[k] = {'pid': None}                          # being taken right now
+            continue
+        for f in os.listdir(d) if os.path.isdir(d) else ():
             try:
-                out[int(name.split('.')[0])] = o
-            except ValueError:
+                os.remove(os.path.join(d, f))
+            except OSError:
                 pass
-        elif o is not None or time.time() - os.path.getmtime(d) > 10:
-            _rmdir_with(d, 'owner.json')                     # a dead holder's slot
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
     return out
 
 
@@ -176,18 +285,30 @@ def try_exclusive(ident, p):
     try:
         os.mkdir(p['lock'])
     except FileExistsError:
-        o = read_json(p['owner'])
-        if o and o.get('mode') == 'slots':
-            with Meta(p):
-                if live_slots(p) or not os.path.isdir(p['lock']):
-                    return False
-                _rmdir_with(p['lock'], 'owner.json')         # the group's last holder died without leaving
-            return try_exclusive(ident, p)
-        if _owner_stale(o, p['lock']):
-            if _rmdir_with(p['lock'], 'owner.json'):
-                return try_exclusive(ident, p)
+        if not holder_gone(p):
+            return False
+        with Meta(p):
+            if not holder_gone(p, confirm=0):               # still gone now that this waiter alone decides
+                return False
+            _rmdir_with(p['lock'], 'owner.json')
+        try:
+            os.mkdir(p['lock'])
+        except (FileExistsError, PermissionError):
+            return False
+    except PermissionError:
         return False
-    write_json(p['owner'], {'id': ident, 'pid': os.getpid(), 't': time.time()})
+    write_owner(p, {'id': ident, 'pid': os.getpid(), 't': time.time()})
+    return True
+
+
+def _make_slot(p, k, ident):
+    d = os.path.join(p['slots'], f'{k}.lockdir')
+    try:
+        os.mkdir(d)
+    except (FileExistsError, PermissionError):
+        return False
+    with open(os.path.join(d, f'pid-{os.getpid()}'), 'w') as f:
+        f.write(ident)
     return True
 
 
@@ -195,10 +316,13 @@ def try_slot(ident, p, n):
     """A slot of n, or None. Holds client.lockdir for the group while any slot is held."""
     with Meta(p):
         if os.path.isdir(p['lock']):
-            o = read_json(p['owner'])
-            if not (o and o.get('mode') == 'slots'):
-                if not _owner_stale(o, p['lock']) or not _rmdir_with(p['lock'], 'owner.json'):
+            state, o = read_owner(p['owner'])
+            if state == 'unreadable':
+                return None
+            if not (state == 'ok' and o.get('mode') == 'slots'):
+                if not holder_gone(p):
                     return None
+                _rmdir_with(p['lock'], 'owner.json')
         held = live_slots(p)
         free = [k for k in range(n) if k not in held]
         if not free:
@@ -206,131 +330,176 @@ def try_slot(ident, p, n):
         if not os.path.isdir(p['lock']):
             try:
                 os.mkdir(p['lock'])
-            except FileExistsError:
+            except (FileExistsError, PermissionError):
                 return None
         os.makedirs(p['slots'], exist_ok=True)
         k = free[0]
-        d = os.path.join(p['slots'], f'{k}.lockdir')
-        try:
-            os.mkdir(d)
-        except FileExistsError:
+        if not _make_slot(p, k, ident):
             return None
-        write_json(os.path.join(d, 'owner.json'), {'id': ident, 'pid': os.getpid(), 't': time.time()})
-        write_json(p['owner'], {'id': 'slots', 'mode': 'slots', 'pid': os.getpid(), 't': time.time()})
+        write_owner(p, {'id': 'slots', 'mode': 'slots', 'pid': os.getpid(), 't': time.time()})
         return k
 
 
 def leave_slot(k, p):
     with Meta(p):
-        _rmdir_with(os.path.join(p['slots'], f'{k}.lockdir'), 'owner.json')
+        d = os.path.join(p['slots'], f'{k}.lockdir')
+        try:
+            names = os.listdir(d)
+        except OSError:
+            names = []
+        _rmdir_with(d, *names)
         rest = live_slots(p)
+        state, o = read_owner(p['owner'])
+        if state == 'ok' and o.get('mode') != 'slots':
+            return                                          # not the group's any more (taken over): leave it
         if not rest:
             _rmdir_with(p['lock'], 'owner.json')
         else:
-            o = next(iter(rest.values()))
-            write_json(p['owner'], {'id': 'slots', 'mode': 'slots', 'pid': o['pid'], 't': time.time()})
+            pid = next((v['pid'] for v in rest.values() if v['pid']), os.getpid())
+            write_owner(p, {'id': 'slots', 'mode': 'slots', 'pid': pid, 't': time.time()})
 
 
 def heartbeat(p, stop):
     """While this slot is held: the group's owner.json fresh, and its pid a live holder's."""
     while not stop.wait(HEARTBEAT):
-        with Meta(p):
-            if os.path.isdir(p['lock']):
-                o = read_json(p['owner']) or {}
-                if o.get('mode') == 'slots':
+        try:
+            with Meta(p):
+                state, o = read_owner(p['owner'])
+                if state == 'ok' and o.get('mode') == 'slots':
                     pid = o.get('pid') if pid_alive(o.get('pid')) else os.getpid()
                     write_json(p['owner'], {'id': 'slots', 'mode': 'slots', 'pid': pid, 't': time.time()})
+        except Exception:       # noqa: BLE001 - a missed beat is tried again at the next
+            pass
 
 
 def heartbeat_exclusive(p, stop):
-    """While this process holds the lock alone: its owner.json's time fresh, so a run longer than STALE (a battery)
-    is not taken over by a waiting script as stale; a hung holder is still taken over once its pid is gone."""
+    """While this process holds the lock alone: its owner.json's time fresh (an older script takes a holder older
+    than 25 minutes over)."""
     while not stop.wait(HEARTBEAT):
-        o = read_json(p['owner'])
-        if o and o.get('pid') == os.getpid() and o.get('mode') != 'slots':
-            write_json(p['owner'], dict(o, t=time.time()))
+        try:
+            state, o = read_owner(p['owner'])
+            if state == 'ok' and o.get('pid') == os.getpid() and o.get('mode') != 'slots':
+                write_json(p['owner'], dict(o, t=time.time()))
+        except Exception:       # noqa: BLE001
+            pass
 
 
 def status(p=None):
     p = p or paths()
     if not os.path.isdir(p['lock']):
         return 'free'
-    o = read_json(p['owner'])
-    if o and o.get('mode') == 'slots':
+    state, o = read_owner(p['owner'])
+    if state == 'ok' and o.get('mode') == 'slots':
         held = live_slots(p)
-        return f'slots: {len(held)} of {slot_count()} held: ' + ', '.join(f'{k} {v["id"]} (pid {v["pid"]})'
-                                                                       for k, v in sorted(held.items()))
-    return f'held: {o}'
+        return f'slots: {len(held)} of {slot_count()} held: ' + ', '.join(
+            f'{k} {_slot_ident(p, k)} (pid {v["pid"]})' for k, v in sorted(held.items()))
+    return f'held: {o}' if state == 'ok' else f'held ({state} owner file)'
+
+
+def _slot_ident(p, k):
+    d = os.path.join(p['slots'], f'{k}.lockdir')
+    try:
+        for f in os.listdir(d):
+            if f.startswith('pid-'):
+                with open(os.path.join(d, f)) as h:
+                    return h.read().strip() or '?'
+    except OSError:
+        pass
+    return '?'
 
 
 class Ticket:
-    """A waiter's place in client.queue: written at the start of the wait, refreshed while it waits, removed when it
-    takes the lock or gives up."""
+    """A waiter's place in client.queue: created once when the wait starts, touched while it waits, removed when it
+    takes the lock or gives up. Its name says everything: <t0>-<pid>-<kind>.ticket."""
 
     def __init__(self, p, ident, kind):
         self.p, self.kind = p, kind
-        self.t0 = time.time()
         os.makedirs(p['queue'], exist_ok=True)
-        self.path = os.path.join(p['queue'], f'{self.t0:.6f}-{os.getpid()}-{kind}.json')
-        self.data = {'id': ident, 'pid': os.getpid(), 'kind': kind, 't0': self.t0}
-        self.refresh()
+        stamp = f'{time.time():.6f}'
+        while True:
+            self.t0 = float(stamp)          # as its name says it: the order others see
+            self.path = os.path.join(p['queue'], f'{stamp}-{os.getpid()}-{kind}.ticket')
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                break
+            except FileExistsError:
+                stamp = f'{self.t0 + 1e-6:.6f}'
+        with os.fdopen(fd, 'w') as f:
+            f.write(ident)
 
     def refresh(self):
         try:
-            write_json(self.path, dict(self.data, t=time.time()))
+            os.utime(self.path, None)
         except OSError:
             pass                    # the next refresh tries again; a ticket lives TICKET_FRESH seconds
 
     def remove(self):
-        try:
-            os.remove(self.path)
-        except OSError:
-            pass
+        for _ in range(20):
+            try:
+                os.remove(self.path)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                time.sleep(0.05)
 
     def key(self):
         return (self.t0, os.getpid())
 
 
+def parse_ticket(name):
+    """(t0, pid, kind) of a ticket's file name (this version's .ticket, the previous one's .json), or None."""
+    for ext in ('.ticket', '.json'):
+        if name.endswith(ext):
+            parts = name[:-len(ext)].split('-')
+            if len(parts) == 3 and parts[2] in ('slot', 'exclusive'):
+                try:
+                    return float(parts[0]), int(parts[1]), parts[2]
+                except ValueError:
+                    return None
+    return None
+
+
 def tickets(p):
-    """The live tickets of client.queue, oldest first; dead or stale ones are removed."""
+    """The live tickets of client.queue, oldest first, as dicts {t0, pid, kind}; dead or stale ones are removed
+    (and leftovers of an interrupted write)."""
     out = []
     if not os.path.isdir(p['queue']):
         return out
+    now = time.time()
     for name in os.listdir(p['queue']):
-        if not name.endswith('.json'):
-            if name.endswith('.tmp'):
+        path = os.path.join(p['queue'], name)
+        try:
+            age = now - os.path.getmtime(path)
+        except OSError:
+            continue
+        t = parse_ticket(name)
+        if t is None:
+            if name.endswith('.tmp') and age > TICKET_FRESH:
                 try:
-                    if time.time() - os.path.getmtime(os.path.join(p['queue'], name)) > 60:
-                        os.remove(os.path.join(p['queue'], name))
+                    os.remove(path)
                 except OSError:
                     pass
             continue
-        path = os.path.join(p['queue'], name)
-        t = read_json(path)
-        if not t:
-            try:
-                if time.time() - os.path.getmtime(path) > 10:
-                    os.remove(path)
-            except OSError:
-                pass
-            continue
-        if not pid_alive(t.get('pid')) or time.time() - t.get('t', 0) > TICKET_FRESH:
+        if age > TICKET_FRESH or not pid_alive(t[1]):
             try:
                 os.remove(path)
             except OSError:
                 pass
             continue
-        out.append(t)
-    return sorted(out, key=lambda t: (t.get('t0', 0), t.get('pid', 0)))
+        out.append({'t0': t[0], 'pid': t[1], 'kind': t[2]})
+    return sorted(out, key=lambda t: (t['t0'], t['pid']))
 
 
 def my_turn(p, ticket):
     """No older live ticket stands before this one: for an exclusive request none at all, for a slot request no
     exclusive one."""
     for t in tickets(p):
-        if (t.get('t0', 0), t.get('pid', 0)) >= ticket.key():
+        if (t['t0'], t['pid']) >= ticket.key():
             break
-        if ticket.kind == 'exclusive' or t.get('kind') == 'exclusive':
+        if t['pid'] == os.getpid() and t['kind'] == ticket.kind and abs(t['t0'] - ticket.t0) < 1e-5:
+            continue                        # this ticket itself
+        if ticket.kind == 'exclusive' or t['kind'] == 'exclusive':
             return False
     return True
 
@@ -345,13 +514,18 @@ def acquire(ident, slot=False, wait_min=30, p=None, say=print):
     ticket = Ticket(p, ident, 'slot' if slot else 'exclusive')
     try:
         while True:
-            if my_turn(p, ticket):
-                if slot:
-                    k = try_slot(ident, p, n)
-                    if k is not None:
-                        return ('slot', k)
-                elif try_exclusive(ident, p):
-                    return ('exclusive', None)
+            try:
+                if my_turn(p, ticket):
+                    if slot:
+                        k = try_slot(ident, p, n)
+                        if k is not None:
+                            _HELD.add(('slot', k))
+                            return ('slot', k)
+                    elif try_exclusive(ident, p):
+                        _HELD.add(('exclusive', None))
+                        return ('exclusive', None)
+            except OSError as e:        # a file system refusal while others work on the lock: look again
+                say(f'clientlock.py: {e!r}; trying again')
             if time.time() - t0 > wait_min * 60:
                 return None
             time.sleep(POLL / 5)
@@ -363,12 +537,15 @@ def acquire(ident, slot=False, wait_min=30, p=None, say=print):
 def release(how, p=None):
     p = p or paths()
     kind, k = how
+    _HELD.discard(how)
     if kind == 'slot':
         leave_slot(k, p)
-    else:
-        o = read_json(p['owner'])
-        if o and o.get('pid') == os.getpid():
-            _rmdir_with(p['lock'], 'owner.json')
+        return
+    state, o = read_owner(p['owner'])
+    if state != 'ok' or o.get('pid') == os.getpid():
+        if not _rmdir_with(p['lock'], 'owner.json', secs=60):
+            print(f'clientlock.py: {p["lock"]} could not be removed; it is taken over once this process ends',
+                  flush=True)
 
 
 def main(argv=None):

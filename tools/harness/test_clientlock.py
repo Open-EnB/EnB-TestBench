@@ -31,8 +31,11 @@ class LockTest(unittest.TestCase):
         self.p = clientlock.paths(self.tmp.name)
         self.env = mock.patch.dict(os.environ, {'ENB_CLIENT_SLOTS': '3'})
         self.env.start()
+        self.confirm = mock.patch.object(clientlock, 'CONFIRM', 0.01)
+        self.confirm.start()
 
     def tearDown(self):
+        self.confirm.stop()
         self.env.stop()
         self.tmp.cleanup()
 
@@ -60,31 +63,60 @@ class LockTest(unittest.TestCase):
         self.assertTrue(clientlock.try_exclusive('x', self.p))
 
     def test_old_script_sees_a_held_lock(self):
-        """The older clientlock.py's rule: client.lockdir exists, owner.json fresh with a live pid -> it waits."""
+        """The older clientlock.py's rule: client.lockdir exists, owner.json younger than 25 minutes with a live pid
+        -> it waits."""
         clientlock.try_slot('s', self.p, 3)
         o = clientlock.read_json(self.p['owner'])
-        self.assertLess(time.time() - o['t'], clientlock.STALE)
+        self.assertLess(time.time() - o['t'], 25 * 60)
         self.assertTrue(clientlock.pid_alive(o['pid']))
 
     def test_dead_slot_holder_is_reaped(self):
-        os.makedirs(os.path.join(self.p['slots'], '0.lockdir'))
+        d = os.path.join(self.p['slots'], '0.lockdir')
+        os.makedirs(d)
         os.makedirs(self.p['lock'])
-        clientlock.write_json(os.path.join(self.p['slots'], '0.lockdir', 'owner.json'),
-                              {'id': 'gone', 'pid': dead_pid(), 't': time.time()})
+        open(os.path.join(d, f'pid-{dead_pid()}'), 'w').close()
         clientlock.write_json(self.p['owner'], {'id': 'slots', 'mode': 'slots', 'pid': dead_pid(), 't': time.time()})
         self.assertEqual(clientlock.live_slots(self.p), {})
         self.assertTrue(clientlock.try_exclusive('x', self.p))         # a group with no live slot is free
 
-    def test_stale_exclusive_is_taken_over(self):
+    def test_dead_exclusive_is_taken_over(self):
         os.makedirs(self.p['lock'])
         clientlock.write_json(self.p['owner'], {'id': 'old', 'pid': dead_pid(), 't': time.time()})
         self.assertEqual(clientlock.try_slot('s', self.p, 3), 0)
 
-    def _ticket(self, kind, t0, pid=None, t=None):
+    def test_live_holder_is_never_taken_over(self):
+        """However old its time: only a holder whose pid is gone is taken over."""
+        os.makedirs(self.p['lock'])
+        clientlock.write_json(self.p['owner'], {'id': 'old', 'pid': os.getppid(), 't': time.time() - 86400})
+        self.assertFalse(clientlock.try_exclusive('x', self.p))
+        self.assertIsNone(clientlock.try_slot('s', self.p, 3))
+
+    def test_unreadable_or_young_missing_owner_is_not_taken_over(self):
+        os.makedirs(self.p['lock'])
+        self.assertFalse(clientlock.holder_gone(self.p))               # no owner file yet, the directory is young
+        with mock.patch.object(clientlock, 'read_owner', return_value=('unreadable', None)):
+            self.assertFalse(clientlock.holder_gone(self.p))
+            self.assertFalse(clientlock.try_exclusive('x', self.p))
+        old = time.time() - 3600
+        os.utime(self.p['lock'], (old, old))
+        self.assertTrue(clientlock.holder_gone(self.p))                # missing for an hour: gone
+
+    def test_one_failed_check_is_not_enough(self):
+        """A transient 'no such process' (the old script's tasklist failing) must not take a live lock over."""
+        os.makedirs(self.p['lock'])
+        clientlock.write_json(self.p['owner'], {'id': 'h', 'pid': os.getppid(), 't': time.time()})
+        answers = iter([False, True, True, True])
+        with mock.patch.object(clientlock, 'pid_alive', lambda pid: next(answers)):
+            self.assertFalse(clientlock.holder_gone(self.p))
+
+    def _ticket(self, kind, t0, pid=None, t=None, ext='.ticket'):
         os.makedirs(self.p['queue'], exist_ok=True)
         pid = pid or os.getppid()
-        clientlock.write_json(os.path.join(self.p['queue'], f'{t0:.6f}-{pid}-{kind}.json'),
-                              {'id': 'other', 'pid': pid, 'kind': kind, 't0': t0, 't': t or time.time()})
+        path = os.path.join(self.p['queue'], f'{t0:.6f}-{pid}-{kind}{ext}')
+        with open(path, 'w') as f:
+            f.write('other')
+        if t:
+            os.utime(path, (t, t))
 
     def test_queue_order(self):
         mine_x = clientlock.Ticket(self.p, 'me', 'exclusive')
@@ -103,7 +135,12 @@ class LockTest(unittest.TestCase):
         self._ticket('exclusive', mine.t0 - 10, pid=dead_pid())
         self._ticket('exclusive', mine.t0 - 5, t=time.time() - 600)
         self.assertTrue(clientlock.my_turn(self.p, mine))
-        self.assertEqual([t['id'] for t in clientlock.tickets(self.p)], ['me'])
+        self.assertEqual([t['pid'] for t in clientlock.tickets(self.p)], [os.getpid()])
+        self._ticket('exclusive', mine.t0 - 3, ext='.json')            # the previous version's ticket counts
+        self.assertFalse(clientlock.my_turn(self.p, mine))
+        for f in os.listdir(self.p['queue']):
+            if f.endswith('.json'):
+                os.remove(os.path.join(self.p['queue'], f))
         mine.remove()
         self.assertEqual(clientlock.tickets(self.p), [])
 
@@ -150,6 +187,96 @@ class LockTest(unittest.TestCase):
             self.assertFalse(os.path.exists(path + f'.{os.getpid()}.tmp'))
         self.assertTrue(clientlock.write_json(path, {'a': 3}))
         self.assertEqual(clientlock.read_json(path), {'a': 3})
+
+
+WORKER = r"""
+import os, random, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+import clientlock as c
+c.POLL, c.HEARTBEAT, c.CONFIRM = 0.05, 0.1, 0.05
+p = c.paths(sys.argv[2])
+log = sys.argv[3]
+rnd = random.Random(int(sys.argv[4]))
+for i in range(int(sys.argv[5])):
+    slot = rnd.random() < 0.6
+    how = c.acquire(f'w{sys.argv[4]}-{i}', slot=slot, wait_min=2, p=p, say=lambda s: None)
+    if how is None:
+        sys.exit(3)
+    stop = threading.Event()
+    hb = threading.Thread(target=c.heartbeat if slot else c.heartbeat_exclusive, args=(p, stop), daemon=True)
+    hb.start()
+    with open(log, 'a') as f:
+        f.write(f'B {how[0]} {os.getpid()} {how[1]}\n')
+    time.sleep(rnd.uniform(0.05, 0.25))
+    with open(log, 'a') as f:
+        f.write(f'E {how[0]} {os.getpid()} {how[1]}\n')
+    stop.set()
+    hb.join()
+    c.release(how, p)
+"""
+
+READER = r"""
+import os, sys, time
+root = sys.argv[1]
+end = time.time() + float(sys.argv[2])
+hold = []
+while time.time() < end:
+    for d in ('client.lockdir', 'client.queue'):
+        try:
+            names = os.listdir(os.path.join(root, d))
+        except OSError:
+            continue
+        for n in names:
+            try:
+                hold.append(open(os.path.join(root, d, n)))     # held open a moment, as a reader would
+            except OSError:
+                pass
+    time.sleep(0.01)
+    for h in hold:
+        h.close()
+    hold = []
+    time.sleep(0.01)
+"""
+
+
+class HammerTest(unittest.TestCase):
+    """Several waiters at once, exclusive and slot, with their heartbeats rewriting owner.json while another process
+    keeps opening the lock's files: no waiter fails, an exclusive holder is always alone, slots never exceed N."""
+
+    def test_concurrent_waiters(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = os.path.join(root, 'holds.log')
+            env = dict(os.environ, ENB_CLIENT_SLOTS='3')
+            reader = subprocess.Popen([sys.executable, '-c', READER, root, '15'], env=env)
+            workers = [subprocess.Popen([sys.executable, '-c', WORKER, HERE, root, log, str(i), '4'], env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                       for i in range(6)]
+            outs = [w.communicate(timeout=180)[0] for w in workers]
+            reader.kill()
+            reader.wait()
+            for w, out in zip(workers, outs):
+                self.assertEqual(w.returncode, 0, out)
+            excl = slots = 0
+            begins = 0
+            with open(log) as f:
+                for line in f:
+                    ev, kind = line.split()[:2]
+                    if ev == 'B':
+                        begins += 1
+                        if kind == 'exclusive':
+                            self.assertEqual((excl, slots), (0, 0), 'an exclusive hold beside another')
+                            excl += 1
+                        else:
+                            self.assertEqual(excl, 0, 'a slot beside an exclusive hold')
+                            slots += 1
+                            self.assertLessEqual(slots, 3)
+                    else:
+                        if kind == 'exclusive':
+                            excl -= 1
+                        else:
+                            slots -= 1
+            self.assertEqual(begins, 24)
+            self.assertEqual(clientlock.status(clientlock.paths(root)), 'free')
 
 
 class DeskguardTest(unittest.TestCase):
