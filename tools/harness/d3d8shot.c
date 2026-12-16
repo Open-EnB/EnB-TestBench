@@ -13,7 +13,9 @@
 ** Environment:
 **   D3D8SHOT_DIR    folder for the log and the screenshots (default: the current directory)
 **   D3D8SHOT_EVERY  save every Nth presented frame (default 0: none)
-**   D3D8SHOT_FRAMES also save these frames, comma-separated (1 = the first frame presented)
+**   D3D8SHOT_FRAMES also save these frames, comma-separated (1 = the first frame presented); with D3D8SHOT_DRAWLOG=1
+**                   and the clock layer on (D3D8SHOT_CLOCK) each is draw-logged too, as shot_frame_NNNNN.json and .bmp
+**                   (a shot at a fixed frame: what the clock layer's runs are compared at, detclock.c)
 **   D3D8SHOT_MAX    at most this many screenshots (default 200)
 **   D3D8SHOT_DUMP   dump every draw call of these frames, comma-separated (M2.4: the land's geometry). With it set
 **                   (0: no frame, only the buffers shadowed from the start), a trigger shot named dump_* also dumps
@@ -30,6 +32,14 @@
 **                   ('frame N view K of M' and the 16 floats of the K-th SetTransform(D3DTS_VIEW) of the frame, the
 **                   first 4 distinct ones): where the program's camera is, for a harness that steers by it
 **                   (tools/harness/e2e.py's pose / walk steps). Written to <path>.tmp and renamed.
+**   D3D8SHOT_QUEUE  frame-scheduled input and shots (test-plan section 11, phase 4; e2e.py under the clock layer):
+**                   a file e2e appends to, read at every Present, one entry a line, released in file order:
+**                   "m FRAME HWND MSG WPARAM LPARAM" (hex but FRAME): the message posted to HWND at the Present
+**                   before frame FRAME is drawn (frames numbered as the shots are); "s FRAME NAME": shot_NAME_FRAME.
+**                   An entry read after its frame is released at once and logged "schedule: LATE"
+**   D3D8SHOT_STAMPS a file that gets every d3d8shot.log line again with "@N " after the tick: the frame being
+**                   drawn when it was logged (e2e derives its target frames from it)
+**   D3D8SHOT_FRAMEMAP a named shared memory block (4 bytes) kept at the number of frames presented
 **   D3D8SHOT_INPUT  1: the program's user32 imports (GetMessageA, PeekMessageA, GetCursorPos, GetKeyState, ...)
 **                   read the messages a harness posts: a virtual cursor and keyboard, the real ones never read
 **                   or moved. The same for the retail client and the project's own builds
@@ -67,6 +77,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
+#include "detclock.h"		/* the clock layer (D3D8SHOT_CLOCK, test-plan section 11) */
 
 /* IDirect3D8 slot 15 CreateDevice; IDirect3DDevice8 slots 15 Present, 16 GetBackBuffer,
    27 CreateImageSurface, 28 CopyRects; IDirect3DSurface8 slots 2 Release, 8 GetDesc,
@@ -124,9 +135,29 @@ static char				Trigger[MAX_PATH];		/* D3D8SHOT_TRIGGER, empty: none */
 static char				TriggerName[64];		/* the shot's name while it is saved */
 static CRITICAL_SECTION	LogLock;
 
+/* Frame-scheduled input and shots (D3D8SHOT_QUEUE; test-plan section 11, phase 4) */
+typedef struct {
+	int		Shot;			/* 1: a shot, else a message */
+	int		Frame;			/* the frame it belongs to (numbered as the shots are) */
+	HWND	Window;
+	UINT	Message;
+	WPARAM	WParam;
+	LPARAM	LParam;
+	char	Name[64];
+} QueueEntry;
+#define QUEUE_MAX 512
+static char				Queue[MAX_PATH];		/* D3D8SHOT_QUEUE, empty: none */
+static long				QueuePos = 0;			/* the bytes of it read */
+static QueueEntry		Pending[QUEUE_MAX];
+static int				PendingHead = 0, PendingCount = 0;
+static FILE *			StampFile = NULL;		/* D3D8SHOT_STAMPS */
+static volatile LONG *	FrameMap = NULL;		/* D3D8SHOT_FRAMEMAP */
+static void Schedule_Present(void *dev);
+
 /* The draw log (D3D8SHOT_DRAWLOG): the frame being logged (0: none), and the SetTransform hook's part */
 static int				DrawLog = 0;
 static int				LogFrame = 0;
+static FILE *			TexLog;					/* D3D8SHOT_TEXLOG (defined at Tex_Log) */
 static void Log_Set(DWORD state, const float *m);
 static int StableFrames;
 static void Stable_View(const float *m);
@@ -319,6 +350,12 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 	int k = state == 256 ? 0 : state == 2 ? 1 : state == 3 ? 2 : -1;
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
+	if (TexLog && LogFrame && m && state >= 16 && state <= 23 && Presented + 1 == LogFrame) {
+		/* D3D8SHOT_TEXLOG with a draw-logged frame: every SetTransform of a texture stage (the draw log has each
+		** draw's state only) */
+		Log("frame %d texture matrix %lu: %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g\n", LogFrame, state - 16,
+			m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
+	}
 	if (k == 1 && m && StableFrames) Stable_View(m);
 	if (k == 1 && m && Camera[0]) {
 		int i;
@@ -591,7 +628,9 @@ static void Log_Lights(void *dev, int draw)
 **   draws: i, call (DIP DrawIndexedPrimitive, DP DrawPrimitive, DPUP, DIPUP), prim (D3DPRIMITIVETYPE), prims,
 **     verts (DIP / DIPUP: NumVertices; DP / DPUP: from the primitive count), stride (stream 0's, or the UP call's),
 **     fvf (the vertex shader: an FVF code), tex [stage 0, stage 1] (an index into textures, -1 none), view and proj
-**     (indices into views and projections, read back with GetTransform), world (16 floats), rs, ts.
+**     (indices into views and projections, read back with GetTransform), world (16 floats), rs, ts, and texm only
+**     when a stage (0-7) has TEXTURETRANSFORMFLAGS other than DISABLE: one {s stage, ttf those flags, tci
+**     TEXCOORDINDEX, m D3DTS_TEXTUREs matrix} for each such stage (texture_matrices 1 in the head says so).
 ** Pointers and buffer offsets (start index, base vertex, min index) are left out: they differ run to run.
 */
 #define LOG_MATS	256
@@ -770,6 +809,26 @@ static UINT Prim_Verts(UINT type, UINT prims)
 	return type == 1 ? prims : type == 2 ? prims * 2 : type == 3 ? prims + 1 : type == 4 ? prims * 3 : prims + 2;
 }
 
+/* ",\"texm\":[...]": the stages that transform their texture coordinates, nothing when none does */
+static void Log_Tex_Matrices(void *dev, Buf *b)
+{
+	int n, found = 0;
+	for (n = 0; n < 8; n++) {
+		DWORD flags = 0, index = 0;
+		float m[16];
+		((GetStageStateType)VT(dev, SLOT_GETSTAGESTATE))(dev, n, 24 /* TEXTURETRANSFORMFLAGS */, &flags);
+		if (!flags /* D3DTTFF_DISABLE */) continue;
+		((GetStageStateType)VT(dev, SLOT_GETSTAGESTATE))(dev, n, 11 /* TEXCOORDINDEX */, &index);
+		memset(m, 0, sizeof(m));
+		((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 16 + n /* D3DTS_TEXTUREn */, m);
+		Buf_Add(b, "%s{\"s\":%d,\"ttf\":%lu,\"tci\":%lu,\"m\":", found ? "," : ",\"texm\":[", n, flags, index);
+		Buf_Floats(b, m, 16);
+		Buf_Add(b, "}");
+		found = 1;
+	}
+	if (found) Buf_Add(b, "]");
+}
+
 static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
@@ -806,7 +865,9 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 		}
 		Buf_Add(&LogDraws, "]");
 	}
-	Buf_Add(&LogDraws, "]}");
+	Buf_Add(&LogDraws, "]");
+	Log_Tex_Matrices(dev, &LogDraws);
+	Buf_Add(&LogDraws, "}");
 	LogDrawCount++;
 	LogCalls[call]++;
 }
@@ -828,7 +889,8 @@ static void Write_Draw_Log(int frame)
 	FILE *fp;
 	int i;
 	memset(&b, 0, sizeof(b));
-	Buf_Add(&b, "{\"format\":\"d3d8shot-drawlog 1\",\"shot\":\"%s\",\"frame\":%d,\n", TriggerName, frame);
+	Buf_Add(&b, "{\"format\":\"d3d8shot-drawlog 1\",\"texture_matrices\":1,\"shot\":\"%s\",\"frame\":%d,\n",
+		TriggerName, frame);
 	Buf_Add(&b, "\"counts\":{\"draws\":%d,\"DIP\":%d,\"DP\":%d,\"DPUP\":%d,\"DIPUP\":%d,\"views\":%d,\"projections\":%d,"
 		"\"textures\":%d,\"lost\":%d},\n", LogDrawCount, LogCalls[0], LogCalls[1], LogCalls[2], LogCalls[3],
 		LogViewCount, LogProjCount, LogTexCount, LogLost);
@@ -1096,6 +1158,53 @@ static ULONG STDMETHODCALLTYPE Hook_Tex_Release(void *tex)
 	return n;
 }
 
+/* D3D8SHOT_TEXLOG=1: every CreateTexture to texlog.txt (determinism census, builder clock2): the Present count, the
+   thread (main: the device's creator), the size, levels, format, the kind's index and the client's return addresses
+   (the call's and the first five words on the stack that look like returns into the program's image: a scan) */
+static FILE *			TexLog = NULL;
+static DWORD			TexMainTid = 0;
+static DWORD			ImageLo = 0, ImageHi = 0;
+
+static int Looks_Like_Image_Return(DWORD a)
+{
+	unsigned char *b = (unsigned char *)a;
+	if (a < ImageLo + 6 || a >= ImageHi) return 0;
+	if (b[-5] == 0xE8) return 1;									/* call rel32 */
+	if (b[-6] == 0xFF && (b[-5] & 0x38) == 0x10) return 1;		/* call [disp32] / [reg+disp32] */
+	if (b[-3] == 0xFF && (b[-2] & 0x38) == 0x10) return 1;		/* call [reg+disp8] */
+	if (b[-2] == 0xFF && (b[-1] & 0x38) == 0x10) return 1;		/* call reg / [reg] */
+	return 0;
+}
+
+static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, UINT pool, int kind)
+{
+	DWORD found[6];
+	int n = 0, i;
+	DWORD *p = frame_ra;
+	DWORD top;
+	__asm {
+		mov eax, fs:[4]
+		mov top, eax
+	}
+	if (!ImageLo) {
+		IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)GetModuleHandleA(NULL);
+		IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)dos + dos->e_lfanew);
+		ImageLo = (DWORD)dos;
+		ImageHi = ImageLo + nt->OptionalHeader.SizeOfImage;
+	}
+	found[n++] = *p;
+	for (p = p + 1; n < 6 && (DWORD)(p + 1) <= top && p < frame_ra + 400; p++) {
+		if (*p != found[n - 1] && Looks_Like_Image_Return(*p)) found[n++] = *p;
+	}
+	EnterCriticalSection(&LogLock);
+	fprintf(TexLog, "%d %s %ux%u L%u fmt %u pool %u kind %d", Presented, GetCurrentThreadId() == TexMainTid ? "main" : "other",
+		w, h, levels, format, pool, kind + 1);
+	for (i = 0; i < n; i++) fprintf(TexLog, " %08lX", found[i]);
+	fprintf(TexLog, "\n");
+	fflush(TexLog);
+	LeaveCriticalSection(&LogLock);
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, UINT levels, DWORD usage, UINT format,
 	UINT pool, void **tex)
 {
@@ -1116,6 +1225,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, 
 		else TexUntracked++;
 		if (kind >= 0) TexKinds[kind].Created++;
 		TexCreated++;
+		if (TexLog) Tex_Log((DWORD *)&dev - 1, w, h, levels, format, pool, kind);
 	}
 	return hr;
 }
@@ -1173,6 +1283,13 @@ static void Log(const char *format, ...)
 	vfprintf(LogFile, format, va);
 	va_end(va);
 	fflush(LogFile);
+	if (StampFile) {
+		fprintf(StampFile, "%10lu @%d ", GetTickCount(), Presented + 1);
+		va_start(va, format);
+		vfprintf(StampFile, format, va);
+		va_end(va);
+		fflush(StampFile);
+	}
 	LeaveCriticalSection(&LogLock);
 }
 
@@ -1182,6 +1299,15 @@ static void Patch(void **slot, void *value)
 	VirtualProtect(slot, sizeof(void *), PAGE_EXECUTE_READWRITE, &old);
 	*slot = value;
 	VirtualProtect(slot, sizeof(void *), old, &old);
+}
+
+static int FrameLog = 0;		/* the pending draw log is a listed frame's, not a trigger's */
+static int Listed(int frame)
+{
+	int i;
+	if (Saved >= Max) return 0;
+	for (i = 0; i < FrameCount; i++) if (Frames[i] == frame) return 1;
+	return 0;
 }
 
 static int Wanted(int frame)
@@ -1294,8 +1420,9 @@ static void Save_Back_Buffer(void *dev, int frame)
 	free(rgb);
 }
 
-static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
+static void Frame_Present(void *dev)
 {
+	Detclock_Present();
 	Presented++;
 	if (Camera[0]) {
 		HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
@@ -1323,15 +1450,22 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 		HOOK(dev, SLOT_SETTEXTURE, RealSetTexture, SetTextureType, Hook_Set_Texture);
 		Stable_Present();
 	}
-	if (Wanted(Presented)) {
+	if (Wanted(Presented) && !(FrameLog && LogFrame == Presented)) {
 		Save_Back_Buffer(dev, Presented);
 	}
 	if (LogFrame && LogFrame <= Presented) {	/* the logged frame is the one being presented: its log, then its shot */
 		Write_Draw_Log(Presented);
 		Save_Back_Buffer(dev, Presented);
-		DeleteFileA(Trigger);
+		if (!FrameLog) DeleteFileA(Trigger);
+		FrameLog = 0;
 		TriggerName[0] = 0;
-		return RealPresent(dev, src, dst, wnd, dirty);
+		return;
+	}
+	if (DrawLog && !LogFrame && Detclock_Mode() && Listed(Presented + 1)) {	/* a listed frame next: draw-logged as shot_frame_N */
+		strcpy(TriggerName, "frame");
+		FrameLog = 1;
+		Start_Draw_Log(Presented + 1);
+		return;
 	}
 	if (Trigger[0] && !LogFrame && (Presented & 7) == 0 && GetFileAttributesA(Trigger) != (DWORD)-1) {
 		FILE *t = fopen(Trigger, "r");
@@ -1346,12 +1480,12 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 			   a scanner): read it again at a later Present. Taken now it was saved as shot_shot_N, its name lost
 			   (2026-11-25: sb_rooms' room1_npc on retail); e2e writes every trigger with its name */
 			TriggerName[0] = 0;
-			return RealPresent(dev, src, dst, wnd, dirty);
+			return;
 		}
 		if (!strncmp(TriggerName, "gadgets ", 8)) {		/* the UI layout query: its answer file, no shot */
 			Ui_Request();
 			TriggerName[0] = 0;
-			return RealPresent(dev, src, dst, wnd, dirty);
+			return;
 		}
 		if (!strncmp(TriggerName, "mark ", 5)) {
 			/* a marker, not a shot: logged here, and passed to the program's own Stub_Log_Mark when it exports one
@@ -1365,7 +1499,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 			Log("frame %d: mark %s%s\n", Presented, TriggerName + 5, mark ? "" : " (no Stub_Log_Mark export)");
 			if (mark) mark(TriggerName + 5);
 			TriggerName[0] = 0;
-			return RealPresent(dev, src, dst, wnd, dirty);
+			return;
 		}
 		for (i = 0; TriggerName[i]; i++) {		/* a file name: letters, digits, '-' and '_' only */
 			char c = TriggerName[i];
@@ -1382,13 +1516,88 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 		if (DrawLog) {			/* the next frame is logged and saved; the trigger file stays until then */
 			Log("frame %d: trigger %s (draw log: frame %d)\n", Presented, TriggerName, Presented + 1);
 			Start_Draw_Log(Presented + 1);
-			return RealPresent(dev, src, dst, wnd, dirty);
+			return;
 		}
 		DeleteFileA(Trigger);
 		Log("frame %d: trigger %s\n", Presented, TriggerName);
 		Save_Back_Buffer(dev, Presented);
 		TriggerName[0] = 0;
 	}
+}
+
+/* The queue's new lines into Pending: complete lines only (e2e appends while this reads); a full Pending leaves the
+   rest for a later frame, so nothing is lost or reordered */
+static void Schedule_Read(void)
+{
+	char line[256], name[64];
+	FILE *f;
+	if (PendingCount >= QUEUE_MAX) return;
+	f = fopen(Queue, "rb");
+	if (!f) return;
+	fseek(f, QueuePos, SEEK_SET);
+	while (PendingCount < QUEUE_MAX && fgets(line, sizeof(line), f)) {
+		QueueEntry *e = &Pending[(PendingHead + PendingCount) % QUEUE_MAX];
+		unsigned long w = 0, m = 0, wp = 0, lp = 0;
+		int frame = 0;
+		if (!strchr(line, '\n')) break;		/* still being written */
+		QueuePos = ftell(f);
+		if (line[0] == 'm' && sscanf(line + 1, "%d %lx %lx %lx %lx", &frame, &w, &m, &wp, &lp) == 5) {
+			e->Shot = 0;
+			e->Window = (HWND)w;
+			e->Message = (UINT)m;
+			e->WParam = (WPARAM)wp;
+			e->LParam = (LPARAM)lp;
+		} else if (line[0] == 's' && sscanf(line + 1, "%d %63s", &frame, name) == 2) {
+			e->Shot = 1;
+			strcpy(e->Name, name);
+		} else {
+			Log("schedule: bad queue line: %s", line);
+			continue;
+		}
+		e->Frame = frame;
+		PendingCount++;
+	}
+	fclose(f);
+}
+
+/* At the end of each Present (Presented: the frames drawn): the due entries, head first. Presented + 1 is the frame
+   drawn next, which sees the messages posted here */
+static void Schedule_Present(void *dev)
+{
+	Schedule_Read();
+	while (PendingCount > 0) {
+		QueueEntry *e = &Pending[PendingHead];
+		if (!e->Shot) {
+			if (e->Frame > Presented + 1) break;
+			if (!PostMessageA(e->Window, e->Message, e->WParam, e->LParam)) {
+				Log("schedule: PostMessage failed (%lu), frame %d: again next frame\n", GetLastError(), Presented + 1);
+				break;
+			}
+			if (e->Frame < Presented + 1) Log("schedule: LATE input: frame %d, not %d\n", Presented + 1, e->Frame);
+		} else if (DrawLog) {					/* the next frame is logged and saved */
+			if (e->Frame > Presented + 1) break;
+			if (LogFrame && LogFrame != Presented + 1) break;	/* another log pending: the frame after it */
+			strcpy(TriggerName, e->Name);
+			if (!LogFrame) Start_Draw_Log(Presented + 1);
+			FrameLog = 1;						/* the trigger file is not this shot's */
+			Log("schedule: %sshot %s at frame %d\n", e->Frame < Presented + 1 ? "LATE " : "", e->Name, Presented + 1);
+		} else {
+			if (e->Frame > Presented) break;
+			strcpy(TriggerName, e->Name);
+			Log("schedule: %sshot %s at frame %d\n", e->Frame < Presented ? "LATE " : "", e->Name, Presented);
+			Save_Back_Buffer(dev, Presented);
+			TriggerName[0] = 0;
+		}
+		PendingHead = (PendingHead + 1) % QUEUE_MAX;
+		PendingCount--;
+	}
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
+{
+	Frame_Present(dev);
+	if (FrameMap) *FrameMap = Presented;
+	if (Queue[0]) Schedule_Present(dev);
 	return RealPresent(dev, src, dst, wnd, dirty);
 }
 
@@ -1397,6 +1606,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 {
 	HRESULT hr = RealCreateDevice(d3d, adapter, type, wnd, flags, params, device);
 	Log("CreateDevice(adapter %u, type %u, flags %08lX) = %08lX\n", adapter, type, flags, hr);
+	TexMainTid = GetCurrentThreadId();
 	if (SUCCEEDED(hr) && device && *device) {
 		void **slot = &VT(*device, SLOT_PRESENT);
 		if (*slot != (void *)Hook_Present) {
@@ -1649,6 +1859,14 @@ static void Init(void)
 	_snprintf(log, sizeof(log) - 1, "%s\\d3d8shot.log", Dir);
 	log[sizeof(log) - 1] = 0;
 	LogFile = fopen(log, "w");
+	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
+	if (!GetEnvironmentVariableA("D3D8SHOT_QUEUE", Queue, sizeof(Queue))) Queue[0] = 0;
+	if (GetEnvironmentVariableA("D3D8SHOT_FRAMEMAP", path, sizeof(path))) {
+		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LONG), path);
+		if (map) FrameMap = (volatile LONG *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(LONG));
+		if (!FrameMap) Log("schedule: no frame map %s (%lu)\n", path, GetLastError());
+	}
+	if (Queue[0]) Log("schedule: input and shots by frame from %s\n", Queue);
 	if (GetEnvironmentVariableA("D3D8SHOT_EVERY", frames, sizeof(frames))) Every = atoi(frames);
 	if (GetEnvironmentVariableA("D3D8SHOT_MAX", frames, sizeof(frames))) Max = atoi(frames);
 	if (GetEnvironmentVariableA("D3D8SHOT_FRAMES", frames, sizeof(frames))) {
@@ -1672,9 +1890,14 @@ static void Init(void)
 		if (p) { StableMs = atoi(p + 1); p = strchr(p + 1, ','); }
 		if (p) StableKind = atoi(p + 1);
 		if (StableKind < 0 || StableKind > 2) StableKind = 1;
+		if (Detclock_Mode() == 2) StableMs = 0;	/* the virtual clock: frames alone, so the event's frame repeats */
 		if (StableFrames > 0) Log("draws-stable event on (D3D8SHOT_STABLE): %d frames, %d ms, kind %d\n", StableFrames, StableMs, StableKind);
 	}
 	if (StableFrames > 0 && GetEnvironmentVariableA("D3D8SHOT_STABLE_TRACE", path, sizeof(path))) StableTrace = fopen(path, "w");
+	if (GetEnvironmentVariableA("D3D8SHOT_TEXLOG", frames, sizeof(frames)) && frames[0] == '1') {
+		_snprintf(path, sizeof(path) - 1, "%s\\texlog.txt", Dir); path[sizeof(path) - 1] = 0;
+		TexLog = fopen(path, "w");
+	}
 	GetSystemDirectoryA(path, sizeof(path));
 	strcat(path, "\\d3d8.dll");
 	Real = LoadLibraryA(path);
@@ -1798,6 +2021,7 @@ unsigned long WINAPI D3d8shot_Frame(void)
 	return (unsigned long)(Presented + 1);
 }
 
+static void Detnet_Init(void);
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
@@ -1806,7 +2030,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		char self[MAX_PATH];
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
 		Hook_Safety();
+		Detclock_Init(inst);
+		Detnet_Init();		/* the test server redirect (detnet.c), off without DETNET_SERVER */
 	}
+	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Log("detach: %d frames presented, %d saved\n", Presented, Saved);
@@ -1817,3 +2044,4 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 }
 
 #include "d3d8shot_ui.c"
+#include "detnet.c"

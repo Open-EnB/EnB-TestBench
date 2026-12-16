@@ -15,6 +15,9 @@ Direct3D 8 and the Miles sound system, and the baseline store's capture and comp
   `uilookup.py`, `gadgetkeys.py`, `drawdump.py`, `dumpcmp.py`). `tools/harness/README.md` documents each.
 - `tools/test_*.py`, `tools/harness/test_*.py`: offline unit tests (standard library only; no client, server or game
   data).
+- `tools/testserver/`: the test server (C++20 on EnB-Next, a submodule: `git submodule update --init`), started with
+  a client by `run.py` or `e2e.py --testserver SCENARIO`; the client is pointed at it by `tools/harness/detnet.c`
+  in the d3d8shot proxy. `docs/test-server.md` documents both.
 - `docs/test-plan.md`: the test plan (cases, the bug ledger, milestones).
 
 ## What it needs
@@ -37,6 +40,34 @@ or in its environment variable (`ENB_ROOT`, `ENB_BASELINES`, `ENB_NET7_BIN`, ...
 python -m unittest discover -s tools -p "test_*.py"
 python -m unittest discover -s tools/harness -p "test_*.py"
 ```
+
+## Exact baseline comparison (deterministic layer)
+
+For runs captured under the deterministic layer (`docs/test-plan.md` §11), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent; a test server run's messages with their payloads, from its `testserver.log`, the server's loopback address masked):
+
+```powershell
+python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
+python tools/harness/baseline.py compare-runs A B
+```
+
+Every scenario is reported as `SAME` or `DIFF` with the first differing pixel count/box, draw/field, audio item, and packet message.
+
+- Shots are e2e's shot steps (frame-scheduled ones too) and every `shot_frame_NNNNN` that `D3D8SHOT_FRAMES` wrote (the session's: listed with its first scenario; `capture` stores them as `frame_shots` / `frame_drawlogs`). A frame only one run has is a `DIFF`.
+- Under the virtual clock the audio log's ticks are virtual, so e2e's result says `"clock": "virtual"` and bounds the scenario in scheduled frames (`frame_start`, `frame_input`, `frame_end`; the client is let reach `frame_end` before the scenario ends). The audio is cut by the events' frame.
+- Nothing is passed over in silence: shots, draw logs or audio events on a run's disk that the comparison did not read make the scenario `DIFF NOTHING COMPARED: ...` (`NOT COMPARED:` when only some). A `SAME` line gives the count of every kind compared.
+
+## Deterministic battery (`detrun.py`)
+
+`tools/harness/detrun.py` runs one or more scenarios N times on retail and M times on ours under the full deterministic layer (`e2e.py --det --audio`: `D3D8SHOT_CLOCK=virtual`, `D3D8SHOT_DRAWLOG=1`, and the exe's own barrier / no-advance / rebase switches, derived by `detswitches.py` and cached by exe hash; one already set in the environment wins), one client at a time through the client lock, and prints a `SAME` / `DIFF` comparison table (retail pairs and each ours run against `retail-1`) using `baseline.py compare-runs`:
+
+```powershell
+python tools/harness/detrun.py _det_idle --retail 2 --ours 1
+python tools/harness/detrun.py ts_charselect --retail 2 --ours 1 --testserver charselect_two [--out DIR] [-- E2E_ARGS...]
+```
+
+A single deterministic run is `python tools/harness/e2e.py run SCN --det` (same switches, without `--audio`).
+
+Extra `e2e.py` flags (such as frame-scheduled input or gate switches) pass through via `--e2e-arg ARG` or after `--`.
 
 ## Licence
 

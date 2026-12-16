@@ -33,6 +33,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `pldcheck.py`, `test_pldcheck.py` | the land's horizon tables as the client writes them (.pld, Save_PLD 0x46ECF0; test-plan SP-12, B-29): `run` deletes an instance's .pld files and runs `sp_land_pld` / `sp_land_pld_all` live, `compare` retail run to run, then ours, table by table outside retail's spread (`--table normal_index_1E4`: B-29's verdict) (below, "The land's horizon tables") | the local Net-7 server, the live lock |
 | `antprox_frames_patch.py` | **retired 2026-12-14 (D322)**: antprox-rs RS25 places every build's inputs from the wire and RS27's `/DUMP:` logs payloads, so the patch's three switches have no use; kept as the record of B-31's runs. It was a diagnostic antprox-rs for live runs (SP-13, B-31; local build only, never committed to AntaresProxy-Rust): patches a clone at the store's antprox-rs commit. `ANTPROX_DUMP_OPCODES=0012,003e,...` appends each listed opcode's payload hex to the verbose send and receive lines; `ANTPROX_NO_CLIENT_FRAMES=1` places retail's inputs by the wire's estimate as for an unknown build; `ANTPROX_OURS_FRAMES=1` reads our one client build's frame tick and MovementID (RS21) at the addresses `--map` gives, so its inputs are placed as retail's (good for that client.exe only). The docstring says how to build and run it | a clone of AntaresProxy-Rust, cargo, our `client.map` |
 | `run_reference.py`, `d3d8shot.c`, `d3d8shot_ui.c`, `drawdump.py`, `dumpcmp.py`, `symbolize.py`, `bmp2png.py` | the d3d8 proxy (`run_reference.py build`: VC6 through the EnB tree's tools/vc6), an original D3D8 program run through it, its draw dumps, crash-log naming and BMP to PNG; EnB's vidtest runners use them (EnB `tools/tests/README.md`, "vidtest") | VC6 (the EnB tree) |
+| `detnet.c` (in the proxy), `../testserver/run.py` | the client pointed at the test server in-process (`DETNET_SERVER`: its ini reads served from memory, authlogin.dll on plain HTTP); `e2e.py --testserver SCENARIO` runs a session against the server in place of antprox (`docs/test-server.md`) | VC6 (the proxy), MSVC + CMake (the server) |
 
 ## End-to-end scenarios (`e2e.py`, D237)
 
@@ -608,6 +609,28 @@ build\programs\client\client.exe> --instance <name>` and lands only with every l
 (ctypes `CreateProcessA`, the working directory trick, the results.ini reader) and one drives
 many cases by posting window messages; they share no code worth extracting.
 
+### Input and shots by frame (`framesched.py`; test-plan section 11, phase 4)
+
+On under `D3D8SHOT_CLOCK=virtual` / `virtual-fast` or `ENB_E2E_FRAMES=1` (`ENB_E2E_FRAMES=0`: off under the layer too;
+`record` never). e2e then appends its input and shots to `input.queue` in the run folder, one entry a line with its
+frame, and the proxy posts each at the Present before that frame, in file order (`d3d8shot.c` `D3D8SHOT_QUEUE`).
+The proxy also writes `d3d8shot_stamps.log` (the log's lines with `@FRAME`: e2e's `proxy` source then) and keeps the
+frame count in shared memory (`D3D8SHOT_FRAMEMAP`). `framesched.py`'s header says how a step's frame is derived;
+`at N` / `after N` in a scenario give one (e2e.py's header). A step queued after its frame is noted `LATE` in
+`e2e.log` and `schedule: LATE` in the proxy's log: that run's frames differ from the others.
+
+Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
+`input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
+account pages). The first login page's backdrop picture differs run to run with equal draw logs (frames 4650 / 4700,
+schedule on or off; 2026-12-16, not attributed), so its pixels do not compare there yet:
+
+    D3D8SHOT_CLOCK=virtual D3D8SHOT_BARRIER_LOADER=94A070,C01280 python tools/harness/e2e.py run _det_input --retail --instance X
+
+Exact for waits on the proxy's own lines and, with `--testserver` (the network gate, docs/test-server.md section 9),
+on the test server's log: such a wait is anchored at the last frame the client presented before its reads saw the
+line (detnet_gate.txt). A wait on antprox.out or messages.log is rounded up to a multiple of `ENB_E2E_FRAME_Q` (60)
+frames: antprox's answers are not held to a frame.
+
 ## Machine config and the baseline store (`machine.py`, `baseline.py`; test-plan C1)
 
 **`machine.py`** holds every path the harness reads outside the tree: `client_data` (ClientPOC), `ea_data`
@@ -816,8 +839,8 @@ imports 81 of them by name, our build 80 (no `_AIL_open_3D_listener@4`); mssfast
 and mp3dec.asi (6) import from `mss32.dll` too, so they bind to the proxy: only calls whose return address is
 in the main exe's image are logged.
 
-**Build:** `python tools/harness/audiolog.py build [--pool 1]` (pool VM, `cl /MT /O2`, as d3d8shot): 64 functions
-written out with mss.h 6.1a's prototypes (`SDK/radtools/include_enb`), the other 280 naked `jmp [ptr]` thunks
+**Build:** `python tools/harness/audiolog.py build [--pool 1]` (pool VM, `cl /MT /O2`, as d3d8shot): 71 functions
+written out with mss.h 6.1a's prototypes (`SDK/radtools/include_enb`), the other 273 naked `jmp [ptr]` thunks
 generated by `audiolog.py gen` from the DLL's export table (argument bytes from the decorated names). Exports
 are `__declspec(dllexport)`, no .def (toolchain.md, Miles fixes: a .def loses the decoration); the build checks
 the built DLL's names and ordinals against the real one (344 of 344 the same). A wrapper with the wrong
@@ -827,6 +850,9 @@ argument bytes would export another name and fail that check.
 `clientrun.Inst.use_audio_log` copies the source's Mss32.dll to `mss32r.dll` and the proxy over `Mss32.dll`
 (instances only, never the shared release folder), sets `MSS32LOG_FILE=<run>/audio.jsonl`, and
 `unuse_audio_log` puts the real DLL back at the end. Without `MSS32LOG_FILE` the proxy logs nothing.
+When `D3D8SHOT_CLOCK=virtual` (or `virtual-fast`), `mss32log` also answers the client's sample, stream and
+3D-sample position, length and loop-count queries (and logged `pos_ms` / `pos`) from `detclock`'s virtual clock
+and each sound's length while still forwarding playback; otherwise those queries pass through unchanged.
 
 **Schema** (one object a line, keys in this order): `i` (0 the header `log`, then 1, 2, ...), `t` (ms since the
 log opened, QueryPerformanceCounter), `tick` (GetTickCount, d3d8shot.log's clock), `f` (the D3D frame: d3d8shot's

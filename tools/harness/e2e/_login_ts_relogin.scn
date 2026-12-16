@@ -1,0 +1,7 @@
+# Shared: the login screen's login, typed, against the test server (e2e.py --testserver), after the client is up
+# (ts_account's two logins). Included; not run on its own.
+wait-quiet proxy 1.0 within 30
+include _login_live_type
+click gadget login.ok
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 30
+wait-quiet proxy 1.0 within 40

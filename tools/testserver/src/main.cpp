@@ -1,0 +1,1056 @@
+// The test server (test-plan §11, phase 3S): the account login (plain HTTP, the client's authlogin.dll pointed
+// at it by tools/harness/detnet.c), the global server (Westwood TCP: RSA key exchange, RC4, the login messages
+// to character select and creation), the master over EA-UDP (MASTER_JOIN answered with CLIENT_REDIRECT) and a
+// sector that answers the client's LOGIN with a recorded entry when the scenario has a world (--world FILE,
+// run.py passes the scenario's), for one client, on one thread. Time is TestClock's only.
+//
+//   testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE] [--pace wall|manual]
+//              [--auth-port N] [--global-port N] [--master-port N] [--sector-port N] [--control-port N]
+//
+// --bind auto (the default) takes the first of 127.0.0.2 .. 127.0.0.254 where every listener binds, as antprox
+// does, so each server (and the client pointed at it) has a loopback address of its own. --ready names a file
+// written once everything listens ("address=..." and the ports, one per line). --pace wall advances the clock
+// by the host's elapsed time (the driver below, standing in until the client's virtual clock drives it);
+// --pace manual advances it only on the control port's lines: "advance N" (by N ms), "sync T" (to T, then serve
+// everything already received before answering: the network gate's server half), "time", "quit"; each is
+// answered "t=NOW". --pace gate is manual coupled to the client's virtual clock (tools/harness/detnet.c, the
+// client half): the game's sockets (the global server's, the master's and the sector's) are read only inside a
+// "sync T N", after the N bytes the client has sent them in all have arrived, so nothing reaches the client
+// between two syncs; the answer adds what was sent to each client port ("t=T out=tPORT:BYTES,uPORT:BYTES ..."),
+// for the client to see it all in its sockets before it reads them. The account login (authlogin.dll's HTTP) is
+// served at once in every mode.
+#include "clock.h"
+#include "cord_service.h"
+#include "msglog.h"
+#include "playback.h"
+#include "scenario.h"
+
+#include "assets/ini.h"
+#include "crypto/rsa.h"
+#include "net/tcp_stream.h"
+#include "packets/packet_codec.h"
+#include "packets/session_packets.h"
+#include "packets/world_packets.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace testserver {
+namespace {
+struct Options {
+    std::string scenario;
+    std::string key;
+    std::string bind = "auto";
+    std::string log;
+    std::string ready;
+    std::string pace = "wall";
+    std::uint16_t auth_port = 3800;
+    std::uint16_t global_port = 3805;
+    std::uint16_t master_port = 3801;
+    std::uint16_t master_data_port = 3101;
+    std::uint16_t sector_port = 3500;
+    std::uint16_t sector_data_port = 3102;
+    std::uint16_t control_port = 3899;
+    std::string world;
+    std::string root;
+};
+
+// One recorded message of a world file (world_from_trace.py): direction, opcode, name, payload
+struct WorldMessage {
+    bool to_client = false;
+    std::uint16_t opcode = 0;
+    std::string name;
+    std::vector<std::uint8_t> payload;
+};
+
+void close_socket(SOCKET &s) {
+    if (s != INVALID_SOCKET) {
+        closesocket(s);
+        s = INVALID_SOCKET;
+    }
+}
+
+void nonblocking(SOCKET s) {
+    u_long on = 1;
+    ioctlsocket(s, FIONBIO, &on);
+}
+
+SOCKET open_listener(std::uint32_t address, std::uint16_t port, int type) {
+    SOCKET s = socket(AF_INET, type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        return s;
+    }
+    BOOL exclusive = TRUE; // nobody else may take this address and port while we hold it
+    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof(exclusive));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(address);
+    a.sin_port = htons(port);
+    if (bind(s, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0 ||
+        (type == SOCK_STREAM && listen(s, 8) != 0)) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    nonblocking(s);
+    return s;
+}
+
+std::string dotted(std::uint32_t address) {
+    return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 255) + "." +
+           std::to_string((address >> 8) & 255) + "." + std::to_string(address & 255);
+}
+
+// %XX and '+' of a query value
+std::string url_decode(std::string_view text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '+') {
+            out += ' ';
+        } else if (text[i] == '%' && i + 2 < text.size()) {
+            out += static_cast<char>(std::stoi(std::string(text.substr(i + 1, 2)), nullptr, 16));
+            i += 2;
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+std::map<std::string, std::string> query_values(std::string_view query) {
+    std::map<std::string, std::string> out;
+    while (!query.empty()) {
+        const auto amp = query.find('&');
+        const auto item = query.substr(0, amp);
+        const auto eq = item.find('=');
+        std::string key(item.substr(0, eq));
+        for (auto &c : key) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        out[key] = eq == std::string_view::npos ? "" : url_decode(item.substr(eq + 1));
+        query = amp == std::string_view::npos ? std::string_view{} : query.substr(amp + 1);
+    }
+    return out;
+}
+
+class Server;
+
+// One global (login) connection: the socket is the ByteStreamSink of EnB-Next's TcpStreamConnection
+class GlobalConnection : public enb::ByteStreamSink {
+public:
+    GlobalConnection(SOCKET s, std::string name) : socket_(s), name_(std::move(name)) {}
+    ~GlobalConnection() override { close_socket(socket_); }
+
+    std::size_t write(std::span<const std::uint8_t> bytes) override {
+        if (socket_ == INVALID_SOCKET || bytes.empty()) {
+            return 0;
+        }
+        const int sent = send(socket_, reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()), 0);
+        if (sent == SOCKET_ERROR) {
+            if (WSAGetLastError() != WSAEWOULDBLOCK) {
+                dead_ = true;
+            }
+            return 0;
+        }
+        if (sent_to_port) {
+            *sent_to_port += static_cast<std::uint64_t>(sent);
+        }
+        return static_cast<std::size_t>(sent);
+    }
+
+    SOCKET socket_;
+    std::string name_;
+    std::optional<enb::TcpStreamConnection> tcp;
+    bool dead_ = false;
+    bool opened_ = false;
+    std::vector<std::uint8_t> key_bytes_; // what the client sent up to the end of the key exchange, for the log
+    std::uint64_t *sent_to_port = nullptr; // the gate's count for the client's port (Server::tcp_sent_)
+};
+
+// A TCP connection that trades text: an account login's HTTP request and reply, or the control port's lines
+struct TextConnection {
+    SOCKET socket = INVALID_SOCKET;
+    std::string name;
+    std::string head;
+    std::string reply;
+    std::size_t sent = 0;
+    bool done = false;
+    bool waiting = false; // control: a "sync" not answered yet
+    std::uint64_t need = 0; // control, --pace gate: the bytes the client says it has sent the game's sockets
+};
+
+class Server {
+public:
+    Server(const Options &options, TestClock &clock, MessageLog &log, Scenario &scenario,
+           const enb::RsaPrivateKey &key)
+        : options_(options), clock_(clock), log_(log), scenario_(scenario), key_(key),
+          master_("master", clock, log, key, 0), sector_("sector", clock, log, key, 100),
+          replay_(clock, log, scenario, sector_) {
+        if (scenario_.replay_log_format) {
+            log_.set_antreplay_format(true);
+            master_.set_prefix("Master connection #");
+            sector_.set_prefix("Sector connection #");
+        }
+        master_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+            handle_master(peer, op, payload);
+        };
+        sector_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+            handle_sector(peer, op, payload);
+        };
+        sector_.on_closed = [this](CordPeer &peer) {
+            if (use_replay()) {
+                replay_.on_peer_closed(peer);
+            }
+        };
+    }
+
+    bool load_replay(std::string &error) { return !use_replay() || replay_.load_catalog(error); }
+
+    ~Server() {
+        close_socket(auth_);
+        close_socket(global_);
+        close_socket(control_);
+        for (auto &h : http_) {
+            close_socket(h.socket);
+        }
+        for (auto &c : controls_) {
+            close_socket(c.socket);
+        }
+    }
+
+    // Every listener on one address; false (nothing held) if one does not bind.
+    bool listen_at(std::uint32_t address) {
+        auth_ = open_listener(address, options_.auth_port, SOCK_STREAM);
+        global_ = open_listener(address, options_.global_port, SOCK_STREAM);
+        control_ = open_listener(address, options_.control_port, SOCK_STREAM);
+        if (auth_ == INVALID_SOCKET || global_ == INVALID_SOCKET || control_ == INVALID_SOCKET ||
+            !master_.open(address, options_.master_port, options_.master_data_port) ||
+            !sector_.open(address, options_.sector_port, options_.sector_data_port)) {
+            close_socket(auth_);
+            close_socket(global_);
+            close_socket(control_);
+            master_.close();
+            sector_.close();
+            return false;
+        }
+        address_ = address;
+        scenario_.galaxy.address = address; // where the client dials the master after character select
+        return true;
+    }
+
+    [[nodiscard]] std::uint32_t address() const { return address_; }
+    [[nodiscard]] bool quit() const { return quit_; }
+
+    // One pass: waits up to wait_ms (host time, only a bound on blocking) for any socket, then serves them all.
+    // Returns how many sockets were ready (0: none within wait_ms).
+    // game false (--pace gate between syncs): the game's sockets are left alone (no reads, accepts or pumps).
+    int poll(int wait_ms, bool game = true) {
+        fd_set reads;
+        fd_set writes;
+        FD_ZERO(&reads);
+        FD_ZERO(&writes);
+        FD_SET(auth_, &reads);
+        if (game) {
+            FD_SET(global_, &reads);
+            master_.add_reads(reads);
+            sector_.add_reads(reads);
+        }
+        FD_SET(control_, &reads);
+        for (auto &h : http_) {
+            FD_SET(h.socket, h.reply.empty() ? &reads : &writes);
+        }
+        if (game) {
+            for (auto &g : globals_) {
+                FD_SET(g->socket_, &reads);
+                if (g->tcp && g->tcp->unsent()) {
+                    FD_SET(g->socket_, &writes);
+                }
+            }
+        }
+        for (auto &c : controls_) {
+            FD_SET(c.socket, &reads);
+        }
+        timeval tv{0, wait_ms * 1000};
+        const int ready = select(0, &reads, &writes, nullptr, &tv);
+        if (game) {
+            if (use_replay()) {
+                replay_.tick();
+            }
+            master_.pump();
+            sector_.pump();
+        }
+        if (ready <= 0) {
+            return 0;
+        }
+        if (FD_ISSET(auth_, &reads)) {
+            accept_http();
+        }
+        if (game) {
+            if (FD_ISSET(global_, &reads)) {
+                accept_global();
+            }
+            master_.serve(reads);
+            sector_.serve(reads);
+            if (use_replay()) {
+                replay_.tick();
+            }
+        }
+        if (FD_ISSET(control_, &reads)) {
+            accept_control();
+        }
+        for (auto &h : http_) {
+            if (FD_ISSET(h.socket, &reads) || FD_ISSET(h.socket, &writes)) {
+                serve_http(h);
+            }
+        }
+        std::erase_if(http_, [](const TextConnection &h) { return h.done; });
+        for (auto &g : globals_) {
+            if (!game) {
+                break;
+            }
+            if (FD_ISSET(g->socket_, &reads)) {
+                read_global(*g);
+            }
+            if (g->tcp && FD_ISSET(g->socket_, &writes)) {
+                g->tcp->flush();
+            }
+        }
+        std::erase_if(globals_, [](const std::unique_ptr<GlobalConnection> &g) { return g->dead_; });
+        for (auto &c : controls_) {
+            if (FD_ISSET(c.socket, &reads)) {
+                read_control(c);
+            }
+        }
+        std::erase_if(controls_, [](const TextConnection &c) { return c.done; });
+        return ready;
+    }
+
+    [[nodiscard]] bool sync_waiting() const {
+        return std::any_of(controls_.begin(), controls_.end(), [](const TextConnection &c) { return c.waiting; });
+    }
+
+    // --pace gate: every byte the waiting sync says the client sent has been read (or given up on: lost_)
+    [[nodiscard]] bool sync_received() const {
+        const std::uint64_t got = received() + lost_;
+        return std::all_of(controls_.begin(), controls_.end(), [got](const TextConnection &c) { return !c.waiting || got >= c.need; });
+    }
+
+    // --pace gate: the client's bytes did not all come within the bound (a datagram to a port nobody serves, or lost)
+    void sync_short() {
+        for (auto &c : controls_) {
+            if (c.waiting && received() + lost_ < c.need) {
+                log_.event("gate", "sync: " + std::to_string(c.need) + " bytes sent by the client, " +
+                                       std::to_string(received() + lost_) + " arrived: the rest counted lost");
+                lost_ = c.need - received();
+            }
+        }
+    }
+
+    // A sync's end: everything received is served (the caller polled until no socket was ready), the EA-UDP
+    // services pumped at the new time, then the answer, so the test knows the server's replies are on the wire
+    void finish_sync() {
+        if (use_replay()) {
+            replay_.tick();
+        }
+        master_.pump();
+        sector_.pump();
+        std::string out;
+        if (options_.pace == "gate") { // what each client port has been sent in all: TCP ports t, UDP ports u
+            for (const auto &[port, bytes] : tcp_sent_) {
+                out += (out.empty() ? " out=t" : ",t") + std::to_string(port) + ":" + std::to_string(bytes);
+            }
+            std::map<std::uint16_t, std::uint64_t> udp = master_.sent_bytes;
+            for (const auto &[port, bytes] : sector_.sent_bytes) {
+                udp[port] += bytes;
+            }
+            for (const auto &[port, bytes] : udp) {
+                out += (out.empty() ? " out=u" : ",u") + std::to_string(port) + ":" + std::to_string(bytes);
+            }
+            out += " in=" + std::to_string(received());
+        }
+        for (auto &c : controls_) {
+            if (c.waiting) {
+                c.waiting = false;
+                const std::string reply = "t=" + std::to_string(clock_.now_ms()) + out + "\n";
+                send(c.socket, reply.data(), static_cast<int>(reply.size()), 0);
+            }
+        }
+    }
+
+private:
+    SOCKET accept_one(SOCKET listener) {
+        SOCKET s = accept(listener, nullptr, nullptr);
+        if (s != INVALID_SOCKET) {
+            nonblocking(s);
+        }
+        return s;
+    }
+
+    // ---- the account login (authlogin.dll's GET /AuthLogin, LKeyUrl's touchsession) ----
+    void accept_http() {
+        SOCKET s = accept_one(auth_);
+        if (s == INVALID_SOCKET) {
+            return;
+        }
+        TextConnection h;
+        h.socket = s;
+        h.name = "auth#" + std::to_string(++auth_count_);
+        log_.event(h.name, "connected");
+        http_.push_back(std::move(h));
+    }
+
+    void serve_http(TextConnection &h) {
+        if (h.reply.empty()) {
+            char buffer[4096];
+            const int got = recv(h.socket, buffer, sizeof(buffer), 0);
+            if (got <= 0) {
+                if (got == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+                    log_.event(h.name, "closed by the client before a request");
+                    close_socket(h.socket);
+                    h.done = true;
+                }
+                return;
+            }
+            h.head.append(buffer, got);
+            const auto end = h.head.find("\r\n\r\n");
+            if (end == std::string::npos) {
+                if (h.head.size() > 16384) {
+                    log_.event(h.name, "request head too long: closed");
+                    close_socket(h.socket);
+                    h.done = true;
+                }
+                return;
+            }
+            h.reply = respond_http(h, h.head.substr(0, end));
+        }
+        const int sent = send(h.socket, h.reply.data() + h.sent, static_cast<int>(h.reply.size() - h.sent), 0);
+        if (sent > 0) {
+            h.sent += static_cast<std::size_t>(sent);
+        }
+        if (h.sent >= h.reply.size() || (sent == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
+            shutdown(h.socket, SD_SEND);
+            close_socket(h.socket);
+            log_.event(h.name, "closed");
+            h.done = true;
+        }
+    }
+
+    std::string respond_http(TextConnection &h, const std::string &head) {
+        const auto line_end = head.find("\r\n");
+        const std::string line = head.substr(0, line_end);
+        std::istringstream words(line);
+        std::string method;
+        std::string target;
+        words >> method >> target;
+        const auto q = target.find('?');
+        const std::string path = target.substr(0, q);
+        std::string lower = path;
+        for (auto &c : lower) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (method == "GET" && lower == "/authlogin") {
+            auto values = query_values(q == std::string::npos ? "" : std::string_view(target).substr(q + 1));
+            const auto &user = values["username"];
+            const auto &password = values["password"];
+            // the query without the password: the test account's name and the client's other fields
+            std::string shown;
+            for (const auto &[k, v] : values) {
+                shown += " " + k + "=" + (k == "password" ? std::string("(not logged)") : v);
+            }
+            log_.message(h.name, "<-", "GET /AuthLogin" + shown);
+            const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
+                            (scenario_.password.empty() || scenario_.password == password);
+            const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";
+            log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=" + scenario_.ticket : std::string("200 Valid=FALSE"));
+            return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        }
+        if (method == "GET" && lower.size() >= 17 && lower.ends_with("/touchsession.jsp")) {
+            log_.message(h.name, "<-", "GET " + path);
+            log_.message(h.name, "->", "200 Success");
+            return "HTTP/1.1 200 \r\nServer: AuthServer/2.5\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n"
+                   "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n7\r\nSuccess\r\n0\r\n\r\n";
+        }
+        log_.message(h.name, "<-", method + " " + path);
+        log_.message(h.name, "->", "404");
+        return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    }
+
+    // ---- the global server ----
+    void accept_global() {
+        SOCKET s = accept_one(global_);
+        if (s == INVALID_SOCKET) {
+            return;
+        }
+        const std::string prefix = scenario_.replay_log_format ? "Global connection #" : "global#";
+        auto g = std::make_unique<GlobalConnection>(s, prefix + std::to_string(++global_count_));
+        sockaddr_in peer{};
+        int peer_size = sizeof(peer);
+        if (getpeername(s, reinterpret_cast<sockaddr *>(&peer), &peer_size) == 0) {
+            g->sent_to_port = &tcp_sent_[ntohs(peer.sin_port)];
+        }
+        log_.event(g->name_, "connected");
+        const auto key = enb::encode_tcp_public_key(key_.public_key());
+        log_.message(g->name_, "->", "RSA public key, " + std::to_string(key.size()) + " bytes", key);
+        g->tcp.emplace(enb::TcpStreamConnection::server(&key_, *g));
+        globals_.push_back(std::move(g));
+    }
+
+    void read_global(GlobalConnection &g) {
+        char buffer[8192];
+        const int got = recv(g.socket_, buffer, sizeof(buffer), 0);
+        if (got > 0) {
+            global_received_ += static_cast<std::uint64_t>(got);
+        }
+        if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
+            log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(WSAGetLastError()));
+            g.tcp->peer_closed();
+            g.dead_ = true;
+        } else if (got > 0) {
+            std::span<const std::uint8_t> chunk(reinterpret_cast<const std::uint8_t *>(buffer), got);
+            if (!g.opened_) {
+                g.key_bytes_.insert(g.key_bytes_.end(), chunk.begin(), chunk.end());
+            }
+            while (!chunk.empty()) {
+                const auto taken = g.tcp->receive(chunk);
+                if (taken == 0) {
+                    break;
+                }
+                chunk = chunk.subspan(taken);
+            }
+        }
+        if (!g.opened_ && g.tcp->state() == enb::TcpState::open) {
+            g.opened_ = true;
+            log_.message(g.name_, "--", "key exchange done: RC4 both ways", g.key_bytes_);
+        }
+        if (g.tcp->state() == enb::TcpState::failed) {
+            log_.event(g.name_, "key exchange or frame failed: closed");
+            g.dead_ = true;
+            return;
+        }
+        while (auto frame = g.tcp->read_frame()) {
+            log_.message(g.name_, "<-", log_.label(frame->opcode, frame->payload.size()), frame->payload);
+            handle_global(g, *frame);
+        }
+    }
+
+    template <typename P> void send_global(GlobalConnection &g, const P &packet, const std::string &what) {
+        const auto payload = enb::encode_payload(packet);
+        if (!payload.value) {
+            log_.event(g.name_, what + ": not encoded");
+            return;
+        }
+        const auto op = static_cast<std::uint16_t>(P::opcode);
+        const bool queued = g.tcp->send_frame(op, *payload.value);
+        log_.message(g.name_, "->", log_.label(op, payload.value->size()) + " " + what + (queued ? "" : " NOT SENT"),
+                     *payload.value);
+    }
+
+    void send_avatar_list(GlobalConnection &g) {
+        enb::GlobalAvatarListPacket list;
+        list.slots = scenario_.slots;
+        list.galaxies.push_back(scenario_.galaxy);
+        std::string who;
+        for (std::size_t i = 0; i < list.slots.size(); ++i) {
+            if (scenario_.used[i]) {
+                who += " " + std::to_string(i) + ":" + std::string(list.slots[i].avatar.first_name.view());
+            }
+        }
+        send_global(g, list, "(slots" + (who.empty() ? std::string(" none") : who) + "; galaxy " +
+                                 std::to_string(scenario_.galaxy.id) + " at " + dotted(address_) + ")");
+    }
+
+    void handle_global(GlobalConnection &g, const enb::TcpFrame &frame) {
+        switch (static_cast<enb::PacketOpcode>(frame.opcode)) {
+        case enb::PacketOpcode::version_request: {
+            const auto request = enb::decode_payload<enb::VersionRequestPacket>(frame.payload);
+            if (request.value) {
+                log_.event(g.name_, "version " + std::to_string(request.value->major) + "." +
+                                        std::to_string(request.value->minor));
+            }
+            enb::VersionResponsePacket response;
+            response.status = scenario_.version_status;
+            send_global(g, response, "(status " + std::to_string(response.status) + ")");
+            break;
+        }
+        case enb::PacketOpcode::global_connect: {
+            const auto connect = enb::decode_payload<enb::GlobalConnectPacket>(frame.payload);
+            if (connect.value) {
+                log_.event(g.name_, "ticket \"" + connect.value->ticket + "\"" +
+                                        (connect.value->ticket == scenario_.ticket ? " (ours)" : " (not ours)"));
+            }
+            // GLOBAL_LOGIN first: the login screen reads its creation time once the avatar list is in
+            send_global(g, scenario_.login, "(created " + std::to_string(scenario_.login.create_time) + ")");
+            send_avatar_list(g);
+            break;
+        }
+        case enb::PacketOpcode::global_ticket_request: {
+            const auto request = enb::decode_payload<enb::GlobalTicketRequestPacket>(frame.payload);
+            const int slot = request.value ? request.value->unknown_0c : -1;
+            enb::GlobalTicketPacket ticket;
+            if (slot >= 0 && slot < static_cast<int>(enb::avatar_list_slots) && scenario_.used[slot]) {
+                ticket.ticket = scenario_.tickets[slot];
+            } else {
+                ticket.status = 1000; // not authorised
+            }
+            send_global(g, ticket, "(slot " + std::to_string(slot) + ", status " + std::to_string(ticket.status) + ")");
+            break;
+        }
+        case enb::PacketOpcode::global_delete_character: {
+            const auto request = enb::decode_payload<enb::GlobalDeleteCharacterPacket>(frame.payload);
+            const int slot = request.value ? request.value->slot : -1;
+            if (slot >= 0 && slot < static_cast<int>(enb::avatar_list_slots)) {
+                scenario_.slots[slot] = {};
+                scenario_.used[slot] = false;
+            }
+            send_avatar_list(g);
+            break;
+        }
+        case enb::PacketOpcode::global_create_character: {
+            const auto request = enb::decode_payload<enb::GlobalCreateCharacterPacket>(frame.payload);
+            if (request.value && request.value->slot >= 0 &&
+                request.value->slot < static_cast<int>(enb::avatar_list_slots)) {
+                const auto slot = request.value->slot;
+                auto &s = scenario_.slots[slot];
+                s = {};
+                s.character.slot = slot;
+                s.character.galaxy_id = request.value->galaxy;
+                s.character.id = 1000 + slot; // deterministic ids for created characters
+                s.character.account_id = 1;
+                s.character.level_combat = s.character.level_explore = s.character.level_trade = 1;
+                s.avatar = request.value->avatar;
+                scenario_.tickets[slot] = {};
+                scenario_.tickets[slot].character_id = 0x40000000 | s.character.id;
+                s.character.sector = scenario_.create_sector;
+                (void)s.character.sector_name.assign(scenario_.create_sector_name);
+                scenario_.tickets[slot].unknown_18[0] = scenario_.create_sector;
+                scenario_.used[slot] = true;
+                // the request's name is the account's (LoginTaskClass::Unknown_48 sends Username); the character's
+                // is the avatar's first name
+                log_.event(g.name_, "created \"" + std::string(request.value->avatar.first_name.view()) +
+                                        "\" in slot " + std::to_string(slot) + " (account \"" +
+                                        std::string(request.value->name.view()) + "\", galaxy " +
+                                        std::to_string(request.value->galaxy) + ")");
+            } else {
+                log_.event(g.name_, "GLOBAL_CREATE_CHARACTER not decoded");
+            }
+            send_avatar_list(g);
+            break;
+        }
+        default:
+            log_.event(g.name_, "ignored");
+            break;
+        }
+    }
+
+    // ---- the master and the sector (EA-UDP, CordService) ----
+    void handle_master(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        if (op != static_cast<std::uint16_t>(enb::PacketOpcode::master_join)) {
+            log_.event(peer.name_, "ignored");
+            return;
+        }
+        const auto join = enb::decode_payload<enb::MasterJoinPacket>(payload);
+        if (!join.value) {
+            log_.event(peer.name_, "MASTER_JOIN not decoded");
+            return;
+        }
+        // the sector the ticket names (GLOBAL_TICKET's), on this server's sector port
+        enb::ClientRedirectPacket redirect;
+        redirect.sector = join.value->ticket.unknown_18[0];
+        redirect.ip = address_;
+        redirect.port = options_.sector_port;
+        log_.event(peer.name_, "MASTER_JOIN for character " + std::to_string(join.value->ticket.character_id));
+        master_.send(peer, redirect, "(sector " + std::to_string(redirect.sector) + " at " + dotted(address_) + ":" +
+                                         std::to_string(redirect.port) + ")");
+    }
+
+    [[nodiscard]] bool use_replay() const { return scenario_.home_world || !scenario_.recordings.empty(); }
+
+    void handle_sector(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        if (use_replay()) {
+            switch (static_cast<enb::PacketOpcode>(op)) {
+            case enb::PacketOpcode::login:
+                replay_.on_login(peer, payload);
+                return;
+            case enb::PacketOpcode::request_time:
+                replay_.on_request_time(peer, payload);
+                return;
+            case enb::PacketOpcode::logoff_request:
+                replay_.on_logoff_request(peer);
+                return;
+            case enb::PacketOpcode::client_chat:
+                replay_.on_client_chat(peer, payload);
+                return;
+            case enb::PacketOpcode::chatstream:
+                replay_.on_avatar_emote(peer, payload);
+                return;
+            case enb::PacketOpcode::start_ack:
+            case enb::PacketOpcode::debug:
+            case enb::PacketOpcode::client_chat_request:
+            case enb::PacketOpcode::galaxy_map_init: {
+                char hexbuf[12];
+                std::snprintf(hexbuf, sizeof(hexbuf), "0x%04x", op);
+                log_.event(peer.name_, opcode_name(op) + " " + hexbuf + " needs no answer");
+                return;
+            }
+            default: {
+                char hexbuf[12];
+                std::snprintf(hexbuf, sizeof(hexbuf), "0x%04x", op);
+                log_.event(peer.name_, opcode_name(op) + " " + hexbuf + " ignored");
+                return;
+            }
+            }
+        }
+        if (op == static_cast<std::uint16_t>(enb::PacketOpcode::login)) {
+            const auto login = enb::decode_payload<enb::LoginPacket>(payload);
+            log_.event(peer.name_, login.value ? "LOGIN of \"" + std::string(login.value->name.view()) +
+                                                     "\", character " + std::to_string(login.value->ticket.character_id) +
+                                                     (world_.empty() ? ": the world is not served yet" : "")
+                                               : std::string("LOGIN not decoded"));
+            if (login.value && !world_.empty()) {
+                // LOGIN's time_sent, its 4 bytes after the 64-byte ticket, echoed as they came
+                replay_entry(peer, payload.size() >= 68 ? payload.subspan(64, 4) : std::span<const std::uint8_t>{});
+            }
+            return;
+        }
+        switch (static_cast<enb::PacketOpcode>(op)) {
+        case enb::PacketOpcode::request_time: {
+            // the server's clock: the recorded one at LOGIN, then TestClock's milliseconds since
+            const auto request = enb::decode_payload<enb::RequestTimePacket>(payload);
+            enb::SetClientTimePacket time;
+            time.client_sent = request.value ? request.value->time_sent : 0;
+            time.server_received = time.server_sent = world_clock();
+            sector_.send(peer, time, "(server clock " + std::to_string(time.server_sent) + ")");
+            break;
+        }
+        case enb::PacketOpcode::logoff_request:
+            sector_.send(peer, enb::LogoffConfirmationPacket{}, "(the client logs off)");
+            break;
+        case enb::PacketOpcode::start_ack:
+        case enb::PacketOpcode::debug:
+        case enb::PacketOpcode::client_chat_request:
+        case enb::PacketOpcode::galaxy_map_init:
+            log_.event(peer.name_, "needs no answer");
+            break;
+        default:
+            log_.event(peer.name_, "ignored");
+            break;
+        }
+    }
+
+    [[nodiscard]] std::uint32_t world_clock() const {
+        return world_server_time_ + static_cast<std::uint32_t>(clock_.now_ms() - world_login_at_);
+    }
+
+    // The recorded sector's answer to LOGIN, up to and with START: every server message after the recorded LOGIN,
+    // its CLIENT_SET_TIME echoing this client's LOGIN time (the recorded server clock kept, so the recorded times
+    // in what follows stay consistent with it). The client's own requests in between (GALAXY_MAP_REQUEST) were
+    // answered in the recording and are not waited for.
+    void replay_entry(CordPeer &peer, std::span<const std::uint8_t> client_sent) {
+        world_login_at_ = clock_.now_ms();
+        std::size_t i = 0;
+        while (i < world_.size() && !(!world_[i].to_client && world_[i].opcode == 2)) {
+            ++i;
+        }
+        int sent = 0;
+        for (++i; i < world_.size(); ++i) {
+            const auto &m = world_[i];
+            if (!m.to_client) {
+                continue;
+            }
+            std::vector<std::uint8_t> payload = m.payload;
+            std::string what = "(recorded)";
+            if (m.opcode == static_cast<std::uint16_t>(enb::PacketOpcode::set_client_time) && payload.size() >= 4 &&
+                client_sent.size() == 4) {
+                std::copy(client_sent.begin(), client_sent.end(), payload.begin());
+                if (payload.size() >= 8) { // the recorded server clock, which REQUEST_TIME's answers go on from
+                    world_server_time_ = static_cast<std::uint32_t>(payload[4] | payload[5] << 8 | payload[6] << 16 |
+                                                                    static_cast<std::uint32_t>(payload[7]) << 24);
+                }
+                what = "(recorded, the client's LOGIN time echoed)";
+            }
+            sector_.send_frame(peer, m.opcode, payload, m.name + " " + what);
+            ++sent;
+            if (m.opcode == 5) { // START
+                break;
+            }
+        }
+        log_.event(peer.name_, "the recorded entry sent: " + std::to_string(sent) + " messages");
+    }
+
+    // ---- the control port: the test's clock ----
+    void accept_control() {
+        SOCKET s = accept_one(control_);
+        if (s == INVALID_SOCKET) {
+            return;
+        }
+        TextConnection c;
+        c.socket = s;
+        c.name = "control";
+        controls_.push_back(std::move(c));
+    }
+
+    void read_control(TextConnection &c) {
+        char buffer[512];
+        const int got = recv(c.socket, buffer, sizeof(buffer), 0);
+        if (got <= 0) {
+            if (got == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+                close_socket(c.socket);
+                c.done = true;
+            }
+            return;
+        }
+        c.head.append(buffer, got);
+        std::size_t end;
+        while ((end = c.head.find('\n')) != std::string::npos) {
+            std::string line = c.head.substr(0, end);
+            c.head.erase(0, end + 1);
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            std::istringstream words(line);
+            std::string verb;
+            words >> verb;
+            if (verb == "advance") {
+                std::uint64_t ms = 0;
+                words >> ms;
+                clock_.advance(ms);
+            } else if (verb == "sync") {
+                // the network gate's server half (test-plan section 11, point 4): the clock to T (it never goes
+                // back), then everything already received is served before the answer (finish_sync)
+                std::uint64_t t = 0;
+                c.need = 0;
+                words >> t >> c.need;
+                if (t > clock_.now_ms()) {
+                    clock_.advance(t - clock_.now_ms());
+                }
+                c.waiting = true;
+                continue;
+            } else if (verb == "quit") {
+                quit_ = true;
+            }
+            const std::string reply = "t=" + std::to_string(clock_.now_ms()) + "\n";
+            send(c.socket, reply.data(), static_cast<int>(reply.size()), 0);
+        }
+    }
+
+    const Options &options_;
+    TestClock &clock_;
+    MessageLog &log_;
+    Scenario &scenario_;
+    const enb::RsaPrivateKey &key_;
+    std::uint32_t address_ = 0;
+    SOCKET auth_ = INVALID_SOCKET;
+    SOCKET global_ = INVALID_SOCKET;
+    CordService master_;
+    CordService sector_;
+    ReplayController replay_;
+    SOCKET control_ = INVALID_SOCKET;
+    std::vector<TextConnection> http_;
+    std::vector<TextConnection> controls_;
+    std::vector<std::unique_ptr<GlobalConnection>> globals_;
+    // the gate's counts: the bytes read from the game's sockets, those given up on, and those sent per client
+    // TCP port (UDP: CordService::sent_bytes)
+    [[nodiscard]] std::uint64_t received() const { return global_received_ + master_.received_bytes + sector_.received_bytes; }
+    std::uint64_t global_received_ = 0;
+    std::uint64_t lost_ = 0;
+    std::map<std::uint16_t, std::uint64_t> tcp_sent_;
+
+    std::uint32_t world_server_time_ = 0;
+    std::uint64_t world_login_at_ = 0;
+
+public:
+    std::vector<WorldMessage> world_;
+
+private:
+    int auth_count_ = 0;
+    int global_count_ = 0;
+    bool quit_ = false;
+};
+
+std::optional<enb::BigUint> hex_number(const std::string &text) {
+    std::vector<std::uint8_t> bytes;
+    std::string digits = (text.size() % 2) ? "0" + text : text;
+    for (std::size_t i = 0; i + 1 < digits.size(); i += 2) {
+        bytes.push_back(static_cast<std::uint8_t>(std::stoi(digits.substr(i, 2), nullptr, 16)));
+    }
+    return enb::BigUint::decode(bytes);
+}
+
+std::optional<enb::RsaPrivateKey> load_key(const std::string &path) {
+    std::ifstream file(path, std::ios::binary);
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    enb::Ini ini;
+    if (!ini.load(buffer.str())) {
+        return std::nullopt;
+    }
+    const auto n = hex_number(ini.get_string("RSA", "Modulus"));
+    const auto e = hex_number(ini.get_string("RSA", "Exponent"));
+    const auto d = hex_number(ini.get_string("RSA", "PrivateExponent"));
+    const auto p = hex_number(ini.get_string("RSA", "PrimeP"));
+    const auto q = hex_number(ini.get_string("RSA", "PrimeQ"));
+    if (!n || !e || !d || !p || !q) {
+        return std::nullopt;
+    }
+    return enb::RsaPrivateKey::create(*n, *e, *d, *p, *q);
+}
+
+int usage() {
+    std::fprintf(stderr, "testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE] "
+                         "[--pace wall|manual|gate] [--auth-port N] [--global-port N] [--master-port N] [--control-port N]\n");
+    return 2;
+}
+
+int run(int argc, char **argv) {
+    Options o;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (i + 1 >= argc) {
+            return usage();
+        }
+        const std::string v = argv[++i];
+        if (a == "--scenario") o.scenario = v;
+        else if (a == "--key") o.key = v;
+        else if (a == "--bind") o.bind = v;
+        else if (a == "--log") o.log = v;
+        else if (a == "--ready") o.ready = v;
+        else if (a == "--pace") o.pace = v;
+        else if (a == "--auth-port") o.auth_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--global-port") o.global_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--master-port") o.master_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--sector-port") o.sector_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--world") o.world = v;
+        else if (a == "--root") o.root = v;
+        else if (a == "--control-port") o.control_port = static_cast<std::uint16_t>(std::stoi(v));
+        else return usage();
+    }
+    if (o.scenario.empty() || o.key.empty() || (o.pace != "wall" && o.pace != "manual" && o.pace != "gate")) {
+        return usage();
+    }
+    std::string error;
+    auto scenario = load_scenario(o.scenario, error, o.root);
+    if (!scenario) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    const auto key = load_key(o.key);
+    if (!key) {
+        std::fprintf(stderr, "%s: not an RSA key pair\n", o.key.c_str());
+        return 1;
+    }
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    TestClock clock;
+    MessageLog log(clock, o.log);
+    Server server(o, clock, log, *scenario, *key);
+    if (!server.load_replay(error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    if (!o.world.empty()) {
+        std::ifstream world(o.world, std::ios::binary);
+        if (!world) {
+            std::fprintf(stderr, "%s: cannot be read\n", o.world.c_str());
+            return 1;
+        }
+        std::string line;
+        while (std::getline(world, line)) {
+            if (line.empty() || line[0] == '#') {
+                continue;
+            }
+            std::istringstream fields(line);
+            std::string dir, op, name, data;
+            fields >> dir >> op >> name >> data;
+            WorldMessage m;
+            m.to_client = dir == "s>c";
+            m.opcode = static_cast<std::uint16_t>(std::stoul(op, nullptr, 16));
+            m.name = name;
+            for (std::size_t i = 0; i + 1 < data.size(); i += 2) {
+                m.payload.push_back(static_cast<std::uint8_t>(std::stoi(data.substr(i, 2), nullptr, 16)));
+            }
+            server.world_.push_back(std::move(m));
+        }
+    }
+    bool bound = false;
+    if (o.bind == "auto") {
+        for (std::uint32_t last = 2; last <= 254 && !bound; ++last) {
+            bound = server.listen_at(0x7F000000u | last);
+        }
+    } else {
+        in_addr a{};
+        bound = inet_pton(AF_INET, o.bind.c_str(), &a) == 1 && server.listen_at(ntohl(a.s_addr));
+    }
+    if (!bound) {
+        std::fprintf(stderr, "no address where every listener binds (%s)\n", o.bind.c_str());
+        return 1;
+    }
+    const std::string where = dotted(server.address());
+    log.event("server", "scenario \"" + scenario->name + "\", listening on " + where + ": auth " +
+                            std::to_string(o.auth_port) + ", global " + std::to_string(o.global_port) + ", master " +
+                            std::to_string(o.master_port) + " (data " + std::to_string(o.master_data_port) + "), sector " +
+                            std::to_string(o.sector_port) + " (data " + std::to_string(o.sector_data_port) + "), control " + std::to_string(o.control_port) +
+                            ", pace " + o.pace +
+                            (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages"));
+    if (!o.ready.empty()) {
+        std::ofstream ready(o.ready, std::ios::binary);
+        ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port
+              << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\nworld=" << server.world_.size() << "\ncontrol_port=" << o.control_port << "\n";
+    }
+    std::printf("testserver listening on %s\n", where.c_str());
+    std::fflush(stdout);
+    // The pacing driver: the only place that reads the host's clock, and only to move TestClock in wall mode
+    auto last = std::chrono::steady_clock::now();
+    while (!server.quit()) {
+        if (o.pace == "gate") { // the game's sockets only inside a sync, once the client's bytes are all in
+            server.poll(10, false);
+            if (server.sync_waiting()) {
+                const auto start = std::chrono::steady_clock::now(); // a bound only: a lost datagram must not hang
+                for (;;) {
+                    const bool all_in = server.sync_received();
+                    if (server.poll(all_in ? 0 : 1) == 0 && all_in) {
+                        break;
+                    }
+                    if (!all_in && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(1000)) {
+                        server.sync_short();
+                    }
+                }
+                server.finish_sync();
+            }
+            continue;
+        }
+        server.poll(10);
+        while (server.sync_waiting()) { // a sync: serve until nothing is left to read, then answer
+            if (server.poll(0) == 0) {
+                server.finish_sync();
+            }
+        }
+        if (o.pace == "wall") {
+            const auto now = std::chrono::steady_clock::now();
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count();
+            if (ms > 0) {
+                clock.advance(static_cast<std::uint64_t>(ms));
+                last += std::chrono::milliseconds(ms);
+            }
+        }
+    }
+    log.event("server", "quit");
+    WSACleanup();
+    return 0;
+}
+} // namespace
+} // namespace testserver
+
+int main(int argc, char **argv) { return testserver::run(argc, argv); }

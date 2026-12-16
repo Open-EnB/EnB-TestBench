@@ -17,6 +17,9 @@
 ** Environment:
 **   MSS32LOG_FILE  the log file (JSON lines). Unset: nothing is logged and nothing is changed; set or not,
 **                  every call reaches the real DLL with its own arguments and returns its result.
+**   D3D8SHOT_CLOCK virtual / virtual-fast: answer sample/stream/3D position, length and loop-count queries
+**                  (and logged pos_ms / pos) from detclock's virtual clock and each sample's length, still
+**                  forwarding playback to the real DLL. Unset / census / census60: off (existing runs unchanged).
 **
 ** The log: one JSON object per line, keys in a fixed order: "i" (event index, 0 = the header), "t" (ms
 ** since the log opened, QueryPerformanceCounter), "tick" (GetTickCount, the d3d8shot.log stamp's clock),
@@ -57,15 +60,12 @@ D __declspec(naked) void __stdcall AIL_3D_sample_distances(int a0, int a1, int a
 static FARPROC p_AIL_3D_sample_effects_level;
 D __declspec(naked) void __stdcall AIL_3D_sample_effects_level(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_effects_level] }
 static FARPROC p_AIL_3D_sample_length;
-D __declspec(naked) void __stdcall AIL_3D_sample_length(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_length] }
 static FARPROC p_AIL_3D_sample_loop_count;
-D __declspec(naked) void __stdcall AIL_3D_sample_loop_count(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_loop_count] }
 static FARPROC p_AIL_3D_sample_obstruction;
 D __declspec(naked) void __stdcall AIL_3D_sample_obstruction(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_obstruction] }
 static FARPROC p_AIL_3D_sample_occlusion;
 D __declspec(naked) void __stdcall AIL_3D_sample_occlusion(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_occlusion] }
 static FARPROC p_AIL_3D_sample_offset;
-D __declspec(naked) void __stdcall AIL_3D_sample_offset(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_offset] }
 static FARPROC p_AIL_3D_sample_playback_rate;
 D __declspec(naked) void __stdcall AIL_3D_sample_playback_rate(int a0) { __asm jmp dword ptr [p_AIL_3D_sample_playback_rate] }
 static FARPROC p_AIL_3D_sample_status;
@@ -396,9 +396,7 @@ D __declspec(naked) void __stdcall AIL_sample_buffer_ready(int a0) { __asm jmp d
 static FARPROC p_AIL_sample_granularity;
 D __declspec(naked) void __stdcall AIL_sample_granularity(int a0) { __asm jmp dword ptr [p_AIL_sample_granularity] }
 static FARPROC p_AIL_sample_loop_count;
-D __declspec(naked) void __stdcall AIL_sample_loop_count(int a0) { __asm jmp dword ptr [p_AIL_sample_loop_count] }
 static FARPROC p_AIL_sample_ms_position;
-D __declspec(naked) void __stdcall AIL_sample_ms_position(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_sample_ms_position] }
 static FARPROC p_AIL_sample_pan;
 D __declspec(naked) void __stdcall AIL_sample_pan(int a0) { __asm jmp dword ptr [p_AIL_sample_pan] }
 static FARPROC p_AIL_sample_playback_rate;
@@ -568,9 +566,7 @@ D __declspec(naked) void __stdcall AIL_stop_timer(int a0) { __asm jmp dword ptr 
 static FARPROC p_AIL_stream_info;
 D __declspec(naked) void __stdcall AIL_stream_info(int a0, int a1, int a2, int a3, int a4) { __asm jmp dword ptr [p_AIL_stream_info] }
 static FARPROC p_AIL_stream_loop_count;
-D __declspec(naked) void __stdcall AIL_stream_loop_count(int a0) { __asm jmp dword ptr [p_AIL_stream_loop_count] }
 static FARPROC p_AIL_stream_ms_position;
-D __declspec(naked) void __stdcall AIL_stream_ms_position(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_stream_ms_position] }
 static FARPROC p_AIL_stream_pan;
 D __declspec(naked) void __stdcall AIL_stream_pan(int a0) { __asm jmp dword ptr [p_AIL_stream_pan] }
 static FARPROC p_AIL_stream_playback_rate;
@@ -1015,6 +1011,7 @@ static const struct { const char *name; FARPROC *p; } Table[] = {
 static CRITICAL_SECTION Lock;
 static HANDLE LogFile = INVALID_HANDLE_VALUE;
 static int Enabled = -1;            /* -1 not decided yet, 0 off, 1 on */
+static int VirtualAudio = -1;       /* -1 not decided yet, 0 off, 1 on (D3D8SHOT_CLOCK=virtual*) */
 static unsigned long Index = 0;
 static LARGE_INTEGER Freq, T0;
 static char *ImageLo = 0, *ImageHi = 0;
@@ -1109,14 +1106,47 @@ static void Frame_Look(void)
     FrameState = Frame ? 1 : 2;
 }
 
+static void Check_Virtual_Audio(void)
+{
+    char v[32];
+    DWORD n;
+    if (VirtualAudio >= 0)
+        return;
+    n = GetEnvironmentVariableA("D3D8SHOT_CLOCK", v, sizeof(v));
+    if (n > 0 && n < sizeof(v) && (!stricmp(v, "virtual") || !stricmp(v, "virtual-fast")))
+        VirtualAudio = 1;
+    else
+        VirtualAudio = 0;
+}
+
+/* Whether a caller address lies in the main exe's image. */
+static int From_Exe(void *caller)
+{
+    if (caller && ImageLo && ((char *)caller < ImageLo || (char *)caller >= ImageHi))
+        return 0;
+    return 1;
+}
+
 /* Whether a call from caller is logged: logging not off, and the caller in the exe's image. */
 static int Want(void *caller)
 {
     if (Enabled == 0)
         return 0;
-    if (caller && ImageLo && ((char *)caller < ImageLo || (char *)caller >= ImageHi))
+    return From_Exe(caller);
+}
+
+/* Current virtual time in 1/60000 s units (0 before detclock is installed). */
+static unsigned __int64 Virt_Units(void)
+{
+    LARGE_INTEGER qpc, qpf;
+    Frame_Look();
+    if (!Frame)
         return 0;
-    return 1;
+    QueryPerformanceFrequency(&qpf);
+    if (qpf.QuadPart != 3000000)
+        return 0;
+    QueryPerformanceCounter(&qpc);
+    return (unsigned __int64)(qpc.QuadPart / 50);
 }
 
 static void Line_Start(const char *ev, unsigned long index)
@@ -1171,6 +1201,18 @@ typedef struct {
     int id;
     int live;
     char snd[80];       /* the handle's sound: "hash:size" for memory samples, the file for streams */
+    int playing;
+    int paused;
+    int done;
+    long len_ms;        /* sample/stream/3D length in ms (-1 if unknown) */
+    long len_bytes;     /* sample/3D length in bytes (-1 if unknown) */
+    long bytes_per_sec; /* byte rate (channels * rate * bits / 8) */
+    long base_rate;     /* native playback rate in Hz */
+    long rate;          /* current playback rate in Hz */
+    long loop_count;    /* 0 = infinite, >= 1 = finite loop count */
+    long base_pos_ms;   /* position in ms at start_u (or while paused/stopped) */
+    long base_pos_bytes;/* 3D byte position at start_u (or while paused/stopped) */
+    unsigned __int64 start_u; /* virtual units (1/60000 s) when playback/seek started */
 } Handle;
 
 static Handle Handles[4096];
@@ -1184,6 +1226,22 @@ static Handle *Find(unsigned long key)
         if (Handles[k].live && Handles[k].key == key)
             return &Handles[k];
     return 0;
+}
+
+static void Reset_Virt(Handle *h)
+{
+    h->playing = 0;
+    h->paused = 0;
+    h->done = 0;
+    h->len_ms = -1;
+    h->len_bytes = -1;
+    h->bytes_per_sec = 0;
+    h->base_rate = 0;
+    h->rate = 0;
+    h->loop_count = 1;
+    h->base_pos_ms = 0;
+    h->base_pos_bytes = 0;
+    h->start_u = 0;
 }
 
 static Handle *New_Handle(unsigned long key, char kind)
@@ -1205,7 +1263,18 @@ static Handle *New_Handle(unsigned long key, char kind)
     h->id = ++Next_Id[(unsigned char)kind & 127];
     h->live = 1;
     h->snd[0] = 0;
+    Reset_Virt(h);
     return h;
+}
+
+static Handle *Alloc_Handle(unsigned long key, char kind)
+{
+    Handle *h = Find(key);
+    if (h)
+        h->live = 0;            /* the same pointer back from an allocation: a new handle */
+    if (!key)
+        return 0;
+    return New_Handle(key, kind);
 }
 
 static Handle *Get(unsigned long key, char kind)
@@ -1231,14 +1300,10 @@ static Handle *Kv_H(const char *k, unsigned long key)
 
 static Handle *Kv_New(const char *k, unsigned long key, char kind)
 {
-    Handle *h = Find(key);
-    if (h)
-        h->live = 0;            /* the same pointer back from an allocation: a new handle */
-    if (!key) {
+    if (!Alloc_Handle(key, kind)) {
         Kv_S(k, "-");
         return 0;
     }
-    h = New_Handle(key, kind);
     return Kv_H(k, key);
 }
 
@@ -1304,24 +1369,139 @@ static long Riff_Size(const void *data)
 #define R(n) p_##n
 typedef void *H;
 
+typedef struct {
+    long format;
+    const void *data_ptr;
+    unsigned long data_len;
+    unsigned long rate;
+    long bits;
+    long channels;
+    unsigned long samples;
+    long block_size;
+    const void *initial_ptr;
+} AilSoundInfo;
+
 typedef long (__stdcall *T_l_v)(void);
 typedef void (__stdcall *T_v_v)(void);
 typedef void (__stdcall *T_v_h)(H);
 typedef long (__stdcall *T_l_h)(H);
+typedef unsigned long (__stdcall *T_ul_h)(H);
 typedef void (__stdcall *T_v_hl)(H, long);
 typedef void (__stdcall *T_v_hll)(H, long, long);
 typedef long (__stdcall *T_l_ll)(long, long);
 typedef void (__stdcall *T_v_hpp)(H, long *, long *);
+typedef long (__stdcall *T_wav_info)(const void *, AilSoundInfo *);
 
-/* The sound's position: kind 2 a sample (ms), 1 a stream (ms), 3 a 3D sample (bytes). Read before Ev takes
-   the lock, only for a call that is logged. */
+/* Computes virtual playback position, remaining loop count and finished flag from Handle state. */
+static void Virt_Progress(const Handle *h, unsigned __int64 now_u, long *out_pos, long *out_rem_loops, int *out_done)
+{
+    long len = (h->kind == 't') ? h->len_bytes : h->len_ms;
+    long base = (h->kind == 't') ? h->base_pos_bytes : h->base_pos_ms;
+    unsigned __int64 elapsed = 0, total;
+    long rem = h->loop_count;
+    int done = h->done;
+
+    if (h->playing && now_u > h->start_u) {
+        unsigned __int64 du = now_u - h->start_u;
+        if (h->kind == 't') {
+            if (h->bytes_per_sec > 0) {
+                unsigned __int64 b = (du * (unsigned __int64)h->bytes_per_sec) / 60000ui64;
+                if (h->rate > 0 && h->base_rate > 0 && h->rate != h->base_rate)
+                    b = (b * (unsigned __int64)h->rate) / (unsigned __int64)h->base_rate;
+                elapsed = b & ~1ui64;
+            }
+        } else {
+            if (h->rate > 0 && h->base_rate > 0 && h->rate != h->base_rate)
+                elapsed = (du * (unsigned __int64)h->rate) / ((unsigned __int64)h->base_rate * 60ui64);
+            else
+                elapsed = du / 60ui64;
+        }
+    }
+    total = (base > 0 ? (unsigned __int64)base : 0ui64) + elapsed;
+    if (len > 0) {
+        if (h->loop_count == 0) {
+            total = total % (unsigned __int64)len;
+            rem = 0;
+        } else {
+            unsigned __int64 limit = (unsigned __int64)h->loop_count * (unsigned __int64)len;
+            if (total >= limit) {
+                total = (unsigned __int64)len;
+                rem = 0;
+                done = 1;
+            } else {
+                long loops_done = (long)(total / (unsigned __int64)len);
+                total = total % (unsigned __int64)len;
+                rem = h->loop_count - loops_done;
+            }
+        }
+    }
+    if (out_pos) *out_pos = (long)total;
+    if (out_rem_loops) *out_rem_loops = rem;
+    if (out_done) *out_done = done;
+}
+
+/* mode: 0 = read only, 1 = pause/stop (snapshot), 2 = resume, 3 = end/close (snapshot & finish). */
+static void Virt_Transition(Handle *h, unsigned __int64 now_u, int mode, long *out_pos, long *out_len)
+{
+    long pos = 0;
+    int done = 0;
+    long len = (h->kind == 't') ? h->len_bytes : h->len_ms;
+    Virt_Progress(h, now_u, &pos, NULL, &done);
+    if (out_pos) *out_pos = pos;
+    if (out_len) *out_len = len;
+    if (mode == 1) {
+        if (h->kind == 't') h->base_pos_bytes = pos;
+        else h->base_pos_ms = pos;
+        h->playing = 0;
+        h->paused = 1;
+        h->done = done;
+    } else if (mode == 2) {
+        if (!h->playing && !done && !h->done) {
+            h->playing = 1;
+            h->paused = 0;
+            h->start_u = now_u;
+        }
+    } else if (mode == 3) {
+        if (h->kind == 't') h->base_pos_bytes = pos;
+        else h->base_pos_ms = pos;
+        h->playing = 0;
+        h->paused = 0;
+        h->done = 1;
+    }
+}
+
+/* The sound's position: kind 2 a sample (ms), 1 a stream (ms), 3 a 3D sample (bytes).
+   When VirtualAudio is on, reads and snapshots virtual playback state; otherwise queries the real DLL. */
 typedef struct { int kind; long cur, total; } Pos;
 
-static void Pos_Read(Pos *p, int kind, H s, void *c)
+static void Pos_Read(Pos *p, int kind, H s, void *c, int mode)
 {
     p->kind = 0;
     p->cur = p->total = -1;
-    if (!s || !Want(c))
+    if (!s || !From_Exe(c))
+        return;
+    if (VirtualAudio == 1) {
+        unsigned __int64 now_u = Virt_Units();
+        int found_len = 0;
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h) {
+                long len = (h->kind == 't') ? h->len_bytes : h->len_ms;
+                if (len >= 0) {
+                    Virt_Transition(h, now_u, mode, &p->cur, &p->total);
+                    found_len = 1;
+                }
+            }
+        }
+        LeaveCriticalSection(&Lock);
+        if (found_len) {
+            if (Enabled != 0)
+                p->kind = kind;
+            return;
+        }
+    }
+    if (!Want(c))
         return;
     p->kind = kind;
     if (kind == 1)
@@ -1433,12 +1613,141 @@ D void __stdcall AIL_set_digital_master_volume(H dig, long v)
 
 /* ---- 2D samples */
 
+static void Virt_Track_Alloc(unsigned long key, char kind, void *c)
+{
+    if (VirtualAudio == 1 && From_Exe(c)) {
+        EnterCriticalSection(&Lock);
+        Alloc_Handle(key, kind);
+        LeaveCriticalSection(&Lock);
+    }
+}
+
+static void Virt_Set_Meta(H s, char kind, long len_ms, long len_bytes, long bytes_per_sec, long base_rate)
+{
+    EnterCriticalSection(&Lock);
+    {
+        Handle *h = Get((unsigned long)s, kind);
+        if (h) {
+            Reset_Virt(h);
+            h->len_ms = len_ms;
+            h->len_bytes = len_bytes;
+            h->bytes_per_sec = bytes_per_sec;
+            h->base_rate = base_rate;
+            h->rate = base_rate;
+        }
+    }
+    LeaveCriticalSection(&Lock);
+}
+
+static void Virt_Sample_Meta(H s, const void *image, char kind)
+{
+    long len_ms = -1, base_rate = 0, bps = 0;
+    AilSoundInfo info;
+    if (kind == 'm') {
+        ((T_v_hpp)R(AIL_stream_ms_position))(s, &len_ms, NULL);
+        base_rate = ((T_l_h)R(AIL_stream_playback_rate))(s);
+    } else {
+        ((T_v_hpp)R(AIL_sample_ms_position))(s, &len_ms, NULL);
+        base_rate = ((T_l_h)R(AIL_sample_playback_rate))(s);
+        if (image && Riff_Size(image) > 0) {
+            memset(&info, 0, sizeof(info));
+            if (((T_wav_info)R(AIL_WAV_info))(image, &info) && info.rate > 0 && info.bits > 0 && info.channels > 0)
+                bps = (long)((info.channels * info.rate * (unsigned long)info.bits) >> 3);
+        }
+    }
+    Virt_Set_Meta(s, kind, len_ms, -1, bps, base_rate);
+}
+
+static void Virt_Start(H s, char kind, void *c)
+{
+    unsigned __int64 now_u;
+    if (VirtualAudio != 1 || !From_Exe(c) || !s)
+        return;
+    now_u = Virt_Units();
+    EnterCriticalSection(&Lock);
+    {
+        Handle *h = Get((unsigned long)s, kind);
+        if (h) {
+            h->playing = 1;
+            h->paused = 0;
+            h->done = 0;
+            h->base_pos_ms = 0;
+            h->base_pos_bytes = 0;
+            h->start_u = now_u;
+        }
+    }
+    LeaveCriticalSection(&Lock);
+}
+
+static void Virt_Resume(H s, char kind, void *c)
+{
+    unsigned __int64 now_u;
+    if (VirtualAudio != 1 || !From_Exe(c) || !s)
+        return;
+    now_u = Virt_Units();
+    EnterCriticalSection(&Lock);
+    {
+        Handle *h = Find((unsigned long)s);
+        if (h)
+            Virt_Transition(h, now_u, 2, NULL, NULL);
+    }
+    LeaveCriticalSection(&Lock);
+}
+
+/* which: 0 = rate, 1 = loop_count, 2 = seek_ms, 3 = seek_bytes */
+static void Virt_Setter(H s, char kind, void *c, int which, long v)
+{
+    unsigned __int64 now_u;
+    if (VirtualAudio != 1 || !From_Exe(c) || !s)
+        return;
+    now_u = Virt_Units();
+    EnterCriticalSection(&Lock);
+    {
+        Handle *h = Get((unsigned long)s, kind);
+        if (h) {
+            if (which == 0 || which == 1) {
+                if (h->playing) {
+                    long pos = 0;
+                    int done = 0;
+                    Virt_Progress(h, now_u, &pos, NULL, &done);
+                    if (h->kind == 't') h->base_pos_bytes = pos;
+                    else h->base_pos_ms = pos;
+                    h->start_u = now_u;
+                    h->done = done;
+                }
+                if (which == 0) h->rate = v;
+                else h->loop_count = v;
+            } else if (which == 2) {
+                long pos = v < 0 ? 0 : v;
+                if (h->len_ms > 0 && pos > h->len_ms) pos = h->len_ms;
+                h->base_pos_ms = pos;
+                h->start_u = now_u;
+                h->done = 0;
+            } else if (which == 3) {
+                long pos = v < 0 ? 0 : v;
+                if (h->kind == 't') {
+                    if (h->len_bytes > 0 && pos > h->len_bytes) pos = h->len_bytes;
+                    h->base_pos_bytes = pos;
+                } else if (h->bytes_per_sec > 0) {
+                    long ms = (long)(((unsigned __int64)pos * 1000ui64) / (unsigned __int64)h->bytes_per_sec);
+                    if (h->len_ms > 0 && ms > h->len_ms) ms = h->len_ms;
+                    h->base_pos_ms = ms;
+                }
+                h->start_u = now_u;
+                h->done = 0;
+            }
+        }
+    }
+    LeaveCriticalSection(&Lock);
+}
+
 D H __stdcall AIL_allocate_sample_handle(H dig)
 {
     void *c; H r;
     CALLER(c);
     r = (H)((T_l_h)R(AIL_allocate_sample_handle))(dig);
     if (Ev("alloc", c)) { Kv_New("h", (unsigned long)r, 's'); Kv_H("driver", (unsigned long)dig); Ev_End(); }
+    else Virt_Track_Alloc((unsigned long)r, 's', c);
     return r;
 }
 
@@ -1447,7 +1756,9 @@ D void __stdcall AIL_release_sample_handle(H s)
     void *c;
     CALLER(c);
     if (Ev("release", c)) { Kv_Snd(Kv_H("h", (unsigned long)s)); Ev_End(); }
+    EnterCriticalSection(&Lock);
     Release((unsigned long)s);
+    LeaveCriticalSection(&Lock);
     ((T_v_h)R(AIL_release_sample_handle))(s);
 }
 
@@ -1456,7 +1767,18 @@ D void __stdcall AIL_init_sample(H s)
     void *c;
     CALLER(c);
     ((T_v_h)R(AIL_init_sample))(s);
-    if (Ev("init", c)) { Handle *h = Kv_H("h", (unsigned long)s); if (h) h->snd[0] = 0; Ev_End(); }
+    if (Ev("init", c)) {
+        Handle *h = Kv_H("h", (unsigned long)s);
+        if (h) { h->snd[0] = 0; Reset_Virt(h); }
+        Ev_End();
+    } else if (VirtualAudio == 1 && From_Exe(c) && s) {
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h) { h->snd[0] = 0; Reset_Virt(h); }
+        }
+        LeaveCriticalSection(&Lock);
+    }
 }
 
 typedef long (__stdcall *T_set_sample_file)(H, const void *, long);
@@ -1469,6 +1791,8 @@ D long __stdcall AIL_set_sample_file(H s, const void *image, long block)
         Handle *h = Kv_H("h", (unsigned long)s);
         Kv_Content(h, image, Riff_Size(image)); Kv_I("block", block); Kv_I("ret", r); Ev_End();
     }
+    if (r && VirtualAudio == 1 && From_Exe(c))
+        Virt_Sample_Meta(s, image, 's');
     return r;
 }
 
@@ -1484,6 +1808,8 @@ D long __stdcall AIL_set_named_sample_file(H s, const char *suffix, const void *
         Kv_Content(h, image, size > 0 ? size : Riff_Size(image));
         Kv_I("block", block); Kv_I("ret", r); Ev_End();
     }
+    if (r && VirtualAudio == 1 && From_Exe(c))
+        Virt_Sample_Meta(s, image, 's');
     return r;
 }
 
@@ -1512,6 +1838,7 @@ D void __stdcall AIL_start_sample(H s)
     void *c;
     CALLER(c);
     ((T_v_h)R(AIL_start_sample))(s);
+    Virt_Start(s, 's', c);
     Simple("start", c, s);
 }
 
@@ -1519,7 +1846,7 @@ D void __stdcall AIL_stop_sample(H s)
 {
     void *c; Pos p;
     CALLER(c);
-    Pos_Read(&p, 2, s, c);
+    Pos_Read(&p, 2, s, c, 1);
     if (Ev("stop", c)) { Kv_Snd(Kv_H("h", (unsigned long)s)); Kv_Pos(&p); Ev_End(); }
     ((T_v_h)R(AIL_stop_sample))(s);
 }
@@ -1529,6 +1856,7 @@ D void __stdcall AIL_resume_sample(H s)
     void *c;
     CALLER(c);
     ((T_v_h)R(AIL_resume_sample))(s);
+    Virt_Resume(s, 's', c);
     Simple("resume", c, s);
 }
 
@@ -1536,7 +1864,7 @@ D void __stdcall AIL_end_sample(H s)
 {
     void *c; Pos p;
     CALLER(c);
-    Pos_Read(&p, 2, s, c);
+    Pos_Read(&p, 2, s, c, 3);
     if (Ev("end", c)) { Kv_Snd(Kv_H("h", (unsigned long)s)); Kv_Pos(&p); Ev_End(); }
     ((T_v_h)R(AIL_end_sample))(s);
 }
@@ -1552,10 +1880,81 @@ D void __stdcall AIL_end_sample(H s)
 
 SETTER(AIL_set_sample_volume, "volume")
 SETTER(AIL_set_sample_pan, "pan")
-SETTER(AIL_set_sample_playback_rate, "rate")
-SETTER(AIL_set_sample_loop_count, "loop")
-SETTER(AIL_set_sample_ms_position, "seek_ms")
-SETTER(AIL_set_sample_position, "seek")
+
+D void __stdcall AIL_set_sample_playback_rate(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_sample_playback_rate))(s, v);
+    Virt_Setter(s, 's', c, 0, v);
+    Value("rate", c, s, v);
+}
+
+D void __stdcall AIL_set_sample_loop_count(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_sample_loop_count))(s, v);
+    Virt_Setter(s, 's', c, 1, v);
+    Value("loop", c, s, v);
+}
+
+D void __stdcall AIL_set_sample_ms_position(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_sample_ms_position))(s, v);
+    Virt_Setter(s, 's', c, 2, v);
+    Value("seek_ms", c, s, v);
+}
+
+D void __stdcall AIL_set_sample_position(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_sample_position))(s, v);
+    Virt_Setter(s, 's', c, 3, v);
+    Value("seek", c, s, v);
+}
+
+D void __stdcall AIL_sample_ms_position(H s, long *total_ms, long *cur_ms)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hpp)R(AIL_sample_ms_position))(s, total_ms, cur_ms);
+    if (VirtualAudio == 1 && From_Exe(c) && s) {
+        unsigned __int64 now_u = Virt_Units();
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h && h->len_ms >= 0) {
+                long pos = 0, len = 0;
+                Virt_Transition(h, now_u, 0, &pos, &len);
+                if (total_ms) *total_ms = len;
+                if (cur_ms) *cur_ms = pos;
+            }
+        }
+        LeaveCriticalSection(&Lock);
+    }
+}
+
+D long __stdcall AIL_sample_loop_count(H s)
+{
+    void *c; long r;
+    CALLER(c);
+    r = ((T_l_h)R(AIL_sample_loop_count))(s);
+    if (VirtualAudio == 1 && From_Exe(c) && s) {
+        unsigned __int64 now_u = Virt_Units();
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h && h->len_ms >= 0)
+                Virt_Progress(h, now_u, NULL, &r, NULL);
+        }
+        LeaveCriticalSection(&Lock);
+    }
+    return r;
+}
 
 /* ---- streams */
 
@@ -1570,7 +1969,9 @@ D H __stdcall AIL_open_stream(H dig, const char *file, long mem)
         Kv_H("driver", (unsigned long)dig); Kv_S("file", file); Kv_I("mem", mem);
         if (h && file) { strncpy(h->snd, file, sizeof(h->snd) - 1); h->snd[sizeof(h->snd) - 1] = 0; }
         Ev_End();
-    }
+    } else Virt_Track_Alloc((unsigned long)r, 'm', c);
+    if (r && VirtualAudio == 1 && From_Exe(c))
+        Virt_Sample_Meta(r, 0, 'm');
     return r;
 }
 
@@ -1585,7 +1986,9 @@ D H __stdcall AIL_open_stream_by_sample(H dig, H s, const char *file, long mem)
         Kv_H("driver", (unsigned long)dig); Kv_H("sample", (unsigned long)s); Kv_S("file", file); Kv_I("mem", mem);
         if (h && file) { strncpy(h->snd, file, sizeof(h->snd) - 1); h->snd[sizeof(h->snd) - 1] = 0; }
         Ev_End();
-    }
+    } else Virt_Track_Alloc((unsigned long)r, 'm', c);
+    if (r && VirtualAudio == 1 && From_Exe(c))
+        Virt_Sample_Meta(r, 0, 'm');
     return r;
 }
 
@@ -1593,9 +1996,11 @@ D void __stdcall AIL_close_stream(H m)
 {
     void *c; Pos p;
     CALLER(c);
-    Pos_Read(&p, 1, m, c);
+    Pos_Read(&p, 1, m, c, 3);
     if (Ev("close", c)) { Kv_Snd(Kv_H("h", (unsigned long)m)); Kv_Pos(&p); Ev_End(); }
+    EnterCriticalSection(&Lock);
     Release((unsigned long)m);
+    LeaveCriticalSection(&Lock);
     ((T_v_h)R(AIL_close_stream))(m);
 }
 
@@ -1604,6 +2009,7 @@ D void __stdcall AIL_start_stream(H m)
     void *c;
     CALLER(c);
     ((T_v_h)R(AIL_start_stream))(m);
+    Virt_Start(m, 'm', c);
     Simple("start", c, m);
 }
 
@@ -1611,17 +2017,81 @@ D void __stdcall AIL_pause_stream(H m, long on)
 {
     void *c; Pos p;
     CALLER(c);
-    Pos_Read(&p, 1, m, c);
+    Pos_Read(&p, 1, m, c, on ? 1 : 2);
     if (Ev(on ? "pause" : "resume", c)) { Kv_Snd(Kv_H("h", (unsigned long)m)); Kv_Pos(&p); Ev_End(); }
     ((T_v_hl)R(AIL_pause_stream))(m, on);
 }
 
 SETTER(AIL_set_stream_volume, "volume")
 SETTER(AIL_set_stream_pan, "pan")
-SETTER(AIL_set_stream_playback_rate, "rate")
-SETTER(AIL_set_stream_loop_count, "loop")
-SETTER(AIL_set_stream_ms_position, "seek_ms")
+
+D void __stdcall AIL_set_stream_playback_rate(H m, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_stream_playback_rate))(m, v);
+    Virt_Setter(m, 'm', c, 0, v);
+    Value("rate", c, m, v);
+}
+
+D void __stdcall AIL_set_stream_loop_count(H m, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_stream_loop_count))(m, v);
+    Virt_Setter(m, 'm', c, 1, v);
+    Value("loop", c, m, v);
+}
+
+D void __stdcall AIL_set_stream_ms_position(H m, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_stream_ms_position))(m, v);
+    Virt_Setter(m, 'm', c, 2, v);
+    Value("seek_ms", c, m, v);
+}
+
 SETTER(AIL_set_stream_position, "seek")
+
+D void __stdcall AIL_stream_ms_position(H m, long *total_ms, long *cur_ms)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hpp)R(AIL_stream_ms_position))(m, total_ms, cur_ms);
+    if (VirtualAudio == 1 && From_Exe(c) && m) {
+        unsigned __int64 now_u = Virt_Units();
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)m);
+            if (h && h->len_ms >= 0) {
+                long pos = 0, len = 0;
+                Virt_Transition(h, now_u, 0, &pos, &len);
+                if (total_ms) *total_ms = len;
+                if (cur_ms) *cur_ms = pos;
+            }
+        }
+        LeaveCriticalSection(&Lock);
+    }
+}
+
+D long __stdcall AIL_stream_loop_count(H m)
+{
+    void *c; long r;
+    CALLER(c);
+    r = ((T_l_h)R(AIL_stream_loop_count))(m);
+    if (VirtualAudio == 1 && From_Exe(c) && m) {
+        unsigned __int64 now_u = Virt_Units();
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)m);
+            if (h && h->len_ms >= 0)
+                Virt_Progress(h, now_u, NULL, &r, NULL);
+        }
+        LeaveCriticalSection(&Lock);
+    }
+    return r;
+}
 
 D void __stdcall AIL_set_stream_loop_block(H m, long start, long end)
 {
@@ -1731,12 +2201,31 @@ D void __stdcall AIL_set_filter_sample_preference(H s, const char *name, const v
 
 /* ---- 3D samples */
 
+static void Virt_3D_Meta(H s, const void *image)
+{
+    long len_bytes, base_rate, bps = 0, len_ms = -1;
+    AilSoundInfo info;
+    len_bytes = (long)((T_l_h)R(AIL_3D_sample_length))(s);
+    base_rate = ((T_l_h)R(AIL_3D_sample_playback_rate))(s);
+    if (image) {
+        memset(&info, 0, sizeof(info));
+        if (((T_wav_info)R(AIL_WAV_info))(image, &info) && info.rate > 0 && info.bits > 0 && info.channels > 0)
+            bps = (long)((info.channels * info.rate * (unsigned long)info.bits) >> 3);
+    }
+    if (bps <= 0 && base_rate > 0)
+        bps = base_rate * 2;
+    if (bps > 0 && len_bytes >= 0)
+        len_ms = (long)(((unsigned __int64)len_bytes * 1000ui64) / (unsigned __int64)bps);
+    Virt_Set_Meta(s, 't', len_ms, len_bytes, bps, base_rate);
+}
+
 D H __stdcall AIL_allocate_3D_sample_handle(unsigned long lib)
 {
     void *c; H r;
     CALLER(c);
     r = (H)((T_l_h)R(AIL_allocate_3D_sample_handle))((H)lib);
     if (Ev("alloc", c)) { Kv_New("h", (unsigned long)r, 't'); Kv_H("provider", lib); Ev_End(); }
+    else Virt_Track_Alloc((unsigned long)r, 't', c);
     return r;
 }
 
@@ -1745,7 +2234,9 @@ D void __stdcall AIL_release_3D_sample_handle(H s)
     void *c;
     CALLER(c);
     if (Ev("release", c)) { Kv_Snd(Kv_H("h", (unsigned long)s)); Ev_End(); }
+    EnterCriticalSection(&Lock);
     Release((unsigned long)s);
+    LeaveCriticalSection(&Lock);
     ((T_v_h)R(AIL_release_3D_sample_handle))(s);
 }
 
@@ -1759,6 +2250,8 @@ D long __stdcall AIL_set_3D_sample_file(H s, const void *image)
         Handle *h = Kv_H("h", (unsigned long)s);
         Kv_Content(h, image, Riff_Size(image)); Kv_I("ret", r); Ev_End();
     }
+    if (r && VirtualAudio == 1 && From_Exe(c))
+        Virt_3D_Meta(s, image);
     return r;
 }
 
@@ -1767,6 +2260,7 @@ D void __stdcall AIL_start_3D_sample(H s)
     void *c;
     CALLER(c);
     ((T_v_h)R(AIL_start_3D_sample))(s);
+    Virt_Start(s, 't', c);
     Simple("start", c, s);
 }
 
@@ -1774,7 +2268,7 @@ D void __stdcall AIL_stop_3D_sample(H s)
 {
     void *c; Pos p;
     CALLER(c);
-    Pos_Read(&p, 3, s, c);
+    Pos_Read(&p, 3, s, c, 1);
     if (Ev("stop", c)) { Kv_Snd(Kv_H("h", (unsigned long)s)); Kv_Pos(&p); Ev_End(); }
     ((T_v_h)R(AIL_stop_3D_sample))(s);
 }
@@ -1784,6 +2278,7 @@ D void __stdcall AIL_resume_3D_sample(H s)
     void *c;
     CALLER(c);
     ((T_v_h)R(AIL_resume_3D_sample))(s);
+    Virt_Resume(s, 't', c);
     Simple("resume", c, s);
 }
 
@@ -1791,15 +2286,95 @@ D void __stdcall AIL_end_3D_sample(H s)
 {
     void *c; Pos p;
     CALLER(c);
-    Pos_Read(&p, 3, s, c);
+    Pos_Read(&p, 3, s, c, 3);
     if (Ev("end", c)) { Kv_Snd(Kv_H("h", (unsigned long)s)); Kv_Pos(&p); Ev_End(); }
     ((T_v_h)R(AIL_end_3D_sample))(s);
 }
 
 SETTER(AIL_set_3D_sample_volume, "volume")
-SETTER(AIL_set_3D_sample_playback_rate, "rate")
-SETTER(AIL_set_3D_sample_offset, "seek")
-SETTER(AIL_set_3D_sample_loop_count, "loop")
+
+D void __stdcall AIL_set_3D_sample_playback_rate(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_3D_sample_playback_rate))(s, v);
+    Virt_Setter(s, 't', c, 0, v);
+    Value("rate", c, s, v);
+}
+
+D void __stdcall AIL_set_3D_sample_offset(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_3D_sample_offset))(s, v);
+    Virt_Setter(s, 't', c, 3, v);
+    Value("seek", c, s, v);
+}
+
+D void __stdcall AIL_set_3D_sample_loop_count(H s, long v)
+{
+    void *c;
+    CALLER(c);
+    ((T_v_hl)R(AIL_set_3D_sample_loop_count))(s, v);
+    Virt_Setter(s, 't', c, 1, v);
+    Value("loop", c, s, v);
+}
+
+D unsigned long __stdcall AIL_3D_sample_offset(H s)
+{
+    void *c; unsigned long r;
+    CALLER(c);
+    r = ((T_ul_h)R(AIL_3D_sample_offset))(s);
+    if (VirtualAudio == 1 && From_Exe(c) && s) {
+        unsigned __int64 now_u = Virt_Units();
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h && h->len_bytes >= 0) {
+                long pos = 0;
+                Virt_Transition(h, now_u, 0, &pos, NULL);
+                r = (unsigned long)pos;
+            }
+        }
+        LeaveCriticalSection(&Lock);
+    }
+    return r;
+}
+
+D unsigned long __stdcall AIL_3D_sample_length(H s)
+{
+    void *c; unsigned long r;
+    CALLER(c);
+    r = ((T_ul_h)R(AIL_3D_sample_length))(s);
+    if (VirtualAudio == 1 && From_Exe(c) && s) {
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h && h->len_bytes >= 0)
+                r = (unsigned long)h->len_bytes;
+        }
+        LeaveCriticalSection(&Lock);
+    }
+    return r;
+}
+
+D long __stdcall AIL_3D_sample_loop_count(H s)
+{
+    void *c; long r;
+    CALLER(c);
+    r = ((T_l_h)R(AIL_3D_sample_loop_count))(s);
+    if (VirtualAudio == 1 && From_Exe(c) && s) {
+        unsigned __int64 now_u = Virt_Units();
+        EnterCriticalSection(&Lock);
+        {
+            Handle *h = Find((unsigned long)s);
+            if (h && h->len_bytes >= 0)
+                Virt_Progress(h, now_u, NULL, &r, NULL);
+        }
+        LeaveCriticalSection(&Lock);
+    }
+    return r;
+}
 
 typedef void (__stdcall *T_v_hff)(H, float, float);
 D void __stdcall AIL_set_3D_sample_distances(H s, float max_dist, float min_dist)
@@ -1906,6 +2481,7 @@ D BOOL __stdcall DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         return TRUE;
     DisableThreadLibraryCalls(inst);
     InitializeCriticalSection(&Lock);
+    Check_Virtual_Audio();
     GetModuleFileNameA(inst, path, sizeof(path) - 16);
     slash = strrchr(path, '\\');
     strcpy(slash ? slash + 1 : path, "mss32r.dll");
