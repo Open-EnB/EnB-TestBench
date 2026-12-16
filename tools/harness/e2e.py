@@ -1204,7 +1204,8 @@ class Session:
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
-        self.note(f'antprox pid {self.a.pid}, client pid {self.pid}' + (' (the retail client)' if self.retail else ''))
+        self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
+                  + (' (the retail client)' if self.retail else ''))
         if self.retail and self.pid:
             import threading
             threading.Thread(target=clientrun.click_agree, args=(self.pid, 60), daemon=True).start()

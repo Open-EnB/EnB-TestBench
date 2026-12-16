@@ -188,15 +188,18 @@ game id), so the slot's `Id` must be the recording's (Karen's 208841).
 
 | Scenario (e2e) | Server scenario | What it covers | Retail 249f8524 | Ours (client-exact) |
 |---|---|---|---|---|
-| `ts_charselect` | charselect_two | login, character select, both characters picked | PASS 3 of 3 | PASS 1 of 1 |
-| `ts_charcreate` | charselect_two | an empty slot, class, avatar, ship and name pages, Play Game: GLOBAL_CREATE_CHARACTER, the new list, the ticket, the master | PASS 2 of 2 | PASS 1 of 1 |
-| `ts_enter` | charselect_two | Enter: GLOBAL_TICKET, the master (EA-UDP handshake, MASTER_JOIN, CLIENT_REDIRECT), the sector's handshake and LOGIN | PASS 1 (and 1 FAIL on the old last step, fixed) | PASS 1 of 1 |
-| `ts_world` | jupiter_karen | the recorded entry: the client in space at Jupiter, START_ACK back | PASS 4 of 4 | PASS 2 of 2 |
-| `ts_station` | station_karen | the recorded starbase entry: the client docked in Jove's Fury, the quit menu | PASS 1 of 1 | PASS 1 of 1 |
-| `ts_account` | jupiter_karen | UI-02's steps (ui_account.scn): the account menu, registration pages, every Previous out of creation, the server list, the world, Quit to Login | PASS 1 (and 1 FAIL on an opcode name, fixed) | PASS 1 of 1 |
+| `ts_charselect` | charselect_two | login, character select, both characters picked | PASS 6 of 6 | PASS 2 of 2 |
+| `ts_charcreate` | charselect_two | an empty slot, class, avatar, ship and name pages, Play Game: GLOBAL_CREATE_CHARACTER, the new list, the ticket, the master | PASS 3 of 3 | PASS 2 of 2 |
+| `ts_enter` | charselect_two | Enter: GLOBAL_TICKET, the master (EA-UDP handshake, MASTER_JOIN, CLIENT_REDIRECT), the sector's handshake and LOGIN | PASS 2 (and 1 FAIL on the old last step, fixed) | PASS 2 of 2 |
+| `ts_world` | jupiter_karen | the recorded entry: the client in space at Jupiter, START_ACK back | PASS 5 of 5 | PASS 3 of 3 |
+| `ts_station` | station_karen | the recorded starbase entry: the client docked in Jove's Fury, the quit menu | PASS 2 of 2 | PASS 2 of 2 |
+| `ts_account` | jupiter_karen | UI-02's steps (ui_account.scn): the account menu, registration pages, every Previous out of creation, the server list, the world, Quit to Login | PASS 2 (and 1 FAIL on an opcode name, fixed) | PASS 2 of 2 |
 
-**What differs between runs** (`logcmp.py`, the server's message logs without the time column): the three retail
-`ts_charselect` runs and ours are the SAME, line for line (16 lines). From the sector's LOGIN on, retail against
+The last pass (2026-12-16 01:00, the final binaries): all six scenarios PASS on retail and on ours.
+
+**What differs between runs** (`logcmp.py`, the server's message logs without the time column): every
+`ts_charselect` run of the night, retail and ours, is the SAME line for line (16 lines; the banner line aside, which
+names the server's listeners and changed with the master and sector). From the sector's LOGIN on, retail against
 retail and ours against retail differ only in values the client produces from its clock or its memory: LOGIN's
 `time_sent` (bytes 64-65) and bytes 96-128 of LOGIN, the echo in CLIENT_SET_TIME, CLIENT_CHAT_REQUEST's and
 REQUEST_TIME's first bytes, the server-clock answer (TestClock under `--pace wall`); GLOBAL_CREATE_CHARACTER's bytes
