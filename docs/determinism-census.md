@@ -8,8 +8,8 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 ## How to run it
 
 One flag turns the whole layer on: `python tools/harness/e2e.py run SCN --det` (`detrun.py` runs take it by
-default). `--det` sets `D3D8SHOT_CLOCK=virtual` and the draw log; every `virtual*` run then gets the four
-exe-specific switches below (barrier loader and exit, no-advance, rebase) from `tools/harness/detswitches.py`,
+default). `--det` sets `D3D8SHOT_CLOCK=virtual` and the draw log; every `virtual*` run then gets the five
+exe-specific switches below (barrier loader and exit, no-advance, rebase, load presents) from `tools/harness/detswitches.py`,
 called where `clientrun.py` prepares a client's environment (`use_proxy`: e2e, detrun, `clientrun.py run`, the
 test server's `run`). They are derived from the exe about to start (and the .map beside it), cached by their
 SHA-256 in `.work/det-switches-cache.json`, and written to the run's output (e2e.log). A variable already set wins
@@ -27,6 +27,7 @@ SHA-256 in `.work/det-switches-cache.json`, and written to the run's output (e2e
 | `D3D8SHOT_BARRIER_EXIT=START,...` | one-shot workers finished at the next Present (below): retail `40C39C`, ours `40561E` (the lightmap worker) |
 | `D3D8SHOT_CLOCK_NOADVANCE=ADDR,...` | the main thread's timed waits returning (two levels up) to ADDR do not move the virtual clock: the lock spin of `FastCriticalSectionClass::Thread_Safe_Set_Flag`, retail `9CF013`, ours `9CF023` (residue 4 below) |
 | `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` | virtual only: Get_Milliseconds' origin (read before the layer loads, on the real clock) set to the virtual clock's start: retail `B72FF8,BE3A6C`, ours `B72FF8,BE3A5C` (the login page, 6 below) |
+| `D3D8SHOT_CLOCK_LOADPRESENT=PACKETS,FRAME` | virtual only: a Present made by the loading screen's render in the packet loop (`SpaceClientClass::Process_Packets`) leaves the clock; the frame's own loading render keeps its step: retail and ours `742835,7446FD` (the flight, 7 below) |
 | `TZ=UTC0` | set by `clientrun.py` for every `virtual*` run (unless TZ is set): the CRT's time zone, read before the layer loads (residue 5 below) |
 | `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` (frame, function, caller, caller's caller, argument, virtual ms) |
 | `D3D8SHOT_FRAMES=F,...` with e2e | fixed-frame shots, each draw-logged (`shot_frame_NNNNN.json` / `.png`) |
@@ -380,12 +381,87 @@ Proof (all with the barriers, no-advance and rebase on; fixed frames 3000, 4606,
 **10 of 10 equal** (draw logs and pixels), retail l7 / ours ol1 **10 of 10 equal**. world_entry with the rebase (w1)
 passes, the lag light off. The census's 'login screen frame-exact' now holds from the movie through frame 5000.
 
+### 7. The flight: the loading screen's Presents (builder flight, 2026-12-16)
+
+play1 under `--det` failed on every run (`expect-ink play1_p52`, 208 against 250; retail and ours, gate on or off):
+at 52 s of sector session 2 the target read 1.73k-1.85k where the real clock reads 3.58k. The virtual shot does have
+'Warp target reached' in its chat (test-plan §11 said it had not); what differs is where the player's ship is: the
+nameplate sits 35 px lower and 110 px right of the box, and the target panel shows the target from another side.
+
+**Where the runs part.** The test server's log (`.work/detrun/final-gate/retail-1`, against the real-clock run
+`.work/wt/seed/.work/runs/P1`, both from the LOGIN of session 2): the real client sent START_ACK 6.8 s after LOGIN,
+155 ms after the recording's START (recorded at 6.66 s) went out, so it had been waiting for it; the virtual client
+sent it 14.1 s after LOGIN. The recording's own flight starts right after START: the player's warp is WARP_INDEX 1
+at 8.2 s, 2 at 12.4 s, -1 (arrived) at 15.0 s. The virtual client entered the world a second before the warp ended
+and flew the rest from there. So the flight did not change, the client's entry into it did.
+
+**Why the load took 14 s of virtual time.** 859 frames from LOGIN to START_ACK, every one 16.667 ms (detclock_frames:
+no sleeps, no waits): the load is counted in Presents, not in work. `SpaceClientClass::Process_Packets` (0x7427C0,
+app/client/sclient.cpp) renders the loading view once per packet while the loading screen is up
+(`if (Task->Has_Focus() && LoadingView->IsLoading) LoadingView->Render(true)`, and `UIViewClass::Render` ends in
+`WW3D::End_Render`: a Present). The recorded session sends 753 packets before START (CREATEs, AUX_DATA, ITEM_BASE
+...); on the real clock each such render costs a millisecond or two (the real run: 670 frames a second), under the
+virtual clock each moved the clock a whole 60 Hz frame. The server's syncs show it: 450 packets served at 338616,
+then no network read for 329 frames (5.5 s virtual), 553 at 344200 (START among them), then 136 frames. The CORD pump
+(`CordMgrTask`, every 100 ms) never ran in between: the client was inside `Process_Packets`, nested in the kernel's
+one cycle.
+
+**The fix** (`D3D8SHOT_CLOCK_LOADPRESENT=PACKETS,FRAME`, detclock.c; retail and ours `742835,7446FD`, derived by
+`detcensus.py barrier` and set by detswitches.py with the other four): a Present whose nearer return address on the
+stack is PACKETS (after `Process_Packets`' call of the loading view's Render) does not move the virtual clock; the
+frame's own loading render (FRAME, `SpaceClientClass::Render` 0x744690) keeps its 60 Hz step, as does every Present
+in the world. The barrier still runs at each such Present (the texture loader's tasks still finish at a fixed
+Present). A packet loop then costs no virtual time, as on a fast machine, and the load is counted in kernel cycles
+(16.7 ms + the 1 ms `Switch_Thread` wait each). `detclock_frames.txt` has a ninth column (1 for such a Present) and
+`detclock.json` a `load_present` block: the count and the stack depth (words above the Present) at which each return
+address was found; one depth for each means no stale copy decided a Present.
+
+Frames are then no longer 1/60 s each across a sector entry, so e2e's `wait-since` on a test-server line under the
+gate counts virtual time: the target is the first frame whose virtual ms is the line's `t=` + S
+(`framesched.frame_at_ms`, from the newest `detnet_gate.txt` row). Before, it was the frame e2e happened to read the
+line at + 60 S: play6's `wait-since` in final-gate anchored at 6546 / 6556 / 6547 for the same line (`t=113950`,
+gate frame 6543 in all three runs), and its shots p35 and p27 came 1-12 frames apart (1.1-1.2 M pixels). That was
+play6's whole-frame difference.
+
+The first run with the switch (F1) showed why the target must be computed late: `wait-quiet` passed at frame 1821,
+mid-load (the loading screen is still), and the target taken from the newest sync then (frame 1880) came 800 free
+Presents too early (the shot at 44.4 s). e2e now computes it again from newer syncs until the client is 60 frames
+from it (`SINCE_LEAD`).
+
+**Runs** (retail 249f8524, ours client-exact of 2026-12-14; `e2e.py --det --audio --testserver replay`, the client
+lock's slots; run folders `.work/runs/` of the det/flight worktree):
+
+| Run | Scenarios | play1 | Sector session 2: LOGIN to START_ACK | Free Presents (depth found) |
+|---|---|---|---|---|
+| F1 retail | play1 | PASS, 450 bright px, Dist 3.58k, the nameplate in the box; the shot at 83466.667 virtual ms = t=31466 + 52.0 s | 6.9 s (t=31466 to 38366) | 892 (75 / 75; the frame's own 660 at 75) |
+| R1, R2 retail | play1, play1_windows, play6 | PASS, 450 / 450 | 6.9 s | |
+| O1 ours | the same | PASS, 450 | 6.9 s | |
+| P6a, P6b retail | play6 alone | - | - | P6b 990 (75 / 75) |
+
+(the real clock, P1 of 2026-12-16 05:22: 448 px, Dist 3.58k, START_ACK 6.8 s after LOGIN; before the fix under the
+virtual clock: 208 px, 1.73-1.85k, 14.1 s.)
+
+- **play1, retail against retail**: F1 / R1 and R1 / R2 4 of 4 shots equal, draw logs and pixels; the virtual ms
+  equal at all 6300 frames of the session (F1 / R1): the free Presents fall at the same frames in every run.
+  compare-runs R1 / R2: only LOGIN's bytes 96-103 (the client's heap pointers, §11 open item 3).
+- **play1, ours against retail**: 3 of 4 shots equal; play1_p52 1 pixel (draw 44's stage-0 texture matrix m[8]
+  0.8072481 against 0.8072486: a float in ours, not time); LOGIN bytes 96-98, 100-102, 128 (open items 3, 4).
+- **play1_windows and play6 after play1 in one session** (R1 / R2): parted by the 1-frame input jitter (§11 open
+  item 1): the virtual ms are equal at every frame to 11619, and the first difference is the UI sound
+  `SR_scifielectronic42.wav` at frame 8649 against 8647 (the pda_pages sound), then the shots 1-5 frames apart; ours
+  O1 the same against R1. Not the flight. (final-gate, where play1_windows began its own session: 14 of 14 equal.)
+- **play6 alone** (P6a / P6b): the runs are 24 frames apart from the login on (`AvatarSelect1.mp3` opened at 219
+  against 195; an 899 ms main-thread sleep at frame 976 in one): not the flight, not attributed. Even so the
+  sector shot play6_s2_p27 is equal (draw log and pixels, frames 7128 / 7104: the same virtual moment); s1_p35 750
+  pixels, home the planet (server time 400 ms apart).
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
 |---|---|
 | virtualize: done | every clock read above, the main thread's sleeps and timed waits; Bink's and Miles' clocks |
 | barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
+| layer fix (flight) | the loading screen's per-packet Presents out of the clock (`D3D8SHOT_CLOCK_LOADPRESENT`: play1's sector entry, 7 above) and e2e's `wait-since` by the virtual clock |
 | layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle, the login page's 1 ms); Get_Milliseconds' origin (`D3D8SHOT_CLOCK_REBASE`: the login backdrop, and every W3D sync time) |
 | gate (phase 3): done | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase). Built as the network gate (test-server.md §9, 2026-12-16): three test-server scenarios, three runs each on retail and on ours, equal in shots, draw logs and every server `t=` within one path of `ts_account`'s slot click (two paths, not the gate's) |
 | input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed |

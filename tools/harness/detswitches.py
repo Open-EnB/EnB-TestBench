@@ -1,6 +1,7 @@
 """The clock layer's per-exe switches, set for the exe a run is about to start.
 
-D3D8SHOT_BARRIER_LOADER, D3D8SHOT_BARRIER_EXIT, D3D8SHOT_CLOCK_NOADVANCE and D3D8SHOT_CLOCK_REBASE (detclock.c) are
+D3D8SHOT_BARRIER_LOADER, D3D8SHOT_BARRIER_EXIT, D3D8SHOT_CLOCK_NOADVANCE, D3D8SHOT_CLOCK_REBASE and
+D3D8SHOT_CLOCK_LOADPRESENT (detclock.c) are
 addresses in the program, so they differ per exe (ours moves them at every link). `detcensus.py barrier` derives them
 from the exe's code (and the .map beside it); here the answer is cached by the exe's and map's SHA-256 and put into a
 client's environment (clientrun.Inst.use_proxy, so every run with D3D8SHOT_CLOCK=virtual* gets them; detrun.py).
@@ -17,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 DETCENSUS = os.path.join(HERE, 'detcensus.py')
 CACHE = os.path.join(REPO, '.work', 'det-switches-cache.json')
-NAMES = ('D3D8SHOT_BARRIER_LOADER', 'D3D8SHOT_BARRIER_EXIT', 'D3D8SHOT_CLOCK_NOADVANCE', 'D3D8SHOT_CLOCK_REBASE')
+NAMES = ('D3D8SHOT_BARRIER_LOADER', 'D3D8SHOT_BARRIER_EXIT', 'D3D8SHOT_CLOCK_NOADVANCE', 'D3D8SHOT_CLOCK_REBASE',
+         'D3D8SHOT_CLOCK_LOADPRESENT')
 
 
 def virtual(env):

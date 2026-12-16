@@ -517,10 +517,21 @@ What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout
 - the sector LOGIN carries 8 bytes of client heap pointers (96-103) in every run; ours also differs in byte 128.
 - play1 and play6: whole-frame differences in the flight; under the virtual clock play1's ship never reaches its
   warp target (its `expect-ink` fails on all three runs, retail and ours alike, 208 against 250).
+  Attributed the same day (builder flight, `det/flight`; determinism-census.md, the world's residue 7): the loading
+  screen presents once per packet (`SpaceClientClass::Process_Packets`), and each such Present cost a whole 60 Hz
+  frame, so the client entered session 2 14.1 virtual s after LOGIN (the real clock 6.8 s; the recorded START at
+  6.66 s) and missed most of the recorded warp (8.2-15.0 s). Fixed by `D3D8SHOT_CLOCK_LOADPRESENT` (those Presents
+  leave the clock: START_ACK 6.9 s after LOGIN) and e2e's `wait-since` by the virtual clock (the line's `t=` + S,
+  not the frame e2e read it at + 60 S: that was play6's whole-frame difference, 1-12 frames between runs). play1
+  under `--det`: PASS on retail three times and ours once, 450 bright pixels each (the real clock: 448), Dist 3.58k;
+  retail against retail 4 of 4 shots equal, ours 3 of 4 (1 pixel, a texture matrix's last float).
 
 Open, in order:
 1. The 1-frame jitter (the UI sound in pda_pages; the slot-click split in ts_account; probably one cause).
-2. The flight under the virtual clock (play1's warp target): the clock changes what the client does there.
+2. ~~The flight under the virtual clock (play1's warp target)~~: done (above). Left from it: play6 run alone twice
+   parts at the login by 24 frames (an 899 ms main-thread sleep at frame 976 in one run), not attributed; and
+   whatever free Present a scenario makes inside the last 60 frames before a `wait-since` target would still move
+   it (none in the default set).
 3. Done (2026-12-16): the exact comparison leaves out the client's garbage bytes by message and field
    (`tools/harness/pktmask.py`; LOGIN's stale heap pointers at 96-103, the leftovers after GLOBAL_CREATE_CHARACTER's
    first and last names and their echo in GLOBAL_AVATAR_LIST), counted on every scenario's line; no server reads
@@ -529,6 +540,6 @@ Open, in order:
    (`docs/test-server.md` section 10).
 4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 stay DIFFs. Byte 128 is part of a pointer left on the stack,
    to the UDP message buffer, which sits at another address in client-exact; 528-538 is padding no client writes
-   (`docs/test-server.md` section 10). To decide (EnB §4 F): close both as not the reconstruction's, or mask them.
+   (`docs/test-server.md` section 10). Byte 128 is a client-exact layout bug (the user, 2026-12-16: client-exact matches retail's memory layout too), being fixed in EnB (udpconn.obj's .bss order); 528-538 stays open at low priority.
 5. The store captured again under `--det` (phase 6) once 1-2 are fixed; then the live scenarios moved to the test
    server in the order they need it.

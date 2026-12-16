@@ -20,6 +20,15 @@
 **   D3D8SHOT_CLOCK_NOADVANCE ADDR[,ADDR...] (hex): the main thread's timed waits whose caller's caller returns to one
 **                   of these do not move the virtual clock (a spin on a lock another thread holds: retail 9CF013, ours
 **                   9CF023, FastCriticalSectionClass::Thread_Safe_Set_Flag; below at No_Advance)
+**   D3D8SHOT_CLOCK_LOADPRESENT PACKETS,FRAME (hex): virtual only: a Present made by the loading screen's render
+**                   inside the packet loop does not move the virtual clock. SpaceClientClass::Process_Packets (retail
+**                   0x7427C0) renders the loading view once per packet while the loading screen is up; on the real
+**                   clock each such frame costs a millisecond or two, at 60 Hz a whole frame, so a sector entry of
+**                   1000 recorded packets took 14 s of virtual time and the recording ran ahead of the client
+**                   (docs/determinism-census.md, the flight). PACKETS: the return address after that call (retail
+**                   742835), FRAME: the return address after SpaceClientClass::Render's own call of it (retail
+**                   7446FD, the frame's loading render, which keeps its step). The nearer of the two on the stack
+**                   above the Present decides (below at Load_Present)
 **   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
 **                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
@@ -57,7 +66,8 @@
 **     the wait's result (the wait itself stays real). Without it the world's load never ended (2026-12-15): while
 **     the sector initializes, SpaceClientClass::Render (0x744690) returns before drawing, so no Present comes, and
 **     the main loop only cycles through ThreadClass::Switch_Thread's WaitForSingleObject(event, 1) (0x9DF050);
-**   - each Present moves it to the next frame boundary (a multiple of 1000 units: exactly 60 Hz, no 16 ms steps);
+**   - each Present moves it to the next frame boundary (a multiple of 1000 units: exactly 60 Hz, no 16 ms steps),
+**     except the loading screen's Presents from the packet loop (D3D8SHOT_CLOCK_LOADPRESENT), which leave it;
 **   - a spin guard: the main thread's 10000th clock read since the last advance adds 1 ms (a loop that polls the
 **     clock without sleeping or presenting would otherwise never end). It is deterministic when the main thread's
 **     path is; detclock_frames.txt counts its advances per frame.
@@ -216,6 +226,9 @@ static int				WorkerCount = 0;
 static DWORD			WorkerWaits = 0, WorkerTimeouts = 0, WorkerEarly = 0, WorkerCreated = 0;
 static volatile LONG	WatchPresents = 0;
 static DWORD			TraceFrom = 0, TraceTo = 0;
+static DWORD			LoadPacketsRa = 0, LoadFrameRa = 0;	/* D3D8SHOT_CLOCK_LOADPRESENT */
+static DWORD			LoadPresents = 0, FramePresents = 0;	/* Presents decided by each of the two */
+static DWORD			LoadDepthMin = 0xFFFFFFFF, LoadDepthMax = 0, FrameDepthMin = 0xFFFFFFFF, FrameDepthMax = 0;
 
 typedef LONG (WINAPI *NtQueryInformationThreadType)(HANDLE, int, void *, ULONG, ULONG *);
 typedef HANDLE (WINAPI *OpenThreadType)(DWORD, BOOL, DWORD);
@@ -669,6 +682,36 @@ static void Main_Wait(DWORD ms)
 	Main_Wait_Ex(ms, 1);
 }
 
+/* D3D8SHOT_CLOCK_LOADPRESENT: whether this Present is the loading screen's render inside the packet loop
+   (SpaceClientClass::Process_Packets), which does not move the virtual clock. The stack above the Present is
+   scanned for the first word that is either return address: PACKETS (the packet loop's call of the loading view's
+   Render) or FRAME (SpaceClientClass::Render's call of it, the frame's own loading render). Both calls reach the
+   Present through the same functions (LoadingViewClass::Render, UIViewClass::Render, WW3D::End_Render ...), so the
+   live return address sits at the same depth for both; a stale copy of the other word below it would show as a
+   second depth in the census's load_present depths (one depth each is what the runs measured). */
+#define LOADSCAN		4096	/* words */
+
+static int Load_Present(void)
+{
+	DWORD *p, top = Stack_Base(), i;
+	if (!LoadPacketsRa) return 0;
+	__asm { mov p, esp }
+	for (i = 0; i < LOADSCAN && (DWORD)(p + 1) <= top; i++, p++) {
+		if (*p == LoadPacketsRa) {
+			if (i < LoadDepthMin) LoadDepthMin = i;
+			if (i > LoadDepthMax) LoadDepthMax = i;
+			return 1;
+		}
+		if (LoadFrameRa && *p == LoadFrameRa) {
+			if (i < FrameDepthMin) FrameDepthMin = i;
+			if (i > FrameDepthMax) FrameDepthMax = i;
+			FramePresents++;
+			return 0;
+		}
+	}
+	return 0;
+}
+
 static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
 {
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
@@ -1069,6 +1112,10 @@ static void Write_Census(void)
 		Mode == 2 ? "virtual" : "census", MainTid, Presents, (double)(__int64)Now / U_PER_MS, SleepAdvanceMs, SpinTotal,
 		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls,
 		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs, WorkerCreated, WorkerWaits, WorkerTimeouts, WorkerEarly);
+	fprintf(f, "\"load_present\": {\"packets\": \"0x%08lX\", \"frame\": \"0x%08lX\", \"no_advance\": %lu, \"depths\": [%ld, %ld], "
+		"\"frame_presents\": %lu, \"frame_depths\": [%ld, %ld]},\n",
+		LoadPacketsRa, LoadFrameRa, LoadPresents, LoadPresents ? (long)LoadDepthMin : -1L, LoadPresents ? (long)LoadDepthMax : -1L,
+		FramePresents, FramePresents ? (long)FrameDepthMin : -1L, FramePresents ? (long)FrameDepthMax : -1L);
 	fprintf(f, "\"modules\": [");
 	for (i = 0; i < ModuleCount; i++) {
 		fprintf(f, "%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
@@ -1242,7 +1289,7 @@ void Detclock_Init(HMODULE self)
 	FrameFile = fopen(p, "w");
 	if (FrameFile) {
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
-		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits\n");
+		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits load\n");
 	}
 	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_REBASE", v, sizeof(v))) {
 		/* Get_Milliseconds (client.exe 0x4A3B40) returns timeGetTime() minus its first reading; that first call
@@ -1272,6 +1319,13 @@ void Detclock_Init(HMODULE self)
 			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
 		}
 		Clog("no-advance waits (D3D8SHOT_CLOCK_NOADVANCE): %d return addresses\n", NoAdvanceCount);
+	}
+	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_LOADPRESENT", v, sizeof(v))) {
+		char *q = v;
+		LoadPacketsRa = (DWORD)strtoul(q, &q, 16);
+		if (*q == ',') LoadFrameRa = (DWORD)strtoul(q + 1, NULL, 16);
+		Clog("load presents (D3D8SHOT_CLOCK_LOADPRESENT): the packet loop's %08lX leaves the clock, the frame's %08lX moves it\n",
+			LoadPacketsRa, LoadFrameRa);
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_TRACE", v, sizeof(v)) && strchr(v, '-')) {
 		TraceFrom = (DWORD)atol(v);
@@ -1366,7 +1420,9 @@ void Detclock_Present(void)
 {
 	DWORD tid = GetCurrentThreadId();
 	unsigned __int64 before;
+	int load;
 	if (!Mode) return;
+	load = Mode == 2 && tid == MainTid && Load_Present();
 	Barrier();
 	Workers_Finish();
 	EnterCriticalSection(&Lock);
@@ -1381,14 +1437,16 @@ void Detclock_Present(void)
 	if (tid != MainTid) OffPresentCalls++;
 	Presents++;
 	before = Now;
-	if (Mode == 2) {
+	if (load) {
+		LoadPresents++;
+	} else if (Mode == 2) {
 		Now = (Now / U_PER_FRAME + 1) * U_PER_FRAME;
 		PresentAdvance += Now - before;
 		SpinReads = 0;
 	}
 	if (FrameFile) {
-		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
-			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits);
+		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu %d\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
+			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits, load);
 	}
 	FrameCalls = 0;
 	FrameBarrierWaits = 0;
