@@ -68,6 +68,9 @@ public:
     }
 
     Handler on_packet;
+    // The network gate's counts (--pace gate): every datagram byte received, and the bytes sent per client port
+    std::uint64_t received_bytes = 0;
+    std::map<std::uint16_t, std::uint64_t> sent_bytes;
     [[nodiscard]] std::uint32_t address() const { return address_; }
     [[nodiscard]] std::uint16_t handshake_port() const { return handshake_port_; }
 

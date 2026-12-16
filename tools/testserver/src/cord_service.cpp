@@ -37,8 +37,11 @@ void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16
     to.sin_family = AF_INET;
     to.sin_addr.s_addr = htonl(address_);
     to.sin_port = htons(peer_port);
-    sendto(handshake ? service_.handshake_ : service_.data_, reinterpret_cast<const char *>(datagram.data()),
-           static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+    const int sent = sendto(handshake ? service_.handshake_ : service_.data_, reinterpret_cast<const char *>(datagram.data()),
+                            static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+    if (sent > 0) {
+        service_.sent_bytes[peer_port] += static_cast<std::uint64_t>(sent);
+    }
 }
 
 bool CordService::open(std::uint32_t address, std::uint16_t handshake_port, std::uint16_t data_port) {
@@ -90,6 +93,7 @@ void CordService::receive(SOCKET s, bool handshake) {
         if (got <= 0) {
             return;
         }
+        received_bytes += static_cast<std::uint64_t>(got);
         const std::uint16_t port = ntohs(from.sin_port);
         const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
         const std::uint64_t key = static_cast<std::uint64_t>(sender) << 16 | port;
@@ -99,9 +103,9 @@ void CordService::receive(SOCKET s, bool handshake) {
             if (!handshake) {
                 // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
                 const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);
-                if (reply) {
-                    sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
-                           reinterpret_cast<const sockaddr *>(&from), sizeof(from));
+                if (reply && sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
+                                    reinterpret_cast<const sockaddr *>(&from), sizeof(from)) > 0) {
+                    sent_bytes[port] += reply->size();
                 }
                 log_.event(name_, std::string("a datagram from a client port with no session") +
                                       (reply ? ": GO_AWAY sent" : ": ignored"));

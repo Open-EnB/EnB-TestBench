@@ -34,6 +34,9 @@
 **    WinMain's first reads (its Trial read 0x526E68 and CreateMutexA("enb_mutex_lock") 0x526E3D come before this
 **    proxy is in the process), so the mutex name stays as antprox and clientrun handle it (not here).
 **
+** 4. The network gate (DETNET_CONTROL_PORT, the virtual clock): the client reads only what the server sent for
+**    times up to the virtual clock (Dn_Gate below; docs/test-server.md section 8).
+**
 ** A log of what it did: <D3D8SHOT_DIR>\detnet.log.
 */
 #include <stdarg.h>
@@ -481,6 +484,406 @@ static void Dn_Hook(HMODULE module, const char *who, const char *dll, const char
 	Dn_Patch(slot, hook);
 }
 
+/* ---- 4. the network gate's client half (test-plan section 11 point 4, docs/test-server.md section 8) ----
+**
+** On with DETNET_CONTROL_PORT (run.py sets it, and starts the server with --pace gate, when D3D8SHOT_CLOCK is
+** virtual) and the clock layer's virtual clock. The server then reads its game sockets only inside a "sync": so
+** the client never sees a server message arrive mid-frame, at a moment the host's scheduling picks. Here, the
+** client's first network read (select, recv, recvfrom, ioctlsocket FIONREAD) after the virtual clock has moved
+** sends "sync T N" to the control port first (T the virtual ms, N every byte the client has sent the server's
+** game sockets); the server takes those N bytes in, serves them at T, answers with what it has sent each client
+** port in all ("t=T out=tPORT:BYTES,uPORT:BYTES in=R"), and the read waits until the client's sockets hold it
+** (bytes read + FIONREAD), so what the client reads at T is everything the server sent for times up to T,
+** whatever the host. A connect to the server returns once the connection is made (loopback: the server's backlog),
+** so the client's next select sees it in every run. The account login (authlogin.dll's WinINet) is not gated.
+*/
+
+typedef int (WINAPI *DnConnectType)(SOCKET, const struct sockaddr *, int);
+typedef int (WINAPI *DnSendType)(SOCKET, const char *, int, int);
+typedef int (WINAPI *DnSendtoType)(SOCKET, const char *, int, int, const struct sockaddr *, int);
+typedef int (WINAPI *DnRecvType)(SOCKET, char *, int, int);
+typedef int (WINAPI *DnRecvfromType)(SOCKET, char *, int, int, struct sockaddr *, int *);
+typedef int (WINAPI *DnSelectType)(int, fd_set *, fd_set *, fd_set *, const struct timeval *);
+typedef int (WINAPI *DnIoctlsocketType)(SOCKET, long, u_long *);
+typedef int (WINAPI *DnClosesocketType)(SOCKET);
+typedef SOCKET (WINAPI *DnSocketType)(int, int, int);
+typedef int (WINAPI *DnGetsocknameType)(SOCKET, struct sockaddr *, int *);
+typedef int (WINAPI *DnSetsockoptType)(SOCKET, int, int, const char *, int);
+typedef int (WINAPI *DnWSAGetLastErrorType)(void);
+typedef void (WINAPI *DnWSASetLastErrorType)(int);
+typedef unsigned long (WINAPI *DnInetAddrType)(const char *);
+static DnConnectType Dn_Real_connect;
+static DnSendType Dn_Real_send;
+static DnSendtoType Dn_Real_sendto;
+static DnRecvType Dn_Real_recv;
+static DnRecvfromType Dn_Real_recvfrom;
+static DnSelectType Dn_Real_select;
+static DnIoctlsocketType Dn_Real_ioctlsocket;
+static DnClosesocketType Dn_Real_closesocket;
+static DnSocketType Dn_socket;
+static DnGetsocknameType Dn_getsockname;
+static DnSetsockoptType Dn_setsockopt;
+static DnWSAGetLastErrorType Dn_WSAGetLastError;
+static DnWSASetLastErrorType Dn_WSASetLastError;
+
+#define DN_SOCKETS 32
+typedef struct {
+	SOCKET s;
+	int tcp;
+	unsigned short port;			/* the client's local port, host order (0: not known yet) */
+	unsigned long got;				/* bytes the client has read from it */
+} DnSock;
+static DnSock Dn_Socks[DN_SOCKETS];
+static int Dn_Gate_On = 0, Dn_Control_Port = 0;
+static unsigned long Dn_Server_Addr;	/* network order */
+static unsigned long Dn_Sent = 0;		/* bytes the client has sent the server's game sockets */
+static unsigned long Dn_Gate_Ms = 0xFFFFFFFFUL;
+static SOCKET Dn_Control = INVALID_SOCKET;
+static CRITICAL_SECTION Dn_Gate_Lock;
+static unsigned long Dn_Syncs = 0, Dn_Waited = 0, Dn_Short = 0, Dn_Spins_Max = 0, Dn_Sync_Real_Us = 0;
+static LARGE_INTEGER Dn_Freq;
+
+/* The import slot in MODULE's table (from DLL) that holds TARGET, by name or by ordinal (client.exe imports
+** ws2_32.dll by ordinal), or NULL */
+static void **Dn_Slot_Of(HMODULE module, const char *dll, void *target)
+{
+	unsigned char *base = (unsigned char *)module;
+	IMAGE_NT_HEADERS *nt;
+	IMAGE_DATA_DIRECTORY *dir;
+	IMAGE_IMPORT_DESCRIPTOR *imp;
+	if (!base || !target) return NULL;
+	nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	if (!dir->VirtualAddress) return NULL;
+	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
+		IMAGE_THUNK_DATA *funcs;
+		if (stricmp((const char *)(base + imp->Name), dll) != 0) continue;
+		for (funcs = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk); funcs->u1.Function; funcs++)
+			if ((void *)funcs->u1.Function == target) return (void **)&funcs->u1.Function;
+	}
+	return NULL;
+}
+
+static int Dn_Hook_Of(HMODULE module, HMODULE ws, const char *name, void **real, void *hook)
+{
+	void *target = (void *)GetProcAddress(ws, name);
+	void **slot = Dn_Slot_Of(module, "ws2_32.dll", target);
+	if (!slot) return 0;
+	if (hook) {
+		*real = *slot;
+		Dn_Patch(slot, hook);
+	}
+	return 1;
+}
+
+static int Dn_Is_Server(const struct sockaddr *a, int n)
+{
+	return a && n >= (int)sizeof(struct sockaddr_in) && a->sa_family == AF_INET
+		&& ((const struct sockaddr_in *)a)->sin_addr.s_addr == Dn_Server_Addr;
+}
+
+static DnSock *Dn_Sock(SOCKET s)
+{
+	int i;
+	for (i = 0; i < DN_SOCKETS; i++) if (Dn_Socks[i].s == s && s != INVALID_SOCKET) return &Dn_Socks[i];
+	return NULL;
+}
+
+static void Dn_Port(DnSock *k)
+{
+	struct sockaddr_in a;
+	int n = sizeof(a);
+	if (!k->port && Dn_getsockname(k->s, (struct sockaddr *)&a, &n) == 0) k->port = (unsigned short)((a.sin_port >> 8 | a.sin_port << 8) & 0xFFFF);
+}
+
+static DnSock *Dn_Mark(SOCKET s, int tcp)
+{
+	int i;
+	DnSock *k = Dn_Sock(s);
+	if (k) return k;
+	for (i = 0; i < DN_SOCKETS; i++) {
+		if (Dn_Socks[i].s == INVALID_SOCKET || Dn_Socks[i].s == 0) {
+			k = &Dn_Socks[i];
+			k->s = s; k->tcp = tcp; k->port = 0; k->got = 0;
+			Dn_Port(k);
+			Dn_Print("gate: socket %lu (%s, port %u) talks to the server\n", (unsigned long)s, tcp ? "TCP" : "UDP", k->port);
+			return k;
+		}
+	}
+	Dn_Print("gate: no room for socket %lu\n", (unsigned long)s);
+	return NULL;
+}
+
+static int Dn_Control_Open(void)
+{
+	struct sockaddr_in a;
+	int on = 1, ms = 10000;
+	Dn_Control = Dn_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (Dn_Control == INVALID_SOCKET) return 0;
+	memset(&a, 0, sizeof(a));
+	a.sin_family = AF_INET;
+	a.sin_addr.s_addr = Dn_Server_Addr;
+	a.sin_port = (unsigned short)(((Dn_Control_Port & 0xFF) << 8) | ((Dn_Control_Port >> 8) & 0xFF));
+	Dn_setsockopt(Dn_Control, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on));
+	Dn_setsockopt(Dn_Control, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof(ms));
+	if (Dn_Real_connect(Dn_Control, (struct sockaddr *)&a, sizeof(a)) != 0) {
+		Dn_Print("gate: the control port %s:%d refused (%d): the gate is off\n", Dn_Server, Dn_Control_Port, Dn_WSAGetLastError());
+		Dn_Real_closesocket(Dn_Control);
+		Dn_Control = INVALID_SOCKET;
+		return 0;
+	}
+	Dn_Print("gate: the control port %s:%d connected\n", Dn_Server, Dn_Control_Port);
+	return 1;
+}
+
+/* The client's sockets hold everything listed in OUT ("tPORT:BYTES,uPORT:BYTES ..."): 1, or 0 (what is missing
+** logged when LOG) */
+static int Dn_All_In(const char *out, int log)
+{
+	int all = 1;
+	while (out && (*out == 't' || *out == 'u')) {
+		int tcp = *out == 't', i;
+		unsigned long port = strtoul(out + 1, (char **)&out, 10), bytes = 0, have = 0;
+		DnSock *k = NULL;
+		if (*out == ':') bytes = strtoul(out + 1, (char **)&out, 10);
+		if (*out == ',') out++;
+		for (i = 0; i < DN_SOCKETS; i++) {
+			if (Dn_Socks[i].s && Dn_Socks[i].s != INVALID_SOCKET && Dn_Socks[i].tcp == tcp) {
+				Dn_Port(&Dn_Socks[i]);
+				if (Dn_Socks[i].port == port) { k = &Dn_Socks[i]; break; }
+			}
+		}
+		if (!k) continue;		/* a port the client has closed (or never had): nothing to wait for */
+		{
+			u_long pending = 0;
+			Dn_Real_ioctlsocket(k->s, FIONREAD, &pending);
+			have = k->got + pending;
+		}
+		if (have < bytes) {
+			all = 0;
+			if (log) {
+				Dn_Print("gate: T=%lu %s port %lu: %lu bytes sent by the server, %lu in the client's socket after 2 s: the rest counted lost\n",
+					Dn_Gate_Ms, tcp ? "TCP" : "UDP", port, bytes, have);
+				k->got += bytes - have;
+			}
+		}
+	}
+	return all;
+}
+
+static void Dn_Gate(void)
+{
+	char line[64], reply[1024];
+	int n = 0, r, spins = 0;
+	unsigned long t;
+	const char *out;
+	LARGE_INTEGER t0, t1;
+	if (!Dn_Gate_On) return;
+	t = Detclock_Now_Ms();
+	if (t == Dn_Gate_Ms) return;
+	EnterCriticalSection(&Dn_Gate_Lock);
+	if (t == Dn_Gate_Ms) { LeaveCriticalSection(&Dn_Gate_Lock); return; }
+	Dn_Gate_Ms = t;
+	QueryPerformanceCounter(&t0);
+	if (Dn_Control == INVALID_SOCKET && !Dn_Control_Open()) {
+		Dn_Gate_On = 0;
+		LeaveCriticalSection(&Dn_Gate_Lock);
+		return;
+	}
+	sprintf(line, "sync %lu %lu\n", t, Dn_Sent);
+	if (Dn_Real_send(Dn_Control, line, (int)strlen(line), 0) != (int)strlen(line)) n = -1;
+	while (n >= 0 && n < (int)sizeof(reply) - 1) {
+		r = Dn_Real_recv(Dn_Control, reply + n, (int)sizeof(reply) - 1 - n, 0);
+		if (r <= 0) { n = -1; break; }
+		n += r;
+		if (reply[n - 1] == '\n') break;
+	}
+	if (n < 0) {
+		Dn_Print("gate: T=%lu: the control port did not answer (%d): the gate is off\n", t, Dn_WSAGetLastError());
+		Dn_Gate_On = 0;
+		LeaveCriticalSection(&Dn_Gate_Lock);
+		return;
+	}
+	reply[n] = 0;
+	Dn_Syncs++;
+	out = strstr(reply, "out=");
+	if (out) {
+		out += 4;
+		if (!Dn_All_In(out, 0)) {
+			Dn_Waited++;
+			for (;;) {
+				Sleep(spins++ < 50 ? 0 : 1);
+				if (Dn_All_In(out, 0)) break;
+				QueryPerformanceCounter(&t1);
+				if ((t1.QuadPart - t0.QuadPart) * 1000 / Dn_Freq.QuadPart > 2000) {
+					Dn_Short++;
+					Dn_All_In(out, 1);
+					break;
+				}
+			}
+			if ((unsigned long)spins > Dn_Spins_Max) Dn_Spins_Max = spins;
+		}
+	}
+	QueryPerformanceCounter(&t1);
+	Dn_Sync_Real_Us += (unsigned long)((t1.QuadPart - t0.QuadPart) * 1000000 / Dn_Freq.QuadPart);
+	if (Dn_Syncs == 1 || Dn_Syncs % 2000 == 0) {
+		Dn_Print("gate: %lu syncs (T=%lu, sent %lu: %s), %lu waited for bytes (most spins %lu), %lu short, %lu us in all\n",
+			Dn_Syncs, t, Dn_Sent, reply, Dn_Waited, Dn_Spins_Max, Dn_Short, Dn_Sync_Real_Us);
+	}
+	LeaveCriticalSection(&Dn_Gate_Lock);
+}
+
+static int WINAPI Dn_connect(SOCKET s, const struct sockaddr *a, int n)
+{
+	int r = Dn_Real_connect(s, a, n), err = Dn_WSAGetLastError();
+	if (Dn_Is_Server(a, n)) {
+		EnterCriticalSection(&Dn_Gate_Lock);
+		Dn_Mark(s, 1);
+		LeaveCriticalSection(&Dn_Gate_Lock);
+		if (r != 0 && err == WSAEWOULDBLOCK) {
+			fd_set w, e;
+			struct timeval tv;
+			tv.tv_sec = 2; tv.tv_usec = 0;
+			FD_ZERO(&w); FD_ZERO(&e); FD_SET(s, &w); FD_SET(s, &e);
+			Dn_Real_select(0, NULL, &w, &e, &tv);
+			EnterCriticalSection(&Dn_Gate_Lock);
+			{ DnSock *k = Dn_Sock(s); if (k) Dn_Port(k); }
+			LeaveCriticalSection(&Dn_Gate_Lock);
+		}
+		Dn_WSASetLastError(err);
+	}
+	return r;
+}
+
+static int WINAPI Dn_send(SOCKET s, const char *b, int n, int f)
+{
+	int r = Dn_Real_send(s, b, n, f), err = Dn_WSAGetLastError();
+	if (r > 0) {
+		EnterCriticalSection(&Dn_Gate_Lock);
+		if (Dn_Sock(s)) Dn_Sent += (unsigned long)r;
+		LeaveCriticalSection(&Dn_Gate_Lock);
+	}
+	Dn_WSASetLastError(err);
+	return r;
+}
+
+static int WINAPI Dn_sendto(SOCKET s, const char *b, int n, int f, const struct sockaddr *a, int an)
+{
+	int r = Dn_Real_sendto(s, b, n, f, a, an), err = Dn_WSAGetLastError();
+	if (r > 0 && Dn_Is_Server(a, an)) {
+		EnterCriticalSection(&Dn_Gate_Lock);
+		Dn_Mark(s, 0);
+		Dn_Sent += (unsigned long)r;
+		LeaveCriticalSection(&Dn_Gate_Lock);
+	}
+	Dn_WSASetLastError(err);
+	return r;
+}
+
+static void Dn_Got(SOCKET s, int r)
+{
+	DnSock *k;
+	if (r <= 0) return;
+	EnterCriticalSection(&Dn_Gate_Lock);
+	k = Dn_Sock(s);
+	if (k) k->got += (unsigned long)r;
+	LeaveCriticalSection(&Dn_Gate_Lock);
+}
+
+static int WINAPI Dn_recv(SOCKET s, char *b, int n, int f)
+{
+	int r, err;
+	Dn_Gate();
+	r = Dn_Real_recv(s, b, n, f);
+	err = Dn_WSAGetLastError();
+	if (!(f & MSG_PEEK)) Dn_Got(s, r);
+	Dn_WSASetLastError(err);
+	return r;
+}
+
+static int WINAPI Dn_recvfrom(SOCKET s, char *b, int n, int f, struct sockaddr *a, int *an)
+{
+	int r, err;
+	Dn_Gate();
+	r = Dn_Real_recvfrom(s, b, n, f, a, an);
+	err = Dn_WSAGetLastError();
+	if (!(f & MSG_PEEK)) Dn_Got(s, r);
+	Dn_WSASetLastError(err);
+	return r;
+}
+
+static int WINAPI Dn_select(int nfds, fd_set *r, fd_set *w, fd_set *e, const struct timeval *tv)
+{
+	Dn_Gate();
+	return Dn_Real_select(nfds, r, w, e, tv);
+}
+
+static int WINAPI Dn_ioctlsocket(SOCKET s, long cmd, u_long *arg)
+{
+	if (cmd == FIONREAD) Dn_Gate();
+	return Dn_Real_ioctlsocket(s, cmd, arg);
+}
+
+static int WINAPI Dn_closesocket(SOCKET s)
+{
+	DnSock *k;
+	EnterCriticalSection(&Dn_Gate_Lock);
+	k = Dn_Sock(s);
+	if (k) {
+		Dn_Print("gate: socket %lu (%s, port %u) closed after %lu bytes read\n", (unsigned long)s, k->tcp ? "TCP" : "UDP",
+			k->port, k->got);
+		k->s = INVALID_SOCKET;
+	}
+	LeaveCriticalSection(&Dn_Gate_Lock);
+	return Dn_Real_closesocket(s);
+}
+
+static void Dn_Gate_Init(HMODULE exe)
+{
+	char v[32];
+	HMODULE ws = GetModuleHandleA("ws2_32.dll");
+	DnInetAddrType inet = NULL;
+	if (!GetEnvironmentVariableA("DETNET_CONTROL_PORT", v, sizeof(v)) || !atoi(v)) return;
+	if (Detclock_Mode() != 2) {
+		Dn_Print("gate: DETNET_CONTROL_PORT without the virtual clock (D3D8SHOT_CLOCK=virtual): the gate is off\n");
+		return;
+	}
+	if (!ws) ws = LoadLibraryA("ws2_32.dll");
+	if (ws) inet = (DnInetAddrType)GetProcAddress(ws, "inet_addr");
+	Dn_socket = ws ? (DnSocketType)GetProcAddress(ws, "socket") : NULL;
+	Dn_getsockname = ws ? (DnGetsocknameType)GetProcAddress(ws, "getsockname") : NULL;
+	Dn_setsockopt = ws ? (DnSetsockoptType)GetProcAddress(ws, "setsockopt") : NULL;
+	Dn_WSAGetLastError = ws ? (DnWSAGetLastErrorType)GetProcAddress(ws, "WSAGetLastError") : NULL;
+	Dn_WSASetLastError = ws ? (DnWSASetLastErrorType)GetProcAddress(ws, "WSASetLastError") : NULL;
+	if (!inet || !Dn_socket || !Dn_getsockname || !Dn_setsockopt || !Dn_WSAGetLastError || !Dn_WSASetLastError) {
+		Dn_Print("gate: ws2_32.dll's functions not found: the gate is off\n");
+		return;
+	}
+	/* all eight or none */
+	if (!Dn_Hook_Of(exe, ws, "connect", NULL, NULL) || !Dn_Hook_Of(exe, ws, "send", NULL, NULL)
+		|| !Dn_Hook_Of(exe, ws, "sendto", NULL, NULL) || !Dn_Hook_Of(exe, ws, "recv", NULL, NULL)
+		|| !Dn_Hook_Of(exe, ws, "recvfrom", NULL, NULL) || !Dn_Hook_Of(exe, ws, "select", NULL, NULL)
+		|| !Dn_Hook_Of(exe, ws, "ioctlsocket", NULL, NULL) || !Dn_Hook_Of(exe, ws, "closesocket", NULL, NULL)) {
+		Dn_Print("gate: the program lacks one of the eight socket imports: the gate is off\n");
+		return;
+	}
+	Dn_Control_Port = atoi(v);
+	Dn_Server_Addr = inet(Dn_Server);
+	InitializeCriticalSection(&Dn_Gate_Lock);
+	QueryPerformanceFrequency(&Dn_Freq);
+	Dn_Hook_Of(exe, ws, "connect", (void **)&Dn_Real_connect, (void *)Dn_connect);
+	Dn_Hook_Of(exe, ws, "send", (void **)&Dn_Real_send, (void *)Dn_send);
+	Dn_Hook_Of(exe, ws, "sendto", (void **)&Dn_Real_sendto, (void *)Dn_sendto);
+	Dn_Hook_Of(exe, ws, "recv", (void **)&Dn_Real_recv, (void *)Dn_recv);
+	Dn_Hook_Of(exe, ws, "recvfrom", (void **)&Dn_Real_recvfrom, (void *)Dn_recvfrom);
+	Dn_Hook_Of(exe, ws, "select", (void **)&Dn_Real_select, (void *)Dn_select);
+	Dn_Hook_Of(exe, ws, "ioctlsocket", (void **)&Dn_Real_ioctlsocket, (void *)Dn_ioctlsocket);
+	Dn_Hook_Of(exe, ws, "closesocket", (void **)&Dn_Real_closesocket, (void *)Dn_closesocket);
+	Dn_Gate_On = 1;
+	Dn_Print("gate: on (the control port %d, the virtual clock)\n", Dn_Control_Port);
+}
+
+
 static void Detnet_Init(void)
 {
 	char v[32], path[MAX_PATH];
@@ -522,6 +925,7 @@ static void Detnet_Init(void)
 	} else {
 		Dn_Print("detnet: the program lacks one of the five registry imports: the registration state is the registry's\n");
 	}
+	Dn_Gate_Init(exe);		/* the network gate (section 4), off without DETNET_CONTROL_PORT */
 	auth = GetModuleHandleA("authlogin.dll");
 	if (!auth) {
 		Dn_Print("detnet: authlogin.dll is not loaded: the account login is not redirected\n");
