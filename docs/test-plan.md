@@ -568,3 +568,33 @@ Open, in order:
    `build/d3d8shot` in the tree that captures: the final battery ran with a mss32.dll older than the virtual
    audio); then the live scenarios moved to the test
    server in the order they need it.
+
+### Several clients at once (2026-12-16, builder par)
+
+The client lock made every run wait for every other: this morning four builders' batteries queued on it, one run
+of mine waiting 24 minutes for 40 seconds of client. `detrun.py --parallel N` now runs up to N clients at once,
+each in a slot of the lock (`tools/harness/clientlock.py`, installed over the coordinator's copy: N slots beside the
+exclusive hold, waiters served in order), an instance and a test server of its own, its windows off the screen and
+never in the foreground (docs/test-server.md §11 has the details, the measurements and the traps).
+
+Proof, against serial runs of the same build (`baseline.py compare-runs`: every shot and pixel, draw log with texture
+matrices, audio item with its frame, packet both ways):
+
+| What | Result |
+|---|---|
+| Serial references: `_det_login`, `ts_charselect`, `world_entry`, retail and ours | retail = ours in each; world_entry equal to last night's final-gate retail-1 (the mutex rename, the off-screen window and the answered terms box change nothing compared) |
+| 4 at once, mixed (`_det_login` retail, `ts_charselect` ours, `world_entry` retail and ours) | 4 of 4 SAME |
+| 4 at once of each scenario (retail 2, ours 2) | world_entry 4 / 4, ts_charselect 4 / 4, `_det_login` 4 / 4 SAME |
+| The default set, 26 scenarios, `--testserver replay`, retail 2 + ours 2 | see test-server.md §11 (N=1 against N=4) |
+
+Found on the way, each fixed:
+1. The harness fell behind the client under contention (the first parallel run: ts_charselect and world_entry
+   different in every parallel run, `_det_login`, which has no input, equal; e2e.log `LATE: frame 156, the client at
+   186`). The client now holds at a frame until e2e has read everything up to it (framesched / d3d8shot
+   `Schedule_Hold`); detrun counts late steps and hold timeouts per run.
+2. The retail terms box (and WinMain's message boxes) came before the d3d8 proxy: on the screen, in 5 of 8
+   parallel starts not dismissed (BM_CLICK on an inactive dialog), and able to take the foreground. The audio proxy,
+   loaded before WinMain, answers them with IDOK as the d3d8 proxy does from its own load (D69).
+3. The lock itself: the first slot version's waiters died on a PermissionError (Windows refuses to move a file over
+   one another process reads): flight's P6a and W1a and jitter's defset retail-1 and ts-miles2 retail-2 did not run.
+   Rewritten: create-once tickets, retried removals, no takeover of a live holder; a concurrent hammer test.

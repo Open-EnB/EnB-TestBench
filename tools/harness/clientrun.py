@@ -176,7 +176,8 @@ def antprox_exe(mode=None):
     return ANTPROX if mode else ANTPROX_REPLAY
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
-AUDIO_PROXY = os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll')     # test-plan C2 (audiolog.py build)
+AUDIO_PROXY = (os.environ.get('ENB_AUDIO_PROXY')                         # test-plan C2 (audiolog.py build)
+               or os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll'))
 SHOTS = os.path.join(ROOT, '.work', 'poc', 'shots')
 # the one client build of this tree (a worktree's own build/ in a worktree): every run's default exe
 # ours (D326): the reconstruction's two-stage exact image (enb_root), run as retail is: the terms box, no stubs.log.
@@ -232,6 +233,8 @@ class Inst:
         self.pristine = None if not self.base else os.path.join(self.base, '.pristine')
         self.last_restore = None
         self.det_switches = None    # use_proxy under the virtual clock: what it set (one log line)
+        self.mutex_name = None      # this launch's mutex name (own_mutex)
+        self.stale_killed = []      # prepare(): clients of this instance found running and killed
         # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log); the exact
         # image, ours by default (D326), always runs so
         self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
@@ -263,6 +266,7 @@ class Inst:
                              f'or give --exe PATH)')
         info = {'restored': [], 'deleted': [], 'snapshot': False}
         need_snapshot = False
+        self.stale_killed = self.kill_stale() if self.name else []
         if self.name:
             manifest = self._manifest_path()
             if restore and os.path.isfile(manifest):
@@ -383,22 +387,63 @@ class Inst:
                 pass
         return {'restored': sorted(restored), 'deleted': sorted(deleted), 'snapshot': False}
 
-    def _own_mutex(self):
-        """The instance's copy of the exe gets a mutex name of its own (same length), so several clients run side by
-        side: WinMain refuses to start while another process holds "enb_mutex_lock". Only the copy is changed."""
-        import hashlib
-        old = b'enb_mutex_lock\x00'
-        new = b'enb_mutex_' + hashlib.sha1(self.name.encode()).hexdigest()[:4].encode() + b'\x00'
+    def own_mutex(self):
+        """A client started without antprox (the test server, tools/testserver/run.py start) gets a mutex name of its
+        own however it runs: retail's copy and the exact image's too (prepare() leaves those alone, as antprox renames
+        the mutex in memory for the retail build it knows, and knows it by its bytes). Their renamed copy is stamped
+        a second older than the source, so the next prepare() copies the original back. ENB_OWN_MUTEX=0: not renamed
+        (one such client at a time). Returns the name (None: not renamed)."""
+        if self.name and os.environ.get('ENB_OWN_MUTEX', '1') != '0':
+            return self._own_mutex(keep_time=not self.retail)
+        return None
+
+    _MUTEX_RE = re.compile(rb'enb_mutex_(?:lock|[0-9a-f]{4})\x00')
+    _launches = 0
+
+    def _own_mutex(self, keep_time=True):
+        """The instance's copy of the exe gets a mutex name of its own (same length) for this launch, so several
+        clients run side by side: WinMain refuses to start while another process holds its mutex ("Earth & Beyond is
+        already running." and exit). A new name at every launch, one no live process holds (an older client of the
+        same instance, or the Program Compatibility Assistant's relaunch of one, can never block the next). Only the
+        copy is changed: the string is read by WinMain's CreateMutexA (0x526E3D) alone, and nothing a test compares
+        holds it. Returns the name, also kept as self.mutex_name."""
         with open(self.exe, 'rb') as f:
             data = f.read()
-        if data.count(old) == 1:
-            st = os.stat(self.exe)
-            with open(self.exe, 'wb') as f:
-                f.write(data.replace(old, new))
-            os.utime(self.exe, (st.st_atime, st.st_mtime))      # _copy compares size and time: no recopy next run
-        elif new not in data:
-            print(f'{self.exe}: "enb_mutex_lock" found {data.count(old)} times: the mutex name is left alone '
+        found = self._MUTEX_RE.findall(data)
+        if len(found) != 1:
+            print(f'{self.exe}: the mutex name found {len(found)} times: left alone '
                   f'(a second client will refuse to start)', flush=True)
+            return None
+        Inst._launches += 1
+        for i in range(64):
+            seed = f'{self.name}-{os.getpid()}-{time.time_ns()}-{Inst._launches}-{i}'.encode()
+            name = b'enb_mutex_' + hashlib.sha1(seed).hexdigest()[:4].encode()
+            if name + b'\x00' != found[0] and not mutex_exists(name.decode()):
+                break
+        st = os.stat(self.exe)
+        with open(self.exe, 'wb') as f:
+            f.write(data.replace(found[0], name + b'\x00'))
+        # _copy compares size and time: kept, no recopy next run; else one second off, so prepare recopies
+        mtime = st.st_mtime if keep_time else st.st_mtime - 1
+        os.utime(self.exe, (st.st_atime, mtime))
+        self.mutex_name = name.decode()
+        return self.mutex_name
+
+    def kill_stale(self):
+        """Every client.exe still running from this instance's folder (an earlier run's left behind, or a
+        relaunch of one by the Program Compatibility Assistant) is killed before a new one starts; [pids]."""
+        if not self.base:
+            return []
+        stale = running_from(self.base)
+        for p in stale:
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(p)], capture_output=True)
+        if stale:
+            end = time.time() + 15
+            while running_from(self.base) and time.time() < end:
+                time.sleep(0.25)
+            print(f'instance {self.name}: killed {len(stale)} client(s) still running from an earlier run '
+                  f'(pid {", ".join(map(str, stale))})', flush=True)
+        return stale
 
     def use_proxy(self, env, out, input=False, tag=False):
         """Copies the d3d8shot proxy beside the exe and sets its environment (the log and shots go to out): the
@@ -432,6 +477,9 @@ class Inst:
             env['D3D8SHOT_INPUT'] = '1'
             if tag:
                 env['D3D8SHOT_INPUT_TAG'] = '1'
+                # only replayed input reaches the client: it never activates a window, captures the mouse or shows
+                # a window on a monitor (d3d8shot.c Hook_Desktop; deskguard.py). D3D8SHOT_DESKTOP=on keeps it there.
+                env.setdefault('D3D8SHOT_DESKTOP', 'off')
         elif self.name:
             env['D3D8SHOT_CURSOR'] = 'off'
         return proxy
@@ -792,8 +840,10 @@ def post_step(hwnd, op, rest, tag=False, held=None, send=None, pause=None):
         raise SystemExit(f'--input: unknown step {op!r}')
 
 
-def click_agree(pid, seconds):
-    """The retail client's terms box: BM_CLICK to its "I Agree" button (the dialog's own input, no screen access)."""
+def click_agree(pid, seconds, offscreen=False):
+    """The retail client's terms box: BM_CLICK to its "I Agree" button (the dialog's own input, no screen access).
+    offscreen: the box is first moved past the right edge of the virtual screen, not activated (it comes before the
+    d3d8shot proxy is loaded, whose D3D8SHOT_DESKTOP=off keeps the later windows there)."""
     user32 = ctypes.windll.user32
     proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     end = time.time() + seconds
@@ -812,11 +862,21 @@ def click_agree(pid, seconds):
         for h in hits:
             b = user32.FindWindowExW(h, None, 'Button', 'I Agree')
             if b:
+                if offscreen:
+                    right = user32.GetSystemMetrics(76) + user32.GetSystemMetrics(78)
+                    # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+                    user32.SetWindowPos(wintypes.HWND(h), None, right + 64, 0, 0, 0, 0x1 | 0x4 | 0x10 | 0x4000)
                 time.sleep(0.5)
-                user32.PostMessageW(b, 0x00F5, 0, 0)       # BM_CLICK
+                if offscreen:
+                    # the box is not active (the client is launched not to take the foreground), and BM_CLICK may
+                    # fail on an inactive dialog: the button's own notification, as its click would send it
+                    cid = user32.GetDlgCtrlID(wintypes.HWND(b))
+                    user32.PostMessageW(wintypes.HWND(h), 0x0111, cid & 0xFFFF, b)    # WM_COMMAND, BN_CLICKED (0)
+                else:
+                    user32.PostMessageW(b, 0x00F5, 0, 0)       # BM_CLICK
                 print(f'clicked I Agree (dialog 0x{h:X})', flush=True)
                 return
-        time.sleep(0.3)
+        time.sleep(0.01 if offscreen else 0.3)
     print('terms box not seen: no "I Agree" click', flush=True)
 
 
@@ -955,6 +1015,7 @@ def start_antprox(inst, out, env, args, mode=None, extra=()):
                          + ['/CLIENT:' + inst.exe, '/LOGDIR:' + logdir]
                          + ['/CLIENTOP:' + x.lstrip('-') for x in args], cwd=inst.dir, env=env,  # antprox adds the '-'
                          stdout=open(os.path.join(out, 'antprox.out'), 'w'), stderr=subprocess.STDOUT)
+    to_job(a)           # antprox and the client it starts die with this process (job())
     start = time.time()
     pid = None
     try:
@@ -1050,6 +1111,200 @@ def running_from(folder):
             hit.append(p)
         k.CloseHandle(h)
     return hit
+
+
+def mutex_exists(name):
+    """A live mutex of that name (OpenMutexW with SYNCHRONIZE answers it)."""
+    if sys.platform != 'win32':
+        return False
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenMutexW.restype = wintypes.HANDLE
+    h = k.OpenMutexW(0x00100000, False, name)
+    if h:
+        k.CloseHandle(h)
+        return True
+    return ctypes.get_last_error() == 5                 # access denied: it exists
+
+
+_JOB = None
+
+
+def job():
+    """This Python process's job object: every process put in it (the clients and test servers it starts) is
+    killed when the process ends, however it ends (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): no client outlives its
+    harness. None where it cannot be made."""
+    global _JOB
+    if _JOB is not None or sys.platform != 'win32':
+        return _JOB or None
+
+    class BASIC(ctypes.Structure):
+        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                    ('LimitFlags', wintypes.DWORD), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                    ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                    ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD),
+                    ('SchedulingClass', wintypes.DWORD)]
+
+    class IO(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ('r', 'w', 'o', 'rb', 'wb', 'ob')]
+
+    class EXT(ctypes.Structure):
+        _fields_ = [('Basic', BASIC), ('Io', IO), ('ProcessMemoryLimit', ctypes.c_size_t),
+                    ('JobMemoryLimit', ctypes.c_size_t), ('PeakProcessMemoryUsed', ctypes.c_size_t),
+                    ('PeakJobMemoryUsed', ctypes.c_size_t)]
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    h = k.CreateJobObjectW(None, None)
+    if not h:
+        return None
+    info = EXT()
+    info.Basic.LimitFlags = 0x2000                      # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k.SetInformationJobObject(wintypes.HANDLE(h), 9, ctypes.byref(info), ctypes.sizeof(info)):
+        k.CloseHandle(wintypes.HANDLE(h))
+        return None
+    _JOB = h                                            # never closed: the process's end closes it
+    return _JOB
+
+
+def to_job(proc):
+    """Puts a Popen (or a pid) in this process's job (see job()); True when it is there."""
+    j = job()
+    if not j:
+        return False
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    pid = proc if isinstance(proc, int) else proc.pid
+    h = k.OpenProcess(0x0001 | 0x0100, False, pid)      # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+    if not h:
+        return False
+    ok = bool(k.AssignProcessToJobObject(wintypes.HANDLE(j), wintypes.HANDLE(h)))
+    k.CloseHandle(wintypes.HANDLE(h))
+    return ok
+
+
+def refused_start(pid):
+    """The text of a WinMain message box ('Error:' title) the client shows, or None: its own refusal to start
+    ("Earth & Beyond is already running."), a modal box on the user's screen."""
+    user32 = ctypes.windll.user32
+    found = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(h):
+            k, t = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(h, k, 64)
+            user32.GetWindowTextW(h, t, 256)
+            if k.value == '#32770' and t.value.startswith('Error'):
+                texts = []
+                child = user32.FindWindowExW(h, None, 'Static', None)
+                while child:
+                    b = ctypes.create_unicode_buffer(256)
+                    user32.GetWindowTextW(child, b, 256)
+                    if b.value:
+                        texts.append(b.value)
+                    child = user32.FindWindowExW(h, child, 'Static', None)
+                found.append(f'{t.value} {" ".join(texts)}'.strip())
+        return True
+    user32.EnumWindows(proc(cb), 0)
+    return found[0] if found else None
+
+
+def watch_refused(pid, say, seconds=30.0):
+    """A thread: if the client shows WinMain's 'Error:' box within seconds of its start, it is killed at once and
+    say() gets a line saying so (the run then fails on the dead client)."""
+    def run():
+        end = time.time() + seconds
+        while time.time() < end and _pid_alive(pid):
+            text = refused_start(pid)
+            if text:
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True)
+                say(f'CLIENT REFUSED TO START: its box "{text}" (pid {pid}) killed: another process held its mutex')
+                return
+            time.sleep(0.1)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def _pid_alive(pid):
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.OpenProcess.restype = wintypes.HANDLE
+    h = k.OpenProcess(0x1000, False, pid)
+    if not h:
+        return ctypes.get_last_error() != 87
+    code = wintypes.DWORD()
+    k.GetExitCodeProcess(wintypes.HANDLE(h), ctypes.byref(code))
+    k.CloseHandle(wintypes.HANDLE(h))
+    return code.value == 259
+
+
+def guard_relaunch(folder, seconds=90.0, log=None):
+    """After a session: a detached process that kills every client.exe starting from folder for the next seconds
+    whose parent is not a harness (the Program Compatibility Assistant relaunches an exe it thinks failed, through
+    explorer, without the harness's environment: on the user's screen, or stopped at WinMain's box). A client the next
+    run starts in the same instance (its parent a live python) is left alone. Each kill is a line of log (default
+    folder\\relaunch_guard.log)."""
+    flags = 0x00000008 | 0x00000200 | 0x08000000        # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
+    argv = [sys.executable, os.path.abspath(__file__), 'guard', folder, '--seconds', str(seconds)]
+    if log:
+        argv += ['--log', log]
+    return subprocess.Popen(argv, creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, close_fds=True)
+
+
+HARNESS_PARENTS = ('python.exe', 'pythonw.exe', 'antprox-rs.exe', 'antprox.exe')
+
+
+def harness_started(pid, procs=None):
+    """The process's parent is alive and a harness's (python, antprox): a client a run started."""
+    procs = procs if procs is not None else _process_table()
+    ppid = procs.get(pid, (None, ''))[0]
+    return ppid in procs and procs[ppid][1] in HARNESS_PARENTS
+
+
+def _process_table():
+    """{pid: (ppid, image name)} of every process (Toolhelp32)."""
+    class PE(ctypes.Structure):
+        _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD), ('pid', wintypes.DWORD),
+                    ('heap', ctypes.c_void_p), ('mod', wintypes.DWORD), ('threads', wintypes.DWORD),
+                    ('ppid', wintypes.DWORD), ('pri', wintypes.LONG), ('flags', wintypes.DWORD),
+                    ('exe', ctypes.c_char * 260)]
+    k = ctypes.windll.kernel32
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snap = k.CreateToolhelp32Snapshot(2, 0)
+    out, e = {}, PE()
+    e.dwSize = ctypes.sizeof(PE)
+    ok = k.Process32First(snap, ctypes.byref(e))
+    while ok:
+        out[e.pid] = (e.ppid, e.exe.decode('latin1').lower())
+        ok = k.Process32Next(snap, ctypes.byref(e))
+    k.CloseHandle(snap)
+    return out
+
+
+def guard_victims(clients, procs):
+    """Of the client pids found, those to kill: present in the process table (read AFTER the clients were listed: a
+    client started in between is in it) and not started by a harness. A pid missing from the table is left alone."""
+    return [p for p in clients if p in procs and not harness_started(p, procs)]
+
+
+def _guard(folder, seconds, log=None):
+    log = log or os.path.join(folder, 'relaunch_guard.log')
+    end = time.time() + seconds
+    while time.time() < end:
+        clients = running_from(folder)
+        if clients:
+            procs = _process_table()            # after the listing: every client listed is in it, its parent too
+            for p in guard_victims(clients, procs):
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(p)], capture_output=True)
+                try:
+                    with open(log, 'a') as f:
+                        f.write(f'{time.strftime("%H:%M:%S")} killed client.exe pid {p} in {folder} (parent '
+                                f'{procs[p][0]}, {procs.get(procs[p][0], (0, "gone"))[1]}): not a harness\'s\n')
+                except OSError:
+                    pass
+        time.sleep(0.25)
 
 
 def _is_link(p):
@@ -1151,6 +1406,10 @@ def clean(name=None, older=None):
 
 
 def main():
+    if sys.argv[1:2] == ['guard']:          # guard FOLDER --seconds N [--log FILE]: guard_relaunch's process
+        a = sys.argv[2:]
+        return _guard(a[0], float(a[a.index('--seconds') + 1]) if '--seconds' in a else 90.0,
+                      a[a.index('--log') + 1] if '--log' in a else None)
     ap = argparse.ArgumentParser()
     ap.add_argument('command', choices=['run', 'replay', 'log', 'clean'])
     ap.add_argument('--all', action='store_true', help='clean: every instance')

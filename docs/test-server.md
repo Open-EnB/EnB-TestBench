@@ -129,7 +129,9 @@ ini opened 4 times through that import (`..\data\client\ini\network.ini`, `auth.
 so the proxy's `DLL_PROCESS_ATTACH` runs after WinMain's first steps: `CreateMutexA("enb_mutex_lock")` (0x526E3D)
 and the first `Trial` read (0x526E68) come before it. Everything the server needs is read later (the ini files at
 the first connection, the registration state again at login). The mutex therefore cannot be renamed from the proxy
-(antprox renames it in memory, clientrun on an instance's copy of ours): one retail client at a time.
+(antprox renames it in memory, clientrun on an instance's copy of ours). Since 2026-12-16 run.py's `start` renames it
+in the instance's copy of every client it starts, retail's and the exact image's too (`Inst.own_mutex`; §10), so
+several clients of any kind run against test servers side by side.
 
 **Addresses**: the server picks its loopback address as antprox does (the first of 127.0.0.2 .. 254 where all its
 listeners bind, exclusively: `SO_EXCLUSIVEADDRUSE`), writes it to its ready file, and run.py gives it to the client
@@ -244,6 +246,21 @@ Commands:
   NULs (its buffers), LOGIN bytes 96-102, and the EA-UDP handshake's length by a byte (the session key from
   `SecureRandomClass::Generate_Seed` 0x9E36E0, which mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and
   time()); detnet_gate.txt's port numbers and the window handle in the input lines are the OS's.
+- **The Program Compatibility Assistant relaunches a client it thinks failed** (2026-12-16, §11): a client.exe that
+  exits soon after it starts (killed at start-up, or WinMain's "already running" exit) can get a PCA resolver
+  (`Microsoft-Windows-Application-Experience/Program-Compatibility-Assistant`, event 17 ResolverFiredEvent,
+  `DetectorShim_ShortRunTime` and `DetectorShim_KernelDriver`), and PCA starts the same exe again a few seconds later
+  through explorer.exe, without the harness's environment: no proxy keeps that client off the screen or answers its
+  boxes, and no harness kills it. Twice that day the relaunch stopped at "Earth & Beyond is already running." on the
+  user's screen. On this machine PCA is off since then (the user's decision: policy `DisablePCA=1` under
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\AppCompat`, PcaSvc stopped). The harness guards against it anyway, for
+  machines where it is on: a fresh mutex name per launch (no client of ours exits at once for a held one), and after
+  each session a detached guard (clientrun.guard_relaunch) that for 90 s kills any client.exe starting from the
+  instance's folder whose parent is not a harness (python, antprox), logged in the instance's relaunch_guard.log.
+- A modal box before the d3d8 proxy (the terms box, WinMain's "already running") is on the user's screen and can hold
+  the foreground; BM_CLICK does not reliably press a button of a dialog that is not active. With `D3D8SHOT_DESKTOP=off`
+  the audio proxy (loaded before WinMain) answers them unseen (§11); without it e2e kills a client that shows the
+  "Error:" box within 0.1 s and the run says CLIENT REFUSED TO START.
 
 ## 8. Recorded playback (the antreplay stand-in, phase 3R)
 
@@ -496,3 +513,90 @@ reconstruction forgot:
 
 The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
 logs or audio (section 11 of the test plan, items 1 and 2).
+
+## 11. Several clients at once (2026-12-16, builder par)
+
+Until 2026-12-16 every client run took the host-wide client lock alone (`C:\EnBDevelopment\EnB\.work\coord\clientlock.py`),
+so a battery's runs went one after another and the builders' batteries queued behind each other on the one lock.
+`detrun.py --parallel N` now runs up to N clients at once on this machine, each against a test server of its own,
+under the virtual clock and the network gate, with results byte-equal to serial runs (the proof below).
+
+**What keeps each run its own:**
+
+| Shared thing | How a parallel run gets its own |
+|---|---|
+| The server's addresses and ports (3800, 3805, 3801/3101, 3500/3102, the control port 3899) | Each test server binds all its listeners on a loopback address of its own, the first of 127.0.0.2 .. 254 where all of them bind exclusively (§3): the same ports on different addresses. The client learns its server through its environment (`DETNET_*`). |
+| The client's folder, exe, ini and output files | An instance each (`clientrun.py`: `CLIENT_DATA_ROOT\inst\NAME`; detrun names it `NAME-LABEL` with `--parallel`), restored from its pristine snapshot at each start. The d3d8shot logs of the default set show the client writes only into the instance's own folders: `enb_client.log` and `chat.log` in its release folder and `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output` (its own copy). The other `Data` folders are junctions to the shared install and only read. |
+| WinMain's mutex `enb_mutex_lock` (a second holder: "Earth & Beyond is already running.", a modal box before any proxy, and exit) | run.py's `start` gives the instance's copy of every client it starts a fresh mutex name at every launch (`Inst.own_mutex`: `enb_mutex_XXXX`, same length, one no live process holds, printed with the client's pid), retail's and the exact image's copy too (antprox, which renamed retail's in memory, is not in these runs). A name per instance was not enough: an earlier client of the same instance, or a relaunch of one, held it (2026-12-16 11:19-11:27). Retail's renamed copy is stamped a second older than the source, so the next `prepare()` copies the original back for an antprox run (antprox knows retail by its bytes). The name is read only by that one `CreateMutexA`; nothing a test compares holds it. `ENB_OWN_MUTEX=0` turns it off. |
+| The debug-message port (`-ENABLE_MESSAGES`) | The client listens on the first free TCP port of 9999-10009 without SO_REUSEADDR; `msglisten.py --pid` finds each client's by its pid. |
+| The frame counter, schedule and stamps (framesched) | A named mapping per run (`enb-frame-<pid>-<ns>`), files in the run folder. |
+| The output folders | detrun's batch folder has one folder per run label; e2e's session folders are made with `makedirs` and a counter, so two sessions in one second do not share one. |
+| Not separable | The Creator's `Avatar<N>.dat` (`creator-avatar:` scenarios, Common AppData) and a live Net-7 database (battery.py, `--live`): such runs stay exclusive. |
+
+**The lock** (`tools/harness/clientlock.py`, installed over the coordinator's copy 2026-12-16; the old one kept as
+`clientlock.py.bak-20261216-exclusive`): `clientlock.py ID -- CMD` holds the machine alone as before; `clientlock.py ID
+--slot -- CMD` takes one of `ENB_CLIENT_SLOTS` (4) slots for a run that needs no screen of its own (replayed input, its
+own instance and test server). The slot holders hold `client.lockdir` as a group, so an older copy of the script waits
+for them as for any holder; waiters take the lock in the order they came (`client.queue`, one ticket each; slot
+requests share; a ticket is a file created once and kept fresh by its time stamp); holders refresh their time, so a
+battery longer than 25 minutes is no longer taken over as stale. A holder is taken over only when its process does not
+exist, seen twice 2 s apart (never by age, never on an owner file that cannot be read just then: the old script's
+`tasklist` check once failed and ran a client beside a live holder). detrun takes a slot per run with `--parallel`,
+the whole lock without it, none with `--no-lock`. The first slot version (installed 08:56) replaced its ticket files
+with `os.replace`, which Windows refuses while another process reads the file: four waiters died of it (flight's P6a
+and W1a, jitter's defset retail-1 and ts-miles2 retail-2) before the retry (09:33) and the rewrite (10:10); a hammer test
+(`test_clientlock.py`: six processes taking exclusive holds and slots at random, heartbeats rewriting the owner file, a
+reader holding the lock's files open) checks that an exclusive hold is always alone, slots never exceed N and no
+waiter fails. It found one more: a released hold whose owner file a reader had open stayed behind, naming a live pid,
+and every waiter waited on it; removals now retry.
+
+**The user's desktop.** A run must not take the foreground, the keyboard focus or the mouse from the person at the
+machine, nor put a window in front of them. `deskguard.py` watches every e2e session from outside (the foreground
+window's process, the focus and capture of the foreground thread, the cursor clip, the client's top-level windows and
+whether any part of one is on a monitor; `desktop:` lines in e2e.log, a summary line at the end). With replayed input
+(`D3D8SHOT_DESKTOP=off`, set by `use_proxy`):
+
+- from the client's first instruction (mss32log.c, the audio proxy: one of client.exe's own imports, loaded before
+  WinMain): the terms box and WinMain's message boxes are answered IDOK and never shown (d3d8shot's D69 rule, which
+  only applies from its own later load; `early_dialogs.log` lists each); top-level windows are created off the
+  screen (past the right edge of the virtual screen, x + 5184 here) with `WS_EX_NOACTIVATE`, so the system never
+  hands them the foreground when another window closes; `ShowWindow` and `SetWindowPos` do not activate; a `SetFocus`
+  that leaves the client in the foreground gives it back to the window that had it (WinMain's SetFocus did that in 3
+  of 4 starting clients, 11:35);
+- from the d3d8 proxy's load (d3d8shot.c `Hook_Desktop`): the same for windows made later, and `SetCapture` /
+  `ReleaseCapture` do nothing (retail imports SetCapture; the windows are off-screen, so the real cursor is never over
+  them either);
+- at launch: STARTUPINFO `SW_SHOWNOACTIVATE` (run.py); the client and its test server in the harness's job object with
+  KILL_ON_JOB_CLOSE (`clientrun.job`), so they die with the harness however it ends; a client showing WinMain's "Error:"
+  box (a run without the audio proxy) is killed within 0.1 s and the run says CLIENT REFUSED TO START
+  (`clientrun.watch_refused`); every client.exe still running from the instance's folder is killed before a start
+  (`Inst.kill_stale`); after the session a detached guard kills, for 90 s, any client.exe starting from that folder
+  whose parent is not a harness (the compatibility assistant's relaunch, §7).
+- `click_agree` (a run without the audio proxy) moves the terms box off-screen and presses its button with
+  WM_COMMAND / BN_CLICKED: BM_CLICK fails on a dialog that is not active.
+
+`D3D8SHOT_DESKTOP=on` keeps the old placement. A separate desktop (`CreateDesktop`, STARTUPINFO `lpDesktop`) was not
+needed and not tried: off-screen windows present and capture normally (the back buffer is read before Present).
+
+What was measured on the way (deskguard), each now covered: the serial retail run of 07:41 (before any of this) never
+took the foreground, but its 1286 x 1053 window covered the screen's top-left corner for the whole run; a terms box
+shown before the proxy was on the screen and, when Windows let it (the person idle past the foreground lock timeout),
+held the foreground and the focus (16 s in one parallel start, 11:10), and in 5 of 8 parallel starts was never
+dismissed (BM_CLICK); WinMain's SetFocus took the foreground in 3 of 4 starting clients (11:35); an off-screen client
+got the foreground for 35 s when another program's window closed (11:40); and the compatibility assistant relaunched
+two instance exes through explorer, whose boxes the user saw (§7).
+
+**The finding: the harness fell behind the client (fixed by the hold).** The first proof run (2026-12-16 09:57-10:02,
+`.work/par/p1-nohold` of the par worktree; serial references 08:56-09:57) gave `_det_login` (no input) SAME in every
+pair, 1 to 4 clients at once, retail and ours; ts_charselect and world_entry differed from their serial runs in
+every parallel run: the login music (`AvatarSelect1.mp3`) opened at frame 185-237 instead of 195, and in most runs
+the model's or the planet's turn (draw 7) and the pixels after it. Every serial run was equal to every other (retail
+1 and ours 1, this morning's and last night's final-gate world_entry: shots, draw logs, 193 / 198 audio items). The
+virtual clock was equal frame by frame (detclock_frames.txt: the same virtual ms at every frame, no barrier timeout, no
+gate byte lost); e2e.log said why: `LATE: frame 156, the client at 186: this run's frames differ`. Under CPU contention
+(the machine at 85-96 % with four clients and other builders' runs) the Python harness saw the line its wait was
+for after the client had already run past the frame of the step that follows it (the anchor + 60), so the step
+went in at a later frame, a different one in every run. Serially the client was never that far ahead, so the gap
+never showed; any load spike could have shown it.
+
+The hold closes it. This branch first had its own (the client held at the frame e2e had read up to, plus the offset); main's hold (builder jitter, merged 2026-12-16: `framesched.py`, d3d8shot.c `Hold_Wait`, the limit `due() - 1` outside a wait and the client's frame + 30 inside one) solves the same lateness for the serial runs' one-frame jitter and is the one kept: the parallel proofs below ran on it. detrun's health line counts e2e's late steps and the holds given up (`schedule: hold after frame N given up` in d3d8shot.log) with the barrier timeouts and lost gate bytes; each is 0 in a sound run.
