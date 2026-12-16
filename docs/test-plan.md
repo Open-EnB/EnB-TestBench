@@ -405,3 +405,84 @@ The modernization fork starts from a commit that meets all of these. They are a 
 1. Whether Git LFS's quota on the organisation's plan is enough for PNG frames (about 1 MB a shot, three runs of every scenario); the first full capture will give the real figure.
 2. At M3, hosted runners would need read access to that repository (a deploy key). Acceptable, or do retail comparisons stay on your machines for good?
 3. How much of the link's reproduction (IMG-03) belongs before the freeze: the image builder's findings of this week come with a proposal.
+
+## 11. The deterministic test bed (branch `det/lockstep`, from 2026-12-15)
+
+**Why.** Retail measured against retail does not pass: the 2026-12-14 retail control reads 1 / 26 SAME against
+the store with the leave-one-out checker, a stored run against the other four 21 / 26. The causes are not
+noise to be measured but inputs the harness does not control: the clock (the planet in draw 7 turns with
+`timeGetTime`; the bars' sparkle and every `RandomClass` advance with the frames that pass), the replay's own
+pace (antreplay plays from LOGIN at the recorded pace whatever the client's load took: play1_windows' w_entered
+caught a fight in one run and a station hull in the next), the frame pacing of the capture (the store's runs
+reach the first shot after ~50,000 frames, the control after ~1,000), random sample picks, and background
+threads. A tolerance learned from 4-5 runs taken one way fails any run taken another way (and a continuous
+value falls outside N runs' range 2 / (N + 1) of the time). The plan removes the variation instead of
+tolerating it: the client's time advances only when the harness says, and everything from outside reaches it
+at a fixed frame. Retail against retail must then be exactly equal; a difference between retail and ours is
+behaviour.
+
+**Decided (the user, 2026-12-15).** A test server of our own, part of this project, replaces the local Net-7
+server and antprox for the tests: C++, sharing EnB-Next's code (`net/`, `packets/`, `protocol/`, `crypto/`,
+pinned as a submodule at a reviewed commit; fixes go upstream), single-threaded on the virtual clock, speaking
+the client's own protocol with no proxy, scriptable per test (the world state a test needs, not GM commands and
+database restores). It starts from what the replay server did (the C# antreplay is not kept) and grows in the
+order the scenarios need it. Recordings are its conformance data (what the real server sent), not the way the
+client is tested; driven tests are the method, because only they test the client's output for a player's input.
+The store's runs and the Net-7 + antprox battery stay as they are, unchanged, until each scenario has moved.
+Net-7 is under git since 2026-12-15 (`svn-r2935` tag, then the local changes) and takes no change for this.
+
+### Where client.exe reads time, randomness and threads (2026-12-15)
+
+| Source | Entry | Callers |
+|---|---|---|
+| game clock | `timeGetTime` (IAT 0xC44340) | `Get_Milliseconds` 0x4A3B40 (55 callers), `KernelClass::Run_One_Cycle` 0x443820, timers, music, sound, texture loader, tooltips, camera shake, `SpaceClientClass::Do_Frame` |
+| frame pacing | `Sleep` (0xC43E90) | Run_One_Cycle sleeps to the next task's due time (app/kernel/kernel.cpp) |
+| wall clock | `GetLocalTime`, `GetSystemTime`, `GetSystemTimeAsFileTime`, `GetTimeZoneInformation` through the CRT's `time()` / `clock()` | the login greeting `time(NULL) % 3` (0x5ADA50) |
+| other clocks | `GetTickCount` (WinMain, `SecureRandomClass::Generate_Seed` 0x9E36E0, the settings store, the edit caret), `QueryPerformanceCounter` / `Frequency` and RDTSC (CPU speed only, 0x9E76F0 / 0x9D49B0), `GetMessageTime` | |
+| randomness | `srand(timeGetTime())` (app/client/client.cpp), the four global generators of constant seed (app/main/unknown_4441e0.cpp) and per-file `RandomClass` statics: they repeat when the clock and the call order do | |
+| threads | `LandClass::Update_Lightmap_Threaded` 0x46DDD0, `SettingsStoreClass::Start_Check_Thread` 0x7CB8A0, `RenderStateClass` 0x4580D0, `ThreadFactory::startThread` 0x8B52D0 / 0x8B5360, `ThreadClass::Execute` 0x9DEF10, `WWAudioThreadsClass` 0x9FB850; Miles', Bink's and the driver's own | |
+| network | WS2_32 by ordinal (recv, recvfrom, select, send, gethostbyname ...) through the thunks near 0x8C1BC0 | |
+| audio | 81 mss32 imports; a sample's end and position come from the device | |
+| input | user32 (`GetCursorPos`, `GetKeyState`, `GetMessage` / `PeekMessage`), already answered by d3d8shot_ui under `D3D8SHOT_INPUT` | |
+
+### The design
+
+1. **The layer (`detclock`)**: one C module with a small interface (the virtual clock, the fixed epoch, the
+   frame barrier, the network gate). On retail and ours it is reached by patching the import tables of
+   client.exe and the modules it loads (binkw32, mss32, authlogin), from the d3d8 proxy, which is in the process
+   already; neither client is changed. In the port, the platform layer calls the same functions. M4's hook
+   layer is this module plus the proxies' logging.
+2. **The virtual clock**: a fixed start; time advances only in the main thread's `Sleep(n)` (by n, at once) and
+   at each `Present` (to the next 60 Hz frame). Every clock above reads it; the wall clock starts at a fixed date
+   in UTC. Seeds then repeat by themselves.
+3. **The frame barrier**: at each `Present` the main thread waits until every other client thread is parked in a
+   hooked wait; the census decides each thread's treatment (run to idle each frame, gated, or left).
+4. **The network gate**: the test server runs on the same virtual time: the client ends frame N at time T, the
+   server handles what the client sent during N and runs to T, its answers are released to the client before
+   N + 1. With no proxy in between, the gate is between the layer and the server only.
+5. **Input and shots by frame**: e2e sends its steps to the layer ("at frame N: key, click, shot"); its waits are
+   "until frame N" or "until log line X". Menus run as fast as the GPU allows.
+6. **Audio**: mss32log answers the position and status questions and raises the end-of-sample callbacks from the
+   virtual time and each sample's length, forwarding playback (muted if wanted).
+7. **A fixed start**: the client's ini and output files are put back before each session.
+8. **Verdicts**: exact for draw logs, audio event logs, packets both ways and shot pixels. noise.json stays for
+   the old store only.
+
+### Phases
+
+| # | Work | Exit |
+|---|---|---|
+| 0 | Census: count each source above per thread and caller on retail and ours (the layer in log-only mode); check for containers keyed by pointer that order draws | each source has a verdict: virtualize, barrier, gate or harmless |
+| 1 | The virtual clock and fixed epoch, reached from d3d8shot | two retail runs of the screens before the server give identical draw logs and frame counts at every shot |
+| 2 | The frame barrier | lightmap and loader work done at the same frame on every run |
+| 3S | The test server: launch and point the client at it (what antprox does at launch and login, done by the layer), then login, character select and create, deterministic and scriptable | UI-01 and UI-02 against it: retail three times identical, then ours |
+| 3R | The server's replay mode, paced by the client's frames, for the recorded default set until its scenarios are written as driven ones | world_entry and play1: packets at the same frame, the planet's matrix equal to the bit |
+| 4 | Frame-scheduled input and shots in e2e and d3d8shot_ui | the default set's shots at the same frame every run |
+| 5 | Audio from the virtual clock in mss32log | audio event logs equal across retail runs, sample ends included |
+| 6 | The store captured again under the layer (its own folder), `baseline.py verify --exact` | the retail control 26 / 26 SAME three runs in a row; then ours |
+| 7 | M4: the layer called directly produces the proxies' logs byte for byte on the Windows D3D8 build | §9 M4 met; the port links the same module |
+
+The server grows after 3S in the order of the scenarios (station entry and the terminals, then space).
+**Abandon** if after phases 1-3S retail against retail still differs in ways the census cannot attribute (driver
+timing, heap-ordered draws out of reach), or the barrier deadlocks the client where a hook cannot help; the store
+and the checker on the main branch stay as they are throughout.
