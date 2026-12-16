@@ -1,0 +1,12 @@
+name: TS-01 character select from the test server (no antprox, no Net-7): the login, the scenario's characters listed, each slot picked
+# test-plan §11 phase 3S. e2e.py --testserver charselect_two run ts_charselect (retail: --retail --instance NAME).
+# The server's scenario tools/testserver/scenarios/charselect_two.ini lists Karen (slot 0) and Tester (slot 1).
+timeout: 300
+include _login_ts
+shot charselect
+click gadget select.slot1
+wait-quiet proxy 1.0 within 20
+shot charselect_slot1
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+shot charselect_slot0

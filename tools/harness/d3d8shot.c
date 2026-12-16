@@ -1818,6 +1818,7 @@ unsigned long WINAPI D3d8shot_Frame(void)
 	return (unsigned long)(Presented + 1);
 }
 
+static void Detnet_Init(void);
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
@@ -1827,6 +1828,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
 		Hook_Safety();
 		Detclock_Init(inst);
+		Detnet_Init();		/* the test server redirect (detnet.c), off without DETNET_SERVER */
 	}
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
@@ -1839,3 +1841,4 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 }
 
 #include "d3d8shot_ui.c"
+#include "detnet.c"

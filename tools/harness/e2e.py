@@ -1183,7 +1183,9 @@ class Session:
         if os.environ.get('ENB_E2E_STABLE_TRACE') == '1':
             env.update(D3D8SHOT_STABLE_TRACE=os.path.join(self.out, 'stable.txt'))
         self.messages = args.messages or any(sc['messages'] for sc in scs)
-        files = {'antprox': os.path.join(self.out, 'antprox.out'), 'stubs': self.inst.log,
+        # --testserver: the 'antprox' source is the test server's log of every message (tools/testserver)
+        server_log = 'testserver.log' if getattr(args, 'testserver', None) else 'antprox.out'
+        files = {'antprox': os.path.join(self.out, server_log), 'stubs': self.inst.log,
                  'proxy': os.path.join(self.out, 'd3d8shot.log')}
         if self.messages:
             files['msg'] = os.path.join(self.out, 'messages.log')
@@ -1191,14 +1193,22 @@ class Session:
             files['audio'] = os.path.join(self.out, 'audio.jsonl')
         self.note(f'session of {len(scs)}: {", ".join(sc["name"] for sc in scs)}; exe {self.inst.src_exe}, '
                   f'instance {self.inst.name}, out {self.out}')
-        self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env,
-                                                      ['-ENABLE_MESSAGES'] if self.messages else [],
-                                                      mode=live_mode(args),
-                                                      extra=() if live_mode(args) else replay_extra(args))
+        client_args = ['-ENABLE_MESSAGES'] if self.messages else []
+        if getattr(args, 'testserver', None):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                'testserver_run', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
+            testserver = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(testserver)
+            self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver)
+        else:
+            self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
+                                                          extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
-        self.note(f'antprox pid {self.a.pid}, client pid {self.pid}' + (' (the retail client)' if self.retail else ''))
+        self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
+                  + (' (the retail client)' if self.retail else ''))
         if self.retail and self.pid:
             import threading
             threading.Thread(target=clientrun.click_agree, args=(self.pid, 60), daemon=True).start()
@@ -2819,6 +2829,8 @@ def main(argv=None):
                     '(the two-stage exact image: the terms dialog, no stubs.log)')
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER',
                     help='a live server in place of antprox /REPLAY (default localhost: the local Net-7 server)')
+    ap.add_argument('--testserver', metavar='SCENARIO',
+                    help='the test server (tools/testserver, docs/test-server.md) with this scenario in place of antprox: the client pointed at it in-process (detnet.c); the antprox event source is its message log')
     ap.add_argument('--net7bin', help="--live: antprox's /NET7BIN (default machine.py net7_bin)")
     ap.add_argument('--out', metavar='DIR', help='the session root in place of .work/e2e (env ENB_E2E_OUT)')
     ap.add_argument('--antprox-arg', action='append', metavar='ARG',

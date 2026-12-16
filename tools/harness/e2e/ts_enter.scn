@@ -1,0 +1,14 @@
+name: TS-03 Enter from character select against the test server: the ticket, the master over EA-UDP (handshake, MASTER_JOIN, CLIENT_REDIRECT) and the sector's handshake and LOGIN
+# test-plan §11 phase 3S, one step past character select. e2e.py --testserver charselect_two run ts_enter.
+# The world itself is not served yet: the run ends on the loading screen after the sector's LOGIN.
+timeout: 300
+include _login_ts
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+# character select takes no input while its opening plays: Enter again until the client asks for the ticket
+click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'master#1 <- MASTER_JOIN' within 60
+wait-event antprox 'LOGIN of' within 60
+# the loading screen keeps drawing (never draws-stable) while it waits for the world: a fixed pause, then the shot
+alive 3
+shot loading

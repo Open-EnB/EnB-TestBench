@@ -38,7 +38,7 @@ INSTALL = os.path.join(machine.get('retail_install'), 'EBCONFIG')
 OUT = machine.enb('build', 'programs', 'vidtest')     # the reconstruction's vidtest folder
 DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 
-SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h')
+SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c')
 DEF = 'LIBRARY d3d8\r\nEXPORTS\r\n    Direct3DCreate8=_Direct3DCreate8@4\r\n    D3d8shot_Frame=_D3d8shot_Frame@0\r\n'
 
 
@@ -46,7 +46,7 @@ def build(pool):
     import vc6
     import importer as I
     os.makedirs(DLL_DIR, exist_ok=True)
-    for f in SOURCES:                # d3d8shot.c includes d3d8shot_ui.c (the UI layout query)
+    for f in SOURCES:                # d3d8shot.c includes d3d8shot_ui.c (the UI layout query) and detnet.c
         shutil.copy(os.path.join(HERE, f), os.path.join(DLL_DIR, f))
     open(os.path.join(DLL_DIR, 'd3d8shot.def'), 'w', newline='').write(DEF)
 

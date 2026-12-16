@@ -1,0 +1,40 @@
+name: TS-02 character creation against the test server (no antprox, no Net-7): an empty slot, a class, the avatar and ship pages, a name, Play Game; the server stores the character and lists it
+# test-plan §11 phase 3S (UI-01's path, shortened). e2e.py --testserver charselect_two run ts_charcreate.
+# The server answers GLOBAL_CREATE_CHARACTER with a new avatar list (the character in the slot the client chose);
+# the client then asks for its ticket and joins the master; the world after it is not served yet.
+timeout: 300
+include _login_ts
+shot select_start
+click gadget select.slot2
+wait-quiet proxy 1.0 within 20
+click gadget select.enter
+wait-quiet proxy 1.5 within 60
+shot class_enter
+click gadget class.tradesman
+wait-quiet proxy 1.0 within 20
+shot class_tradesman
+click gadget create.next
+wait-quiet proxy 1.5 within 60
+shot avatar_enter
+click gadget create.next
+wait-quiet proxy 1.5 within 60
+shot ship_enter
+click gadget create.next
+wait-quiet proxy 1.5 within 60
+shot name_enter
+click gadget name.field
+wait-quiet proxy 0.5 within 20
+text Benchmade
+key enter
+wait-quiet proxy 1.0 within 20
+click gadget name.server0
+wait-quiet proxy 1.0 within 20
+shot name_ready
+click gadget name.play
+wait-event antprox 'created "' within 60
+# the client asks for the new character's ticket by itself (about 11 s later in a live retail run)
+wait-event antprox 'GLOBAL_TICKET_REQUEST' within 60
+wait-event antprox 'master#1 <- MASTER_JOIN' within 60
+wait-quiet proxy 1.5 within 60
+shot after_create
+alive 2
