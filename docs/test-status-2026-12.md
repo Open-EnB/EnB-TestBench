@@ -19,7 +19,7 @@ this rewrite of the plan.
 | The same, before the test bed (real clock, the store, leave-one-out) | the retail control 1 / 26; a stored run against the other four 19-21 / 26 | determinism-census.md |
 | `_det_idle`, `_det_login`, `_det_input` | retail against retail and client-exact against retail equal: draw logs, pixels, input lines | determinism-census.md |
 | `ts_charselect`, `ts_charcreate`, `ts_account` | retail exact within one path, every message both ways (masks only); `ts_account`'s two paths attributed and fixed | test-server.md sections 9, 10 |
-| client-exact against retail, the default set | 23 / 26: play1, play1_windows and play6 differ by LOGIN byte 128 (EnB issue EnB-10 in `issue-migration.md`) and one particle batch (EnB-11); the login and character screens exact | test-server.md section 11; determinism-census.md, "The release barrier" |
+| client-exact against retail, the default set | 23 / 26, and the three DIFFs are LOGIN byte 128 alone (EnB-10 in `issue-migration.md`): every shot, draw log and audio item of play1, play1_windows and play6 equal. Measured 2026-12-16 at EnB 65dfe63d1 (EnB PR #693, the camera's FOV getters swapped in source: the particle batch, EnB-11, fixed) against TestBench 4e54e1b, retail x2 + ours x1, `--parallel 3`; retail against retail 26 / 26 | `.work/detrun/fov-65dfe63d1` (main checkout); test-server.md section 11 |
 | EnB-Next's transitional client | being measured (builder tnext, branch `t3/compare-transitional-retail`): retail x2 and transitional x2, `--parallel 3`, the first divergences per layer | to come |
 | The live sets (station, space, creation screens) | still on the old method: five retail runs of 2026-12-14 / 15 in the store (real clock, antprox-rs RS25-RS27, Net-7); the 2026-12-14 battery read every live set DIFF on both ours and the one-stage link, mostly random foley, clock-driven draws and pilot steps that stop short | `Open-EnB/baselines` 5e28a20 |
 
@@ -36,7 +36,7 @@ this rewrite of the plan.
 | G5 per-layer oracles | (a)-(d) not started | audio status and end-of-sound; hex floats |
 | G6 pixel reference data | not started (needs Phase 6) | |
 | G7 cross-platform harness and CI | not started; TestBench has no CI workflow; the Python tests run locally | the user's decision on a self-hosted Windows runner |
-| G8 freeze | client-exact 23 / 26 on the default set; the live sets not yet under `--det` | EnB-10, EnB-11 |
+| G8 freeze | client-exact 23 / 26 on the default set, LOGIN byte 128 alone; the live sets not yet under `--det` | EnB-10 |
 
 ## 3. The phases of the test bed (test-plan section 2.5)
 
@@ -73,7 +73,7 @@ this rewrite of the plan.
 
 From test-plan draft 5's section 11 (2026-12-16), still open:
 
-- client-exact's LOGIN byte 128 and the particle batch: EnB-10, EnB-11 (filed when the issue list is approved).
+- client-exact's LOGIN byte 128: EnB-10 (filed when the issue list is approved). The particle batch (EnB-11) is fixed in EnB PR #693 and filed closed.
 - GLOBAL_CREATE_CHARACTER 528-538 (ours only, padding): EnB-12, low priority.
 - One loader-barrier timeout in one ours run per mode: TB-1.
 - play6 alone parting at the login by 24 frames, not attributed: TB-5.
