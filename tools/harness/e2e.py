@@ -119,6 +119,15 @@ proxy's log of the client's file opens, CreateFileA, and of the input it passed 
 audio (audio.jsonl, needs --audio: each named sound's open / start / stop / end / close as 'start m28 FILE';
 Miles opens its streams itself, so the proxy's log has no line for them), any. wait-event / expect-event look at the lines since the last input step (or the start), so an event the step
 causes is not missed however fast it comes.
+    at N STEP                     STEP (an input step or shot) at frame N, numbered as the shots are
+    after N [SOURCE PATTERN] STEP STEP N frames after the last step or wait, or after the newest SOURCE line matching
+                                  PATTERN (waited for up to 60 s)
+
+Frames (framesched.py, test-plan section 11): under D3D8SHOT_CLOCK=virtual (or ENB_E2E_FRAMES=1) input and shots are
+not posted when the wait ends but queued for a frame: OFFSET (60) frames after the frame the newest wait was
+satisfied at, computed from the proxy's frame stamps, so the same scenario gives the same frames whenever the client
+reaches the same state at the same frame. wait-quiet, alive, wait-since and click ... until count frames, not
+seconds. The pilot steps (walk-to, face, hold, rdrag, pose) stay live. Off, at / after are ignored.
 
 The exe carries no test code. The d3d8shot proxy (tools/harness/d3d8shot.c, copied beside the instance's exe)
 gives the client a virtual cursor and keyboard (D3D8SHOT_INPUT=1), our build and the retail client alike. Input
@@ -153,6 +162,7 @@ import subprocess
 import sys
 import time
 
+import framesched
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SCN = os.path.join(HERE, 'e2e')
@@ -564,7 +574,12 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             raise ScenarioError(f'{where}: {e}')
         op, args = words[0], words[1:]
         seen_step = True
+        sched = None
+        if op in ('at', 'after'):
+            sched, op, args = _frame_prefix(op, args, where)
         st = {'op': op, 'line': where}
+        if sched:
+            st['frame'] = sched
         if op == 'include':
             if len(args) != 1 or loader is None or _depth > 4:
                 raise ScenarioError(f'{where}: include NAME')
@@ -722,6 +737,23 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     return sc
 
 
+def _frame_prefix(op, args, where):
+    """'at N STEP' (the step at frame N) or 'after N [SOURCE PATTERN] STEP' (N frames after the last step, or after
+    the newest line of SOURCE matching PATTERN), STEP an input step or shot; used when the frame schedule is on
+    (framesched.py). -> (the frame spec, the step's op, its args)."""
+    usage = f'{where}: at N STEP | after N [SOURCE PATTERN] STEP (STEP: an input step or shot)'
+    if not args or not args[0].isdigit():
+        raise ScenarioError(usage)
+    spec = {'kind': op, 'n': int(args[0])}
+    rest = args[1:]
+    if op == 'after' and len(rest) > 2 and rest[0] in SOURCES:
+        spec.update(source=_source(rest[0]), pattern=_regex(rest[1], where))
+        rest = rest[2:]
+    if not rest or (rest[0] not in ACTIONS and rest[0] != 'shot'):
+        raise ScenarioError(usage)
+    return spec, rest[0], rest[1:]
+
+
 def _keys(spec, where):
     """A key step's KEYS (clientrun.parse_keys: enter, f1, a letter, a VK number, or a chord such as shift+i) ->
     {'keys': [VK...], 'vk': the last one, 'spec': as written back}."""
@@ -837,6 +869,8 @@ _OWN_OPEN = re.compile(r'^CreateFileA\("[^"]*stubs\.log"', re.I)
 # d3d8shot.c Stable_Present's line: the screen's 2D layer drew the same for a while with no input since; an event,
 # not a file open, so it leaves wait-quiet's quiet alone
 _STABLE_LINE = re.compile(r'^frame \d+: draws stable ')
+_STAMP = re.compile(r'^\s*\d+ @(\d+) ')
+_HARNESS_LINE = re.compile(r'^frame \d+: (?:%s)\b' % '|'.join(framesched.EXCLUDED))
 
 
 def _assert_key(src, text):
@@ -907,8 +941,15 @@ def audio_event_line(line):
 
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
-    def __init__(self, files, clock=time.time, log=None, window=4096):
+    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None):
         self.files = dict(files)                # source -> path
+        # frame-scheduled runs (framesched.py): frame() the client's frame now; each line's frame (the proxy's from its
+        # '@N' stamp, another source's the frame it was read at), per source for wait-quiet, and the stable lines'
+        self.frame_fn = frame
+        self.line_frames = []                   # parallel to self.lines
+        self.src_frames = {}                    # source -> [frame]
+        self.stable_frames = []                 # draws-stable lines' frames
+        self._frame = 0                         # the frame of the line being emitted
         self.pos = {s: 0 for s in self.files}
         self.part = {s: '' for s in self.files}
         self.lines = []                         # bounded sliding window of the last `window` stored tuples
@@ -967,10 +1008,12 @@ class Events:
                                       'last_t': now, 'sample': text}
         item = (now, src, text)
         self.lines.append(item)
+        self.line_frames.append(self._frame)
         self.total += 1
         if self.window is not None and len(self.lines) > self.window:
             drop = len(self.lines) - self.window
             del self.lines[:drop]
+            del self.line_frames[:drop]
             self.base += drop
         self._write_log(now, src, text)
         if src == 'proxy' and 'tagged input read' in text:
@@ -997,10 +1040,16 @@ class Events:
                         kept = False
                         for l in done:
                             l = l.rstrip('\r')
+                            self._frame = self.frame_fn() if self.frame_fn else 0
                             if src == 'proxy':      # d3d8shot.log: '%10lu ' (GetTickCount) before each line
-                                l = re.sub(r'^\s*\d+ ', '', l, count=1)
+                                m = _STAMP.match(l)
+                                if m:               # the stamps file: '@N ' the frame it was logged in
+                                    self._frame = int(m.group(1))
+                                l = re.sub(r'^\s*\d+ (?:@\d+ )?', '', l, count=1)
                                 if _OWN_OPEN.match(l):
                                     continue
+                                if self.frame_fn and _STABLE_LINE.match(l):
+                                    self.stable_frames.append(self._frame)
                                 if l.startswith('draws-stable event on'):
                                     self.stable_on = True
                                 if l.startswith('CreateFileA('):
@@ -1017,6 +1066,8 @@ class Events:
                                 l = audio_event_line(l)
                                 if l is None:
                                     continue
+                            if self.frame_fn and not (src == 'proxy' and _HARNESS_LINE.match(l)):
+                                self.src_frames.setdefault(src, []).append(self._frame)
                             self._emit(now, src, l)
                             kept = True
                         if kept:
@@ -1034,6 +1085,13 @@ class Events:
     def add(self, src, text):           # tests, and the harness's own notes
         self._emit(self.clock() - self.t0, src, text)
         self._flush_log()
+
+    def frame_of(self, item):
+        """The frame of a stored line (a watch's hit)."""
+        for i in range(len(self.lines) - 1, -1, -1):
+            if self.lines[i] is item:
+                return self.line_frames[i]
+        return self.frame_fn() if self.frame_fn else 0
 
     def find(self, source, pattern, start=0):
         rel = max(0, start - self.base)
@@ -1173,6 +1231,11 @@ class Session:
         if self.audio:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl'))
         self.trigger = os.path.join(self.out, 'trigger.txt')
+        # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
+        self.sched = None
+        if framesched.wanted(env) and not self.record:
+            self.sched = framesched.Schedule(self.out, env)
+            env.update(self.sched.env())
         self.shot_frames = {}           # shot NAME -> the newest frame before its step (expect-ink reads a newer one)
         self.camera = os.path.join(self.out, 'camera.txt')
         env.update(D3D8SHOT_CAMERA=self.camera)
@@ -1186,7 +1249,7 @@ class Session:
         # --testserver: the 'antprox' source is the test server's log of every message (tools/testserver)
         server_log = 'testserver.log' if getattr(args, 'testserver', None) else 'antprox.out'
         files = {'antprox': os.path.join(self.out, server_log), 'stubs': self.inst.log,
-                 'proxy': os.path.join(self.out, 'd3d8shot.log')}
+                 'proxy': self.sched.stamps if self.sched else os.path.join(self.out, 'd3d8shot.log')}
         if self.messages:
             files['msg'] = os.path.join(self.out, 'messages.log')
         if self.audio:                  # the 'audio' source: named sounds' open / start / stop / end / close
@@ -1204,7 +1267,8 @@ class Session:
         else:
             self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
                                                           extra=() if live_mode(args) else replay_extra(args))
-        self.ev = Events(files, log=os.path.join(self.out, 'events.log'))
+        self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
+                         frame=self.sched.frame if self.sched else None)
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
@@ -1433,7 +1497,57 @@ class Session:
                         note(f'window 0x{self.hwnd:X}')
                 return None
 
-            def wait_for(source, pattern, within, what, watch=None):
+            sched = self.sched
+
+            def waited(hit):
+                if sched:
+                    sched.waited(ev.frame_of(hit) if hit[1] == 'proxy' else sched.external())
+
+            def reach(frame, within=600.0):
+                """Waits until the client has presented frame FRAME."""
+                end = time.time() + within
+                while sched.frame() < frame:
+                    f = tick()
+                    if f:
+                        return f
+                    if time.time() > end:
+                        return f'the client did not reach frame {frame} in {within:.0f} s (at {sched.frame()})'
+                    time.sleep(0.01)
+                return None
+
+            def drain():
+                """The scheduled input delivered before a step that reads the client's state."""
+                if not sched or not sched.end:
+                    return None
+                sched.waited(sched.end)     # whether it had to wait or not: the next target must not depend on that
+                return reach(sched.end + 2)
+
+            def frame_at(st):
+                """A step's own frame ('at', 'after'), None for the default. -> (failure, frame)."""
+                spec = st.get('frame')
+                if not spec:
+                    return None, None
+                if not sched:
+                    note(f'  {spec["kind"]} {spec["n"]}: no frame schedule, ignored')
+                    return None, None
+                if spec['kind'] == 'at':
+                    return None, spec['n']
+                if 'source' not in spec:
+                    return None, max(sched.anchor, sched.end) + spec['n']
+                end = time.time() + 60
+                while True:
+                    f = tick()
+                    if f:
+                        return f, None
+                    hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
+                                and spec['pattern'].search(l[2])), None)
+                    if hit:
+                        return None, ev.frame_of(hit) + spec['n']
+                    if time.time() > end:
+                        return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
+                    time.sleep(0.02)
+
+            def wait_for(source, pattern, within, what, watch=None, anchor=True):
                 end = time.time() + within
                 w = watch or ev.watch(source, pattern, self.mark)
                 try:
@@ -1444,6 +1558,10 @@ class Session:
                         if w.hit is not None:
                             note(f'  matched at {w.hit[0]:.1f} s: {w.hit[2][:200]}')
                             matched.append(w.hit)
+                            if anchor:
+                                waited(w.hit)
+                                if sched:
+                                    note(f'  anchor frame {sched.anchor} (client at {sched.frame()})')
                             return None, True
                         if time.time() > end:
                             return what, False
@@ -1452,18 +1570,27 @@ class Session:
                     if watch is None:
                         ev.unwatch(w)
 
-            def post(op, st, tag=True):
+            def post(op, st, tag=True, at=None):
                 ev.poll()
                 self.mark = ev.total
                 self.drawn_after = ev.total
                 ev.mark_epoch()
                 self.mark_time = ev.now()
                 if op in ('key', 'keydown', 'keyup'):
-                    cp.post_step(self.hwnd, op, '+'.join(str(v) for v in st['keys']), tag=tag, held=self.held)
+                    rest = '+'.join(str(v) for v in st['keys'])
                 elif op == 'text':
-                    cp.post_step(self.hwnd, 'text', st['text'], tag=tag)
+                    rest = st['text']
                 else:
-                    cp.post_step(self.hwnd, op, f'{st["x"]} {st["y"]}', tag=tag)
+                    rest = f'{st["x"]} {st["y"]}'
+                if not sched:
+                    cp.post_step(self.hwnd, op, rest, tag=tag, held=self.held)
+                    return
+                # stray (untagged) too: posted live it would land, and anchor the next wait, at any frame
+                target = sched.due(at)
+                if sched.late(target):
+                    note(f'  LATE: frame {target}, the client at {sched.frame()}: this run\'s frames differ')
+                last = sched.input(self.hwnd, cp.plan_step(op, rest, tag, self.held), target)
+                note(f'  frames {target}-{last} (client at {sched.frame()})')
 
             if not self.pid:
                 fail = self.dead = 'no client process under antprox'
@@ -1500,6 +1627,29 @@ class Session:
                     fail, _ = wait_for(st['source'], st['pattern'], st['within'],
                                        f'{st["line"]}: {op} {st["source"]} {st["pattern"].pattern!r}: not seen within '
                                        f'{st["within"]:.0f} s')
+                elif op == 'wait-quiet' and sched:
+                    end = time.time() + st['within']
+                    src, n = st['source'], framesched.frames_of(st['quiet'])
+                    while True:
+                        now = sched.frame()             # before the poll: every line up to it is then read
+                        fail = tick()
+                        if fail:
+                            break
+                        at = sched.quiet_frame(ev.src_frames.get(src, ()), n)
+                        drawn = src != 'proxy' or not ev.stable_on
+                        if not drawn and ev.stable_n >= self.drawn_after:
+                            first = next((f for f in ev.stable_frames if f > sched.end), None)
+                            if first is not None:
+                                drawn, at = True, max(at, first)
+                        if drawn and now > at:
+                            sched.waited(at)
+                            note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
+                            break
+                        if time.time() > end:
+                            fail = (f'{st["line"]}: wait-quiet {src} {st["quiet"]:g}: not quiet within '
+                                    f'{st["within"]:.0f} s' + ('' if drawn else ' (no draws-stable line since the input)'))
+                            break
+                        time.sleep(0.01)
                 elif op == 'wait-quiet':
                     end = time.time() + st['within']
                     while True:
@@ -1550,7 +1700,14 @@ class Session:
                         fail = ('no tagged virtual input (d3d8shot.log has no "tagged input read" line): rebuild the '
                                 'proxy, python tools/harness/run_reference.py build')
                         break
+                    f, at = frame_at(st)
+                    if f:
+                        fail = f
+                        break
                     if st.get('gadget'):                      # test-plan C7: the point from the client's lookup
+                        fail = drain()
+                        if fail:
+                            break
                         st, f = self._gadget_point(st, note)
                         if f:
                             fail = f
@@ -1566,6 +1723,42 @@ class Session:
                         posted.append(st)
                     if op == 'stray':                         # a person's input, as the harness's self-test: untagged
                         post('key' if st['what'] == 'key' else 'click', st, tag=False)
+                    elif st.get('until') and sched:
+                        u = st['until']
+                        post(op, st, at=at)
+                        end, clicks, step = time.time() + u['within'], 1, framesched.frames_of(u['every'])
+                        last_click = sched.end
+                        w_until = ev.watch(u['source'], u['pattern'], self.mark)
+                        first_mark = self.mark
+                        try:
+                            while True:
+                                due = last_click + step
+                                while w_until.hit is None and sched.frame() < due - framesched.LEAD and not fail:
+                                    fail = tick()
+                                    time.sleep(0.01)
+                                if not fail:
+                                    fail = tick()
+                                if fail or w_until.hit is not None:
+                                    break
+                                if time.time() > end:
+                                    fail = (f'{st["line"]}: {op} until {u["source"]} {u["pattern"].pattern!r}: not seen within '
+                                            f'{u["within"]:.0f} s ({clicks} clicks)')
+                                    break
+                                nxt = due
+                                for again in posted[len(posted) - u['redo']:] if u['redo'] else []:
+                                    post(again['op'], again, at=nxt)
+                                    nxt = sched.end + framesched.frames_of(0.2)
+                                post(op, st, at=nxt)
+                                last_click = sched.end
+                                self.mark = first_mark
+                                clicks += 1
+                            if w_until.hit is not None:
+                                note(f'  matched at {w_until.hit[0]:.1f} s: {w_until.hit[2][:200]}')
+                                matched.append(w_until.hit)
+                                sched.waited(last_click)     # the click, not when e2e saw its effect
+                            note(f'  {clicks} click(s)')
+                        finally:
+                            ev.unwatch(w_until)
                     elif st.get('until'):
                         u = st['until']
                         post(op, st)
@@ -1591,7 +1784,7 @@ class Session:
                         finally:
                             ev.unwatch(w_until)
                     else:
-                        post(op, st)
+                        post(op, st, at=at)
                 elif op in ('pose-mark', 'expect-pose'):
                     pilot = Pilot(self.hwnd, self.camera, tick, note, self.held)
                     p = pilot.still(3.0)
@@ -1610,6 +1803,9 @@ class Session:
                             fail = (f'{st["line"]}: expect-pose {st["kind"]} {st["min"]:g}: {v:.1f} '
                                     f'(from {pilot.say(self.pose_mark)} to {pilot.say(p)})')
                 elif op in ('walk-to', 'face', 'hold', 'pose', 'rdrag'):
+                    fail = drain()              # camera feedback loops: posted live, not by frame
+                    if fail:
+                        break
                     ev.poll()
                     self.mark = ev.total
                     ev.mark_epoch()
@@ -1650,6 +1846,12 @@ class Session:
                     time.sleep(0.05)
                     ev.poll()
                     self.drawn_after = max(self.mark, ev.input_n + 1)
+                    if sched:
+                        sched.waited(sched.external())
+                        sched.end = max(sched.end, sched.anchor)
+                elif op == 'alive' and sched:
+                    sched.waited(max(sched.anchor, sched.end) + framesched.frames_of(st['seconds']))
+                    fail = reach(sched.anchor, st['seconds'] * 3 + 120)
                 elif op == 'alive':
                     end = time.time() + st['seconds']
                     while time.time() < end and not fail:
@@ -1657,7 +1859,18 @@ class Session:
                         time.sleep(0.05)
                 elif op == 'wait-since':
                     fail = tick()
-                    if not fail:
+                    if not fail and sched:
+                        hit = next((m for m in reversed(matched) if st['source'] in ('any', m[1])
+                                    and st['pattern'].search(m[2])), None) or ev.find(st['source'], st['pattern'],
+                                                                                   start_line)
+                        if hit is None:
+                            fail = (f'{st["line"]}: wait-since {st["source"]} {st["pattern"].pattern!r}: no such line '
+                                    f'in this scenario')
+                        else:
+                            sched.waited(ev.frame_of(hit) + framesched.frames_of(st['seconds']))
+                            sched.exact = True
+                            note(f'  anchor frame {sched.anchor} (client at {sched.frame()})')
+                    elif not fail:
                         t = since_time(ev, matched, st['source'], st['pattern'], start_line)
                         if t is None:
                             fail = (f'{st["line"]}: wait-since {st["source"]} {st["pattern"].pattern!r}: no such line '
@@ -1673,9 +1886,24 @@ class Session:
                                     time.sleep(0.005)
                                 note(f'  at {ev.now() - t:.2f} s after the line at {t:.1f} s')
                 elif op == 'gadgets':
-                    fail = tick()
+                    fail = drain() or tick()
                     if not fail:
                         self._gadgets_check(st, note)
+                elif op == 'shot' and sched:
+                    fail, at = frame_at(st)
+                    if not fail:
+                        fail = tick()
+                    if not fail:
+                        self.shot_frames[st['shot']] = max(self._shots(st['shot']) or [(-1, '')])[0]
+                        target = sched.due(at)
+                        if sched.late(target):
+                            note(f'  LATE: frame {target}, the client at {sched.frame()}: this run\'s frames differ')
+                        sched.shot(st['shot'], target)
+                        fail = reach(target + 1, 120)
+                        if not fail:
+                            got = [f for f, _ in self._shots(st['shot']) if f >= target]
+                            note(f'  shot {st["shot"]} at frame {target}' if target in got
+                                 else f'  shot {st["shot"]}: queued for frame {target}, files {got}')
                 elif op == 'shot':
                     fail = tick()
                     if not fail:
@@ -1697,6 +1925,8 @@ class Session:
                     if n < st['min']:
                         fail = (f'{sc["name"]}:{st["line"]}: expect-ink {st["shot"]}: {n} bright pixels in the box, '
                                 f'fewer than {st["min"]} ({path})')
+            if not fail:
+                fail = drain()
             if not fail:
                 fail = tick()
             if not fail:
