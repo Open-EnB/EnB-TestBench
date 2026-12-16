@@ -18,6 +18,13 @@ def main():
     check('wanted virtual', framesched.wanted({'D3D8SHOT_CLOCK': 'virtual'}), True)
     check('forced off', framesched.wanted({'D3D8SHOT_CLOCK': 'virtual', 'ENB_E2E_FRAMES': '0'}), False)
 
+    # wait-since by the virtual clock (a detnet_gate.txt row: frame 19660 presented, the clock at 332566 ms, its
+    # Present at 332566.667; play1, 2026-12-16): 52 s after t=332566 is frame 22780 (384566.667 ms)
+    check('since: 52 s', framesched.frame_at_ms(19660, 332566, 332566 + 52000), 22780)
+    check('since: a row mid-frame', framesched.frame_at_ms(20532, 347100, 332566 + 52000), 22780)
+    check('since: on a boundary', framesched.frame_at_ms(10, 1000, 2000), 70)
+    check('since: already past', framesched.frame_at_ms(500, 9000, 100), 501)
+
     with tempfile.TemporaryDirectory() as out:
         s = framesched.Schedule(out, {})
         s.waited(100)

@@ -1233,6 +1233,7 @@ class Session:
         self.record = bool(getattr(args, 'record', False))
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
+        self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
         if self.inst.det_switches:
             self.note(f'D3D8SHOT_CLOCK={env["D3D8SHOT_CLOCK"]}; {self.inst.det_switches}')
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
@@ -1537,6 +1538,27 @@ class Session:
                     if time.time() > end:
                         return None
                     time.sleep(0.05)
+
+            def since_frame(hit, seconds):
+                """wait-since on a test-server line under the network gate: the first frame whose virtual time is
+                SECONDS after the line's t= (the virtual ms of the sync that served it), from the newest sync in
+                detnet_gate.txt ('FRAMES T ...'): frame FRAMES + k is at the k-th 60 Hz boundary after T. Frames are
+                not 1/60 s each everywhere: the loading screen's renders in the packet loop leave the clock
+                (detclock.c D3D8SHOT_CLOCK_LOADPRESENT), so counting 60 frames a second from the line would land early
+                after a sector entry. None without the file, a t= or the virtual clock (frames counted as before)."""
+                m = re.match(r't=(\d+) ', hit[2])
+                path = os.path.join(self.out, 'detnet_gate.txt')
+                if hit[1] != 'antprox' or not m or not os.path.isfile(path) or not self.clock_virtual:
+                    return None
+                last = None
+                with open(path, encoding='ascii', errors='replace') as f:
+                    for line in f:
+                        w = line.split()
+                        if len(w) > 2 and w[0].isdigit() and w[1].isdigit():
+                            last = (int(w[0]), int(w[1]))
+                if last is None:
+                    return None
+                return framesched.frame_at_ms(last[0], last[1], int(m.group(1)) + seconds * 1000.0)
 
             def reach(frame, within=600.0):
                 """Waits until the client has presented frame FRAME."""
@@ -1902,9 +1924,12 @@ class Session:
                             fail = (f'{st["line"]}: wait-since {st["source"]} {st["pattern"].pattern!r}: no such line '
                                     f'in this scenario')
                         else:
-                            sched.waited(ev.frame_of(hit) + framesched.frames_of(st['seconds']))
+                            by_clock = since_frame(hit, st['seconds'])
+                            sched.waited(by_clock if by_clock is not None
+                                         else ev.frame_of(hit) + framesched.frames_of(st['seconds']))
                             sched.exact = True
-                            note(f'  anchor frame {sched.anchor} (client at {sched.frame()})')
+                            note(f'  anchor frame {sched.anchor} (client at {sched.frame()})'
+                                 + (' by the virtual clock' if by_clock is not None else ''))
                     elif not fail:
                         t = since_time(ev, matched, st['source'], st['pattern'], start_line)
                         if t is None:

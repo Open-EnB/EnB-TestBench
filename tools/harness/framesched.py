@@ -41,6 +41,16 @@ def frames_of(seconds):
     return int(math.ceil(seconds * FPS - 1e-9))
 
 
+def frame_at_ms(frame, t_ms, target_ms):
+    """Under the virtual clock: the first frame whose virtual time is at least target_ms, from a frame the clock
+    is known at (frame FRAME presented, the clock at t_ms whole ms then: a detnet_gate.txt row). Each later Present
+    moves the clock to the next 60 Hz boundary (detclock.c), so frame FRAME + k is at the k-th boundary after
+    FRAME's own: floor((t_ms * 60 + 59) / 1000), the +59 for the ms t_ms was truncated to. At least FRAME + 1."""
+    base = (int(t_ms) * FPS + FPS - 1) // 1000              # the boundary frame FRAME's Present moved the clock to
+    k = int(math.ceil(target_ms * FPS / 1000.0 - 1e-9)) - base
+    return frame + max(1, k)
+
+
 class Schedule:
     def __init__(self, out, env=os.environ):
         self.offset = int(env.get('ENB_E2E_FRAME_OFFSET') or 60)
