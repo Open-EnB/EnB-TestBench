@@ -542,6 +542,8 @@ static SOCKET Dn_Control = INVALID_SOCKET;
 static CRITICAL_SECTION Dn_Gate_Lock;
 static unsigned long Dn_Syncs = 0, Dn_Waited = 0, Dn_Short = 0, Dn_Spins_Max = 0, Dn_Sync_Real_Us = 0;
 static LARGE_INTEGER Dn_Freq;
+static FILE *Dn_Gate_File = NULL;		/* <D3D8SHOT_DIR>\detnet_gate.txt: each sync that moved bytes */
+static char Dn_Gate_Last[1024];
 
 /* The import slot in MODULE's table (from DLL) that holds TARGET, by name or by ordinal (client.exe imports
 ** ws2_32.dll by ordinal), or NULL */
@@ -706,6 +708,13 @@ static void Dn_Gate(void)
 	}
 	reply[n] = 0;
 	Dn_Syncs++;
+	/* a sync that moved bytes: "FRAME T SENT ANSWER" (the frame as the proxy's stamps number it), so a server log
+	** line (its t= column is the sync's T) finds the frame whose reads first saw what it sent */
+	if (Dn_Gate_File && (strcmp(strchr(reply, ' ') ? strchr(reply, ' ') : "", Dn_Gate_Last) != 0)) {
+		fprintf(Dn_Gate_File, "%d %lu %lu %s", Presented + 1, t, Dn_Sent, reply);
+		fflush(Dn_Gate_File);
+		strcpy(Dn_Gate_Last, strchr(reply, ' ') ? strchr(reply, ' ') : "");
+	}
 	out = strstr(reply, "out=");
 	if (out) {
 		out += 4;
@@ -838,6 +847,35 @@ static int WINAPI Dn_closesocket(SOCKET s)
 	return Dn_Real_closesocket(s);
 }
 
+/* DETNET_MS_REBASE=1 (with the virtual clock): the client's millisecond clock Get_Milliseconds (0x4A3B40 in retail
+** and ours: `if (First) { Base = timeGetTime(); First = 0; return 0; } return timeGetTime() - Base`) takes its base
+** at its first call, before this proxy is in the process, so from the real clock: every value it gives (LOGIN's and
+** REQUEST_TIME's TimeSent, what is animated by it) is then off by the host's uptime. The base is set to the virtual
+** clock's reading now, so it counts virtual ms since the layer's start. Its two addresses are read from its code
+** (retail base 0xBE3A6C, ours 0xBE3A5C; the flag 0xB72FF8). An experiment for the clock layer (detclock.c). */
+static void Dn_Ms_Rebase(void)
+{
+	char v[8];
+	const unsigned char *p = (const unsigned char *)0x4A3B40;
+	unsigned char *flag;
+	DWORD *base, old;
+	if (!GetEnvironmentVariableA("DETNET_MS_REBASE", v, sizeof(v)) || v[0] != '1') return;
+	if (Detclock_Mode() != 2 || IsBadReadPtr(p, 24) || p[0] != 0xA0 || p[5] != 0x84 || p[6] != 0xC0 || p[7] != 0x74
+		|| p[9] != 0xFF || p[10] != 0x15 || p[15] != 0xA3) {
+		Dn_Print("ms rebase: no Get_Milliseconds at 0x4A3B40 (or no virtual clock): left\n");
+		return;
+	}
+	flag = *(unsigned char **)(p + 1);
+	base = *(DWORD **)(p + 16);
+	Dn_Print("ms rebase: Get_Milliseconds' flag 0x%08lx = %u, base 0x%08lx = %lu (%s)\n", (DWORD)flag, *flag,
+		(DWORD)base, *base, *flag ? "not called yet" : "taken from the real clock");
+	if (*flag) return;
+	VirtualProtect(base, 4, PAGE_READWRITE, &old);
+	*base = 0x60000000UL + Detclock_Now_Ms();		/* detclock.c's START_MS + the virtual ms now */
+	VirtualProtect(base, 4, old, &old);
+	Dn_Print("ms rebase: base set to %lu\n", *base);
+}
+
 static void Dn_Gate_Init(HMODULE exe)
 {
 	char v[32];
@@ -879,6 +917,12 @@ static void Dn_Gate_Init(HMODULE exe)
 	Dn_Hook_Of(exe, ws, "select", (void **)&Dn_Real_select, (void *)Dn_select);
 	Dn_Hook_Of(exe, ws, "ioctlsocket", (void **)&Dn_Real_ioctlsocket, (void *)Dn_ioctlsocket);
 	Dn_Hook_Of(exe, ws, "closesocket", (void **)&Dn_Real_closesocket, (void *)Dn_closesocket);
+	{
+		char path[MAX_PATH];
+		if (!GetEnvironmentVariableA("D3D8SHOT_DIR", path, sizeof(path) - 20)) GetCurrentDirectoryA(sizeof(path) - 20, path);
+		strcat(path, "\\detnet_gate.txt");
+		Dn_Gate_File = fopen(path, "w");
+	}
 	Dn_Gate_On = 1;
 	Dn_Print("gate: on (the control port %d, the virtual clock)\n", Dn_Control_Port);
 }
@@ -925,6 +969,7 @@ static void Detnet_Init(void)
 	} else {
 		Dn_Print("detnet: the program lacks one of the five registry imports: the registration state is the registry's\n");
 	}
+	Dn_Ms_Rebase();
 	Dn_Gate_Init(exe);		/* the network gate (section 4), off without DETNET_CONTROL_PORT */
 	auth = GetModuleHandleA("authlogin.dll");
 	if (!auth) {

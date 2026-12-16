@@ -110,6 +110,9 @@ def start(inst, out, env, args, scenario):
     point_client(env, ready)
     if gate:
         env['DETNET_CONTROL_PORT'] = ready['control_port']
+        # Get_Milliseconds' base from the virtual clock (detnet.c Dn_Ms_Rebase): else the client's own time stamps
+        # (LOGIN, REQUEST_TIME) and what it animates by them carry the host's uptime
+        env.setdefault('DETNET_MS_REBASE', '1')
     argv = [inst.exe, '-PROTOCOL', 'UDP'] + ['-' + a.lstrip('-') for a in args]
     client = subprocess.Popen(argv, cwd=inst.dir, env=env)
     print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}', flush=True)
