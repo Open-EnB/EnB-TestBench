@@ -54,7 +54,8 @@ pixels exactly.
   one earlier clock read (WinMain's `StartupTickCount = GetTickCount()`, 0xBDBE4C) is never read back.
 - Time: units of 1/60000 s from 0 at install. **The main thread** (the one that loads D3D8.DLL, WinMain's; every
   Present came from it in every run, `present_off_main` 0) moves it: `Sleep(n)` by n; **a finite timed wait** (
-  `WaitForSingleObject` / `WaitForMultipleObjects`, timeout t > 0) by t whatever its result; each **Present** to
+  `WaitForSingleObject` / `WaitForMultipleObjects`, timeout t > 0) by t whatever its result (not when Miles calls
+  them: its waits for its own timer thread, since 2026-12-16; nor the lock spin's, `D3D8SHOT_CLOCK_NOADVANCE`); each **Present** to
   the next 60 Hz boundary (exact, a multiple of 1000 units); a spin guard (+1 ms at the 10000th clock read without
   an advance) never fired in any run. Other threads read it and never move it; their sleeps and waits stay real.
 - Values: `timeGetTime` / `GetTickCount` 0x60000000 + elapsed ms; `QueryPerformanceFrequency` 3000000, QPC 50 per
@@ -455,6 +456,137 @@ virtual clock: 208 px, 1.73-1.85k, 14.1 s.)
   sector shot play6_s2_p27 is equal (draw log and pixels, frames 7128 / 7104: the same virtual moment); s1_p35 750
   pixels, home the planet (server time 400 ms apart).
 
+## The one-frame jitter and the slot click (builder jitter, 2026-12-16)
+
+Last night's final battery (`.work/detrun/final-gate` of the main checkout: the default set, `--det --testserver
+replay`, retail twice and ours once) left one "1-frame jitter" (test-plan §11, open item 1) and the `ts_account`
+slot-click split (open item 2, test-server.md §6). Both are the harness, not the client. Runs of this section under
+`.work/detrun/` of the `t3/trace-frame-jitter` worktree (not committed): `ts-base` (ts_account, retail x5: runs 1-2
+the proxy before this section, 3-4 with the hold, 5 with the hold and the serial signature), `ts-serial` (ts_account,
+retail x5, everything below, `D3D8SHOT_TEXLOG=1`, `ENB_E2E_STABLE_TRACE=1`), `pda` (pda_pages, retail x5), `defset`
+(the default set as the final battery).
+
+### 1. The default set's jitter: e2e queued steps after their frame
+
+The first difference of every shifted session is an e2e step noted `LATE` in `e2e.log`, and the proxy's
+`schedule: LATE input: frame F+1, not F` at the same step (20 in the final battery's 6 sessions, one to one):
+
+- retail-2, `browser_manual:17` (`key \``, after the shot at 4801): queued for 4804 with the client at 4803; the
+  key went in a frame late, the REQUEST_TARGET it sends reached the server one CORD pump later (t=85166 against
+  85000), the wait on it anchored 10 frames later, and every later step of the session followed: the
+  petition_billing shots at 5464 against 5455, then 6 and 2 frames apart until a wait realigned them. That is the
+  sound (`SR_scifielectronic42.wav` at 4879 against 4870, 5905 against 5899 ...) and the planet (draws 7-9: the
+  server time at a different frame) in 12 scenarios.
+- ours-1, `pda_pages:12` (`key y` after the shot at 2422): queued for 2425, the client at 2424, posted at 2426: the
+  pda sound at 2426 against 2425, ours' only difference from retail-1 there.
+- play1_windows (all three runs): 5-7 LATE keys after shots, and `move (640,600)` after `expect-ink w_skill_info`
+  13 frames late (reading the shot took longer than the 60-frame offset).
+
+Why: a step's target is `max(anchor + 60, end + 3)` (framesched.py) and the client runs on at 60 Hz while e2e works.
+After a shot, the next key is due 3 frames (50 real ms) later; e2e's turn-around was 2 or 3 frames. Of the final
+battery's 531 queued steps, 483 had 10 frames or more in hand, 28 two, 13 one, 4 none and 3 were 13 frames late: a
+coin toss at every shot followed by a key.
+
+Fix (d3d8shot.c `Hold_Wait`, framesched.py, e2e.py): **the hold**. The frame map (`D3D8SHOT_FRAMEMAP`) gets a second
+word, the last frame the client may draw; at the Present after which the next frame would pass it, the proxy waits
+(real time; the virtual clock stands, so nothing the client reads moves) until e2e raises it. e2e sets it to the
+frame before the earliest the next step can target (`due() - 1`) whenever its schedule changes, so a step is always
+queued before its frame; inside a wait (an event, a quiet spell, a click-until's line, a pilot) it also lets the
+client run 30 frames past the frame e2e last saw (a wait seen late still leaves the next target, anchor + 60, ahead
+of the client). A click-until holds at the frame before its next click and decides from the lines up to it.
+While held the proxy answers e2e's gadget lookups (only then, while a limit is set: the probe calls the client's
+`Is_Over` and so on at a frame the schedule fixes, not at e2e's pace). `hold.txt` lists the holds; the watchdog does
+not count one (`Detclock_Hold`). `ENB_E2E_HOLD=0` turns it off. Where nothing was late the hold changes no frame:
+ts-base retail-4 (held) and retail-1 (not) are equal in every shot, draw log and audio item.
+
+### 2. ts_account's slot click: the draws-stable signature hashed texture pointers
+
+The two paths part at the proxy's own line, not the client: with the click at 4955-4961 in every run, the file opens
+(5017 FE01C-6.w3d, 5078 ABANIM00-46.w3d, 5107 / 5110 the foley sounds) are equal frame for frame, but the
+draws-stable line `frame 5031: draws stable 30 frames` comes in one path and not the other, so `wait-quiet proxy 1`
+ends at 5077 or at 5109 (the next stable line, 5108) and every later step moves. The stable signature (d3d8shot.c
+`Stable_Draw`) summed each 2D-layer draw's hash over its call, primitive type and counts and **the stage-0
+texture's pointer**. `stable.txt` (`ENB_E2E_STABLE_TRACE=1`) of a run of each path: the same draw counts at the same
+frames, but one more signature change at 5017 in the 5109 path (79 draws, 27 flat, as before it), after which the
+frames 5031, 5035, 5040 are new signatures instead of repeats of 4997, 4992, 4988.
+
+`texlog.txt` (now with each texture's object, creation serial and release) at the Present before frame 5017, every
+run: the program releases two 2D textures (serials 581, 582) and creates their successors (32x32 and 128x128
+A4R4G4B4, serials 584-586) from `TextureBaseClass::TextureBaseClass` (0x94B020) through
+`DX8Wrapper::_Create_DX8_Texture` (0x925980) and `D3DXCreateTexture`, on the main thread. Where the D3D runtime puts
+the new object is the heap's choice, and the heap is shared with the threads that run on real time (Miles' timer
+thread, the loader, BrowserEngine's two, WWAudio's release thread). The 2D draw uses the 128x128 one: in ts-serial
+retail-1 to 3 its successor (586) landed at the address of the one it replaces (582: 0EB25B70 in retail-1,
+15E38950 in retail-2), and the pointer signature (`ptr` in stable.txt) is the same at 5017 as at 5001: by pointer
+nothing changed, 30 frames of 'no change' ended at 5031 (the 5077 path). In the 5109-path runs before the fix (ts-base
+retail-3, whose only signature was the pointer one) it changes at 5017: another address, a new signature, and the
+count started again. The
+program does the same in both runs (its draws, file opens, sounds and every shot within a path are equal); only an
+address differs.
+
+Fix (d3d8shot.c `Tex_Serial`): the signature names a texture by its creation serial (the CreateTexture hook's
+count; all textures are created on the main thread in an order the frames fix), and the condition `MS` counts the
+virtual ms under the virtual clock (before: GetTickCount, the machine's pace; not the cause here, 30 frames took 500
+real ms in both paths, but a hold would make it one). Every run now sees the change at 5017 and takes the 5109 path.
+
+### 3. The last 1 ms: Miles' own sleep on the main thread
+
+ts-serial (both fixes, retail x5) took one path in all five runs and four are equal in every shot, draw log and
+audio item; retail-1 differs from them in one value: the last shot's (quit_menu, frame 13924) draw 7 texture matrix,
+stage 0 m[8], 0.9751145 against 0.9751146 (a UV offset mapper; 3 pixels). `detcensus.py frames`: the virtual ms equal
+at all 14400 frame ends, the main thread's in-frame sleep 3 ms against 2 at frame 13192. The census of the five runs
+(the main thread's sleeps and waits by caller) differs in one advancing call: `Sleep(1)` at `mss32r.dll+0x219ED`
+called from client.exe 0xA03337, `SoundStreamHandleClass::End_Sample` (0xA03320: `Stop_Sample` then
+`AIL_close_stream`), in retail-1 only. Miles closing a stream on the main thread waits, in 1 ms sleeps, until its
+timer thread (real time) is out of that stream's service: whether it must wait is that thread's timing. The layer
+moved the virtual clock by every main-thread Sleep, so from there the frame's clock reads were 1 ms on, and a mapper
+that adds each frame's delta rounded once differently. Fix (detclock.c `Miles_Wait`): a main-thread sleep or timed
+wait whose caller is in a Miles module (mss32*, the .m3d / .asi / .flt providers) passes the barrier and takes its
+real time, and does not move the clock (as the lock spin's, `D3D8SHOT_CLOCK_NOADVANCE`); `detclock.log` logs each
+('no-advance wait'). The program's own pacing (KernelClass's Sleep, Switch_Thread's waits) is client.exe's and still
+moves it.
+
+### 4. Measured
+
+All retail 249f8524 / ours client-exact of 2026-12-14, `--det`, the gate, `detrun.py` (each run under the client
+lock), compared with `baseline.py compare-runs` (exact: shots, draw logs, audio items with their frames, both
+packet directions):
+
+| Runs | Fixes | Result |
+|---|---|---|
+| pda_pages, retail x5 (`pda`) | hold, serial | 10 / 10 pairs SAME (3 shots, 3 draw logs, 224 audio items each); no LATE |
+| ts_account, retail x5 (`ts-miles` 1-2, `ts-miles2` 1 and 3, `ts-miles3`) | all three | every run on one path (quiet at 5109); 10 / 10 pairs equal in all 48 shots, draw logs, audio and server lines but **LOGIN bytes 96-103** (the client's heap pointers, open item 3): compare-runs says DIFF for that alone. Three of the five met Miles' close-stream sleep (frames 13189, 13189, 7978), two did not |
+| ts_account, retail x5 before (`ts-base`) | 1-2 none, 3-4 hold, 5 hold + serial | 3 / 2 on the two paths; within a path only LOGIN 96-103 |
+| the default set, retail x2 (`defset` retail-2, `defset-b`) | all three | **23 / 26 SAME** (the final battery: 11 / 26). play1_windows differs in LOGIN 96-103 only; play1 and play6 in the flight (open item 2, builder flight's) |
+| the default set, ours x1 (`defset` ours-1) against either retail | all three | 23 / 26 SAME (22 / 26): play1, play6 (the flight), play1_windows (LOGIN 96-103 and 128, and a few UV-mapper matrix entries some ulps apart, 1-2 pixels, with the virtual ms and main-thread sleeps equal at all 12600 frames: ours' arithmetic, not timing) |
+
+**With flight's fixes** (merged onto `t3/fix-virtual-flight-timing`: `D3D8SHOT_CLOCK_LOADPRESENT` and wait-since by
+the virtual clock, section 7 above) and the message masks (`pktmask.py`), `.work/detrun/merged` and `merged-ts`:
+the default set retail x2 **26 / 26 SAME** (play1 passes its ink check; play1_windows and play6 equal), ours
+against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128, open item 4, and UV-mapper matrix entries some
+ulps apart, 1-3 pixels); ts_account retail x2 SAME. The two mechanisms meet in two places. wait-since computes its
+target again from newer syncs while `reach()` takes the client towards it: under the hold `reach()` lets the client
+draw up to the frame it waits for and no further, so the client stands 60 frames before the target while e2e
+recomputes, and the step after it is queued in time. The loading screen's per-packet Presents are Presents to the
+hold like any other (a frame number each, the virtual clock standing): a hold can come inside the packet loop, which
+only stops the client in real time; the stability line's virtual ms do not move over such Presents either, so a
+loading flood never reads as 'stable'.
+
+The default set's sessions with the hold: no LATE step in e2e or the proxy; 166 holds a retail run (9.3 s in all,
+the longest 235 ms); 618 s a run against the final battery's 615 s. flight's own runs of the same night (worktree
+`t3-b7d70bcd...`, `.work/runs/R1`, `R2`, without the hold) part the same way at play1_windows' `key y` after the
+`w_entered` shot: queued for 8645 with the client at 8647 in R1 and 8645 in R2, the sound at 8649 against 8647.
+
+### 5. Found on the way
+
+- The final battery ran with the main checkout's `build/mss32log/mss32.dll` of 2026-12-15 15:18, built before
+  mss32log answered Miles' position queries from the virtual clock (11c2deb, 2026-12-16 01:24): its audio logs'
+  `pause` / `stop` positions differ run to run (sfx_foot_glass_5 1223 / 1223 / 1214 ms at frame 292), where the
+  current build gives the sample's length in every run (1254). The checker does not compare positions, so no
+  verdict moved, but the client asks Miles for positions and status and could act on them: rebuild
+  (`python tools/harness/audiolog.py build`) before the next battery. The same tree's `build/d3d8shot/detclock.c`
+  is older than the key-seed fix (0d621bf).
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
@@ -463,6 +595,6 @@ virtual clock: 208 px, 1.73-1.85k, 14.1 s.)
 | barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
 | layer fix (flight) | the loading screen's per-packet Presents out of the clock (`D3D8SHOT_CLOCK_LOADPRESENT`: play1's sector entry, 7 above) and e2e's `wait-since` by the virtual clock |
 | layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle, the login page's 1 ms); Get_Milliseconds' origin (`D3D8SHOT_CLOCK_REBASE`: the login backdrop, and every W3D sync time) |
-| gate (phase 3): done | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase). Built as the network gate (test-server.md §9, 2026-12-16): three test-server scenarios, three runs each on retail and on ours, equal in shots, draw logs and every server `t=` within one path of `ts_account`'s slot click (two paths, not the gate's) |
-| input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed |
-| harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads |
+| gate (phase 3): done | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase). Built as the network gate (test-server.md §9, 2026-12-16): three test-server scenarios, three runs each on retail and on ours, equal in shots, draw logs and every server `t=` within one path of `ts_account`'s slot click (two paths, not the gate's: the proxy's draws-stable signature, fixed 2026-12-16, above) |
+| input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed. The hold (2026-12-16): e2e's steps can no longer go out after their frame (the default set's 1-frame jitter); the draws-stable line on virtual ms and texture serials (ts_account's slot-click split) |
+| harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads. Except Miles' own main-thread sleeps (AIL_close_stream waiting for its timer thread): out of the virtual clock since 2026-12-16 (Miles_Wait, above) |

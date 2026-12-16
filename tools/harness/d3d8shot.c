@@ -39,7 +39,13 @@
 **                   An entry read after its frame is released at once and logged "schedule: LATE"
 **   D3D8SHOT_STAMPS a file that gets every d3d8shot.log line again with "@N " after the tick: the frame being
 **                   drawn when it was logged (e2e derives its target frames from it)
-**   D3D8SHOT_FRAMEMAP a named shared memory block (4 bytes) kept at the number of frames presented
+**   D3D8SHOT_FRAMEMAP a named shared memory block (8 bytes): the first LONG kept at the number of frames presented;
+**                   the second, written by the harness, the last frame the program may draw (0: no limit). At the
+**                   Present after which the next frame would pass it, the program is held (the hold, below) until the
+**                   harness raises it: e2e queues a step before the program can pass the step's frame, whatever
+**                   e2e's own pace. Held, the program answers 'gadgets' and 'mark' trigger requests (and only then,
+**                   while a limit is set: the probe's frame is the schedule's, not e2e's pace)
+**   D3D8SHOT_HOLD_MAX the hold's bound in real ms (default 300000): past it the frame is drawn anyway, logged
 **   D3D8SHOT_INPUT  1: the program's user32 imports (GetMessageA, PeekMessageA, GetCursorPos, GetKeyState, ...)
 **                   read the messages a harness posts: a virtual cursor and keyboard, the real ones never read
 **                   or moved. The same for the retail client and the project's own builds
@@ -152,7 +158,11 @@ static QueueEntry		Pending[QUEUE_MAX];
 static int				PendingHead = 0, PendingCount = 0;
 static FILE *			StampFile = NULL;		/* D3D8SHOT_STAMPS */
 static volatile LONG *	FrameMap = NULL;		/* D3D8SHOT_FRAMEMAP */
+static int				FrameMapLongs = 0;		/* its LONGs: 2 with the hold's limit, 1 from an older harness */
 static void Schedule_Present(void *dev);
+/* the hold: a limit is set (the frame map's second LONG) */
+#define HOLDING()		(FrameMapLongs > 1 && FrameMap[1] > 0)
+static void Hold_Wait(void);
 
 /* The draw log (D3D8SHOT_DRAWLOG): the frame being logged (0: none), and the SetTransform hook's part */
 static int				DrawLog = 0;
@@ -937,7 +947,9 @@ static void Write_Draw_Log(int frame)
    is one of the last 16 seen since the input is no change (a caret's blink, a HUD part alternating between two
    states: the world's flat layer flips between two signatures every few frames on retail); a new one, or a
    replayed input (which forgets them), starts the count again. e2e.py's wait-quiet proxy waits on it: a window that opens no file is
-   drawn, not just S seconds after the click. D3D8SHOT_STABLE_TRACE=PATH also writes every signature change there */
+   drawn, not just S seconds after the click. D3D8SHOT_STABLE_TRACE=PATH also writes every signature change there
+   (and, after 'ptr', the kind's draws hashed with the texture pointer as before 2026-12-16, for comparison). MS is
+   virtual ms under the virtual clock; the texture is its creation serial (Stable_Draw) */
 static int				StableFrames = 0, StableMs = 0, StableKind = 1;
 static unsigned long	StableSig[3] = { 0, 0, 0 }, StablePrev = 0;
 static int				StableDraws = 0, StableFlat = 0, StableSame = 0, StableLogged = 0;
@@ -947,6 +959,8 @@ static FILE *			StableTrace = NULL;
 #define STABLE_RING		16		/* signatures seen since the input: a frame with one of them is no change (a blink, a 2-state HUD) */
 static unsigned long	StableRing[STABLE_RING];
 static int				StableRingCount = 0;
+static unsigned long	StablePtrSig = 0, StablePtrPrev = 0;	/* the trace's: the same draws hashed with the texture pointer */
+static UINT Tex_Serial(void *tex);
 static unsigned long Fnv(unsigned long h, const void *data, int n)
 {
 	const unsigned char *b = (const unsigned char *)data;
@@ -957,7 +971,11 @@ static void Stable_Draw(int call, UINT type, UINT prims, UINT verts)
 {
 	UINT d[5];
 	unsigned long h;
-	d[0] = (UINT)call; d[1] = type; d[2] = prims; d[3] = verts; d[4] = (UINT)Textures[0];
+	/* the stage-0 texture by its creation serial, not its pointer (2026-12-16, builder jitter): when the program
+	   releases a texture and creates its successor, the new object lands at the freed address in one run and
+	   elsewhere in the next (the heap's state is other threads' too); by pointer the draws then 'changed' in one
+	   run only, and 'stable' came 77 frames apart (ts_account's slot click at FE01C-6.w3d's load, frame 5017) */
+	d[0] = (UINT)call; d[1] = type; d[2] = prims; d[3] = verts; d[4] = Tex_Serial(Textures[0]);
 	h = Fnv(2166136261UL, d, sizeof(d));
 	StableDraws++;
 	StableSig[0] += h;		/* a sum: the draws' order is no change (alpha-sorted draws reorder as things move) */
@@ -965,6 +983,10 @@ static void Stable_Draw(int call, UINT type, UINT prims, UINT verts)
 		StableFlat++;
 		StableSig[1] += h;
 		StableSig[2] += Fnv(h, &Matrices[0][12], 3 * sizeof(float));
+	}
+	if (StableTrace && (StableKind == 0 || StableViewFlat)) {
+		d[4] = (UINT)Textures[0];
+		StablePtrSig += Fnv(2166136261UL, d, sizeof(d));
 	}
 }
 static void Stable_View(const float *m)
@@ -978,15 +1000,21 @@ static void Stable_View(const float *m)
 static void Stable_Present(void)
 {
 	unsigned long sig = StableSig[StableKind] ^ (unsigned long)(StableKind == 0 ? StableDraws : StableFlat);
-	DWORD now = GetTickCount();
+	/* MS on the virtual clock when there is one (2026-12-16, builder jitter): the real ms between frames is the
+	   machine's pace, not the program's, and 'stable for MS' then held in one run and not in the next at the same
+	   frames (ts_account's slot click: the line at frame 5031 or not until 5108, the run's later steps 32-73 frames
+	   apart). Called after Detclock_Present: the frame's own virtual ms */
+	DWORD now = Detclock_Mode() == 2 ? Detclock_Now_Ms() : GetTickCount();
 	int i, known = 0;
 	if (StableInput) StableRingCount = 0;
 	for (i = 0; i < StableRingCount; i++) if (StableRing[i] == sig) known = 1;
-	if (StableTrace && (sig != StablePrev || StableInput)) {
-		fprintf(StableTrace, "%lu %d %d %d %08lx %08lx %08lx%s%s\n", now, Presented, StableDraws, StableFlat, StableSig[0],
-			StableSig[1], StableSig[2], known ? "" : " new", StableInput ? " input" : "");
+	if (StableTrace && (sig != StablePrev || StablePtrSig != StablePtrPrev || StableInput)) {
+		fprintf(StableTrace, "%lu %d %d %d %08lx %08lx %08lx ptr %08lx%s%s\n", now, Presented, StableDraws, StableFlat,
+			StableSig[0], StableSig[1], StableSig[2], StablePtrSig, known ? "" : " new", StableInput ? " input" : "");
 		fflush(StableTrace);
 	}
+	StablePtrPrev = StablePtrSig;
+	StablePtrSig = 0;
 	StablePrev = sig;
 	if (!known) {			/* a signature not among the recent ones (or the first since an input): count again */
 		if (StableRingCount < STABLE_RING) StableRing[StableRingCount++] = sig;
@@ -1101,7 +1129,8 @@ typedef struct { UINT W, H, Levels, Format, Pool; DWORD Usage; int Created, Rele
 #define TEXKINDS	256
 static TexKind			TexKinds[TEXKINDS];
 static int				TexKindCount = 0, TexKindLost = 0;
-typedef struct { void *Obj; int Kind; } TexLive;		/* open addressing on the texture pointer; Kind -1: a tombstone */
+typedef struct { void *Obj; int Kind, Serial; } TexLive;	/* open addressing on the texture pointer; Kind -1: a tombstone;
+														   Serial: its CreateTexture's number (1 the first) */
 #define TEXLIVES	32768
 static TexLive			TexLives[TEXLIVES];
 static int				TexCreated = 0, TexReleased = 0, TexUntracked = 0;
@@ -1136,7 +1165,19 @@ static TexLive *Tex_Find(void *obj, int add)
 	if (!add || !free_slot) return NULL;
 	free_slot->Obj = obj;
 	free_slot->Kind = 0;
+	free_slot->Serial = 0;
 	return free_slot;
+}
+
+/* a texture's identity the same in every run: its creation serial (the CreateTexture hook's count; the program
+   creates every texture on its main thread, in an order the frames fix). A texture made before the hook (none in
+   the client: the hook is on from the first Present) keeps its pointer */
+static UINT Tex_Serial(void *tex)
+{
+	TexLive *e;
+	if (!tex) return 0;
+	e = Tex_Find(tex, 0);
+	return e && e->Serial ? 0x80000000u | (UINT)e->Serial : (UINT)tex;
 }
 
 static ULONG STDMETHODCALLTYPE Hook_Tex_Release(void *tex)
@@ -1153,14 +1194,22 @@ static ULONG STDMETHODCALLTYPE Hook_Tex_Release(void *tex)
 			if (e->Kind >= 1) TexKinds[e->Kind - 1].Released++;
 			TexReleased++;
 			e->Kind = -1;
+			if (TexLog) {
+				EnterCriticalSection(&LogLock);
+				fprintf(TexLog, "%d released obj %08lX serial %d\n", Presented, (DWORD)tex, e->Serial);
+				fflush(TexLog);
+				LeaveCriticalSection(&LogLock);
+			}
 		}
 	}
 	return n;
 }
 
 /* D3D8SHOT_TEXLOG=1: every CreateTexture to texlog.txt (determinism census, builder clock2): the Present count, the
-   thread (main: the device's creator), the size, levels, format, the kind's index and the client's return addresses
-   (the call's and the first five words on the stack that look like returns into the program's image: a scan) */
+   thread (main: the device's creator), the size, levels, format, the kind's index, the object and its serial (the
+   draws-stable signature's identity), and the client's return addresses (the call's and the first five words on the
+   stack that look like returns into the program's image: a scan); and each texture's last Release ('N released obj
+   P serial S') */
 static FILE *			TexLog = NULL;
 static DWORD			TexMainTid = 0;
 static DWORD			ImageLo = 0, ImageHi = 0;
@@ -1176,7 +1225,7 @@ static int Looks_Like_Image_Return(DWORD a)
 	return 0;
 }
 
-static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, UINT pool, int kind)
+static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, UINT pool, int kind, void *obj, int serial)
 {
 	DWORD found[6];
 	int n = 0, i;
@@ -1197,8 +1246,8 @@ static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, U
 		if (*p != found[n - 1] && Looks_Like_Image_Return(*p)) found[n++] = *p;
 	}
 	EnterCriticalSection(&LogLock);
-	fprintf(TexLog, "%d %s %ux%u L%u fmt %u pool %u kind %d", Presented, GetCurrentThreadId() == TexMainTid ? "main" : "other",
-		w, h, levels, format, pool, kind + 1);
+	fprintf(TexLog, "%d %s %ux%u L%u fmt %u pool %u kind %d obj %08lX serial %d", Presented,
+		GetCurrentThreadId() == TexMainTid ? "main" : "other", w, h, levels, format, pool, kind + 1, (DWORD)obj, serial);
 	for (i = 0; i < n; i++) fprintf(TexLog, " %08lX", found[i]);
 	fprintf(TexLog, "\n");
 	fflush(TexLog);
@@ -1221,11 +1270,14 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, 
 			Patch(&vtbl[SLOT_RELEASE], (void *)Hook_Tex_Release);
 		}
 		e = Tex_Find(*tex, 1);
-		if (e) e->Kind = kind + 1;	/* 0: no kind (the table was full) */
+		TexCreated++;
+		if (e) {
+			e->Kind = kind + 1;		/* 0: no kind (the table was full) */
+			e->Serial = TexCreated;
+		}
 		else TexUntracked++;
 		if (kind >= 0) TexKinds[kind].Created++;
-		TexCreated++;
-		if (TexLog) Tex_Log((DWORD *)&dev - 1, w, h, levels, format, pool, kind);
+		if (TexLog) Tex_Log((DWORD *)&dev - 1, w, h, levels, format, pool, kind, *tex, TexCreated);
 	}
 	return hr;
 }
@@ -1420,6 +1472,22 @@ static void Save_Back_Buffer(void *dev, int frame)
 	free(rgb);
 }
 
+/* a 'mark NAME' trigger in TriggerName: a marker, not a shot: logged here, and passed to the program's own
+   Stub_Log_Mark when it exports one (stubs/stub_log.cpp: the stand-ins' first-call flags start over, so each part of
+   a session lists the stand-ins it hits); the retail client has none */
+static void Trigger_Mark(void)
+{
+	typedef void (__cdecl *MarkType)(const char *);
+	MarkType mark = (MarkType)GetProcAddress(GetModuleHandleA(NULL), "Stub_Log_Mark");
+	int i;
+	for (i = 5; TriggerName[i] && TriggerName[i] != '\r' && TriggerName[i] != '\n'; i++) ;
+	TriggerName[i] = 0;
+	DeleteFileA(Trigger);
+	Log("frame %d: mark %s%s\n", Presented, TriggerName + 5, mark ? "" : " (no Stub_Log_Mark export)");
+	if (mark) mark(TriggerName + 5);
+	TriggerName[0] = 0;
+}
+
 static void Frame_Present(void *dev)
 {
 	Detclock_Present();
@@ -1483,22 +1551,16 @@ static void Frame_Present(void *dev)
 			return;
 		}
 		if (!strncmp(TriggerName, "gadgets ", 8)) {		/* the UI layout query: its answer file, no shot */
+			if (HOLDING()) {		/* answered at the hold (Hold_Wait): at the schedule's frame, not e2e's pace */
+				TriggerName[0] = 0;
+				return;
+			}
 			Ui_Request();
 			TriggerName[0] = 0;
 			return;
 		}
 		if (!strncmp(TriggerName, "mark ", 5)) {
-			/* a marker, not a shot: logged here, and passed to the program's own Stub_Log_Mark when it exports one
-			   (stubs/stub_log.cpp: the stand-ins' first-call flags start over, so each part of a session lists
-			   the stand-ins it hits); the retail client has none */
-			typedef void (__cdecl *MarkType)(const char *);
-			MarkType mark = (MarkType)GetProcAddress(GetModuleHandleA(NULL), "Stub_Log_Mark");
-			for (i = 5; TriggerName[i] && TriggerName[i] != '\r' && TriggerName[i] != '\n'; i++) ;
-			TriggerName[i] = 0;
-			DeleteFileA(Trigger);
-			Log("frame %d: mark %s%s\n", Presented, TriggerName + 5, mark ? "" : " (no Stub_Log_Mark export)");
-			if (mark) mark(TriggerName + 5);
-			TriggerName[0] = 0;
+			Trigger_Mark();
 			return;
 		}
 		for (i = 0; TriggerName[i]; i++) {		/* a file name: letters, digits, '-' and '_' only */
@@ -1593,10 +1655,66 @@ static void Schedule_Present(void *dev)
 	}
 }
 
+/* The hold (D3D8SHOT_FRAMEMAP's second LONG; 2026-12-16, builder jitter). e2e queues each step at a frame it
+   computes from the run's own frames, then the program has to be before that frame when the line is read; it was
+   not always: after a shot e2e has GAP frames (50 ms) to queue the next key, after an expect-ink less than it
+   takes, and the step went out a frame or more late ('LATE' in e2e.log: pda_pages' key, browser_manual's, every
+   play1_windows tab; the default set's one-frame jitter of 2026-12-16). With a limit set, the Present after which
+   the next frame would pass it waits (real time; the virtual clock stands, so nothing the program sees moves) until
+   e2e raises it; e2e raises it only after queueing what is due before it. Held, the 'gadgets' and 'mark' triggers
+   are answered (e2e's lookups ask for them while the program waits). One line per hold in hold.txt (frame, limit,
+   real ms): not d3d8shot.log, whose lines e2e's wait-quiet counts as activity */
+static int				HoldMax = 300000;
+static FILE *			HoldFile = NULL;
+static void Hold_Trigger(void)
+{
+	FILE *t;
+	if (!Trigger[0] || LogFrame || GetFileAttributesA(Trigger) == (DWORD)-1) return;
+	t = fopen(Trigger, "r");
+	if (!t) return;
+	if (!fgets(TriggerName, sizeof(TriggerName), t)) TriggerName[0] = 0;
+	fclose(t);
+	if (!strncmp(TriggerName, "gadgets ", 8)) Ui_Request();
+	else if (!strncmp(TriggerName, "mark ", 5)) Trigger_Mark();
+	TriggerName[0] = 0;					/* anything else (a shot) waits for a Present that draws */
+}
+static void Hold_Wait(void)
+{
+	DWORD t0, now;
+	LONG limit;
+	if (!HOLDING() || Presented + 1 <= FrameMap[1]) return;
+	t0 = GetTickCount();
+	Detclock_Hold(1);
+	for (;;) {
+		limit = FrameMap[1];
+		if (limit <= 0 || Presented + 1 <= limit) break;
+		Hold_Trigger();
+		now = GetTickCount();
+		if (now - t0 > (DWORD)HoldMax) {
+			Log("schedule: hold after frame %d given up after %lu ms (limit %ld)\n", Presented, now - t0, limit);
+			break;
+		}
+		Sleep(1);						/* this module's import: the real Sleep, the virtual clock stands */
+	}
+	Detclock_Hold(0);
+	if (!HoldFile) {
+		char path[MAX_PATH];
+		_snprintf(path, sizeof(path) - 1, "%s\\hold.txt", Dir);
+		path[sizeof(path) - 1] = 0;
+		HoldFile = fopen(path, "w");
+		if (HoldFile) fprintf(HoldFile, "# frame (presented) limit (when released) real_ms\n");
+	}
+	if (HoldFile) {
+		fprintf(HoldFile, "%d %ld %lu\n", Presented, limit, GetTickCount() - t0);
+		fflush(HoldFile);
+	}
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
 {
 	Frame_Present(dev);
 	if (FrameMap) *FrameMap = Presented;
+	if (FrameMap) Hold_Wait();
 	if (Queue[0]) Schedule_Present(dev);
 	return RealPresent(dev, src, dst, wnd, dirty);
 }
@@ -1862,10 +1980,19 @@ static void Init(void)
 	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
 	if (!GetEnvironmentVariableA("D3D8SHOT_QUEUE", Queue, sizeof(Queue))) Queue[0] = 0;
 	if (GetEnvironmentVariableA("D3D8SHOT_FRAMEMAP", path, sizeof(path))) {
-		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LONG), path);
-		if (map) FrameMap = (volatile LONG *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(LONG));
+		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 2 * sizeof(LONG), path);
+		if (map) {
+			FrameMap = (volatile LONG *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 2 * sizeof(LONG));
+			FrameMapLongs = 2;
+			if (!FrameMap) {		/* an older harness's 4-byte block: the frame count, no hold */
+				FrameMap = (volatile LONG *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(LONG));
+				FrameMapLongs = 1;
+			}
+		}
 		if (!FrameMap) Log("schedule: no frame map %s (%lu)\n", path, GetLastError());
+		else Log("schedule: frame map %s, %s\n", path, FrameMapLongs > 1 ? "the hold on (its limit from the harness)" : "no hold (4 bytes)");
 	}
+	if (GetEnvironmentVariableA("D3D8SHOT_HOLD_MAX", path, sizeof(path)) && atoi(path) > 0) HoldMax = atoi(path);
 	if (Queue[0]) Log("schedule: input and shots by frame from %s\n", Queue);
 	if (GetEnvironmentVariableA("D3D8SHOT_EVERY", frames, sizeof(frames))) Every = atoi(frames);
 	if (GetEnvironmentVariableA("D3D8SHOT_MAX", frames, sizeof(frames))) Max = atoi(frames);

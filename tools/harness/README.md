@@ -619,6 +619,17 @@ frame count in shared memory (`D3D8SHOT_FRAMEMAP`). `framesched.py`'s header say
 `at N` / `after N` in a scenario give one (e2e.py's header). A step queued after its frame is noted `LATE` in
 `e2e.log` and `schedule: LATE` in the proxy's log: that run's frames differ from the others.
 
+**The hold** (2026-12-16; `ENB_E2E_HOLD=0` turns it off): e2e also writes into the frame map the last frame the
+client may draw, and the proxy holds the client at the Present before a frame past it (real time only: the virtual
+clock stands) until e2e raises it. Outside a wait the limit is the frame before the earliest the next step can
+target, so a step is queued before its frame whatever e2e's own pace (the default set's 1-frame jitter of
+2026-12-16 was such LATE steps: a key 3 frames after a shot, a move after an expect-ink); inside a wait it runs 30
+frames past what e2e has seen. Held, the proxy answers gadget lookups (and only then: the probe's frame is the
+schedule's). `hold.txt` in the run folder lists each hold (frame, the limit that released it, real ms);
+`D3D8SHOT_HOLD_MAX` (ms, default 300000) bounds one. The draws-stable line under the virtual clock counts virtual ms
+and names textures by their creation serial, not their pointer (the slot-click split of `ts_account`:
+docs/determinism-census.md, "The one-frame jitter").
+
 Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
 `input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
 account pages). The first login page's backdrop picture differs run to run with equal draw logs (frames 4650 / 4700,

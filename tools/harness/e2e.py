@@ -1498,6 +1498,8 @@ class Session:
 
             def tick():
                 ev.poll()
+                if sched:
+                    sched.release()     # the hold's limit (framesched.py): inside a wait, the client's frame + lease
                 for s in standing:
                     hit = s['watch'].hit
                     if hit is not None:
@@ -1563,6 +1565,7 @@ class Session:
 
             def reach(frame, within=600.0):
                 """Waits until the client has presented frame FRAME."""
+                sched.allow(frame)
                 end = time.time() + within
                 while sched.frame() < frame:
                     f = tick()
@@ -1593,21 +1596,24 @@ class Session:
                 if 'source' not in spec:
                     return None, max(sched.anchor, sched.end) + spec['n']
                 end = time.time() + 60
-                while True:
-                    f = tick()
-                    if f:
-                        return f, None
-                    hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
-                                and spec['pattern'].search(l[2])), None)
-                    if hit:
-                        return None, ev.frame_of(hit) + spec['n']
-                    if time.time() > end:
-                        return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
-                    time.sleep(0.02)
+                with sched.waiting():
+                    while True:
+                        f = tick()
+                        if f:
+                            return f, None
+                        hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
+                                    and spec['pattern'].search(l[2])), None)
+                        if hit:
+                            return None, ev.frame_of(hit) + spec['n']
+                        if time.time() > end:
+                            return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
+                        time.sleep(0.02)
 
             def wait_for(source, pattern, within, what, watch=None, anchor=True):
                 end = time.time() + within
                 w = watch or ev.watch(source, pattern, self.mark)
+                if sched:
+                    sched.enter_wait()
                 try:
                     while True:
                         f = tick()
@@ -1625,6 +1631,8 @@ class Session:
                             return what, False
                         time.sleep(0.02)
                 finally:
+                    if sched:
+                        sched.leave_wait()
                     if watch is None:
                         ev.unwatch(w)
 
@@ -1688,6 +1696,7 @@ class Session:
                 elif op == 'wait-quiet' and sched:
                     end = time.time() + st['within']
                     src, n = st['source'], framesched.frames_of(st['quiet'])
+                    sched.enter_wait()
                     while True:
                         now = sched.frame()             # before the poll: every line up to it is then read
                         fail = tick()
@@ -1708,6 +1717,7 @@ class Session:
                                     f'{st["within"]:.0f} s' + ('' if drawn else ' (no draws-stable line since the input)'))
                             break
                         time.sleep(0.01)
+                    sched.leave_wait()
                 elif op == 'wait-quiet':
                     end = time.time() + st['within']
                     while True:
@@ -1743,15 +1753,20 @@ class Session:
                     ev.mark_epoch()
                     standins.append(dict(st, watch=ev.watch('stubs', st['pattern'], self.mark)))
                 elif op in ACTIONS:
+                    if sched and (self.hwnd is None or not _has_tag_hook(ev)):
+                        sched.enter_wait()      # the client's window and the proxy's input hook: the session's start
+                        waits = True
+                    else:
+                        waits = False
                     while self.hwnd is None and not fail:
                         fail = tick()
                         time.sleep(0.02)
-                    if fail:
-                        break
                     end = time.time() + 15
-                    while not _has_tag_hook(ev) and time.time() < end and not fail:
+                    while not fail and not _has_tag_hook(ev) and time.time() < end:
                         fail = tick()
                         time.sleep(0.02)
+                    if waits:
+                        sched.leave_wait()
                     if fail:
                         break
                     if not _has_tag_hook(ev):
@@ -1791,6 +1806,11 @@ class Session:
                         try:
                             while True:
                                 due = last_click + step
+                                if sched.hold:      # held at the frame before the next click: the line seen or not by then
+                                    sched.allow(due - 1)
+                                    while w_until.hit is None and sched.frame() < due - 1 and not fail:
+                                        fail = tick()
+                                        time.sleep(0.01)
                                 while w_until.hit is None and sched.frame() < due - framesched.LEAD and not fail:
                                     fail = tick()
                                     time.sleep(0.01)
@@ -1845,7 +1865,11 @@ class Session:
                         post(op, st, at=at)
                 elif op in ('pose-mark', 'expect-pose'):
                     pilot = Pilot(self.hwnd, self.camera, tick, note, self.held)
+                    if sched:
+                        sched.enter_wait()      # the camera read live: the client runs
                     p = pilot.still(3.0)
+                    if sched:
+                        sched.leave_wait()
                     if p is None:
                         fail = f'{st["line"]}: {op}: no camera file from the proxy (run_reference.py build)'
                     elif op == 'pose-mark':
@@ -1864,6 +1888,8 @@ class Session:
                     fail = drain()              # camera feedback loops: posted live, not by frame
                     if fail:
                         break
+                    if sched:
+                        sched.enter_wait()      # the client runs while the pilot steers (left below)
                     ev.poll()
                     self.mark = ev.total
                     ev.mark_epoch()
@@ -1907,6 +1933,7 @@ class Session:
                     if sched:
                         sched.waited(sched.external())
                         sched.end = max(sched.end, sched.anchor)
+                        sched.leave_wait()
                 elif op == 'alive' and sched:
                     sched.waited(max(sched.anchor, sched.end) + framesched.frames_of(st['seconds']))
                     fail = reach(sched.anchor, st['seconds'] * 3 + 120)
@@ -1932,9 +1959,10 @@ class Session:
                             while by_clock is not None and not fail and sched.frame() < by_clock - SINCE_LEAD:
                                 fail = reach(by_clock - SINCE_LEAD)
                                 by_clock = since_frame(hit, st['seconds'])
+                            # (under the hold reach() lets the client draw up to the frame it waits for, so the
+                            # client is held 60 frames before the target while e2e computes it again)
                             sched.waited(by_clock if by_clock is not None
-                                         else ev.frame_of(hit) + framesched.frames_of(st['seconds']))
-                            sched.exact = True
+                                         else ev.frame_of(hit) + framesched.frames_of(st['seconds']), exact=True)
                             note(f'  anchor frame {sched.anchor} (client at {sched.frame()})'
                                  + (' by the virtual clock' if by_clock is not None else ''))
                     elif not fail:
