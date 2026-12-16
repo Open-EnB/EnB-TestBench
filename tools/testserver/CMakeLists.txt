@@ -7,9 +7,10 @@ project(EnBTestServer LANGUAGES CXX)
 
 add_subdirectory(external/EnB-Next EXCLUDE_FROM_ALL)
 
-add_executable(testserver src/main.cpp src/msglog.cpp src/scenario.cpp src/cord_service.cpp)
+add_executable(testserver src/main.cpp src/msglog.cpp src/scenario.cpp src/cord_service.cpp src/home_entry.cpp
+               src/playback.cpp)
 target_compile_features(testserver PRIVATE cxx_std_20)
-target_link_libraries(testserver PRIVATE enb_net enb_packets enb_ini ws2_32)
+target_link_libraries(testserver PRIVATE enb_net enb_packets enb_auxdata enb_ini ws2_32)
 # the client's path without the game, in lock-step with a server under --pace manual (run.py selftest)
 add_executable(testserver_selftest src/selftest.cpp)
 target_compile_features(testserver_selftest PRIVATE cxx_std_20)

@@ -52,6 +52,21 @@ python tools/harness/baseline.py compare-runs A B
 
 Every scenario is reported as `SAME` or `DIFF` with the first differing pixel count/box, draw/field, audio item, and packet message.
 
+- Shots are e2e's shot steps (frame-scheduled ones too) and every `shot_frame_NNNNN` that `D3D8SHOT_FRAMES` wrote (the session's: listed with its first scenario; `capture` stores them as `frame_shots` / `frame_drawlogs`). A frame only one run has is a `DIFF`.
+- Under the virtual clock the audio log's ticks are virtual, so e2e's result says `"clock": "virtual"` and bounds the scenario in scheduled frames (`frame_start`, `frame_input`, `frame_end`; the client is let reach `frame_end` before the scenario ends). The audio is cut by the events' frame.
+- Nothing is passed over in silence: shots, draw logs or audio events on a run's disk that the comparison did not read make the scenario `DIFF NOTHING COMPARED: ...` (`NOT COMPARED:` when only some). A `SAME` line gives the count of every kind compared.
+
+## Deterministic battery (`detrun.py`)
+
+`tools/harness/detrun.py` runs one or more scenarios N times on retail and M times on ours under the full deterministic layer (`D3D8SHOT_CLOCK=virtual`, loader/exit barrier addresses derived per exe via `detcensus.py barrier` and cached by exe hash, `D3D8SHOT_DRAWLOG=1`, `--audio`), one client at a time through the client lock, and prints a `SAME` / `DIFF` comparison table (retail pairs and each ours run against `retail-1`) using `baseline.py compare-runs`:
+
+```powershell
+python tools/harness/detrun.py _det_idle --retail 2 --ours 1
+python tools/harness/detrun.py ts_charselect --retail 2 --ours 1 --testserver charselect_two [--out DIR] [-- E2E_ARGS...]
+```
+
+Extra `e2e.py` flags (such as frame-scheduled input or gate switches) pass through via `--e2e-arg ARG` or after `--`.
+
 ## Licence
 
 GPL-3.0-only (`LICENSE`), as `Open-EnB/EnB`, with its commit attribution.

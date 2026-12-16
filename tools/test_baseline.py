@@ -1343,7 +1343,7 @@ class ExactMode(unittest.TestCase):
         ])
         rc, out = self._run_cli('compare-runs', a, b)
         self.assertEqual(rc, 1, out)
-        self.assertIn('audio: item 2: start s click.wav vs stop s click.wav', out)
+        self.assertIn('audio: item 2: start s click.wav at frame 2 vs stop s click.wav at frame 2', out)
         # AUDIO_RANDOM_SETS variant (323Se vs 324Se) is NOT tolerated in exact mode
         c = self._run_dir(self.tmp.name, 'c', audio_items=[
             {'ev': 'open', 'h': 'm1', 'file': '1492_00_324Se.mp3', 'tick': 100, 'f': 1, 't': 10},
@@ -1352,7 +1352,7 @@ class ExactMode(unittest.TestCase):
         ])
         rc, out = self._run_cli('compare-runs', a, c)
         self.assertEqual(rc, 1, out)
-        self.assertIn('audio: item 0: open m 1492_00_323Se.mp3 vs open m 1492_00_324Se.mp3', out)
+        self.assertIn('audio: item 0: open m 1492_00_323Se.mp3 at frame 1 vs open m 1492_00_324Se.mp3 at frame 1', out)
 
     def test_diff_packet_both_ways_and_keepalive(self):
         a = self._run_dir(self.tmp.name, 'a')
@@ -1407,6 +1407,155 @@ class ExactMode(unittest.TestCase):
             baseline.main(['verify', '--exact'])
         with self.assertRaises(SystemExit):
             baseline.main(['compare-runs', 'only_one'])
+
+
+class VirtualClock(unittest.TestCase):
+    """verify --exact / compare-runs over runs captured under the virtual clock: the audio is cut by frames, the
+    fixed-frame and frame-scheduled shots are compared, and nothing left unread may read as SAME."""
+    EPOCH = 0x60000000                  # the virtual clock's ticks; a result's tick_start / tick_end stay real
+    PACKETS = 'e2e     scenario'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _audio(self, d, events):
+        with open(os.path.join(d, 'audio.jsonl'), 'w', encoding='utf-8') as f:
+            for ev, frame, snd in events:
+                f.write(json.dumps({'ev': ev, 'h': 'm1', 'snd': snd, 'tick': self.EPOCH + frame * 17,
+                                    'f': frame, 't': frame * 17}) + '\n')
+
+    def _run(self, name, scenarios=(('scn', {'frame_end': 600}),), frames=(), scheduled=(), audio=None,
+             pixel=None):
+        """scenarios: [(name, the result's extra keys)]; frames: D3D8SHOT_FRAMES's; scheduled: [(shot, frame)] of
+        the first scenario's frame-scheduled steps."""
+        d = os.path.join(self.tmp.name, name)
+        os.makedirs(d)
+        log = []
+        for k, (sn, extra) in enumerate(scenarios):
+            log.append(f'00:00:0{k} scenario {sn}')
+            if k == 0:
+                log += [f'00:00:01   shot {shot} at frame {frame}' for shot, frame in scheduled]
+            res = {'name': sn, 'passed': True, 'expected_fail': None, 'clock': 'virtual',
+                   'tick_start': 1000, 'tick_input': None, 'tick_end': 5000}
+            res.update(extra)
+            baseline.write_json(os.path.join(d, f'result-{sn}.json'), res)
+        with open(os.path.join(d, 'e2e.log'), 'w', encoding='utf-8') as f:
+            f.write('\n'.join(log) + '\n')
+        stems = [f'shot_frame_{f:05d}' for f in frames] + [f'shot_{n}_{f:05d}' for n, f in scheduled]
+        for stem in stems:
+            png(os.path.join(d, stem + '.png'), 16, 16, 10,
+                (1, 1, 2, 2) if pixel and stem.endswith(f'{pixel:05d}') else None)
+            baseline.write_json(os.path.join(d, stem + '.json'), drawlog())
+        self._audio(d, audio if audio is not None else
+                    [('open', 100, 'a.mp3'), ('start', 100, 'a.mp3'), ('stop', 500, 'a.mp3')])
+        return d
+
+    def _compare(self, a, b):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main(['compare-runs', a, b])
+        return rc, out.getvalue()
+
+    def test_virtual_audio_is_cut_by_frames(self):
+        ev = [{'ev': 'start', 'h': 'm1', 'snd': s, 'tick': self.EPOCH + f, 'f': f} for f, s in
+              ((10, 'a'), (600, 'b'), (601, 'c'), (899, 'd'), (900, 'e'), (1200, 'f'), (1201, 'after'))]
+        res = [('a', {'clock': 'virtual', 'tick_end': 5000, 'frame_end': 600}),
+               ('b', {'clock': 'virtual', 'tick_end': 9000, 'frame_end': 1200, 'frame_input': 900})]
+        sounds = lambda cut: {n: [e['snd'] for e in evs] for n, evs in baseline.audio_slices(ev, res, cut).items()}
+        self.assertEqual(sounds('end'), {'a': ['a', 'b'], 'b': ['c', 'd', 'e', 'f']})
+        self.assertEqual(baseline.audio_cut_of(res), 'input')
+        # what the input of frame 900 causes is read in frame 900: the second scenario's
+        self.assertEqual(sounds('input'), {'a': ['a', 'b', 'c', 'd'], 'b': ['e', 'f']})
+        self.assertEqual(baseline.audio_slices(ev, [('a', {'clock': 'virtual', 'tick_end': 5000})]), {})
+
+    def test_compare_counts_every_kind(self):
+        a = self._run('a', frames=(30, 60), scheduled=(('login', 390),))
+        b = self._run('b', frames=(30, 60), scheduled=(('login', 390),))
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('0 packets, 3 shots equal, 3 draw logs equal, audio equal (3 items), 0 database dumps, '
+                      'of the shots 2 fixed frames', out)
+
+    def test_a_fixed_or_scheduled_shot_that_differs_or_is_missing(self):
+        a = self._run('a', frames=(30, 60), scheduled=(('login', 390),))
+        rc, out = self._compare(a, self._run('b', frames=(30, 60), scheduled=(('login', 390),), pixel=60))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('shot frame_00060: 1 pixel(s) differ', out)
+        rc, out = self._compare(a, self._run('c', frames=(30,), scheduled=(('login', 390),)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('shot frame_00060: missing in second run', out)
+        self.assertIn('draw log frame_00060: missing in second run', out)
+        rc, out = self._compare(a, self._run('d', frames=(30, 60), scheduled=(('login', 390),), pixel=390))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('shot login: 1 pixel(s) differ', out)
+
+    def test_scheduled_shot_with_the_late_line(self):
+        d = self._run('a', scheduled=(('login', 390),))
+        with open(os.path.join(d, 'e2e.log'), 'w', encoding='utf-8') as f:
+            f.write("00:00:00 scenario scn\n00:00:01   shot login: queued for frame 388, files [390]\n")
+        self.assertEqual(baseline.indexed_shots([d]),
+                         {'scn': [('login', os.path.join(d, 'shot_login_00390.png'))]})
+
+    def test_audio_outside_the_bounds_is_nothing_compared(self):
+        for k, extra in enumerate(({}, {'frame_end': 50})):     # no bounds at all; bounds that hold no event
+            a = self._run(f'a{k}', scenarios=(('scn', extra),))
+            b = self._run(f'b{k}', scenarios=(('scn', extra),))
+            rc, out = self._compare(a, b)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('scn: DIFF NOTHING COMPARED: 3 audio event(s) on disk', out)
+            self.assertNotIn('SAME', out)
+
+    def test_a_real_clock_bound_on_a_virtual_log_is_nothing_compared(self):
+        # the run that showed it: virtual ticks in audio.jsonl, a result with real ticks and no 'clock'
+        bounds = {'clock': None, 'tick_start': 342455250, 'tick_end': 342556375}
+        a = self._run('a', scenarios=(('scn', bounds),))
+        b = self._run('b', scenarios=(('scn', bounds),))
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOTHING COMPARED: 3 audio event(s) on disk, 0 inside the scenario bounds in first run', out)
+
+    def test_shots_nothing_reads_are_nothing_compared(self):
+        a = self._run('a', scheduled=(('login', 390),))
+        b = self._run('b', scheduled=(('login', 390),))
+        for d in (a, b):                        # an e2e.log the indexer cannot read
+            with open(os.path.join(d, 'e2e.log'), 'w', encoding='utf-8') as f:
+                f.write('00:00:00 scenario scn\n00:00:01   shot login somewhere\n')
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOTHING COMPARED: 1 shot(s) on disk, none read (shot_login_00390 ...) in first run', out)
+        self.assertIn('NOTHING COMPARED: 1 draw log(s) on disk, none read', out)
+        png(os.path.join(a, 'shot_stray_00001.png'), 16, 16)
+        rc, out = self._compare(a, a)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOTHING COMPARED: 2 shot(s) on disk', out)
+
+    def test_a_stored_virtual_run_keeps_its_fixed_and_scheduled_shots(self):
+        a = self._run('a', scenarios=(('_det_idle', {'frame_end': 600}),), frames=(30,),
+                      scheduled=(('login', 390),))
+        open(os.path.join(a, 'events.log'), 'w').close()
+        store = os.path.join(self.tmp.name, 'store')
+        common = {'exe_sha256': '0' * 64, 'data': {}, 'registry': {}, 'machine': {}, 'proxy': {}, 'antprox': {},
+                  'enb': {}, 'server': {}}
+        res = baseline.read_json(os.path.join(a, 'result-_det_idle.json'))
+        dest = baseline.store_run(store, 'retail-00000000', 'box', '_det_idle', a, res, 0, common, {}, None,
+                                  lambda s: None)
+        man = baseline.read_json(os.path.join(dest, 'manifest.json'))
+        self.assertEqual([k for k, _ in man['shots']], ['login'])
+        self.assertEqual(man['frame_shots'], [['frame_00030', 'shot_frame_00030.png']])
+        self.assertEqual(man['frame_drawlogs'], [['frame_00030', 'shot_frame_00030.json']])
+        mine = os.path.join(self.tmp.name, 'mine')
+        shutil.copytree(a, mine)
+        for run in (mine, dest):
+            rc, out = self._compare(dest if run == mine else a, run)
+            self.assertEqual(rc, 0, out)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main(['verify', '--exact', '--store', store, '--run', mine, '--allow-stale'])
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn('2 shots equal, 2 draw logs equal, audio equal (3 items)', out.getvalue())
 
 
 if __name__ == '__main__':

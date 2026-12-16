@@ -847,35 +847,6 @@ static int WINAPI Dn_closesocket(SOCKET s)
 	return Dn_Real_closesocket(s);
 }
 
-/* DETNET_MS_REBASE=1 (with the virtual clock): the client's millisecond clock Get_Milliseconds (0x4A3B40 in retail
-** and ours: `if (First) { Base = timeGetTime(); First = 0; return 0; } return timeGetTime() - Base`) takes its base
-** at its first call, before this proxy is in the process, so from the real clock: every value it gives (LOGIN's and
-** REQUEST_TIME's TimeSent, what is animated by it) is then off by the host's uptime. The base is set to the virtual
-** clock's reading now, so it counts virtual ms since the layer's start. Its two addresses are read from its code
-** (retail base 0xBE3A6C, ours 0xBE3A5C; the flag 0xB72FF8). An experiment for the clock layer (detclock.c). */
-static void Dn_Ms_Rebase(void)
-{
-	char v[8];
-	const unsigned char *p = (const unsigned char *)0x4A3B40;
-	unsigned char *flag;
-	DWORD *base, old;
-	if (!GetEnvironmentVariableA("DETNET_MS_REBASE", v, sizeof(v)) || v[0] != '1') return;
-	if (Detclock_Mode() != 2 || IsBadReadPtr(p, 24) || p[0] != 0xA0 || p[5] != 0x84 || p[6] != 0xC0 || p[7] != 0x74
-		|| p[9] != 0xFF || p[10] != 0x15 || p[15] != 0xA3) {
-		Dn_Print("ms rebase: no Get_Milliseconds at 0x4A3B40 (or no virtual clock): left\n");
-		return;
-	}
-	flag = *(unsigned char **)(p + 1);
-	base = *(DWORD **)(p + 16);
-	Dn_Print("ms rebase: Get_Milliseconds' flag 0x%08lx = %u, base 0x%08lx = %lu (%s)\n", (DWORD)flag, *flag,
-		(DWORD)base, *base, *flag ? "not called yet" : "taken from the real clock");
-	if (*flag) return;
-	VirtualProtect(base, 4, PAGE_READWRITE, &old);
-	*base = 0x60000000UL + Detclock_Now_Ms();		/* detclock.c's START_MS + the virtual ms now */
-	VirtualProtect(base, 4, old, &old);
-	Dn_Print("ms rebase: base set to %lu\n", *base);
-}
-
 static void Dn_Gate_Init(HMODULE exe)
 {
 	char v[32];
@@ -969,7 +940,6 @@ static void Detnet_Init(void)
 	} else {
 		Dn_Print("detnet: the program lacks one of the five registry imports: the registration state is the registry's\n");
 	}
-	Dn_Ms_Rebase();
 	Dn_Gate_Init(exe);		/* the network gate (section 4), off without DETNET_CONTROL_PORT */
 	auth = GetModuleHandleA("authlogin.dll");
 	if (!auth) {

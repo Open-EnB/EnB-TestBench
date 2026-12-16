@@ -1237,6 +1237,8 @@ class Session:
             self.sched = framesched.Schedule(self.out, env)
             env.update(self.sched.env())
         self.shot_frames = {}           # shot NAME -> the newest frame before its step (expect-ink reads a newer one)
+        # under the virtual clock the logs' ticks are virtual: a result bounds its scenario in frames (baseline.py)
+        self.virtual = env.get('D3D8SHOT_CLOCK') in ('virtual', 'virtual-fast')
         self.camera = os.path.join(self.out, 'camera.txt')
         env.update(D3D8SHOT_CAMERA=self.camera)
         env.update(D3D8SHOT_DRAWLOG='1')    # every shot also writes shot_NAME_<frame>.json, its draw log (test-plan C3)
@@ -1473,6 +1475,9 @@ class Session:
             t_start = ev.now()
             tick_start = gettickcount()
             tick_input = None
+            frame_start = None
+            if self.sched:                  # scheduled frames, not the frame the client is at: the same every run
+                frame_start, self.sched.first = max(self.sched.anchor, self.sched.end), None
             deadline = time.time() + sc['timeout']
             for src in ('stubs', 'proxy'):        # an older stand-in exe's handler; the d3d8shot proxy's (any exe)
                 standing.append({'source': src, 'pattern': re.compile('^CRASH:'), 'line': '(always)',
@@ -1948,6 +1953,8 @@ class Session:
                                 f'fewer than {st["min"]} ({path})')
             if not fail:
                 fail = drain()
+            if not fail and self.virtual and sched:     # the frames up to frame_end drawn before anything ends the client
+                fail = reach(max(sched.anchor, sched.end), 120)
             if not fail:
                 fail = tick()
             if not fail:
@@ -1971,6 +1978,11 @@ class Session:
                    'out': self.out, 'seconds': round(ev.now() - t_start, 1),
                    'tick_start': tick_start, 'tick_input': tick_input, 'tick_end': gettickcount(),
                    'login_failed': fail is not None and first and not reached_own}
+            if self.virtual:
+                res['clock'] = 'virtual'
+                if self.sched:
+                    res.update(frame_start=frame_start, frame_input=self.sched.first,
+                               frame_end=max(self.sched.anchor, self.sched.end))
             if crash and self.inst.map and os.path.exists(self.inst.map):
                 import symbolize
                 syms = symbolize.load(self.inst.map)
@@ -2134,7 +2146,8 @@ def crash_place(res):
 def gettickcount():
     """GetTickCount (ms; the clock of d3d8shot.log and of the audio log's "tick"), None off Windows. A result's
     tick_start / tick_end bound its scenario in a session's logs, tick_input is its first input step's (baseline.py:
-    each scenario's audio is cut at the next scenario's first input)."""
+    each scenario's audio is cut at the next scenario's first input). Under the virtual clock those are not the
+    logs' ticks: the result then says 'clock': 'virtual' and bounds the scenario in frames (frame_end ...)."""
     try:
         import ctypes
         f = ctypes.windll.kernel32.GetTickCount

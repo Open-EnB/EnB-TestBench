@@ -52,6 +52,7 @@ class Schedule:
         open(self.queue, 'w').close()
         self.anchor = 0             # the newest satisfied wait's frame
         self.end = 0                # the last scheduled frame
+        self.first = None           # the first input frame since e2e reset it (a result's frame_input)
         self.exact = False          # the next step's target is the anchor itself (wait-since)
 
     def env(self):
@@ -95,6 +96,8 @@ class Schedule:
         if lines:
             self._write(lines)
             self.end = max(self.end, frame)
+            if self.first is None:
+                self.first = target
         self.exact = False
         return frame
 

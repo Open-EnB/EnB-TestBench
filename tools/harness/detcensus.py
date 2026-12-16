@@ -327,7 +327,8 @@ def draws(a):
 
 
 RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
-          'Update_Lightmap_Threaded@LandClass': 0x46DDD0}
+          'Update_Lightmap_Threaded@LandClass': 0x46DDD0, 'Thread_Safe_Set_Flag@FastCriticalSectionClass': 0x9CEFF0,
+          'Get_Milliseconds': 0x4A3B40}
 
 
 def image_reader(path):
@@ -385,6 +386,25 @@ def barrier(a):
         if rd(v, 1) == b'\xe9':
             out.append(f'D3D8SHOT_BARRIER_EXIT={v:X}')
             break
+    # the lock spin (FastCriticalSectionClass::Thread_Safe_Set_Flag: lock bts [ebx], 0; jb; jmp; call Switch_Thread):
+    # the return address after its Switch_Thread call (detclock.c D3D8SHOT_CLOCK_NOADVANCE)
+    fs = addr['Thread_Safe_Set_Flag@FastCriticalSectionClass']
+    code = rd(fs, 0x40)
+    w = re.search(rb'\xf0\x0f\xba\x2b\x00\x72\x02\xeb.\xe8(....)', code, re.S)
+    if w:
+        call = fs + w.start() + 9
+        t = call + 5 + struct.unpack('<i', w.group(1))[0]
+        if target(t) == addr['Switch_Thread@ThreadClass'] or t == addr['Switch_Thread@ThreadClass']:
+            out.append(f'D3D8SHOT_CLOCK_NOADVANCE={call + 5:X}')
+    # Get_Milliseconds: mov al, [flag]; test al, al; je; call [timeGetTime]; mov [origin], eax (detclock.c
+    # D3D8SHOT_CLOCK_REBASE)
+    w = re.match(rb'\xa0(....)\x84\xc0\x74.\xff\x15....\xa3(....)', rd(addr['Get_Milliseconds'], 0x20), re.S)
+    if w:
+        out.append(f'D3D8SHOT_CLOCK_REBASE={struct.unpack("<I", w.group(1))[0]:X},{struct.unpack("<I", w.group(2))[0]:X}')
+    else:
+        print(f'# Get_Milliseconds: not found at {addr["Get_Milliseconds"]:X}')
+    if not any(o.startswith('D3D8SHOT_CLOCK_NOADVANCE') for o in out):
+        print(f'# the lock spin: not found at {fs:X}')
     for line in out:
         print(line)
 
