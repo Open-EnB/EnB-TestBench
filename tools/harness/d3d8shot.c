@@ -130,6 +130,7 @@ static CRITICAL_SECTION	LogLock;
 /* The draw log (D3D8SHOT_DRAWLOG): the frame being logged (0: none), and the SetTransform hook's part */
 static int				DrawLog = 0;
 static int				LogFrame = 0;
+static FILE *			TexLog;					/* D3D8SHOT_TEXLOG (defined at Tex_Log) */
 static void Log_Set(DWORD state, const float *m);
 static int StableFrames;
 static void Stable_View(const float *m);
@@ -322,6 +323,11 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 	int k = state == 256 ? 0 : state == 2 ? 1 : state == 3 ? 2 : -1;
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
+	if (TexLog && LogFrame && m && state >= 16 && state <= 23 && Presented + 1 == LogFrame) {
+		/* D3D8SHOT_TEXLOG with a draw-logged frame: the texture stages' matrices (the draw log has none) */
+		Log("frame %d texture matrix %lu: %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g\n", LogFrame, state - 16,
+			m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
+	}
 	if (k == 1 && m && StableFrames) Stable_View(m);
 	if (k == 1 && m && Camera[0]) {
 		int i;

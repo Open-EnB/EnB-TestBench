@@ -328,8 +328,30 @@ equal at all 5100 frames, and the main thread's first difference that is not Mil
 first: 1 ms of wait in l1, none in l2. l1's census holds one main-thread wait from the lock spin (`Switch_Thread`
 <- 0x9CF013), l2's none: the same race as the load's 602nd cycle (4): the main thread met a lock the texture loader
 held while the login page's textures loaded, and the 1 ms moved the virtual clock inside that frame, so the
-nebula's animation started 1 ms apart and stays turned by that much. The layer's fix is the same
+nebula's meshes started 1 ms apart and stay turned by that much. The layer's fix is the same
 (`D3D8SHOT_CLOCK_NOADVANCE`).
+
+That is not all of it. l3, l4 (the same with `D3D8SHOT_CLOCK_NOADVANCE=9CF013`; no spin came up in either): the main
+thread's sleep, the virtual ms and the clock reads outside Miles and Bink are equal at every frame 4600-4660, the draw
+dump of 4650 is equal in every vertex, index and state, the draw logs of 4650 and 4700 are equal (texture hashes
+too), and still 1.27-1.29 M pixels differ: the nebula's cloud pattern is different, the stars and the UI equal. So
+the remaining difference is outside what the draw log and the dump record: the candidates are the texture stages'
+matrices (draws 0 and 1, the full-screen backdrop quads, and the nebula meshes' stage 1 use
+`TEXTURETRANSFORMFLAGS` COUNT2; stage 1 with camera-space reflection), which no log holds. Bink is not it: its
+calls end at frame 4605 (the intro movie closing).
+
+**The texture matrices.** `D3D8SHOT_TEXLOG=1` now also writes every `SetTransform(D3DTS_TEXTUREn)` of a draw-logged
+frame to `d3d8shot.log` ('frame F texture matrix N: ...'). l5, l6 (frames 3000, 4606, 4620, 4650; no-advance on,
+no spin): draw logs equal at all four, pixels different from 4606, the login page's second frame, and the texture
+matrices different: the backdrop's UV rotations stand at 0.0495 / 0.0361 rad in l5 and 2.765 / -2.342 rad in l6
+at frame 4606, and turn at the same rate in both (+0.00879 rad per 14 frames, 0.0377 rad/s); the stage-1 UV offset
+likewise (0.858 against 0.326, both -0.1 a second). Same rate, different start: the W3D texture mappers
+(`ww3d2/mapper.cpp`) advance by `WW3D::Get_Sync_Time() - LastUsedSyncTime`, with `LastUsedSyncTime` taken from the
+sync time when the mapper is made. l6's start is about 73 s before frame 4606, as if made while the sync time was
+still 0 (the first `LoginTaskClass::Render`, 0x767EE0, is the first `WW3D::Sync` and comes at frame 4605); l5's
+about 1.3 s. Both runs call that `Sync` the same 496 times (the census). Where the mapper's start comes from in l5 is
+not found: the next step is to log `LastUsedSyncTime` at the mappers' construction (a hook on the mapper
+constructors, or the texture matrices at every frame 4500-4606) and the frame each backdrop mesh is made.
 
 ## What is left (the census's verdicts)
 
@@ -339,5 +361,6 @@ nebula's animation started 1 ms apart and stays turned by that much. The layer's
 | barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
 | layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle) |
 | gate (phase 3) | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase): the spec above (stamps = ClientSent + K, the answer a fixed number of pumps later) |
+| not attributed | the login page's backdrop: its texture mappers start at a different sync time per run (above, 6; equal rate) |
 | input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed |
 | harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads |
