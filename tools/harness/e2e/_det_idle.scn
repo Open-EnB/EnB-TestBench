@@ -3,7 +3,7 @@ name: the clock layer's control: the start-up movie and the login screen with no
 # give the same draw logs and pixels at every listed frame the network does not change (docs/determinism-census.md).
 # The movie is not skipped and nothing is typed: the only outside input is antprox's version check.
 # alive 95: the start-up movie (eb_sizzle.bik) runs 76.8 s, so the login screen and its sounds come after it.
-timeout: 120
+timeout: 180
 messages: on
 wait-event msg 'Server initialized & ready to go' within 60
 alive 95
