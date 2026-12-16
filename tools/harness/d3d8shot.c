@@ -65,6 +65,11 @@
 **   D3D8SHOT_DIALOGS 1: the program's DialogBoxParamA and MessageBoxA are its own. Without it (always, from
 **                   DLL_PROCESS_ATTACH, before WinMain) neither opens anything: logged, IDOK returned (D69).
 **                   Always: a first-chance 'CRASH:' / 'CRASH regs:' pair of lines in this log (Hook_Safety)
+**   D3D8SHOT_TITLE_TAG which build this is, in the window's title bar: "<the program's title> [<tag>]", the tag
+**                   alone for an empty title (tools/harness/clientrun.py window_tag sets it). Set on the window
+**                   CreateDevice gets, looked at again every 64th Present, by DefWindowProcW(WM_SETTEXT) on the
+**                   window's own thread: no code of the program runs, and the title bar is not in the back buffer,
+**                   so shots and draw logs are unchanged. A fullscreen window has no title bar. Unset: nothing
 ** Output: d3d8shot.log, frame_NNNNN.bmp (24-bit), draws_NNNNN.bin.
 **
 ** The draw dump (D3D8SHOT_DUMP): every vertex and index buffer the program locks is shadowed (the
@@ -1883,8 +1888,59 @@ static void Hold_Wait(void)
 	}
 }
 
+/* D3D8SHOT_TITLE_TAG: the build's name in the title bar. SetWindowText or a posted WM_SETTEXT would run the
+   program's window procedure, so the text goes to DefWindowProcW directly, and is read back by InternalGetWindowText
+   (GetWindowText sends WM_GETTEXT). Both, and GetAncestor, are newer than VC6's headers: found by name. */
+static WCHAR	TitleTag[64];		/* empty: off */
+static HWND		TitleWindow = NULL;
+
+static void Title_Apply(void)
+{
+	typedef int (WINAPI *InternalGetWindowTextType)(HWND, LPWSTR, int);
+	static InternalGetWindowTextType read_title = NULL;
+	WCHAR now[256], wanted[336];
+	char shown[336];
+	int n, suffix;
+	if (!TitleTag[0] || !TitleWindow || !IsWindow(TitleWindow)) return;
+	if (GetWindowThreadProcessId(TitleWindow, NULL) != GetCurrentThreadId()) return;	/* its own thread only */
+	if (!read_title) {
+		read_title = (InternalGetWindowTextType)GetProcAddress(GetModuleHandleA("user32.dll"), "InternalGetWindowText");
+		if (!read_title) return;
+	}
+	now[0] = 0;
+	n = read_title(TitleWindow, now, 256);
+	suffix = (int)wcslen(TitleTag) + 3;		/* " [tag]" */
+	if (wcscmp(now, TitleTag) == 0) return;
+	if (n >= suffix && now[n - suffix] == L' ' && now[n - suffix + 1] == L'[' && now[n - 1] == L']'
+			&& wcsncmp(now + n - suffix + 2, TitleTag, suffix - 3) == 0) return;
+	if (n > 0) _snwprintf(wanted, 335, L"%s [%s]", now, TitleTag);
+	else wcscpy(wanted, TitleTag);
+	wanted[335] = 0;
+	DefWindowProcW(TitleWindow, WM_SETTEXT, 0, (LPARAM)wanted);
+	WideCharToMultiByte(CP_ACP, 0, wanted, -1, shown, sizeof(shown), NULL, NULL);
+	shown[sizeof(shown) - 1] = 0;
+	Log("title: window %p: \"%s\"\n", TitleWindow, shown);
+}
+
+/* The window to tag: the top-level one of the window CreateDevice (or a Present) was given */
+static void Title_Window(HWND wnd)
+{
+	typedef HWND (WINAPI *GetAncestorType)(HWND, UINT);
+	GetAncestorType ancestor;
+	HWND root = NULL;
+	if (!TitleTag[0] || !wnd) return;
+	ancestor = (GetAncestorType)GetProcAddress(GetModuleHandleA("user32.dll"), "GetAncestor");
+	if (ancestor) root = ancestor(wnd, 2 /* GA_ROOT */);
+	TitleWindow = root ? root : wnd;
+	Title_Apply();
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
 {
+	if (TitleTag[0]) {
+		if (!TitleWindow) Title_Window(wnd);
+		else if ((Presented & 63) == 0) Title_Apply();
+	}
 	Frame_Present(dev);
 	if (FrameMap) *FrameMap = Presented;
 	if (FrameMap) Hold_Wait();
@@ -1906,6 +1962,8 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		}
 		if (DumpCount > 0) Hook_Dump(*device);
 		if (DrawLog || TraceFile) Hook_Draw_Log(*device);
+		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
+		Title_Window(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
 	}
 	return hr;
 }
@@ -2175,6 +2233,10 @@ static void Init(void)
 		}
 	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_TRIGGER", Trigger, sizeof(Trigger))) Trigger[0] = 0;
+	{
+		DWORD got = GetEnvironmentVariableW(L"D3D8SHOT_TITLE_TAG", TitleTag, 64);
+		if (got == 0 || got >= 64) TitleTag[0] = 0;
+	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_CAMERA", Camera, sizeof(Camera))) Camera[0] = 0;
 	if (Camera[0]) { strcpy(CameraTmp, Camera); strcat(CameraTmp, ".tmp"); }
 	if (GetEnvironmentVariableA("D3D8SHOT_DUMP", frames, sizeof(frames))) {

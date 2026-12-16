@@ -1203,7 +1203,7 @@ class Session:
                 self.out = f'{base}-{n}'
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
-        self.inst = clientrun.Inst(args.instance, args.exe, self.retail)
+        self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None))
         restore_info = self.inst.prepare(restore=not getattr(args, 'no_restore', False))
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
@@ -1235,6 +1235,7 @@ class Session:
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
         self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
+        self.window_tag = env.get('D3D8SHOT_TITLE_TAG') or None      # the title bar's build tag (clientrun.window_tag)
         if self.inst.det_switches:
             self.note(f'D3D8SHOT_CLOCK={env["D3D8SHOT_CLOCK"]}; {self.inst.det_switches}')
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
@@ -1285,7 +1286,8 @@ class Session:
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
-                  + (' (the retail client)' if self.retail else ''))
+                  + (' (the retail client)' if self.retail else '')
+                  + f', window tag {self.window_tag or "none"}')
         if self.retail and self.pid:
             import threading
             threading.Thread(target=clientrun.click_agree, args=(self.pid, 60), daemon=True).start()
@@ -2046,7 +2048,7 @@ class Session:
                    'gen': gens, 'gen_own': own, 'hand_own': hand_own, 'human_dropped': seen['human'], 'crash': crash[:1],
                    'out': self.out, 'seconds': round(ev.now() - t_start, 1),
                    'tick_start': tick_start, 'tick_input': tick_input, 'tick_end': gettickcount(),
-                   'login_failed': fail is not None and first and not reached_own}
+                   'login_failed': fail is not None and first and not reached_own, 'window_tag': self.window_tag}
             if self.virtual:
                 res['clock'] = 'virtual'
                 if self.sched:
@@ -2702,7 +2704,7 @@ def retail_check(args):
         man = os.path.join(OUT, f'retail-{stamp}-{side}.json')
         log = os.path.join(OUT, f'retail-{stamp}-{side}.log')
         cmd = [sys.executable, me, 'run'] + list(args.names) + extra + ['--manifest', man, '--out', OUT] + \
-              (['--messages'] if args.messages else [])
+              (['--messages'] if args.messages else []) + ([] if args.tag is None else ['--tag', args.tag])
         jobs[side] = (subprocess.Popen(cmd, stdout=open(log, 'w', encoding='utf-8'), stderr=subprocess.STDOUT,
                                        cwd=ROOT), man, log)
         time.sleep(2)                   # not the same second: the two session folders get distinct names anyway
@@ -3157,6 +3159,9 @@ def main(argv=None):
                          'barrier / no-advance / rebase switches of the exe (detswitches.py; test-plan section 11)')
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
+    ap.add_argument('--tag', metavar='TEXT',
+                    help='the window title\'s build tag in place of the one told from the exe ("" for none; '
+                         'clientrun.py window_tag)')
     ap.add_argument('--keep', action='store_true', help='keep the instance (default: clientrun.py cleans it at the end)')
     ap.add_argument('--no-restore', action='store_true',
                     help='keep files written by an earlier session in the instance (default: restore from pristine snapshot)')
@@ -3266,7 +3271,8 @@ def main(argv=None):
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
-                                      'failure': r.get('failure')} for r in results]}, f, indent=1)
+                                      'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
+                                     for r in results]}, f, indent=1)
     print(f'e2e: {len(scs) - bad} of {len(scs)} as expected in {time.time() - t0:.0f} s; logs under {OUT}')
     if not args.keep:
         import clientrun

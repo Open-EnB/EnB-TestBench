@@ -14,6 +14,12 @@ The exe: --exe PATH (another build runs in ours-mode, its .map beside it), else 
 CLIENT_DATA_ROOT, C:\\EnBDevelopment\\ClientPOC (release\\ and Data\\; the user's folder, its name kept): each run
 copies the exe and its map into the folder it runs in (release\\, or an instance's release\\).
 
+The window tag: every client this starts (run, replay, and through Inst.use_proxy e2e.py's) shows which build it is
+in its title bar, "<its title> [TAG]" (the d3d8shot proxy, D3D8SHOT_TITLE_TAG; window_tag below): client-exact;
+retail (the copy of 249f8524) as retail-ea with --ea (EA's final data) and retail-net7 without (Net-7's edited set);
+an EnB-Next build as next-transitional or next-portable, told from its path. Any other exe gets none. --tag TEXT
+says it instead (--tag "" for none). The title bar is outside the back buffer: shots and draw logs are unchanged.
+
 Several runs at once (builders): give each its own --instance NAME. The run then uses
 CLIENT_DATA_ROOT\\inst\\NAME\\release beside its own inst\\NAME\\Data (so the client's ..\\Data paths
 resolve): Data\\client\\ini and output are the instance's own copies, every other folder a junction to
@@ -184,10 +190,38 @@ def runs_as_retail(exe):
     return bool(exe) and os.path.basename(exe).lower() == 'client-exact.exe'
 
 
+RETAIL_SHA = '249f8524'                  # the start of the retail client.exe's SHA-256 (D69)
+
+
+def window_tag(exe, ea=False):
+    """The build's name for the window's title bar (D3D8SHOT_TITLE_TAG), or None when the exe is not one known:
+    client-exact, retail-ea / retail-net7 (the retail exe by its hash; ea: the run is over EA's data), and by its
+    path an EnB-Next build, next-transitional / next-portable."""
+    if not exe:
+        return None
+    if runs_as_retail(exe):
+        return 'client-exact'
+    if os.path.isfile(exe) and _sha256_file(exe).startswith(RETAIL_SHA):
+        return 'retail-ea' if ea else 'retail-net7'
+    parts = [p for p in re.split(r'[\\/]+', os.path.abspath(exe).lower()) if p]
+    name, folders = parts[-1], parts[:-1]
+    # under an EnB-Next checkout or worktree (a folder named so): the build folder says which
+    under = next((i for i, p in enumerate(folders) if p.startswith('enb-next')), None)
+    inside = [] if under is None else folders[under + 1:]
+    found = set()
+    if name.startswith('enb_transitional') or any(p.startswith('transitional') or 'tnext' in p for p in inside):
+        found.add('next-transitional')
+    if any(p.startswith('portable') for p in inside):
+        found.add('next-portable')
+    return found.pop() if len(found) == 1 else None
+
+
 class Inst:
     """Where a run happens: the release folder, or CLIENT_DATA_ROOT\\inst\\NAME\\release filled from it."""
-    def __init__(self, name=None, exe=None, retail=False, ea=False):
+    def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None):
         self.name = name
+        self.ea = ea
+        self.tag_given = tag             # --tag: the window tag in place of window_tag's ('' for none)
         self.source = EA_RELEASE if ea else RELEASE      # the DLLs and, beside it, the shared Data
         if ea and not os.path.isdir(EA_RELEASE):
             raise SystemExit(f'--ea: no {EA_RELEASE} (see docs/progress.md, P-EA1-1)')
@@ -210,6 +244,13 @@ class Inst:
             raise SystemExit('--instance: letters, digits, _ . - only')
         if retail and not name and not runs_as_retail(self.src_exe):
             raise SystemExit('--retail needs --instance (the release folder holds our client)')
+
+    @property
+    def window_tag(self):
+        """What the client's title bar shows beside its title, or None (D3D8SHOT_TITLE_TAG)."""
+        if self.tag_given is not None:
+            return self.tag_given or None
+        return window_tag(self.src_exe, self.ea)
 
     MANAGED_REL = {'release/client.exe', 'release/client.map', 'release/d3d8.dll'}
 
@@ -372,6 +413,11 @@ class Inst:
         shutil.copyfile(PROXY, proxy)
         env['D3D8SHOT_DIR'] = out
         env['D3D8SHOT_NOREGISTER'] = '1'     # D249: the client's DllRegisterServer call for BrowserEngine.dll does nothing
+        title = self.window_tag
+        if title:
+            env['D3D8SHOT_TITLE_TAG'] = title
+        elif self.tag_given is not None:     # --tag "": none; an unknown exe keeps one set by hand
+            env.pop('D3D8SHOT_TITLE_TAG', None)
         self.det_switches = None
         if detswitches.virtual(env):
             # the virtual clock's wall time is UTC, but the client's CRT reads its time zone (__tzset) before
@@ -815,7 +861,7 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
         args = ['-ENABLE_MESSAGES'] + list(args)
     try:
         p = subprocess.Popen([EXE] + list(args), cwd=RELEASE, env=env)
-        print(f'client pid {p.pid}', flush=True)
+        print(f'client pid {p.pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
         if messages:
             listener = start_listener(p.pid, out, seconds + 5)
         start = time.time()
@@ -943,7 +989,7 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
     last_input, killed, self_exit = None, None, False
     a, pid, start = start_antprox(inst, out, env, args)
     try:
-        print(f'antprox pid {a.pid}, client pid {pid}', flush=True)
+        print(f'antprox pid {a.pid}, client pid {pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
         if messages and pid:
             listener = start_listener(pid, out, seconds + 5)
         if inst.retail and pid:
@@ -1116,6 +1162,8 @@ def main():
     ap.add_argument('--instance', help='run in CLIENT_DATA_ROOT\\inst\\NAME\\release with its own logs, proxy and shots (several at once)')
     ap.add_argument('--exe', help='the exe to run (its .map beside it), e.g. another worktree\'s '
                     'build\\programs\\client\\client.exe (default: this tree\'s)')
+    ap.add_argument('--tag', metavar='TEXT',
+                    help='run / replay: the window title\'s tag in place of the one told from the exe ("" for none)')
     ap.add_argument('--retail', action='store_true',
                     help='replay: run a copy of the retail client under the d3d8shot input hooks (D190; needs --instance, --shots)')
     ap.add_argument('--ea', action='store_true',
@@ -1132,7 +1180,7 @@ def main():
         return clean(a.instance, a.older)
     if a.exe is not None and not os.path.isfile(a.exe):
         raise SystemExit(f'--exe {a.exe!r}: no such file (an empty --exe would run this tree\'s client instead)')
-    inst = Inst(a.instance, a.exe, a.retail, a.ea)
+    inst = Inst(a.instance, a.exe, a.retail, a.ea, a.tag)
     if a.command == 'run':
         run(a.seconds, a.fullscreen, a.args, a.shots, read_input(a.input) if a.input else None, inst, a.messages,
             restore=not a.no_restore)
