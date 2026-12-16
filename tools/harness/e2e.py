@@ -1136,6 +1136,7 @@ class Events:
 
 STABLE = '30,300,1'     # D3D8SHOT_STABLE: 30 frames and 300 ms of the same 2D-layer draws, no input since
 SINCE_LATE = 1.0        # wait-since: a step that starts more than this past its moment fails (the shot would be late)
+SINCE_LEAD = 60         # wait-since by the virtual clock: frames before its target at which the target is final
 
 
 def since_time(ev, matched, source, pattern, start_line):
@@ -1925,6 +1926,12 @@ class Session:
                                     f'in this scenario')
                         else:
                             by_clock = since_frame(hit, st['seconds'])
+                            # a sector entry's free Presents after the newest sync move the target later: computed
+                            # again from newer syncs until the client is SINCE_LEAD frames from it (only a load
+                            # inside that last stretch could still move it)
+                            while by_clock is not None and not fail and sched.frame() < by_clock - SINCE_LEAD:
+                                fail = reach(by_clock - SINCE_LEAD)
+                                by_clock = since_frame(hit, st['seconds'])
                             sched.waited(by_clock if by_clock is not None
                                          else ev.frame_of(hit) + framesched.frames_of(st['seconds']))
                             sched.exact = True

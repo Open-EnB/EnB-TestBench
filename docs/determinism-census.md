@@ -380,6 +380,48 @@ Proof (all with the barriers, no-advance and rebase on; fixed frames 3000, 4606,
 **10 of 10 equal** (draw logs and pixels), retail l7 / ours ol1 **10 of 10 equal**. world_entry with the rebase (w1)
 passes, the lag light off. The census's 'login screen frame-exact' now holds from the movie through frame 5000.
 
+### 7. The flight: the loading screen's Presents (builder flight, 2026-12-16)
+
+play1 under `--det` failed on every run (`expect-ink play1_p52`, 208 against 250; retail and ours, gate on or off):
+at 52 s of sector session 2 the target read 1.73k-1.85k where the real clock reads 3.58k. The virtual shot does have
+'Warp target reached' in its chat (test-plan §11 said it had not); what differs is where the player's ship is: the
+nameplate sits 35 px lower and 110 px right of the box, and the target panel shows the target from another side.
+
+**Where the runs part.** The test server's log (`.work/detrun/final-gate/retail-1`, against the real-clock run
+`.work/wt/seed/.work/runs/P1`, both from the LOGIN of session 2): the real client sent START_ACK 6.8 s after LOGIN,
+155 ms after the recording's START (recorded at 6.66 s) went out, so it had been waiting for it; the virtual client
+sent it 14.1 s after LOGIN. The recording's own flight starts right after START: the player's warp is WARP_INDEX 1
+at 8.2 s, 2 at 12.4 s, -1 (arrived) at 15.0 s. The virtual client entered the world a second before the warp ended
+and flew the rest from there. So the flight did not change, the client's entry into it did.
+
+**Why the load took 14 s of virtual time.** 859 frames from LOGIN to START_ACK, every one 16.667 ms (detclock_frames:
+no sleeps, no waits): the load is counted in Presents, not in work. `SpaceClientClass::Process_Packets` (0x7427C0,
+app/client/sclient.cpp) renders the loading view once per packet while the loading screen is up
+(`if (Task->Has_Focus() && LoadingView->IsLoading) LoadingView->Render(true)`, and `UIViewClass::Render` ends in
+`WW3D::End_Render`: a Present). The recorded session sends 753 packets before START (CREATEs, AUX_DATA, ITEM_BASE
+...); on the real clock each such render costs a millisecond or two (the real run: 670 frames a second), under the
+virtual clock each moved the clock a whole 60 Hz frame. The server's syncs show it: 450 packets served at 338616,
+then no network read for 329 frames (5.5 s virtual), 553 at 344200 (START among them), then 136 frames. The CORD pump
+(`CordMgrTask`, every 100 ms) never ran in between: the client was inside `Process_Packets`, nested in the kernel's
+one cycle.
+
+**The fix** (`D3D8SHOT_CLOCK_LOADPRESENT=PACKETS,FRAME`, detclock.c; retail and ours `742835,7446FD`, derived by
+`detcensus.py barrier` and set by detswitches.py with the other four): a Present whose nearer return address on the
+stack is PACKETS (after `Process_Packets`' call of the loading view's Render) does not move the virtual clock; the
+frame's own loading render (FRAME, `SpaceClientClass::Render` 0x744690) keeps its 60 Hz step, as does every Present
+in the world. The barrier still runs at each such Present (the texture loader's tasks still finish at a fixed
+Present). A packet loop then costs no virtual time, as on a fast machine, and the load is counted in kernel cycles
+(16.7 ms + the 1 ms `Switch_Thread` wait each). `detclock_frames.txt` has a ninth column (1 for such a Present) and
+`detclock.json` a `load_present` block: the count and the stack depth (words above the Present) at which each return
+address was found; one depth for each means no stale copy decided a Present.
+
+Frames are then no longer 1/60 s each across a sector entry, so e2e's `wait-since` on a test-server line under the
+gate counts virtual time: the target is the first frame whose virtual ms is the line's `t=` + S
+(`framesched.frame_at_ms`, from the newest `detnet_gate.txt` row). Before, it was the frame e2e happened to read the
+line at + 60 S: play6's `wait-since` in final-gate anchored at 6546 / 6556 / 6547 for the same line (`t=113950`,
+gate frame 6543 in all three runs), and its shots p35 and p27 came 1-12 frames apart (1.1-1.2 M pixels). That was
+play6's whole-frame difference.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
