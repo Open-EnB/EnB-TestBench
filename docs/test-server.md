@@ -164,7 +164,8 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
   side of both transports: the account login, the global server's key exchange, RC4 and messages to the ticket, the
   master's EA-UDP handshake and MASTER_JOIN, the sector's handshake, LOGIN, the recorded entry to START,
   LOGOFF_REQUEST) in lock-step with the server under `--pace manual` (each step of its clock is sent to the control
-  port as `advance N`), twice, and compares the two server logs with their time column: SAME (682 lines, 2026-12-16).
+  port as `advance N`), twice, and compares the two server logs with their time column: SAME (jupiter_karen 682
+  lines, station_karen 366 lines, 2026-12-16; logcmp masks the server's own loopback address, which a run picks).
   Its random input is fixed. `--python` runs the older `selftest.py` (the login and the global server only).
 
 ## 5. The world: a recorded sector entry
@@ -176,7 +177,10 @@ sends the recorded server messages after the recorded LOGIN up to and with START
 client's own LOGIN `time_sent` (its 4 bytes after the ticket) and the recorded server clock, so every recorded time
 in what follows stays consistent; REQUEST_TIME is answered on that clock plus TestClock's milliseconds since LOGIN;
 LOGOFF_REQUEST gets LOGOFF_CONFIRMATION. `scenarios/jupiter_karen.ini`: Karen's entry into Jupiter
-(`session_2026-10-21_111654`, `proxy:61469#9`, 647 messages to START), the characters of `charselect_two`.
+(`session_2026-10-21_111654`, `proxy:61469#9`, 647 messages to START), the characters of `charselect_two`;
+`scenarios/station_karen.ini`: her entry into the starbase Jove's Fury (sector 10701, `proxy:61469#7`, 334 messages
+to START, STARBASE_SET among them; her ticket to 10701). The recorded messages name the recorded character (its
+game id), so the slot's `Id` must be the recording's (Karen's 208841).
 
 ## 6. Runs (2026-12-15/16, this machine, e2e.py --testserver, the client lock)
 
@@ -185,7 +189,8 @@ LOGOFF_REQUEST gets LOGOFF_CONFIRMATION. `scenarios/jupiter_karen.ini`: Karen's 
 | `ts_charselect` | charselect_two | login, character select, both characters picked | PASS 3 of 3 | PASS 1 of 1 |
 | `ts_charcreate` | charselect_two | an empty slot, class, avatar, ship and name pages, Play Game: GLOBAL_CREATE_CHARACTER, the new list, the ticket, the master | PASS 2 of 2 | PASS 1 of 1 |
 | `ts_enter` | charselect_two | Enter: GLOBAL_TICKET, the master (EA-UDP handshake, MASTER_JOIN, CLIENT_REDIRECT), the sector's handshake and LOGIN | PASS 1 (and 1 FAIL on the old last step, fixed) | PASS 1 of 1 |
-| `ts_world` | jupiter_karen | the recorded entry: the client in space at Jupiter, START_ACK back | PASS 2 of 2 | PASS 1 of 1 |
+| `ts_world` | jupiter_karen | the recorded entry: the client in space at Jupiter, START_ACK back | PASS 4 of 4 | PASS 2 of 2 |
+| `ts_station` | station_karen | the recorded starbase entry: the client docked in Jove's Fury, the quit menu | PASS 1 of 1 | PASS 1 of 1 |
 | `ts_account` | jupiter_karen | UI-02's steps (ui_account.scn): the account menu, registration pages, every Previous out of creation, the server list, the world, Quit to Login | PASS 1 (and 1 FAIL on an opcode name, fixed) | PASS 1 of 1 |
 
 **What differs between runs** (`logcmp.py`, the server's message logs without the time column): the three retail

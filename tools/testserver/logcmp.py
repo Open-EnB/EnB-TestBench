@@ -1,5 +1,6 @@
 """Compares the test server's message logs of runs (testserver.log): every message in and out, in order, with
-the virtual time column left out unless --time (with --pace wall it is the host's pace, not the client's).
+the virtual time column left out unless --time (with --pace wall it is the host's pace, not the client's), and the
+server's own loopback address (each run picks the first free one) masked.
 
     python tools/testserver/logcmp.py RUN_A RUN_B [RUN_C ...] [--time] [--max N]
 
@@ -14,11 +15,21 @@ import sys
 
 
 def lines(path, keep_time):
+    """The log's lines; the server's own loopback address (its first line names it: each run picks the first free
+    one) is written ADDR, and its little-endian bytes in a payload (the galaxy entry, CLIENT_REDIRECT) xxxxxxxx."""
     if os.path.isdir(path):
         path = os.path.join(path, 'testserver.log')
-    out = []
+    out, address, packed = [], None, None
     for line in open(path, encoding='utf-8', errors='replace'):
         line = line.rstrip('\n')
+        if address is None:
+            m = re.search(r'listening on (\d+)\.(\d+)\.(\d+)\.(\d+)', line)
+            if m:
+                address = '.'.join(m.groups())
+                packed = bytes(int(x) for x in reversed(m.groups())).hex()
+        if address:
+            head, bar, payload = line.partition(' | ')
+            line = head.replace(address, 'ADDR') + bar + payload.replace(packed, 'x' * 8)
         if not keep_time:
             line = re.sub(r'^t=\d+ ', '', line)
         out.append(line)
