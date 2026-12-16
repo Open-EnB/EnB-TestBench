@@ -27,6 +27,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +55,15 @@ struct Options {
     std::uint16_t sector_port = 3500;
     std::uint16_t sector_data_port = 3102;
     std::uint16_t control_port = 3899;
+    std::string world;
+};
+
+// One recorded message of a world file (world_from_trace.py): direction, opcode, name, payload
+struct WorldMessage {
+    bool to_client = false;
+    std::uint16_t opcode = 0;
+    std::string name;
+    std::vector<std::uint8_t> payload;
 };
 
 void close_socket(SOCKET &s) {
@@ -584,11 +594,46 @@ private:
             const auto login = enb::decode_payload<enb::LoginPacket>(payload);
             log_.event(peer.name_, login.value ? "LOGIN of \"" + std::string(login.value->name.view()) +
                                                      "\", character " + std::to_string(login.value->ticket.character_id) +
-                                                     ": the world is not served yet"
+                                                     (world_.empty() ? ": the world is not served yet" : "")
                                                : std::string("LOGIN not decoded"));
+            if (login.value && !world_.empty()) {
+                // LOGIN's time_sent, its 4 bytes after the 64-byte ticket, echoed as they came
+                replay_entry(peer, payload.size() >= 68 ? payload.subspan(64, 4) : std::span<const std::uint8_t>{});
+            }
             return;
         }
         log_.event(peer.name_, "ignored");
+    }
+
+    // The recorded sector's answer to LOGIN, up to and with START: every server message after the recorded LOGIN,
+    // its CLIENT_SET_TIME echoing this client's LOGIN time (the recorded server clock kept, so the recorded times
+    // in what follows stay consistent with it). The client's own requests in between (GALAXY_MAP_REQUEST) were
+    // answered in the recording and are not waited for.
+    void replay_entry(CordPeer &peer, std::span<const std::uint8_t> client_sent) {
+        std::size_t i = 0;
+        while (i < world_.size() && !(!world_[i].to_client && world_[i].opcode == 2)) {
+            ++i;
+        }
+        int sent = 0;
+        for (++i; i < world_.size(); ++i) {
+            const auto &m = world_[i];
+            if (!m.to_client) {
+                continue;
+            }
+            std::vector<std::uint8_t> payload = m.payload;
+            std::string what = "(recorded)";
+            if (m.opcode == static_cast<std::uint16_t>(enb::PacketOpcode::set_client_time) && payload.size() >= 4 &&
+                client_sent.size() == 4) {
+                std::copy(client_sent.begin(), client_sent.end(), payload.begin());
+                what = "(recorded, the client's LOGIN time echoed)";
+            }
+            sector_.send_frame(peer, m.opcode, payload, m.name + " " + what);
+            ++sent;
+            if (m.opcode == 5) { // START
+                break;
+            }
+        }
+        log_.event(peer.name_, "the recorded entry sent: " + std::to_string(sent) + " messages");
     }
 
     // ---- the control port: the test's clock ----
@@ -650,6 +695,11 @@ private:
     std::vector<HttpConnection> http_;
     std::vector<HttpConnection> controls_;
     std::vector<std::unique_ptr<GlobalConnection>> globals_;
+
+public:
+    std::vector<WorldMessage> world_;
+
+private:
     int auth_count_ = 0;
     int global_count_ = 0;
     bool quit_ = false;
@@ -707,6 +757,7 @@ int run(int argc, char **argv) {
         else if (a == "--global-port") o.global_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--master-port") o.master_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--sector-port") o.sector_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--world") o.world = v;
         else if (a == "--control-port") o.control_port = static_cast<std::uint16_t>(std::stoi(v));
         else return usage();
     }
@@ -729,6 +780,30 @@ int run(int argc, char **argv) {
     TestClock clock;
     MessageLog log(clock, o.log);
     Server server(o, clock, log, *scenario, *key);
+    if (!o.world.empty()) {
+        std::ifstream world(o.world, std::ios::binary);
+        if (!world) {
+            std::fprintf(stderr, "%s: cannot be read\n", o.world.c_str());
+            return 1;
+        }
+        std::string line;
+        while (std::getline(world, line)) {
+            if (line.empty() || line[0] == '#') {
+                continue;
+            }
+            std::istringstream fields(line);
+            std::string dir, op, name, data;
+            fields >> dir >> op >> name >> data;
+            WorldMessage m;
+            m.to_client = dir == "s>c";
+            m.opcode = static_cast<std::uint16_t>(std::stoul(op, nullptr, 16));
+            m.name = name;
+            for (std::size_t i = 0; i + 1 < data.size(); i += 2) {
+                m.payload.push_back(static_cast<std::uint8_t>(std::stoi(data.substr(i, 2), nullptr, 16)));
+            }
+            server.world_.push_back(std::move(m));
+        }
+    }
     bool bound = false;
     if (o.bind == "auto") {
         for (std::uint32_t last = 2; last <= 254 && !bound; ++last) {
@@ -747,7 +822,8 @@ int run(int argc, char **argv) {
                             std::to_string(o.auth_port) + ", global " + std::to_string(o.global_port) + ", master " +
                             std::to_string(o.master_port) + " (data " + std::to_string(o.master_data_port) + "), sector " +
                             std::to_string(o.sector_port) + " (data " + std::to_string(o.sector_data_port) + "), control " + std::to_string(o.control_port) +
-                            ", pace " + o.pace);
+                            ", pace " + o.pace +
+                            (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages"));
     if (!o.ready.empty()) {
         std::ofstream ready(o.ready, std::ios::binary);
         ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port

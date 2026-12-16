@@ -44,16 +44,38 @@ def read_ready(path):
     return dict(line.strip().split('=', 1) for line in open(path) if '=' in line)
 
 
+def world_file(scenario):
+    """The scenario's [World] File (relative to the repository; under .work/: recorded game data stays out of git),
+    made from its Capture (a recording in machine.py's recordings folder) and Channel when missing; or None."""
+    import configparser
+    ini = configparser.ConfigParser(strict=False, comment_prefixes=(';', '#'), interpolation=None)
+    ini.optionxform = str
+    ini.read(scenario_path(scenario))
+    if not ini.has_option('World', 'File'):
+        return None
+    path = os.path.join(REPO, ini.get('World', 'File'))
+    if not os.path.isfile(path):
+        import machine
+        capture = os.path.join(machine.get('recordings'), ini.get('World', 'Capture'))
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'world_from_trace.py'), capture,
+                            '--channel', ini.get('World', 'Channel'), '--out', path], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f'the world file {path} could not be made: {r.stdout}{r.stderr}')
+    return path
+
+
 def start_server(out, scenario, pace='wall'):
     """The server for one run, its files in out; (Popen, ready dict). Exits if it does not come up in 10 s."""
     if not os.path.isfile(EXE):
         raise SystemExit(f'{EXE}: missing (python tools/testserver/run.py build)')
+    world = world_file(scenario)
     os.makedirs(out, exist_ok=True)
     ready = os.path.join(out, 'testserver.ready')
     if os.path.exists(ready):
         os.remove(ready)
     server = subprocess.Popen([EXE, '--scenario', scenario_path(scenario), '--key', KEY, '--pace', pace,
-                               '--log', os.path.join(out, 'testserver.log'), '--ready', ready],
+                               '--log', os.path.join(out, 'testserver.log'), '--ready', ready]
+                              + (['--world', world] if world else []),
                               cwd=out, stdout=open(os.path.join(out, 'testserver.out'), 'w'), stderr=subprocess.STDOUT)
     end = time.time() + 10
     while time.time() < end:

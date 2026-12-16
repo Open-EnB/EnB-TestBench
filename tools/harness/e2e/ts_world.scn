@@ -1,0 +1,13 @@
+name: TS-04 into the world from the test server: Karen's recorded entry into Jupiter replayed by the sector (LOGIN to START), the client in space
+# test-plan §11 (3S, one step on; the recorded entry is 3R's material). e2e.py --testserver jupiter_karen run ts_world.
+timeout: 300
+include _login_ts
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'master#1 <- MASTER_JOIN' within 60
+wait-event antprox 'the recorded entry sent' within 60
+# space never goes draws-stable (the planet turns): a fixed pause for the sector to load, then the shot
+alive 10
+shot world
+alive 2
