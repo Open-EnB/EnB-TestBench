@@ -1140,7 +1140,10 @@ class Session:
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
         self.inst = clientrun.Inst(args.instance, args.exe, self.retail)
-        self.inst.prepare()
+        restore_info = self.inst.prepare(restore=not getattr(args, 'no_restore', False))
+        if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
+            self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
+                      f'restored={len(restore_info["restored"])}, deleted={len(restore_info["deleted"])}')
         # 'tutorial: fresh': TutorialManagerClass::Read_Completed_File (0x6AD4B0) marks every character-creation
         # tutorial step completed (ClassSelectionIntro ... ShipCreationGeometry ... ChooseShard) while tutorial.dat
         # exists, so none of their voice lines play; without it the client runs as on a first start. Only the
@@ -2800,6 +2803,8 @@ def main(argv=None):
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
     ap.add_argument('--keep', action='store_true', help='keep the instance (default: clientrun.py cleans it at the end)')
+    ap.add_argument('--no-restore', action='store_true',
+                    help='keep files written by an earlier session in the instance (default: restore from pristine snapshot)')
     ap.add_argument('--separate', action='store_true', help='a client of its own for every scenario (default: one session)')
     ap.add_argument('--retail', action='store_true', help='run a copy of the retail client (needs --instance; D190); with --exe PATH, PATH run as retail is '
                     '(the two-stage exact image: the terms dialog, no stubs.log)')
