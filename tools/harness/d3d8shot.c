@@ -77,6 +77,19 @@
 **                   CreateDevice gets, looked at again every 64th Present, by DefWindowProcW(WM_SETTEXT) on the
 **                   window's own thread: no code of the program runs, and the title bar is not in the back buffer,
 **                   so shots and draw logs are unchanged. A fullscreen window has no title bar. Unset: nothing
+**   D3D8SHOT_FPUWATCH 1: the main thread's x87 control word (fpuwatch.c; x87 state is per thread, and fnstcw changes
+**                   none of it), to <D3D8SHOT_DIR>\fpuwatch.log: at the proxy's load, around CreateDevice and Reset
+**                   (CreateDevice without D3DCREATE_FPU_PRESERVE sets 24-bit precision), every 50th Present, and a
+**                   'CHANGE' line whenever it differs from the check before, with both calls and their return
+**                   addresses. Checked at every Present (entry, before and after the real one), the draw and
+**                   SetTransform calls, CreateTexture, CreateFileA, the virtual input's user32 imports, the program's
+**                   CoCreateInstance, and, under D3D8SHOT_CLOCK, every hooked time read, sleep, wait, CreateThread and
+**                   LoadLibrary / FreeLibrary (before and after, with the name). Every module the loader maps is named
+**                   too (LdrRegisterDllNotification), and each distinct projection matrix's m[0] and m[5] with the word
+**                   in force and the thread that set it. Unset: nothing
+**   D3D8SHOT_FPUWATCH_AT ADDR=BYTES[,...] (hex, with D3D8SHOT_FPUWATCH=1): the word, thread and arguments at the entry of
+**                   the program's function at ADDR, patched at CreateDevice where its code is BYTES exactly (fpuwatch.c).
+**                   Retail and a rebuilt exe can share one value: an address that does not match is left alone
 ** Output: d3d8shot.log, frame_NNNNN.bmp (24-bit), draws_NNNNN.bin.
 **
 ** The draw dump (D3D8SHOT_DUMP): every vertex and index buffer the program locks is shadowed (the
@@ -99,6 +112,7 @@
 #include <string.h>
 #include <float.h>
 #include "detclock.h"		/* the clock layer (D3D8SHOT_CLOCK, test-plan section 11) */
+#include "fpuwatch.h"		/* the x87 control word watch (D3D8SHOT_FPUWATCH) */
 
 /* IDirect3D8 slot 15 CreateDevice; IDirect3DDevice8 slots 15 Present, 16 GetBackBuffer,
    27 CreateImageSurface, 28 CopyRects; IDirect3DSurface8 slots 2 Release, 8 GetDesc,
@@ -378,6 +392,12 @@ static int ViewCount = 0, ViewSets = 0;
 static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, const float *m)
 {
 	int k = state == 256 ? 0 : state == 2 ? 1 : state == 3 ? 2 : -1;
+	if (Fpuwatch_On) {
+		DWORD ra;
+		FPUWATCH_RA(ra);
+		Fpuwatch_Check("SetTransform", ra);
+		if (state == 3) Fpuwatch_Projection(m, Presented + 1, ra);
+	}
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
 	if (TexLog && LogFrame && m && state >= 16 && state <= 23 && Presented + 1 == LogFrame) {
@@ -1435,6 +1455,7 @@ static void Lod_Init(const char *range, const char *dir)
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT minidx, UINT count, UINT start, UINT prims)
 {
 	int frame = Presented + 1;
+	FPUWATCH_HOOK("DrawIndexedPrimitive");
 	if (LOGGING()) Log_Draw(dev, 0, type, prims, count, 0);
 	if (TraceOn) Trace_Draw(dev, 0, type, prims, count, 0);
 	if (StableFrames) Stable_Draw(0, type, prims, count);
@@ -1491,6 +1512,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT mi
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT start, UINT prims)
 {
+	FPUWATCH_HOOK("DrawPrimitive");
 	if (LOGGING()) Log_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
 	if (TraceOn) Trace_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
 	if (StableFrames) Stable_Draw(1, type, prims, Prim_Verts(type, prims));
@@ -1500,6 +1522,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT 
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive_UP(void *dev, UINT type, UINT prims, const void *data, UINT stride)
 {
+	FPUWATCH_HOOK("DrawPrimitiveUP");
 	if (LOGGING()) Log_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
 	if (TraceOn) Trace_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
 	if (StableFrames) Stable_Draw(2, type, prims, Prim_Verts(type, prims));
@@ -1510,6 +1533,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive_UP(void *dev, UINT type, UI
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed_UP(void *dev, UINT type, UINT minidx, UINT count, UINT prims,
 	const void *idx, UINT fmt, const void *data, UINT stride)
 {
+	FPUWATCH_HOOK("DrawIndexedPrimitiveUP");
 	if (LOGGING()) Log_Draw(dev, 3, type, prims, count, stride);
 	if (TraceOn) Trace_Draw(dev, 3, type, prims, count, stride);
 	if (StableFrames) Stable_Draw(3, type, prims, count);
@@ -1659,7 +1683,9 @@ static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, U
 static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, UINT levels, DWORD usage, UINT format,
 	UINT pool, void **tex)
 {
-	HRESULT hr = RealCreateTexture(dev, w, h, levels, usage, format, pool, tex);
+	HRESULT hr;
+	FPUWATCH_HOOK("CreateTexture");
+	hr = RealCreateTexture(dev, w, h, levels, usage, format, pool, tex);
 	if (SUCCEEDED(hr) && tex && *tex) {
 		void **vtbl = *(void ***)*tex;
 		int i, kind = Tex_Kind(w, h, levels, usage, format, pool);
@@ -1921,6 +1947,7 @@ static void Frame_Present(void *dev)
 	if (DumpFile && !Dumping(Presented + 1)) Close_Dump();
 	if (DumpCount > 0) Hook_Dump(dev);		/* again: the runtime rewrites slots of its vtable copy */
 	if (DrawLog) Hook_Draw_Log(dev);
+	if (Fpuwatch_On) HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
 	if (StableFrames) {
 		Hook_Draw_Log(dev);
 		HOOK(dev, SLOT_SETTEXTURE, RealSetTexture, SetTextureType, Hook_Set_Texture);
@@ -2167,6 +2194,12 @@ static void Title_Window(HWND wnd)
 
 static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
 {
+	DWORD ra = 0;
+	HRESULT hr;
+	if (Fpuwatch_On) {
+		FPUWATCH_RA(ra);
+		Fpuwatch_Present(Presented + 1, ra);
+	}
 	if (TitleTag[0]) {
 		if (!TitleWindow) Title_Window(wnd);
 		else if ((Presented & 63) == 0) Title_Apply();
@@ -2175,13 +2208,43 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 	if (FrameMap) *FrameMap = Presented;
 	if (FrameMap) Hold_Wait();
 	if (Queue[0]) Schedule_Present(dev);
-	return RealPresent(dev, src, dst, wnd, dirty);
+	if (!Fpuwatch_On) return RealPresent(dev, src, dst, wnd, dirty);
+	Fpuwatch_Check("the real Present (entry)", ra);
+	hr = RealPresent(dev, src, dst, wnd, dirty);
+	Fpuwatch_Check("the real Present (return)", ra);
+	return hr;
+}
+
+/* IDirect3DDevice8::Reset, hooked under D3D8SHOT_FPUWATCH only: it sets the FPU up again */
+typedef HRESULT (STDMETHODCALLTYPE *ResetType)(void *, void *);
+static ResetType RealReset = NULL;
+#define SLOT_RESET				14
+static HRESULT STDMETHODCALLTYPE Hook_Reset(void *dev, void *params)
+{
+	DWORD ra;
+	WORD before;
+	HRESULT hr;
+	FPUWATCH_RA(ra);
+	Fpuwatch_Check("Reset (entry)", ra);
+	before = Fpuwatch_Word();
+	hr = RealReset(dev, params);
+	Fpuwatch_Device("Reset", 0, hr, ra, before);
+	return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UINT type, HWND wnd, DWORD flags,
 	void *params, void **device)
 {
-	HRESULT hr = RealCreateDevice(d3d, adapter, type, wnd, flags, params, device);
+	HRESULT hr;
+	DWORD ra = 0;
+	WORD before = 0;
+	if (Fpuwatch_On) {
+		FPUWATCH_RA(ra);
+		Fpuwatch_Check("CreateDevice (entry)", ra);
+		before = Fpuwatch_Word();
+	}
+	hr = RealCreateDevice(d3d, adapter, type, wnd, flags, params, device);
+	if (Fpuwatch_On) Fpuwatch_Device("CreateDevice", flags, hr, ra, before);		/* right after the real call */
 	Log("CreateDevice(adapter %u, type %u, flags %08lX) = %08lX\n", adapter, type, flags, hr);
 	TexMainTid = GetCurrentThreadId();
 	if (SUCCEEDED(hr) && device && *device) {
@@ -2192,6 +2255,11 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		}
 		if (DumpCount > 0) Hook_Dump(*device);
 		if (DrawLog || TraceFile) Hook_Draw_Log(*device);
+		if (Fpuwatch_On) {
+			HOOK(*device, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
+			HOOK(*device, SLOT_RESET, RealReset, ResetType, Hook_Reset);
+			Fpuwatch_Patch();
+		}
 		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
 		Title_Window(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
 	}
@@ -2221,7 +2289,9 @@ static FARPROC WINAPI Hook_GetProcAddress(HMODULE module, LPCSTR name)
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
-	HANDLE h = RealCreateFileA(name, access, share, sa, disposition, flags, templ);
+	HANDLE h;
+	FPUWATCH_HOOK("CreateFileA");
+	h = RealCreateFileA(name, access, share, sa, disposition, flags, templ);
 	Log("CreateFileA(\"%s\", %s%s, disposition %lu) = %s\n", name ? name : "(null)",
 		(access & GENERIC_READ) ? "R" : "", (access & GENERIC_WRITE) ? "W" : "", disposition,
 		h == INVALID_HANDLE_VALUE ? "failed" : "ok");
@@ -2351,29 +2421,42 @@ static void In_Take(LPMSG msg)
 }
 static BOOL WINAPI In_GetMessageA(LPMSG msg, HWND w, UINT a, UINT b)
 {
-	BOOL r = Real_GetMessageA(msg, w, a, b);
+	BOOL r;
+	FPUWATCH_HOOK("GetMessageA");
+	r = Real_GetMessageA(msg, w, a, b);
+	FPUWATCH_HOOK("GetMessageA (return)");		/* it runs the sent messages' window procedures */
 	if (r > 0) In_Take(msg);
 	return r;
 }
 static BOOL WINAPI In_PeekMessageA(LPMSG msg, HWND w, UINT a, UINT b, UINT f)
 {
-	BOOL r = Real_PeekMessageA(msg, w, a, b, f);
+	BOOL r;
+	FPUWATCH_HOOK("PeekMessageA");
+	r = Real_PeekMessageA(msg, w, a, b, f);
+	FPUWATCH_HOOK("PeekMessageA (return)");
 	if (r && (f & PM_REMOVE)) In_Take(msg);
 	return r;
 }
-static BOOL WINAPI In_GetCursorPos(LPPOINT p) { In_Screen(p); return TRUE; }
-static DWORD WINAPI In_GetMessagePos(void) { POINT p; In_Screen(&p); return MAKELONG((short)p.x, (short)p.y); }
+static BOOL WINAPI In_GetCursorPos(LPPOINT p) { FPUWATCH_HOOK("GetCursorPos"); In_Screen(p); return TRUE; }
+static DWORD WINAPI In_GetMessagePos(void)
+{
+	POINT p;
+	FPUWATCH_HOOK("GetMessagePos");
+	In_Screen(&p);
+	return MAKELONG((short)p.x, (short)p.y);
+}
 static BOOL WINAPI In_SetCursorPos(int x, int y)
 {
 	POINT p; p.x = x; p.y = y;
+	FPUWATCH_HOOK("SetCursorPos");
 	if (In_Window) ScreenToClient(In_Window, &p);
 	In_Cursor = p;
 	return TRUE;
 }
-static HWND WINAPI In_GetForegroundWindow(void) { return In_Window; }
-static HWND WINAPI In_GetActiveWindow(void) { return In_Window; }
-static SHORT WINAPI In_GetKeyState(int k) { BYTE s = In_Keys[k & 0xFF]; return (SHORT)(((s & 0x80) ? 0x8000 : 0) | (s & 1)); }
-static SHORT WINAPI In_GetAsyncKeyState(int k) { return (SHORT)((In_Keys[k & 0xFF] & 0x80) ? 0x8000 : 0); }
+static HWND WINAPI In_GetForegroundWindow(void) { FPUWATCH_HOOK("GetForegroundWindow"); return In_Window; }
+static HWND WINAPI In_GetActiveWindow(void) { FPUWATCH_HOOK("GetActiveWindow"); return In_Window; }
+static SHORT WINAPI In_GetKeyState(int k) { BYTE s; FPUWATCH_HOOK("GetKeyState"); s = In_Keys[k & 0xFF]; return (SHORT)(((s & 0x80) ? 0x8000 : 0) | (s & 1)); }
+static SHORT WINAPI In_GetAsyncKeyState(int k) { FPUWATCH_HOOK("GetAsyncKeyState"); return (SHORT)((In_Keys[k & 0xFF] & 0x80) ? 0x8000 : 0); }
 static BOOL WINAPI In_ClipCursor(const RECT *r) { return TRUE; }
 static BOOL WINAPI In_NoSetCursorPos(int x, int y) { return TRUE; }
 
@@ -2562,6 +2645,50 @@ static void Hook_Desktop(void)
 	EnumWindows(Dk_Move_Existing, (LPARAM)GetCurrentProcessId());
 }
 
+/* D3D8SHOT_FPUWATCH: the program's CoCreateInstance (COM loads a DLL and runs its setup) */
+typedef LONG (WINAPI *CoCreateInstanceType)(const GUID *, void *, DWORD, const GUID *, void **);
+static CoCreateInstanceType RealCoCreateInstance = NULL;
+static LONG WINAPI Hook_CoCreateInstance(const GUID *clsid, void *outer, DWORD context, const GUID *iid, void **out)
+{
+	DWORD ra;
+	WORD before;
+	LONG hr;
+	char name[48];
+	FPUWATCH_RA(ra);
+	Fpuwatch_Check("CoCreateInstance (entry)", ra);
+	before = Fpuwatch_Word();
+	hr = RealCoCreateInstance(clsid, outer, context, iid, out);
+	_snprintf(name, sizeof(name) - 1, "{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", clsid->Data1, clsid->Data2,
+		clsid->Data3, clsid->Data4[0], clsid->Data4[1], clsid->Data4[2], clsid->Data4[3], clsid->Data4[4], clsid->Data4[5],
+		clsid->Data4[6], clsid->Data4[7]);
+	name[sizeof(name) - 1] = 0;
+	Fpuwatch_Load("CoCreateInstance", name, ra, before);
+	return hr;
+}
+
+static void Hook_Com(void)
+{
+	unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	IMAGE_IMPORT_DESCRIPTOR *imp;
+	if (!Fpuwatch_On || !dir->VirtualAddress) return;
+	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
+		IMAGE_THUNK_DATA *names, *funcs;
+		if (stricmp((const char *)(base + imp->Name), "ole32.dll") != 0 || !imp->OriginalFirstThunk) continue;
+		names = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+		funcs = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+		for (; names->u1.AddressOfData; names++, funcs++) {
+			if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
+			if (strcmp((const char *)((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)names->u1.AddressOfData))->Name,
+					"CoCreateInstance") != 0) continue;
+			RealCoCreateInstance = (CoCreateInstanceType)funcs->u1.Function;
+			Patch((void **)&funcs->u1.Function, (void *)Hook_CoCreateInstance);
+			Log("hooked the program's CoCreateInstance import (D3D8SHOT_FPUWATCH)\n");
+		}
+	}
+}
+
 static void Init(void)
 {
 	char path[MAX_PATH], log[MAX_PATH], frames[512];
@@ -2636,6 +2763,7 @@ static void Init(void)
 	Hook_Imports();
 	Hook_Input();
 	Hook_Desktop();
+	Hook_Com();
 }
 
 /* Safety (D69), installed at DLL_PROCESS_ATTACH (the program imports d3d8.dll, so before its WinMain): the
@@ -2733,6 +2861,7 @@ void * WINAPI Direct3DCreate8(UINT version)
 	if (!RealCreate) return NULL;
 	d3d = RealCreate(version);
 	Log("Direct3DCreate8(%u) = %p\n", version, d3d);
+	FPUWATCH_HOOK("Direct3DCreate8 (return)");
 	if (d3d) {
 		void **slot = &VT(d3d, SLOT_CREATEDEVICE);
 		if (*slot != (void *)Hook_Create_Device) {
@@ -2760,9 +2889,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		char self[MAX_PATH];
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
 		Hook_Safety();
+		Fpuwatch_Init();		/* before the clock layer, whose hooks check the word; off without D3D8SHOT_FPUWATCH */
 		Detclock_Init(inst);
 		Detnet_Init();		/* the test server redirect (detnet.c), off without DETNET_SERVER */
 	}
+	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();

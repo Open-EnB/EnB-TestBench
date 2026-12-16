@@ -143,6 +143,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "detclock.h"
+#include "fpuwatch.h"
 
 enum {
 	F_TIMEGETTIME, F_GETTICKCOUNT, F_QPC, F_QPF, F_GETSYSTEMTIME, F_GETSYSTEMTIMEASFILETIME, F_GETLOCALTIME,
@@ -450,6 +451,7 @@ static unsigned __int64 Count(int fn, DWORD *raslot, int nargs, DWORD arg, int k
 {
 	unsigned __int64 now;
 	DWORD err = GetLastError();
+	if (Fpuwatch_On) Fpuwatch_Check(Funcs[fn].name, raslot[0]);		/* every hooked time read, sleep, wait */
 	EnterCriticalSection(&Lock);
 	Count_Locked(fn, raslot, nargs, arg, kind);
 	now = Now;
@@ -1001,10 +1003,38 @@ static HANDLE WINAPI H_CreateThread(LPSECURITY_ATTRIBUTES sa, DWORD stack, LPTHR
 
 static void Patch_All(void);
 
+/* D3D8SHOT_FPUWATCH: the control word before a load and after it (fpuwatch.c) */
+static WORD Fpu_Before(const char *what, DWORD ra)
+{
+	DWORD err;
+	if (!Fpuwatch_On) return 0;
+	err = GetLastError();
+	Fpuwatch_Check(what, ra);
+	SetLastError(err);
+	return Fpuwatch_Word();
+}
+
+static void Fpu_After(const char *what, const char *name, DWORD ra, WORD before)
+{
+	Fpuwatch_Load(what, name ? name : "(null)", ra, before);
+}
+
+static void Fpu_AfterW(const char *what, const WCHAR *name, DWORD ra, WORD before)
+{
+	char n[MAX_PATH];
+	DWORD err = GetLastError();
+	if (!name || !WideCharToMultiByte(CP_ACP, 0, name, -1, n, sizeof(n), NULL, NULL)) strcpy(n, "?");
+	n[sizeof(n) - 1] = 0;
+	SetLastError(err);
+	Fpuwatch_Load(what, n, ra, before);
+}
+
 static HMODULE WINAPI H_LoadLibraryA(LPCSTR name)
 {
+	WORD word = Fpu_Before("LoadLibraryA", ((DWORD *)&name)[-1]);
 	HMODULE m = REAL(F_LOADLIBRARYA, HMODULE (WINAPI *)(LPCSTR))(name);
 	DWORD err = GetLastError();
+	if (Fpuwatch_On) Fpu_After("LoadLibraryA", name, ((DWORD *)&name)[-1], word);
 	if (m) Patch_All();
 	SetLastError(err);
 	return m;
@@ -1012,8 +1042,10 @@ static HMODULE WINAPI H_LoadLibraryA(LPCSTR name)
 
 static HMODULE WINAPI H_LoadLibraryW(LPCWSTR name)
 {
+	WORD word = Fpu_Before("LoadLibraryW", ((DWORD *)&name)[-1]);
 	HMODULE m = REAL(F_LOADLIBRARYW, HMODULE (WINAPI *)(LPCWSTR))(name);
 	DWORD err = GetLastError();
+	if (Fpuwatch_On) Fpu_AfterW("LoadLibraryW", name, ((DWORD *)&name)[-1], word);
 	if (m) Patch_All();
 	SetLastError(err);
 	return m;
@@ -1021,8 +1053,10 @@ static HMODULE WINAPI H_LoadLibraryW(LPCWSTR name)
 
 static HMODULE WINAPI H_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 {
+	WORD word = Fpu_Before("LoadLibraryExA", ((DWORD *)&name)[-1]);
 	HMODULE m = REAL(F_LOADLIBRARYEXA, HMODULE (WINAPI *)(LPCSTR, HANDLE, DWORD))(name, file, flags);
 	DWORD err = GetLastError();
+	if (Fpuwatch_On) Fpu_After("LoadLibraryExA", name, ((DWORD *)&name)[-1], word);
 	if (m) Patch_All();
 	SetLastError(err);
 	return m;
@@ -1030,8 +1064,10 @@ static HMODULE WINAPI H_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 
 static HMODULE WINAPI H_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
 {
+	WORD word = Fpu_Before("LoadLibraryExW", ((DWORD *)&name)[-1]);
 	HMODULE m = REAL(F_LOADLIBRARYEXW, HMODULE (WINAPI *)(LPCWSTR, HANDLE, DWORD))(name, file, flags);
 	DWORD err = GetLastError();
+	if (Fpuwatch_On) Fpu_AfterW("LoadLibraryExW", name, ((DWORD *)&name)[-1], word);
 	if (m) Patch_All();
 	SetLastError(err);
 	return m;
@@ -1039,8 +1075,14 @@ static HMODULE WINAPI H_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
 
 static BOOL WINAPI H_FreeLibrary(HMODULE m)
 {
-	BOOL ok = REAL(F_FREELIBRARY, BOOL (WINAPI *)(HMODULE))(m);
-	DWORD err = GetLastError();
+	WORD word = Fpu_Before("FreeLibrary", ((DWORD *)&m)[-1]);
+	char name[24];
+	BOOL ok;
+	DWORD err;
+	if (Fpuwatch_On) sprintf(name, "%08lX", (DWORD)m);
+	ok = REAL(F_FREELIBRARY, BOOL (WINAPI *)(HMODULE))(m);
+	err = GetLastError();
+	if (Fpuwatch_On) Fpu_After("FreeLibrary", name, ((DWORD *)&m)[-1], word);
 	Patch_All();			/* marks a module gone from the loader's list dead (no reads of its code) */
 	SetLastError(err);
 	return ok;
