@@ -945,6 +945,10 @@ on the virtual clock:
 3. Frida injects its own runtime and threads, which can move the address space. Before trusting a result about
    addresses or a run's frames, compare the traced run against an untraced one (`compare-runs`).
 4. Keep scripts with the run (in its `.work` folder), so the trace can be repeated.
+5. A debugger or Frida attached to a `--det` client changes when objects die (2026-12-16, builder partlife): its
+   hooks cost real time on the threads they stop, so a thread that wakes on the real clock passes at other frames,
+   and heap addresses move. Compare a traced run only with traced runs, never with an untraced one, and prefer the
+   proxy's own logs (`detclock.log`, the LOD and draw traces), which a rerun repeats exactly.
 
 ## Quirks
 
