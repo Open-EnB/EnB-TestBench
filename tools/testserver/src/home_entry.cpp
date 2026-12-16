@@ -1,4 +1,5 @@
 #include "home_entry.h"
+#include "home_aux.h"
 
 #include "packets/gameplay_packets.h"
 #include "packets/packet_codec.h"
@@ -42,7 +43,7 @@ template <typename P> void push_packet(std::vector<HomeMessage> &out, const P &p
 }
 
 void push_aux(std::vector<HomeMessage> &out, std::int32_t game_id, const enb::AuxTree &tree, std::uint32_t now) {
-    auto sender = enb::AuxSender::include_all(tree);
+    auto sender = build_home_aux_sender(tree);
     const auto encoded = sender.encode_changes(tree, now);
     if (encoded.status != enb::AuxSendStatus::sent) {
         return;
@@ -196,7 +197,7 @@ std::vector<HomeMessage> build_home_entry(const Scenario &scenario, std::uint32_
                                           std::uint32_t server_now) {
     const auto &slot = scenario.slots[0];
     const auto player_id = static_cast<std::int32_t>(slot.character.id);
-    const auto ship_id = static_cast<std::int32_t>(scenario.tickets[0].character_id);
+    const auto ship_id = static_cast<std::int32_t>(0x40000000u | static_cast<std::uint32_t>(player_id));
     const std::string name(slot.avatar.first_name.view());
 
     std::vector<HomeMessage> out;
