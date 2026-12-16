@@ -100,8 +100,24 @@ bool character(const enb::Ini &ini, const std::string &section, std::int32_t slo
     floats(ini, section, "BodyWeight", a.body_weight);
     floats(ini, section, "HeadWeight", a.head_weight);
 
-    // Net-7's ticket (antreplay's HomeCharacter): the id with 0x40000000 set, the rest from the scenario
-    ticket.character_id = ini.get_int(section, "TicketCharacterId", static_cast<std::int32_t>(0x40000000 | c.id));
+    // Net-7's ticket (antreplay's HomeCharacter): the id with 0x40000000 set, the rest from the scenario.
+    // Parse TicketCharacterId as 64-bit so unsigned 32-bit values (e.g. 0xC92F0340) do not sign-extend.
+    if (ini.has_entry(section, "TicketCharacterId")) {
+        const auto raw = ini.get_string(section, "TicketCharacterId");
+        try {
+            std::size_t idx = 0;
+            ticket.character_id = std::stoll(raw, &idx, 0);
+            if (idx != raw.size()) {
+                error = section + ".TicketCharacterId: invalid integer '" + raw + "'";
+                return false;
+            }
+        } catch (const std::exception &) {
+            error = section + ".TicketCharacterId: invalid integer '" + raw + "'";
+            return false;
+        }
+    } else {
+        ticket.character_id = static_cast<std::int32_t>(0x40000000 | c.id);
+    }
     ticket.unknown_04 = ini.get_int(section, "TicketUnknown04", 0);
     ticket.unknown_08 = ini.get_int(section, "TicketUnknown08", 0);
     ticket.unknown_0c = ini.get_int(section, "TicketUnknown0C", 0);
