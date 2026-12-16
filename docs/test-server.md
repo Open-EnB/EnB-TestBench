@@ -153,12 +153,56 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
 - `run.py selftest` plays the client's side in Python (`selftest.py`: account login, key exchange, RC4, version,
   GLOBAL_CONNECT, the avatar list, the ticket).
 
-## 5. Runs
+## 5. The world: a recorded sector entry
 
-See the log entry of 2026-12-16 in the coordinator's notes and the run folders named there; the commands:
+A scenario's `[World]` names a world file (`File`, under `.work/`: recorded game data stays out of git), made on
+first use by `world_from_trace.py` from a recording in machine.py's recordings folder (`Capture`, decoded with
+AntaresProxy's `n7trace decode`) and one of its sector connections (`Channel`). On the client's LOGIN the sector
+sends the recorded server messages after the recorded LOGIN up to and with START; CLIENT_SET_TIME carries the
+client's own LOGIN `time_sent` (its 4 bytes after the ticket) and the recorded server clock, so every recorded time
+in what follows stays consistent; REQUEST_TIME is answered on that clock plus TestClock's milliseconds since LOGIN;
+LOGOFF_REQUEST gets LOGOFF_CONFIRMATION. `scenarios/jupiter_karen.ini`: Karen's entry into Jupiter
+(`session_2026-10-21_111654`, `proxy:61469#9`, 647 messages to START), the characters of `charselect_two`.
+
+## 6. Runs (2026-12-15/16, this machine, e2e.py --testserver, the client lock)
+
+| Scenario (e2e) | Server scenario | What it covers | Retail 249f8524 | Ours (client-exact) |
+|---|---|---|---|---|
+| `ts_charselect` | charselect_two | login, character select, both characters picked | PASS 3 of 3 | PASS 1 of 1 |
+| `ts_charcreate` | charselect_two | an empty slot, class, avatar, ship and name pages, Play Game: GLOBAL_CREATE_CHARACTER, the new list, the ticket, the master | PASS 2 of 2 | PASS 1 of 1 |
+| `ts_enter` | charselect_two | Enter: GLOBAL_TICKET, the master (EA-UDP handshake, MASTER_JOIN, CLIENT_REDIRECT), the sector's handshake and LOGIN | PASS 1 (and 1 FAIL on the old last step, fixed) | PASS 1 of 1 |
+| `ts_world` | jupiter_karen | the recorded entry: the client in space at Jupiter, START_ACK back | PASS 2 of 2 | PASS 1 of 1 |
+| `ts_account` | jupiter_karen | UI-02's steps (ui_account.scn): the account menu, registration pages, every Previous out of creation, the server list, the world, Quit to Login | PASS 1 (and 1 FAIL on an opcode name, fixed) | PASS 1 of 1 |
+
+**What differs between runs** (`logcmp.py`, the server's message logs without the time column): the three retail
+`ts_charselect` runs and ours are the SAME, line for line (16 lines). From the sector's LOGIN on, retail against
+retail and ours against retail differ only in values the client produces from its clock or its memory: LOGIN's
+`time_sent` (bytes 64-65) and bytes 96-128 of LOGIN, the echo in CLIENT_SET_TIME, CLIENT_CHAT_REQUEST's and
+REQUEST_TIME's first bytes, the server-clock answer (TestClock under `--pace wall`); GLOBAL_CREATE_CHARACTER's bytes
+after the NUL in the first and last name fields (87-102: what the client's buffers held) and the created
+character's appearance (avatar list bytes 754-809: the creation pages' random start). The shots differ run to run
+(frame numbers at one step 23,649 to 42,145): the client's clock is the host's until builder `clock`'s layer is in.
+These are the inputs §11 points 2 and 4 virtualise; the server adds none of its own.
+
+Commands:
 
     python tools/testserver/run.py build
     python tools/testserver/run.py selftest
     ENB_VC6_LOCAL=1 python tools/harness/run_reference.py build        # the proxy with detnet.c
     python C:/EnBDevelopment/EnB/.work/coord/clientlock.py ID --wait 60 -- \
         python tools/harness/e2e.py --testserver charselect_two --retail --instance NAME run ts_charselect
+    python tools/testserver/logcmp.py RUN_A RUN_B                      # two runs' server logs
+
+## 7. Traps
+
+- The ticket's character id: the client's `htonll` (0x8B4510) discards its two `htonl` results, so an int64 goes
+  as two little-endian halves, high first (EnB-Next's `i64`). Net-7 writes the id big-endian at ticket+16, which the
+  client reads as 0xC92F0340 for 0x40032FC9; it only echoes the ticket, so both work.
+- GLOBAL_CREATE_CHARACTER's 65-byte name is the account's (`LoginTaskClass::Unknown_48` sends `Username`); the
+  character's name is the avatar's first name.
+- After a create the client asks for the new character's ticket by itself, about 10 s later (a live retail run: 11 s).
+- The login screen's name field is disabled for a returning user: typing into it changes nothing; the account
+  comes from the instance's login.ini (`admin`). The server accepts any account unless `[Account] Name` is set.
+- Space never goes draws-stable (the planet turns): `wait-quiet proxy` there times out; use `alive N`.
+- clientlock.py runs `bash` as WSL's (System32), not Git Bash: hold the lock over a Python batch (`.work/batch.py`).
+- EnB-Next names opcode 152 `galaxy_map_init` (n7trace: GALAXY_MAP_REQUEST).
