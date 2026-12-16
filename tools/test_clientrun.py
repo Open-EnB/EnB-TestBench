@@ -1,0 +1,160 @@
+"""Unit tests for clientrun.Inst pristine snapshot and restore (no game data needed)."""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, 'harness'))
+
+
+def _touch(path, content=b'x', mtime=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(content)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+
+
+def _read(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+class InstPristineTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            import clientrun
+        except (ImportError, AttributeError, OSError):
+            self.skipTest('clientrun needs Windows')
+        self.cp = clientrun
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, 'ClientPOC')
+        self.rel = os.path.join(self.root, 'release')
+        self.data = os.path.join(self.root, 'Data')
+        self.exe_a = os.path.join(self.tmp.name, 'retail.exe')
+        self.exe_b = os.path.join(self.tmp.name, 'other.exe')
+        _touch(self.exe_a, b'MZ_RETAIL', 1700000000)
+        _touch(self.exe_b, b'MZ_OTHER', 1700000010)
+        _touch(os.path.join(self.rel, 'Mss32.dll'), b'MSS', 1700000001)
+        _touch(os.path.join(self.rel, 'chat.log'), b'old chat\n', 1700000002)
+        _touch(os.path.join(self.rel, 'tutorial.dat'), b'TUT', 1700000003)
+        _touch(os.path.join(self.rel, 'enb_client.log'), b'stray in shared\n', 1700000004)
+        _touch(os.path.join(self.data, 'client', 'ini', 'auth.ini'), b'Auth=0\n', 1700000005)
+        _touch(os.path.join(self.data, 'client', 'ini', 'keep.ini'), b'Keep=1\n', 1700000006)
+        _touch(os.path.join(self.data, 'client', 'output', 'login.ini'), b'tester\n', 1700000007)
+        _touch(os.path.join(self.data, 'client', 'art', 'shared.mix'), b'SHARED_MIX', 1700000008)
+        self.patches = [
+            mock.patch.object(self.cp, 'CLIENT_DATA_ROOT', self.root),
+            mock.patch.object(self.cp, 'RELEASE', self.rel),
+            mock.patch.object(self.cp, 'RETAIL', self.exe_a),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        inst_root = os.path.join(self.root, 'inst')
+        if os.path.isdir(inst_root):
+            for n in os.listdir(inst_root):
+                self.cp.remove_instance(os.path.join(inst_root, n))
+        self.tmp.cleanup()
+
+    def test_snapshot_and_selective_restore(self):
+        inst = self.cp.Inst('t1', retail=True)
+        info1 = inst.prepare()
+        self.assertTrue(info1['snapshot'])
+        self.assertEqual(info1['restored'], [])
+        self.assertEqual(info1['deleted'], [])
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'enb_client.log')))
+
+        # Simulate a session writing, modifying (same-size mtime-only and content), creating, and deleting files
+        auth_ini = os.path.join(inst.base, 'Data', 'client', 'ini', 'auth.ini')
+        keep_ini = os.path.join(inst.base, 'Data', 'client', 'ini', 'keep.ini')
+        login_ini = os.path.join(inst.base, 'Data', 'client', 'output', 'login.ini')
+        extra_ini = os.path.join(inst.base, 'Data', 'client', 'ini', 'auth.ini.bak')
+        extra_dir_file = os.path.join(inst.base, 'Data', 'client', 'output', 'sub', 'x.pld')
+        enb_log = os.path.join(inst.dir, 'enb_client.log')
+        chat_log = os.path.join(inst.dir, 'chat.log')
+        tut_dat = os.path.join(inst.dir, 'tutorial.dat')
+
+        _touch(auth_ini, b'Auth=127.0.0.1\n')
+        _touch(login_ini, b'tester\n', mtime=1700001234)  # content identical, mtime changed
+        _touch(extra_ini, b'backup\n')
+        _touch(extra_dir_file, b'PLD')
+        _touch(enb_log, b'client log\n')
+        _touch(chat_log, b'old chat\nnew chat\n')
+        os.remove(tut_dat)
+
+        with mock.patch('shutil.copy2', wraps=shutil.copy2) as spy_copy:
+            info2 = inst.prepare()
+        self.assertFalse(info2['snapshot'])
+        self.assertEqual(info2['deleted'], ['Data/client/ini/auth.ini.bak',
+                                              'Data/client/output/sub/x.pld',
+                                              'release/enb_client.log'])
+        self.assertEqual(info2['restored'], ['Data/client/ini/auth.ini',
+                                               'Data/client/output/login.ini',
+                                               'release/chat.log',
+                                               'release/tutorial.dat'])
+        # Only the 4 modified/deleted files were copied back; untouched keep.ini and Mss32.dll were not recopied
+        copied_dsts = {os.path.normcase(os.path.abspath(c.args[1])) for c in spy_copy.call_args_list}
+        self.assertNotIn(os.path.normcase(os.path.abspath(keep_ini)), copied_dsts)
+        self.assertEqual(_read(auth_ini), b'Auth=0\n')
+        self.assertEqual(int(os.stat(login_ini).st_mtime), 1700000007)
+        self.assertEqual(_read(chat_log), b'old chat\n')
+        self.assertEqual(_read(tut_dat), b'TUT')
+        self.assertFalse(os.path.exists(extra_ini))
+        self.assertFalse(os.path.exists(os.path.dirname(extra_dir_file)))
+        self.assertFalse(os.path.exists(enb_log))
+        # Shared junction target stayed untouched
+        self.assertEqual(_read(os.path.join(self.data, 'client', 'art', 'shared.mix')), b'SHARED_MIX')
+
+    def test_no_restore_preserves_writes(self):
+        inst = self.cp.Inst('t2', retail=True)
+        inst.prepare()
+        auth_ini = os.path.join(inst.base, 'Data', 'client', 'ini', 'auth.ini')
+        enb_log = os.path.join(inst.dir, 'enb_client.log')
+        _touch(auth_ini, b'Auth=dirty\n')
+        _touch(enb_log, b'kept log\n')
+
+        info = inst.prepare(restore=False)
+        self.assertEqual(info, {'restored': [], 'deleted': [], 'snapshot': False})
+        self.assertEqual(_read(auth_ini), b'Auth=dirty\n')
+        self.assertTrue(os.path.exists(enb_log))
+
+    def test_exe_switch_not_overwritten_by_pristine(self):
+        inst_a = self.cp.Inst('t3', exe=self.exe_a, retail=True)
+        inst_a.prepare()
+        self.assertEqual(_read(inst_a.exe), b'MZ_RETAIL')
+
+        inst_b = self.cp.Inst('t3', exe=self.exe_b, retail=True)
+        inst_b.prepare()
+        self.assertEqual(_read(inst_b.exe), b'MZ_OTHER')
+
+    def test_preexisting_dirty_instance_without_pristine_gets_clean_snapshot(self):
+        inst = self.cp.Inst('t4', retail=True)
+        inst.prepare(restore=False)
+        auth_ini = os.path.join(inst.base, 'Data', 'client', 'ini', 'auth.ini')
+        enb_log = os.path.join(inst.dir, 'enb_client.log')
+        _touch(auth_ini, b'Auth=dirty\n')
+        _touch(enb_log, b'dirty log\n')
+
+        info = inst.prepare(restore=True)
+        self.assertTrue(info['snapshot'])
+        self.assertEqual(_read(auth_ini), b'Auth=0\n')
+        self.assertFalse(os.path.exists(enb_log))
+
+    def test_clean_removes_pristine_and_keeps_shared_data(self):
+        inst = self.cp.Inst('t5', retail=True)
+        inst.prepare()
+        self.assertTrue(os.path.isdir(inst.pristine))
+        self.cp.clean('t5')
+        self.assertFalse(os.path.exists(inst.base))
+        self.assertTrue(os.path.isfile(os.path.join(self.data, 'client', 'art', 'shared.mix')))
+
+
+if __name__ == '__main__':
+    unittest.main()

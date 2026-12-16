@@ -230,8 +230,8 @@ def cmd_run(a):
                 removed.append(p)
         run_dir = os.path.join(a.out, f'run-{k}')
         os.makedirs(run_dir, exist_ok=True)
-        cmd = [sys.executable, e2e, '--live', '--db-snapshot', '7', '--keep', '--instance', a.instance,
-               '--out', os.path.join(run_dir, 'e2e')]
+        cmd = [sys.executable, e2e, '--live', '--db-snapshot', '7', '--keep', '--no-restore',
+               '--instance', a.instance, '--out', os.path.join(run_dir, 'e2e')]
         cmd += ['--retail'] if a.retail else ['--exe', exe]
         cmd += ['run', a.scenario]
         t0 = time.time()

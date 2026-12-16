@@ -97,10 +97,13 @@ builds did) has every G_ASSERT / FAIL_IF line of stubs.log appended to messages.
 """
 import argparse
 import datetime
+import hashlib
+import json
 import threading
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -191,6 +194,8 @@ class Inst:
             raise SystemExit('--ea needs --instance')
         self.base = None if not name else os.path.join(os.path.dirname(self.source), 'inst', name)
         self.dir = RELEASE if not name else os.path.join(self.base, 'release')
+        self.pristine = None if not self.base else os.path.join(self.base, '.pristine')
+        self.last_restore = None
         # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log); the exact
         # image, ours by default (D326), always runs so
         self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
@@ -204,15 +209,28 @@ class Inst:
         if retail and not name and not runs_as_retail(self.src_exe):
             raise SystemExit('--retail needs --instance (the release folder holds our client)')
 
-    def prepare(self):
+    MANAGED_REL = {'release/client.exe', 'release/client.map', 'release/d3d8.dll'}
+
+    def _manifest_path(self):
+        return os.path.join(self.pristine, 'manifest.json')
+
+    def prepare(self, restore=True):
         if not os.path.isfile(self.src_exe):
             raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client-exact, '
                              f'or give --exe PATH)')
+        info = {'restored': [], 'deleted': [], 'snapshot': False}
+        need_snapshot = False
         if self.name:
+            manifest = self._manifest_path()
+            if restore and os.path.isfile(manifest):
+                info = self._restore_pristine()
+            elif restore:
+                need_snapshot = True
+                self._reset_untracked_instance()
             os.makedirs(self.dir, exist_ok=True)
             self._data()
             skip = {'client.exe', 'client.map', 'd3d8.dll', 'stubs.log', '_except.txt', 'd3d8shot.log',
-                    'authlogin.log', 'stderr.txt'}
+                    'authlogin.log', 'enb_client.log', 'stderr.txt'}
             for f in os.listdir(self.source):
                 if f.lower() not in skip and os.path.isfile(os.path.join(self.source, f)):
                     self._copy(os.path.join(self.source, f), os.path.join(self.dir, f))
@@ -230,6 +248,97 @@ class Inst:
         for f in (self.log, self.exc):
             if os.path.exists(f):
                 os.remove(f)
+        if need_snapshot:
+            self._take_pristine()
+            info['snapshot'] = True
+        self.last_restore = info
+        return info
+
+    def _reset_untracked_instance(self):
+        """If an instance directory already exists without a pristine snapshot, clear owned Data subtrees and
+        release files (except managed exe/map/proxy) so the snapshot taken right after setup is clean."""
+        if not os.path.exists(self.base):
+            return
+        for own in self.OWN:
+            p = os.path.join(self.base, 'Data', 'client', own)
+            if os.path.isdir(p) and not _is_link(p):
+                shutil.rmtree(p)
+        if os.path.isdir(self.dir):
+            for f in os.listdir(self.dir):
+                if f.lower() not in ('client.exe', 'client.map', 'd3d8.dll'):
+                    p = os.path.join(self.dir, f)
+                    if os.path.isfile(p):
+                        _remove_file(p)
+
+    def _take_pristine(self):
+        """Snapshot the instance's own files (skipping junctions and managed binaries) once into .pristine."""
+        tmp = self.pristine + '.tmp'
+        if os.path.exists(tmp):
+            shutil.rmtree(tmp)
+        files_dir = os.path.join(tmp, 'files')
+        os.makedirs(files_dir, exist_ok=True)
+        files, dirs = {}, []
+        for dirpath, filenames, _ in _walk_own(self.base, skip_dirs=('.pristine', '.pristine.tmp')):
+            rel_dir = os.path.relpath(dirpath, self.base).replace('\\', '/')
+            if rel_dir != '.':
+                dirs.append(rel_dir.lower())
+            for fn in filenames:
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, self.base).replace('\\', '/')
+                k = rel.lower()
+                if k in self.MANAGED_REL:
+                    continue
+                dst = os.path.join(files_dir, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(full, dst)
+                st = os.lstat(full)
+                files[k] = {'rel': rel, 'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'sha256': _sha256_file(full)}
+        with open(os.path.join(tmp, 'manifest.json'), 'w', encoding='utf-8', newline='\n') as f:
+            json.dump({'files': files, 'dirs': sorted(set(dirs))}, f)
+        if os.path.exists(self.pristine):
+            shutil.rmtree(self.pristine)
+        os.replace(tmp, self.pristine)
+
+    def _restore_pristine(self):
+        """Restore only files created, changed, or deleted since the instance's pristine snapshot."""
+        with open(self._manifest_path(), encoding='utf-8') as f:
+            man = json.load(f)
+        m_files = man['files']
+        m_dirs = set(man.get('dirs', ()))
+        files_root = os.path.join(self.pristine, 'files')
+        seen, extra_dirs = set(), []
+        restored, deleted = [], []
+        for dirpath, filenames, _ in _walk_own(self.base, skip_dirs=('.pristine', '.pristine.tmp')):
+            rel_dir = os.path.relpath(dirpath, self.base).replace('\\', '/')
+            if rel_dir != '.' and rel_dir.lower() not in m_dirs:
+                extra_dirs.append(dirpath)
+            for fn in filenames:
+                full = os.path.join(dirpath, fn)
+                rel = os.path.relpath(full, self.base).replace('\\', '/')
+                k = rel.lower()
+                if k in self.MANAGED_REL:
+                    continue
+                seen.add(k)
+                if k not in m_files:
+                    _remove_file(full)
+                    deleted.append(rel)
+                    continue
+                entry = m_files[k]
+                st = os.lstat(full)
+                if st.st_size != entry['size'] or st.st_mtime_ns != entry['mtime_ns'] or _sha256_file(full) != entry['sha256']:
+                    _copy_pristine_file(os.path.join(files_root, entry['rel']), full)
+                    restored.append(entry['rel'])
+        for k, entry in m_files.items():
+            if k not in seen:
+                dst = os.path.join(self.base, entry['rel'])
+                _copy_pristine_file(os.path.join(files_root, entry['rel']), dst)
+                restored.append(entry['rel'])
+        for d in sorted(extra_dirs, key=len, reverse=True):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+        return {'restored': sorted(restored), 'deleted': sorted(deleted), 'snapshot': False}
 
     def _own_mutex(self):
         """The instance's copy of the exe gets a mutex name of its own (same length), so several clients run side by
@@ -655,9 +764,9 @@ def exit_report(antprox_out, last_input, killed):
         print(f'client exit: exited by itself at {m.group(1)[9:]} (no input posted)')
 
 
-def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=False):
+def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=False, restore=True):
     inst = inst or Inst()
-    inst.prepare()
+    inst.prepare(restore=restore)
     RELEASE, EXE = inst.dir, inst.exe
     env = dict(os.environ)
     proxy = None
@@ -789,8 +898,8 @@ def start_antprox(inst, out, env, args, mode=None, extra=()):
     return a, pid, start
 
 
-def replay(seconds, shots, steps, inst, messages=False, args=()):
-    inst.prepare()
+def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
+    inst.prepare(restore=restore)
     env = dict(os.environ)
     out = inst.shots_dir('replay-' if not inst.name else '')
     os.makedirs(out, exist_ok=True)
@@ -870,11 +979,59 @@ def _is_link(p):
     return os.path.islink(p) or bool(getattr(os.lstat(p), 'st_reparse_tag', 0))
 
 
-def _walk_own(base):
-    """os.walk over base that never enters a junction; yields (dirpath, files, links)."""
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _remove_file(path):
+    for attempt in range(10):
+        try:
+            os.remove(path)
+            return
+        except PermissionError as e:
+            if getattr(e, 'winerror', None) == 5:
+                try:
+                    os.chmod(path, stat.S_IWRITE)
+                except OSError:
+                    pass
+            if attempt == 9:
+                raise
+            time.sleep(0.2)
+
+
+def _copy_pristine_file(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    for attempt in range(10):
+        try:
+            shutil.copy2(src, dst)
+            return
+        except PermissionError as e:
+            if getattr(e, 'winerror', None) == 5 and os.path.exists(dst):
+                try:
+                    os.chmod(dst, stat.S_IWRITE)
+                except OSError:
+                    pass
+            if attempt == 9:
+                raise
+            time.sleep(0.2)
+
+
+def _walk_own(base, skip_dirs=()):
+    """os.walk over base that never enters a junction or skipped top-level dir; yields (dirpath, files, links)."""
+    skip = {s.lower() for s in skip_dirs}
     for dirpath, dirnames, files in os.walk(base):
         links = [d for d in dirnames if _is_link(os.path.join(dirpath, d))]
-        dirnames[:] = [d for d in dirnames if d not in links]
+        drop = set(links)
+        if os.path.normcase(dirpath) == os.path.normcase(base):
+            drop |= {d for d in dirnames if d.lower() in skip}
+        dirnames[:] = [d for d in dirnames if d not in drop]
         yield dirpath, files, links
 
 
@@ -933,6 +1090,8 @@ def main():
                     help='run over EA\'s final data, ClientPOC_EA (needs --instance; the exe is still this tree\'s client, --exe\'s or --retail\'s)')
     ap.add_argument('--messages', action='store_true',
                     help='-ENABLE_MESSAGES and msglisten.py beside the client: <shots dir>\\messages.log')
+    ap.add_argument('--no-restore', action='store_true',
+                    help='run / replay: keep files written by an earlier session in the instance (default: restore from pristine snapshot)')
     ap.add_argument('args', nargs='*')
     a = ap.parse_args()
     if a.command == 'clean':
@@ -943,11 +1102,12 @@ def main():
         raise SystemExit(f'--exe {a.exe!r}: no such file (an empty --exe would run this tree\'s client instead)')
     inst = Inst(a.instance, a.exe, a.retail, a.ea)
     if a.command == 'run':
-        run(a.seconds, a.fullscreen, a.args, a.shots, read_input(a.input) if a.input else None, inst, a.messages)
+        run(a.seconds, a.fullscreen, a.args, a.shots, read_input(a.input) if a.input else None, inst, a.messages,
+            restore=not a.no_restore)
     elif a.command == 'replay':
         if not a.input:
             raise SystemExit('replay needs --input FILE')
-        replay(a.seconds, a.shots, read_input(a.input), inst, a.messages, a.args)
+        replay(a.seconds, a.shots, read_input(a.input), inst, a.messages, a.args, restore=not a.no_restore)
     else:
         digest(inst)
 
