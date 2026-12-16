@@ -202,6 +202,45 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
     return '\n'.join(lines)
 
 
+def run_health(run_dir):
+    """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
+    the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
+    (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s). A run under contention
+    (detrun --parallel) that reaches one of these is no longer on the virtual clock alone; each is 0 in a sound run.
+    {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server'}"""
+    import json
+    h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server'), 0)
+    if not os.path.isdir(run_dir):
+        return h
+    for name in sorted(os.listdir(run_dir)):
+        d = os.path.join(run_dir, name)
+        if not os.path.isdir(d):
+            continue
+        h['sessions'] += 1
+        try:
+            with open(os.path.join(d, 'detclock.json'), encoding='utf-8', errors='replace') as f:
+                b = json.load(f).get('barrier') or {}
+            h['barrier_timeouts'] += int(b.get('timeouts', 0))
+            h['worker_timeouts'] += int(b.get('worker_timeouts', 0))
+        except (OSError, ValueError):
+            pass
+        for fn, key, pat in (('detnet.log', 'gate_lost_client', 'counted lost'),
+                             ('testserver.log', 'gate_lost_server', 'the rest counted lost')):
+            try:
+                with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
+                    h[key] += sum(1 for line in f if pat in line)
+            except OSError:
+                pass
+    return h
+
+
+def health_line(label, h):
+    bad = {k: v for k, v in h.items() if k != 'sessions' and v}
+    return (f'detrun: {label}: {h["sessions"]} session(s), '
+            + ('no barrier timeout, no gate byte lost' if not bad
+               else 'REAL TIME LEAKED: ' + ', '.join(f'{k} {v}' for k, v in bad.items())))
+
+
 def _unique_out_dir(base=DEFAULT_OUT_BASE):
     stamp = time.strftime('%Y%m%d-%H%M%S')
     cand = os.path.join(base, stamp)
@@ -340,7 +379,15 @@ def main(argv=None):
         return rc, secs
 
     t_all = time.time()
-    results = run_all(jobs, args.parallel, one)
+    import hostload
+    load = hostload.Sample(2.0, os.path.join(out_dir, 'hostload.csv')).start()
+    try:
+        results = run_all(jobs, args.parallel, one)
+    finally:
+        load.stop()
+    print(f'detrun: {load.summary_line()}', flush=True)
+    for label, _ in runs:
+        print(health_line(label, run_health(run_dirs[label])), flush=True)
     run_rcs = {label: rc for label, (rc, _) in results.items()}
     print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time'
           f' (the runs\' own times add up to {sum(s for _, s in results.values()):.1f}s)', flush=True)

@@ -9,9 +9,9 @@ there speaks the exclusive half and waits for the slots as for any holder). It l
 (C:/EnBDevelopment/EnB/.work/coord, ENB_CLIENTLOCK_ROOT overrides):
 
 - client.lockdir (atomic mkdir, owner.json {id, pid, t}) is held by an exclusive run, or by the slot holders as a
-  group (owner.json mode "slots", its pid a live holder's, t refreshed every HEARTBEAT seconds while any slot is
-  held, so an older script never takes it over as stale). An exclusive run older than 25 minutes, or whose pid is
-  gone, is taken over, as before.
+  group (owner.json mode "slots", its pid a live holder's). t is refreshed every HEARTBEAT seconds by a live
+  holder, so a waiting script (this one or the older copy, whose rule is "older than 25 minutes or its pid gone")
+  takes the lock over only when its holder's pid is gone.
 - client.slots/K.lockdir (K = 0 .. N-1) is one slot holder each. N is ENB_CLIENT_SLOTS, else SLOTS (4).
 - client.meta.lockdir is held for the moment a slot joins or leaves (so the last one out and a new one in never
   race on client.lockdir); stale after 30 s.
@@ -231,6 +231,15 @@ def heartbeat(p, stop):
                     write_json(p['owner'], {'id': 'slots', 'mode': 'slots', 'pid': pid, 't': time.time()})
 
 
+def heartbeat_exclusive(p, stop):
+    """While this process holds the lock alone: its owner.json's time fresh, so a run longer than STALE (a battery)
+    is not taken over by a waiting script as stale; a hung holder is still taken over once its pid is gone."""
+    while not stop.wait(HEARTBEAT):
+        o = read_json(p['owner'])
+        if o and o.get('pid') == os.getpid() and o.get('mode') != 'slots':
+            write_json(p['owner'], dict(o, t=time.time()))
+
+
 def status(p=None):
     p = p or paths()
     if not os.path.isdir(p['lock']):
@@ -307,8 +316,8 @@ def main(argv=None):
     what = f'slot {how[1]} of {slot_count()}' if how[0] == 'slot' else 'lock'
     print(f'clientlock.py: {what} taken by {ident} after {int(time.time() - t0)} s', flush=True)
     stop = threading.Event()
-    if how[0] == 'slot':
-        threading.Thread(target=heartbeat, args=(paths(), stop), daemon=True).start()
+    threading.Thread(target=heartbeat if how[0] == 'slot' else heartbeat_exclusive, args=(paths(), stop),
+                     daemon=True).start()
     try:
         return subprocess.call(cmd)
     finally:

@@ -97,6 +97,19 @@ class LockTest(unittest.TestCase):
         self.assertIn('slots: 1 of 2 held: 0 me', r.stdout)
         self.assertEqual(clientlock.status(self.p), 'free')
 
+    def test_exclusive_heartbeat_keeps_time_fresh(self):
+        import threading
+        self.assertTrue(clientlock.try_exclusive('a', self.p))
+        clientlock.write_json(self.p['owner'], {'id': 'a', 'pid': os.getpid(), 't': time.time() - 3600})
+        stop = threading.Event()
+        with mock.patch.object(clientlock, 'HEARTBEAT', 0.05):
+            t = threading.Thread(target=clientlock.heartbeat_exclusive, args=(self.p, stop))
+            t.start()
+            time.sleep(0.3)
+            stop.set()
+            t.join()
+        self.assertLess(time.time() - clientlock.read_json(self.p['owner'])['t'], 5)
+
 
 class DeskguardTest(unittest.TestCase):
     def test_launch_flags(self):
@@ -123,6 +136,19 @@ class DeskguardTest(unittest.TestCase):
         s = deskguard.sample(deskguard._user32(), {-1})
         self.assertFalse(s['foreground'] or s['focus'] or s['capture'] or s['on_screen'])
         self.assertEqual(s['windows'], [])
+
+
+class HostloadTest(unittest.TestCase):
+    def test_summary_of_rows(self):
+        import hostload
+        s = hostload.Sample()
+        self.assertEqual(s.summary()['samples'], 0)
+        self.assertIn('host: no samples', s.summary_line())
+        s.rows = [(0, 9.0, 10.0, 0, 0.0, 0.0, 0), (2, 7.5, 50.0, 3, 1.2, 30.0, 3), (4, 8.0, 30.0, 2, 0.8, 20.0, 2)]
+        r = s.summary()
+        self.assertEqual((r['max_clients'], r['min_avail_gb'], r['max_client_gb']), (3, 7.5, 1.2))
+        self.assertEqual((r['cpu_avg'], r['cpu_max'], r['client_cpu_avg']), (40.0, 50.0, 25.0))
+        self.assertIn('up to 3 clients', s.summary_line())
 
 
 if __name__ == '__main__':

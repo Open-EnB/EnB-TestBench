@@ -346,8 +346,9 @@ class Inst:
         """A client started without antprox (the test server, tools/testserver/run.py start) gets its own mutex name
         however it runs: retail's copy and the exact image's too (prepare() leaves those alone, as antprox renames
         the mutex in memory for the retail build it knows, and knows it by its bytes). Their renamed copy is stamped
-        a second older than the source, so the next prepare() copies the original back."""
-        if self.name:
+        a second older than the source, so the next prepare() copies the original back. ENB_OWN_MUTEX=0: not renamed
+        (one such client at a time)."""
+        if self.name and os.environ.get('ENB_OWN_MUTEX', '1') != '0':
             self._own_mutex(keep_time=not self.retail)
 
     def _own_mutex(self, keep_time=True):

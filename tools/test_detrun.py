@@ -362,5 +362,29 @@ class ParallelTest(unittest.TestCase):
             self.assertNotIn(lock_file, seen[0])
 
 
+class HealthTest(unittest.TestCase):
+    def test_counts_timeouts_and_lost_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = os.path.join(tmp, '20261216-000001-session')
+            b = os.path.join(tmp, '20261216-000002-session')
+            os.makedirs(a)
+            os.makedirs(b)
+            with open(os.path.join(a, 'detclock.json'), 'w') as f:
+                f.write('{"barrier": {"timeouts": 0, "worker_timeouts": 0}}')
+            with open(os.path.join(b, 'detclock.json'), 'w') as f:
+                f.write('{"barrier": {"timeouts": 2, "worker_timeouts": 1}}')
+            with open(os.path.join(b, 'detnet.log'), 'w') as f:
+                f.write('gate: T=5 TCP port 1: 9 bytes sent by the server, 3 in the client\'s socket after 2 s: '
+                        'the rest counted lost\n')
+            with open(os.path.join(a, 'testserver.log'), 'w') as f:
+                f.write('t=1 gate sync: 10 bytes sent by the client, 4 arrived: the rest counted lost\n')
+            h = detrun.run_health(tmp)
+            self.assertEqual(h, {'sessions': 2, 'barrier_timeouts': 2, 'worker_timeouts': 1,
+                                 'gate_lost_client': 1, 'gate_lost_server': 1})
+            self.assertIn('REAL TIME LEAKED', detrun.health_line('r', h))
+            ok = detrun.run_health(os.path.join(tmp, 'none'))
+            self.assertIn('no barrier timeout', detrun.health_line('r', dict(ok, sessions=1)))
+
+
 if __name__ == '__main__':
     unittest.main()
