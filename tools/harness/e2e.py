@@ -1569,9 +1569,10 @@ class Session:
                     rest = st['text']
                 else:
                     rest = f'{st["x"]} {st["y"]}'
-                if not sched or not tag:        # untagged: a person's input, not the run's
+                if not sched:
                     cp.post_step(self.hwnd, op, rest, tag=tag, held=self.held)
                     return
+                # stray (untagged) too: posted live it would land, and anchor the next wait, at any frame
                 target = sched.due(at)
                 if sched.late(target):
                     note(f'  LATE: frame {target}, the client at {sched.frame()}: this run\'s frames differ')
