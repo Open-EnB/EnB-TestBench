@@ -403,7 +403,9 @@ What still differs, each attributed:
 
 The recorded playback (§8) under the gate: `world_entry` against `--testserver replay`, retail twice (`.work/runs/W`):
 PASS both, its world shot equal (draw log and pixels), the server's log 1 of 71 lines (LOGIN bytes 96-102, the
-client's heap pointers), the same anchors and input lines. Not run: play1, ours on replay.
+client's heap pointers), the same anchors and input lines. `play1` (one run): FAIL at its `expect-ink play1_p52`
+(208 bright pixels, min 250), and the same with the gate off under the same virtual clock (`DETNET_GATE=0`: 207):
+the check's threshold under the clock layer and the schedule, not the gate. Not run: ours on replay.
 
 The earlier runs of the night, before the merge of clock2's layer (same gate): ts_charselect 6 retail runs, all
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
