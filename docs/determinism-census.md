@@ -138,7 +138,7 @@ time, as today):
 - c1 / c2 (census, real clock): the same 170 draws in the same order; the planet and the blink differ too.
 
 **The pointer-keyed-container question.** No draw-order difference was seen between any two runs: the world's 170
-draws came in the same order in v7, v8, v9, v10, ov1, c1 and c2 (`.work/drawdiff.py`: "same multiset, equal in
+draws came in the same order in v7, v8, v9, v10, ov1, c1 and c2 (`detcensus.py draws`: "same multiset, equal in
 place without the world matrix: 170 of 170"); the login and movie frames' draws too. Heap addresses do differ
 between runs (other threads allocate at their own pace), so a container keyed by pointer that orders draws would
 show here; none does in these scenes. Not checked: scenes with many objects of one kind (space with ships,
@@ -162,12 +162,12 @@ main thread until the loader is parked with the queue empty (real time; given up
 `timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
 
 Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
-`.work/align.py`), the main thread's sleep ms and the virtual-clock step per frame after it:
+`detcensus.py align`), the main thread's sleep ms and the virtual-clock step per frame after it:
 
 | Runs | Barrier | The frame after the load's flush (sleep ms, step) | Aligned frames equal after the load |
 |---|---|---|---|
 | v7, v8, v9, v10 | off | (17, 33.3), (18, 33.3), (21, 33.3), (18, 33.3): the main thread waits on the loader as long as it takes, and the clock skips a frame | 255-264 of 255-268, differing exactly there |
-| b1, b2, b3 (retail) | on | (2, 16.7) in all three | b2 / b3 267 of 268 (one frame later a replay packet: 39 calls, +1 wait) |
+| b1, b2, b3, fw1, fw2 (retail) | on | (2, 16.7) in all five | b2 against fw1, fw2: 268 of 268; b3 267 of 268 (one frame, a replay packet: 39 calls, +1 wait); b1 242 of 244 (its load took 602 cycles) |
 | bo1, bo2 (ours) | on | (2, 16.7) | equal to retail b2 in all 259 / 268 |
 
 b2 and b3 happened to take the clicks at the same frames (the load at frame 933, the trigger shot at 1073 in

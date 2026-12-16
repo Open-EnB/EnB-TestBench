@@ -8,6 +8,13 @@
     python tools/harness/detcensus.py frames RUN_A RUN_B
         detclock_frames.txt of two runs: the first frame where the virtual clock, the main thread's hooked-call
         sequence (hash) or its sleeps part, and how many frames agree.
+    python tools/harness/detcensus.py align RUN RUN...
+        the runs aligned at the sector load (the first frame whose main-thread sleep is >= 500 ms: the 1 ms waits while
+        the sector initializes), then the main thread's sleep ms and the clock's step per frame after it compared
+        with the first run's
+    python tools/harness/detcensus.py draws A.json B.json
+        two draw logs' draws classified: equal in place, the same multiset (order), or differing only in the world
+        matrix (which draws), and the views and texture_life
     python tools/harness/detcensus.py barrier [--exe EXE] [--map MAP]
         the frame barrier's environment for an exe (detclock.c): D3D8SHOT_BARRIER_LOADER=SITE,QUEUE and
         D3D8SHOT_BARRIER_EXIT=START, found in the exe's code (retail's addresses without --map; with the exe's VC6
@@ -282,6 +289,43 @@ def shots(a):
     print(f'{same} of {total} equal')
 
 
+def align(a):
+    def rd(run):
+        rows = read_frames(run)
+        start = next(i for i, x in enumerate(rows) if int(x[4]) >= 500 and int(x[0]) > 10)
+        seq = [(int(x[4]), round(float(x[1]) - float(rows[i - 1][1]), 2)) for i, x in enumerate(rows) if i >= start]
+        return int(rows[start][0]), seq
+    data = [(r, rd(r)) for r in a.runs]
+    for r, (load, seq) in data:
+        print(f'{r}: the load at frame {load}; (sleep ms, step ms) from it: {seq[:5]} ... ({len(seq)} frames)')
+    base = data[0][1][1]
+    for r, (load, seq) in data[1:]:
+        n = min(len(base), len(seq))
+        diff = [i for i in range(n) if base[i] != seq[i]]
+        print(f'  against the first: {n - len(diff)} of {n} aligned frames equal; differing offsets {diff[:12]}')
+
+
+def draws(a):
+    def load_log(p):
+        j = json.load(open(p))
+        tex = j['textures']
+
+        def key(d, world):
+            t = tuple(tex[i]['hash'] if i is not None and 0 <= i < len(tex) else None for i in (d.get('tex') or []))
+            k = (d['call'], d['prim'], d['prims'], d['verts'], d['stride'], d['fvf'], t, tuple(d['rs']), json.dumps(d['ts']))
+            return repr(k + ((tuple(round(x, 3) for x in d['world']),) if world else ()))
+        return j, [key(d, False) for d in j['draws']], [key(d, True) for d in j['draws']]
+    ja, a0, a1 = load_log(a.a)
+    jb, b0, b1 = load_log(a.b)
+    n = min(len(a0), len(b0))
+    print(f"frames {ja['frame']} / {jb['frame']}, draws {len(a0)} / {len(b0)}")
+    print(f'  equal in place without the world matrix: {sum(1 for i in range(n) if a0[i] == b0[i])} of {n}; '
+          f'the same multiset: {sorted(a0) == sorted(b0)}')
+    print(f'  equal in place with it: {sum(1 for i in range(n) if a1[i] == b1[i])}; differing only in the world matrix: '
+          f'{[i for i in range(n) if a0[i] == b0[i] and a1[i] != b1[i]][:20]}')
+    print(f"  views equal: {ja['views'] == jb['views']}; texture_life equal: {ja.get('texture_life') == jb.get('texture_life')}")
+
+
 RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
           'Update_Lightmap_Threaded@LandClass': 0x46DDD0}
 
@@ -365,6 +409,11 @@ def main():
     f = sub.add_parser('frames')
     f.add_argument('a')
     f.add_argument('b')
+    al = sub.add_parser('align')
+    al.add_argument('runs', nargs='+')
+    dr = sub.add_parser('draws')
+    dr.add_argument('a')
+    dr.add_argument('b')
     br = sub.add_parser('barrier')
     br.add_argument('--exe')
     br.add_argument('--map')
@@ -372,7 +421,7 @@ def main():
     h.add_argument('a')
     h.add_argument('b')
     a = ap.parse_args()
-    {'show': show, 'frames': frames, 'shots': shots, 'barrier': barrier}[a.cmd](a)
+    {'show': show, 'frames': frames, 'shots': shots, 'barrier': barrier, 'align': align, 'draws': draws}[a.cmd](a)
 
 
 if __name__ == '__main__':
