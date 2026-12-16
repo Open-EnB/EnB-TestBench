@@ -665,6 +665,12 @@ derives by byte patterns needed their own patterns, and two hooks in the layer n
   again once a real second, `world_entry` took 140 s against retail's 33 s and the sector LOGIN came 98 virtual ms
   late. Hooked now; the same run takes 38 s with retail's server timeline to the ms.
 - **The release thread** is recognised from the UCRT's thread block (its start first, not at `_tiddata` +0x48).
+- **Its CRT's file opens were not in the event log** (builder wopen). The UCRT's `fopen` calls `CreateFileW`;
+  d3d8shot hooked `CreateFileA` only, so the 35 `enb_client.log` and 2 `tutorial.dat` lines of the default set
+  were missing, `wait-quiet` saw quiet early and `play1_entered` was taken at frame 19943 (retail 19947).
+  `CreateFileW` is hooked now and writes the same line. Retail and client-exact called it 0 times in the default
+  set (a diagnostic run), and their lines with the hook are the same multiset as without it (80,318 each; the
+  order varies from run to run either way).
 - **No one-shot lightmap worker** (`Update_Lightmap_ManualThreaded`): `D3D8SHOT_BARRIER_EXIT=0`.
 - **No LOD trace** for it yet (`Optimize_LODs` has no `mov eax, [ObjectArray]` to patch).
 - `uilookup.py`'s struct offsets are retail's: it finds no gadget in this build, so compare with
@@ -673,6 +679,25 @@ derives by byte patterns needed their own patterns, and two hooks in the layer n
 The default set, retail x2 and transitional x2 (`detrun --parallel 3`): retail 26 / 26 SAME; transitional against
 itself 23 / 26 (play1, play1_windows and play6: heap pointers in the LOGIN's unset `Name`); against retail 0 / 26,
 from view and world matrices some ulps apart (all 26), particles (play1, play1_windows, play6) and textures.
+
+With the `CreateFileW` hook and EnB-Next 6568256db (the same client with the LOGIN's `Name` zeroed), retail x2 and
+transitional x2 (`detrun --parallel 4`): retail 26 / 26 SAME; transitional against itself 26 / 26 SAME; its open
+lines retail's 80,318; `play1_entered` at frame 19947 and byte for byte retail's shot. Against retail still
+0 / 26: the matrices, particles and, in play1 and play1_windows and play6, the LOGIN's `Name` bytes (retail
+sends stale stack there) and play6's `SHIELDH1.WAV` end / stop order.
+
+## The x87 control word (builder fpuwatch, 2026-12-16)
+
+`D3D8SHOT_FPUWATCH=1` (tools/harness/fpuwatch.c) logs the main thread's x87 control word. world_entry, retail and
+EnB-Next's transitional A2, identical in both: `027F` (53-bit precision) at the proxy's load; `007F` (24-bit) after
+`CreateDevice` (D3D8 sets single precision unless `D3DCREATE_FPU_PRESERVE`; retail 0x921F97
+`DX8Wrapper::Create_Device+0xA7`); back to `027F` at frame 3, when Miles loads its codec
+(`LoadLibraryA("mp3dec.asi")`, returning to `mss32r.dll+0x2A06D`); `027F` from then on (to frame 1550 at least). A retail
+fact: the game's float arithmetic after frame 3 runs at 53-bit precision, not D3D8's 24-bit, so a client that keeps
+24-bit precision (or never loads the codec) computes differently from retail. The transitional build's first
+divergence (proj[5] at frame 250, Open-EnB/EnB-Next#35) is not the precision state but VC6's excess precision:
+retail keeps `tan(hfov/2)` on the x87 stack in `CameraClass::Set_View_Plane`, the modern compiler (`/fp:precise`)
+rounds the float local first.
 
 ## What is left (the census's verdicts)
 

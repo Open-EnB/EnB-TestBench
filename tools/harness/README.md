@@ -969,6 +969,15 @@ on the virtual clock:
   KnownDLL) reads its back buffer and logs its file opens (`tools/harness/run_reference.py`).
   Put its options before the subcommand: `run_reference.py --frames 1,30 run -- -resx 800`.
 
+* **File opens: one line format for CreateFileA and CreateFileW.** The proxy hooks both of the program's
+  imports and writes `CreateFileA("PATH", ACCESS, disposition N) = ok|failed` for either (the W path in the
+  ANSI code page): the lines are the game's file opens, which scenarios match and `wait-quiet` counts, not
+  an API trace. A client linked with the current MSVC CRT (EnB-Next's transitional build) opens `fopen` /
+  `_open` files with `CreateFileW`, so without the second hook its `enb_client.log` (35 in the default set,
+  as retail) and `tutorial.dat` (2) opens were missing and play1's `play1_entered` shot moved by 4 frames.
+  Retail (VC6 CRT) and client-exact import `CreateFileW` and called it 0 times in the default set
+  (2026-12-16), so their logs are unchanged.
+
 * **The stub log's own opens are not the game's (e2e `wait-quiet proxy`).** Our client tees each
   `G_ASSERT` / `FAIL_IF` into stubs.log, and `Stub_Log_Line` opens the file once a line, so d3d8shot.log
   logs a `CreateFileA("stubs.log", W, ...)` per assert; retail has no stub log. In space both clients

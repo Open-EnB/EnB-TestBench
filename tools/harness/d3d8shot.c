@@ -7,8 +7,13 @@
 ** It patches two vtable slots: IDirect3D8::CreateDevice, to find the device, and
 ** IDirect3DDevice8::Present, to copy the back buffer of chosen frames into a system-memory
 ** surface before it is presented. Only the program's own back buffer is read: never the screen.
-** It also logs the program's CreateFileA calls (its import table entry) to show which files it
-** opens (open question O1 in docs/vidtest.md).
+** It also logs the program's CreateFileA and CreateFileW calls (its import table entries) to show which
+** files it opens (open question O1 in docs/vidtest.md). Both write one line format, 'CreateFileA("PATH", ..)',
+** the W path converted to the ANSI code page: the lines are the game's file opens (e2e's proxy patterns and
+** wait-quiet; docs/client-contract.md C-EVT-2), whichever API opened them. CreateFileW is what a client linked
+** with the current MSVC CRT calls for fopen and _open (EnB-Next's transitional build: enb_client.log). Retail
+** (VC6's CRT: CreateFileA) and client-exact import CreateFileW too but called it 0 times in the default set
+** (2026-12-16): their logs are unchanged by the hook.
 **
 ** Environment:
 **   D3D8SHOT_DIR    folder for the log and the screenshots (default: the current directory)
@@ -152,12 +157,14 @@ typedef HRESULT (STDMETHODCALLTYPE *GetDescType)(void *, SurfaceDesc *);
 typedef HRESULT (STDMETHODCALLTYPE *LockRectType)(void *, LockedRect *, const RECT *, DWORD);
 typedef HRESULT (STDMETHODCALLTYPE *UnlockRectType)(void *);
 typedef HANDLE (WINAPI *CreateFileAType)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+typedef HANDLE (WINAPI *CreateFileWType)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 
 static HMODULE			Real = NULL;
 static CreateType		RealCreate = NULL;
 static CreateDeviceType	RealCreateDevice = NULL;
 static PresentType		RealPresent = NULL;
 static CreateFileAType	RealCreateFileA = NULL;
+static CreateFileWType	RealCreateFileW = NULL;
 static FILE *			LogFile = NULL;
 static char				Dir[MAX_PATH];
 static int				Every = 0;
@@ -2286,19 +2293,41 @@ static FARPROC WINAPI Hook_GetProcAddress(HMODULE module, LPCSTR name)
 	return RealGetProcAddress(module, name);
 }
 
+/* the event-log line of one file open (CreateFileA's or CreateFileW's) */
+static void Log_Open(const char *name, DWORD access, DWORD disposition, HANDLE h)
+{
+	Log("CreateFileA(\"%s\", %s%s, disposition %lu) = %s\n", name,
+		(access & GENERIC_READ) ? "R" : "", (access & GENERIC_WRITE) ? "W" : "", disposition,
+		h == INVALID_HANDLE_VALUE ? "failed" : "ok");
+}
+
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
 	HANDLE h;
 	FPUWATCH_HOOK("CreateFileA");
 	h = RealCreateFileA(name, access, share, sa, disposition, flags, templ);
-	Log("CreateFileA(\"%s\", %s%s, disposition %lu) = %s\n", name ? name : "(null)",
-		(access & GENERIC_READ) ? "R" : "", (access & GENERIC_WRITE) ? "W" : "", disposition,
-		h == INVALID_HANDLE_VALUE ? "failed" : "ok");
+	Log_Open(name ? name : "(null)", access, disposition, h);
 	return h;
 }
 
-/* The program's own CreateFileA import (the main module's import table) */
+/* The UCRT reads GetLastError after CreateFileW (a failed open's errno), so it is kept across the logging */
+static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+	DWORD disposition, DWORD flags, HANDLE templ)
+{
+	HANDLE h = RealCreateFileW(name, access, share, sa, disposition, flags, templ);
+	DWORD err = GetLastError();
+	char ansi[1024];
+	const char *path = "(null)";
+	if (name) {
+		path = WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL) ? ansi : "(unconvertible)";
+	}
+	Log_Open(path, access, disposition, h);
+	SetLastError(err);
+	return h;
+}
+
+/* The program's own CreateFileA and CreateFileW imports (the main module's import table) */
 static void Hook_Imports(void)
 {
 	unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
@@ -2322,6 +2351,11 @@ static void Hook_Imports(void)
 				RealCreateFileA = (CreateFileAType)funcs->u1.Function;
 				Patch((void **)&funcs->u1.Function, (void *)Hook_CreateFileA);
 				Log("hooked the program's CreateFileA import\n");
+			}
+			if (strcmp((const char *)ibn->Name, "CreateFileW") == 0) {
+				RealCreateFileW = (CreateFileWType)funcs->u1.Function;
+				Patch((void **)&funcs->u1.Function, (void *)Hook_CreateFileW);
+				Log("hooked the program's CreateFileW import\n");
 			}
 			if (noregister && strcmp((const char *)ibn->Name, "GetProcAddress") == 0) {
 				RealGetProcAddress = (GetProcAddressType)funcs->u1.Function;
