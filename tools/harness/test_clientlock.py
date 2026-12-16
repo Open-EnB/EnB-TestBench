@@ -80,11 +80,40 @@ class LockTest(unittest.TestCase):
         clientlock.write_json(self.p['owner'], {'id': 'old', 'pid': dead_pid(), 't': time.time()})
         self.assertEqual(clientlock.try_slot('s', self.p, 3), 0)
 
-    def test_waiting_exclusive_stops_new_slots(self):
-        clientlock.write_json(self.p['xwait'], {'id': 'x', 'pid': os.getppid(), 't': time.time()})
-        self.assertIsNone(clientlock.try_slot('s', self.p, 3))
-        clientlock.write_json(self.p['xwait'], {'id': 'x', 'pid': os.getppid(), 't': time.time() - 600})
-        self.assertEqual(clientlock.try_slot('s', self.p, 3), 0)
+    def _ticket(self, kind, t0, pid=None, t=None):
+        os.makedirs(self.p['queue'], exist_ok=True)
+        pid = pid or os.getppid()
+        clientlock.write_json(os.path.join(self.p['queue'], f'{t0:.6f}-{pid}-{kind}.json'),
+                              {'id': 'other', 'pid': pid, 'kind': kind, 't0': t0, 't': t or time.time()})
+
+    def test_queue_order(self):
+        mine_x = clientlock.Ticket(self.p, 'me', 'exclusive')
+        self.assertTrue(clientlock.my_turn(self.p, mine_x))           # only my own ticket
+        self._ticket('slot', mine_x.t0 - 10)                           # an older slot waiter (a live pid)
+        self.assertFalse(clientlock.my_turn(self.p, mine_x))           # an exclusive request waits for it
+        mine_x.remove()
+        mine_s = clientlock.Ticket(self.p, 'me', 'slot')
+        self.assertTrue(clientlock.my_turn(self.p, mine_s))            # a slot request shares
+        self._ticket('exclusive', mine_s.t0 - 20)
+        self.assertFalse(clientlock.my_turn(self.p, mine_s))           # nobody passes an older exclusive one
+        mine_s.remove()
+
+    def test_dead_or_stale_tickets_do_not_count(self):
+        mine = clientlock.Ticket(self.p, 'me', 'exclusive')
+        self._ticket('exclusive', mine.t0 - 10, pid=dead_pid())
+        self._ticket('exclusive', mine.t0 - 5, t=time.time() - 600)
+        self.assertTrue(clientlock.my_turn(self.p, mine))
+        self.assertEqual([t['id'] for t in clientlock.tickets(self.p)], ['me'])
+        mine.remove()
+        self.assertEqual(clientlock.tickets(self.p), [])
+
+    def test_acquire_waits_its_turn_and_removes_its_ticket(self):
+        self._ticket('exclusive', time.time() - 1)                     # someone waiting before me
+        with mock.patch.object(clientlock, 'POLL', 0.05):
+            self.assertIsNone(clientlock.acquire('me', wait_min=0.005, p=self.p))
+            self.assertEqual(len(clientlock.tickets(self.p)), 1)       # mine is gone again
+            self.assertEqual(clientlock.acquire('me', slot=False, wait_min=0.005, p=clientlock.paths(
+                os.path.join(self.tmp.name, 'other'))), ('exclusive', None))
 
     def test_main_runs_the_command_in_a_slot(self):
         code = ('import sys, json, os; sys.path.insert(0, %r); import clientlock as c; '

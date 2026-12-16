@@ -15,8 +15,10 @@ there speaks the exclusive half and waits for the slots as for any holder). It l
 - client.slots/K.lockdir (K = 0 .. N-1) is one slot holder each. N is ENB_CLIENT_SLOTS, else SLOTS (4).
 - client.meta.lockdir is held for the moment a slot joins or leaves (so the last one out and a new one in never
   race on client.lockdir); stale after 30 s.
-- client.xwait is written by an exclusive run while it waits: no new slot is taken while it is fresh, so a stream
-  of slot runs cannot starve an exclusive one.
+- client.queue/ holds a ticket per waiter (its start time, pid and kind, refreshed while it waits): the lock goes in
+  order. An exclusive request waits for every older live ticket, a slot request for every older exclusive one (slot
+  requests share). A waiter of the older script has no ticket and still takes the lock when it finds it free, as
+  before; a ticket whose pid is gone or that was not refreshed for TICKET_FRESH seconds is dropped.
 
 A slot run is a client that does not need the screen to itself: virtual input (D3D8SHOT_INPUT), an instance of its
 own, a test server of its own (e2e.py --det --testserver; detrun.py --parallel takes one slot per run). Anything
@@ -34,9 +36,9 @@ LOCK_ROOT = os.environ.get('ENB_CLIENTLOCK_ROOT') or r'C:\EnBDevelopment\EnB\.wo
 STALE = 25 * 60             # an exclusive holder older than this is taken over (the old script's rule)
 HEARTBEAT = 60              # the slot group's owner.json refresh
 META_STALE = 30
-XWAIT_FRESH = 60            # an exclusive waiter's marker counts this long after its last refresh
+TICKET_FRESH = 60           # a waiter's ticket counts this long after its last refresh
 SLOTS = 4
-POLL = 5
+POLL = 5                    # seconds; a waiter looks every POLL / 5
 
 
 def paths(root=None):
@@ -45,7 +47,7 @@ def paths(root=None):
             'owner': os.path.join(root, 'client.lockdir', 'owner.json'),
             'slots': os.path.join(root, 'client.slots'),
             'meta': os.path.join(root, 'client.meta.lockdir'),
-            'xwait': os.path.join(root, 'client.xwait')}
+            'queue': os.path.join(root, 'client.queue')}
 
 
 def slot_count():
@@ -179,9 +181,6 @@ def try_exclusive(ident, p):
 
 def try_slot(ident, p, n):
     """A slot of n, or None. Holds client.lockdir for the group while any slot is held."""
-    x = read_json(p['xwait'])
-    if x and time.time() - x.get('t', 0) < XWAIT_FRESH and pid_alive(x.get('pid')) and x.get('pid') != os.getpid():
-        return None
     with Meta(p):
         if os.path.isdir(p['lock']):
             o = read_json(p['owner'])
@@ -252,34 +251,92 @@ def status(p=None):
     return f'held: {o}'
 
 
+class Ticket:
+    """A waiter's place in client.queue: written at the start of the wait, refreshed while it waits, removed when it
+    takes the lock or gives up."""
+
+    def __init__(self, p, ident, kind):
+        self.p, self.kind = p, kind
+        self.t0 = time.time()
+        os.makedirs(p['queue'], exist_ok=True)
+        self.path = os.path.join(p['queue'], f'{self.t0:.6f}-{os.getpid()}-{kind}.json')
+        self.data = {'id': ident, 'pid': os.getpid(), 'kind': kind, 't0': self.t0}
+        self.refresh()
+
+    def refresh(self):
+        write_json(self.path, dict(self.data, t=time.time()))
+
+    def remove(self):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    def key(self):
+        return (self.t0, os.getpid())
+
+
+def tickets(p):
+    """The live tickets of client.queue, oldest first; dead or stale ones are removed."""
+    out = []
+    if not os.path.isdir(p['queue']):
+        return out
+    for name in os.listdir(p['queue']):
+        if not name.endswith('.json'):
+            continue
+        path = os.path.join(p['queue'], name)
+        t = read_json(path)
+        if not t:
+            try:
+                if time.time() - os.path.getmtime(path) > 10:
+                    os.remove(path)
+            except OSError:
+                pass
+            continue
+        if not pid_alive(t.get('pid')) or time.time() - t.get('t', 0) > TICKET_FRESH:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            continue
+        out.append(t)
+    return sorted(out, key=lambda t: (t.get('t0', 0), t.get('pid', 0)))
+
+
+def my_turn(p, ticket):
+    """No older live ticket stands before this one: for an exclusive request none at all, for a slot request no
+    exclusive one."""
+    for t in tickets(p):
+        if (t.get('t0', 0), t.get('pid', 0)) >= ticket.key():
+            break
+        if ticket.kind == 'exclusive' or t.get('kind') == 'exclusive':
+            return False
+    return True
+
+
 def acquire(ident, slot=False, wait_min=30, p=None, say=print):
-    """Takes the lock; returns ('exclusive', None) or ('slot', K), or None after wait_min minutes."""
+    """Takes the lock in the queue's order; returns ('exclusive', None) or ('slot', K), or None after wait_min
+    minutes."""
     p = p or paths()
     os.makedirs(os.path.dirname(p['lock']), exist_ok=True)
     n = slot_count()
     t0 = time.time()
-    next_x = 0
-    while True:
-        if slot:
-            k = try_slot(ident, p, n)
-            if k is not None:
-                return ('slot', k)
-        else:
-            if try_exclusive(ident, p):
-                try:
-                    os.remove(p['xwait'])
-                except OSError:
-                    pass
-                return ('exclusive', None)
-            if time.time() >= next_x:
-                x = read_json(p['xwait'])
-                if not x or not pid_alive(x.get('pid')) or time.time() - x.get('t', 0) >= XWAIT_FRESH \
-                        or x.get('pid') == os.getpid():
-                    write_json(p['xwait'], {'id': ident, 'pid': os.getpid(), 't': time.time()})
-                next_x = time.time() + XWAIT_FRESH / 3
-        if time.time() - t0 > wait_min * 60:
-            return None
-        time.sleep(POLL if not slot else POLL / 2)
+    ticket = Ticket(p, ident, 'slot' if slot else 'exclusive')
+    try:
+        while True:
+            if my_turn(p, ticket):
+                if slot:
+                    k = try_slot(ident, p, n)
+                    if k is not None:
+                        return ('slot', k)
+                elif try_exclusive(ident, p):
+                    return ('exclusive', None)
+            if time.time() - t0 > wait_min * 60:
+                return None
+            time.sleep(POLL / 5)
+            ticket.refresh()
+    finally:
+        ticket.remove()
 
 
 def release(how, p=None):

@@ -129,7 +129,9 @@ ini opened 4 times through that import (`..\data\client\ini\network.ini`, `auth.
 so the proxy's `DLL_PROCESS_ATTACH` runs after WinMain's first steps: `CreateMutexA("enb_mutex_lock")` (0x526E3D)
 and the first `Trial` read (0x526E68) come before it. Everything the server needs is read later (the ini files at
 the first connection, the registration state again at login). The mutex therefore cannot be renamed from the proxy
-(antprox renames it in memory, clientrun on an instance's copy of ours): one retail client at a time.
+(antprox renames it in memory, clientrun on an instance's copy of ours). Since 2026-12-16 run.py's `start` renames it
+in the instance's copy of every client it starts, retail's and the exact image's too (`Inst.own_mutex`; §10), so
+several clients of any kind run against test servers side by side.
 
 **Addresses**: the server picks its loopback address as antprox does (the first of 127.0.0.2 .. 254 where all its
 listeners bind, exclusively: `SO_EXCLUSIVEADDRUSE`), writes it to its ready file, and run.py gives it to the client
