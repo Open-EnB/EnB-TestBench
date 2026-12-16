@@ -17,7 +17,21 @@ where the anchor is the frame at which the newest wait was satisfied:
     the server's side is the network gate's work (phase 3).
 OFFSET (ENB_E2E_FRAME_OFFSET, 60) must cover e2e's lag in seeing a wait; a step whose target has passed when it
 is queued is reported late (and the proxy logs 'schedule: LATE').
+
+The hold (2026-12-16, builder jitter; ENB_E2E_HOLD=0 turns it off): OFFSET and GAP were not always enough. After a
+shot e2e has GAP frames (50 real ms) to queue the next step, after an expect-ink less than reading the shot takes, and
+the step went out a frame or more late in some runs (the default set's 1-frame jitter: pda_pages' key y, browser_manual's
+key `, play1_windows' tabs). So e2e also writes the last frame the client may draw into the frame map's second word
+(d3d8shot.c Hold_Wait: the client waits at the Present before a frame past it):
+  - outside a wait: due() - 1, the frame before the earliest the next step can target. The client stops there until
+    e2e has queued that step; a lookup's gadget probe is answered there (at a frame the schedule fixes);
+  - inside a wait (waiting(): an event, a quiet spell, a click-until's line, a pilot's live input) also the client's
+    frame + LEASE (30) at each poll: the client runs while e2e looks, at most LEASE frames past what e2e has seen, so
+    a wait seen late still leaves the next target (anchor + OFFSET, OFFSET > 2 * LEASE) ahead of the client;
+  - allow(F): reach() lets it draw up to F (a frame the step itself waits for).
+The limit only rises. Held, the client's virtual clock stands (nothing the client reads moves); only real time passes.
 """
+import contextlib
 import math
 import mmap
 import os
@@ -26,7 +40,8 @@ import time
 
 FPS = 60
 GAP = 3             # frames between two steps with no wait between them (clientrun's 0.05 s between messages)
-LEAD = 15           # a click-until queues its next click this many frames before it is due
+LEAD = 15           # a click-until queues its next click this many frames before it is due (without the hold)
+LEASE = 30          # the hold: frames the client may run past the frame e2e last saw, while e2e waits
 EXCLUDED = ('gadgets', 'mark', 'trigger')   # 'frame N: <word>' lines e2e's own requests cause at any frame
 
 
@@ -58,8 +73,12 @@ class Schedule:
         self.queue = os.path.join(out, 'input.queue')
         self.stamps = os.path.join(out, 'd3d8shot_stamps.log')
         self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}'
-        self.map = mmap.mmap(-1, 4, tagname=self.name)
+        self.map = mmap.mmap(-1, 8, tagname=self.name)    # the frames presented; the hold's limit (0: none)
         open(self.queue, 'w').close()
+        self.hold = env.get('ENB_E2E_HOLD') != '0'
+        self.lease = int(env.get('ENB_E2E_LEASE') or LEASE)
+        self.limit = 0              # the last frame the client may draw (written to the map); 0 until the first step
+        self.waits = 0              # waiting() depth
         self.anchor = 0             # the newest satisfied wait's frame
         self.end = 0                # the last scheduled frame
         self.first = None           # the first input frame since e2e reset it (a result's frame_input)
@@ -75,10 +94,47 @@ class Schedule:
     def external(self):
         return (self.frame() // self.quantum + 1) * self.quantum
 
-    def waited(self, frame):
-        """A wait satisfied at this frame."""
+    def waited(self, frame, exact=False):
+        """A wait satisfied at this frame. exact: the next step's target is the anchor itself (wait-since)."""
         self.anchor = max(self.anchor, frame)
-        self.exact = False
+        self.exact = exact
+        self.release()
+
+    def _limit(self, frame):
+        if self.hold and frame > self.limit:
+            self.limit = frame
+            self.map[4:8] = struct.pack('<i', frame)
+
+    def release(self):
+        """The hold's limit for the schedule as it stands: due() - 1, and inside a wait the client's frame + lease."""
+        if not self.hold:
+            return
+        lim = self.due() - 1
+        if self.waits:
+            lim = max(lim, self.frame() + self.lease)
+        self._limit(lim)
+
+    def allow(self, frame):
+        """Let the client draw up to FRAME (a step waits for it)."""
+        self._limit(frame)
+
+    def enter_wait(self):
+        """A wait for something the client has yet to do starts: the client runs while e2e polls (release() each
+        poll). Paired with leave_wait()."""
+        self.waits += 1
+        self.release()
+
+    def leave_wait(self):
+        self.waits -= 1
+        self.release()
+
+    @contextlib.contextmanager
+    def waiting(self):
+        self.enter_wait()
+        try:
+            yield
+        finally:
+            self.leave_wait()
 
     def due(self, at=None):
         """The next step's target frame. at: the scenario's own frame."""
@@ -89,6 +145,10 @@ class Schedule:
         return max(self.anchor + self.offset, self.end + GAP)
 
     def late(self, target):
+        """The client has passed the Present that posts TARGET's input. Held, it waits at limit's Present until e2e
+        raises it: a target past the limit is in time whatever the frame map says."""
+        if self.hold and target > self.limit:
+            return False
         return target <= self.frame() + 1
 
     def _write(self, lines):
@@ -109,12 +169,14 @@ class Schedule:
             if self.first is None:
                 self.first = target
         self.exact = False
+        self.release()
         return frame
 
     def shot(self, name, target):
         self._write([f's {target} {name}'])
         self.end = max(self.end, target)
         self.exact = False
+        self.release()
 
     def quiet_frame(self, frames, n):
         """The first frame at or after the anchor with no line of the source (frames: their stamps) in the n frames

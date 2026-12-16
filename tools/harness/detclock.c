@@ -90,7 +90,8 @@
 ** has exited (bounded, 10 s), so every later poll finds it done.
 ** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
-** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart.
+** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart. Not while the harness
+** holds the program at a Present (Detclock_Hold, d3d8shot.c's hold).
 ** The main thread: the thread of DLL_PROCESS_ATTACH (WinMain's, which loads D3D8.DLL), checked at the first
 ** Present: when Present comes from another thread, that thread becomes the main thread (logged).
 ** The clocks read from it: timeGetTime and GetTickCount 0x60000000 ms + elapsed (above any real uptime under 18 days,
@@ -225,6 +226,7 @@ static Worker			Workers[WORKERS];
 static int				WorkerCount = 0;
 static DWORD			WorkerWaits = 0, WorkerTimeouts = 0, WorkerEarly = 0, WorkerCreated = 0;
 static volatile LONG	WatchPresents = 0;
+static volatile LONG	WatchHeld = 0;			/* Detclock_Hold: the harness holds the program at a Present */
 static DWORD			TraceFrom = 0, TraceTo = 0;
 static DWORD			LoadPacketsRa = 0, LoadFrameRa = 0;	/* D3D8SHOT_CLOCK_LOADPRESENT */
 static DWORD			LoadPresents = 0, FramePresents = 0;	/* Presents decided by each of the two */
@@ -1240,7 +1242,7 @@ static DWORD WINAPI Watchdog(void *unused)
 	int quiet = 0, dumps = 0;
 	for (;;) {
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(1000);
-		if (WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
+		if (WatchHeld || WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
 		if (++quiet == 10 && dumps < 3) { Dump_Threads(); dumps++; }
 		if (quiet >= 40) quiet = 0;
 	}
@@ -1414,6 +1416,11 @@ void Detclock_Init(HMODULE self)
 		HANDLE h = CreateThread(NULL, 0, Watchdog, NULL, 0, &tid);		/* this module's import: never patched */
 		if (h) { Clog("watchdog thread %lu\n", tid); CloseHandle(h); }
 	}
+}
+
+void Detclock_Hold(int on)
+{
+	InterlockedExchange((LONG *)&WatchHeld, on ? 1 : 0);
 }
 
 void Detclock_Present(void)

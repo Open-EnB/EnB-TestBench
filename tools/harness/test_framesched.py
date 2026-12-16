@@ -1,6 +1,8 @@
 """framesched.py and e2e's 'at' / 'after' steps, without a client."""
 import os
+import struct
 import tempfile
+import unittest
 
 import clientrun
 import e2e
@@ -63,6 +65,91 @@ def main():
             continue
         raise SystemExit(f'FAIL: {bad!r} parsed')
     print('framesched: ok')
+
+
+class HoldTest(unittest.TestCase):
+    """The hold (framesched.py): the limit the client may draw up to, as e2e's steps move it."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.s = framesched.Schedule(self.dir.name, {})
+
+    def tearDown(self):
+        del self.s.map
+        self.dir.cleanup()
+
+    def client_at(self, frame):
+        self.s.map[0:4] = struct.pack('<i', frame)
+
+    def limit(self):
+        return struct.unpack('<i', self.s.map[4:8])[0]
+
+    def test_no_limit_before_the_first_step(self):
+        self.assertEqual(self.limit(), 0)
+
+    def test_outside_a_wait_the_frame_before_the_next_target(self):
+        self.s.waited(100)
+        self.assertEqual(self.limit(), 159)                 # due() 160
+        self.s.input(0x1234, clientrun.plan_step('click', '10 20', True), self.s.due())
+        self.assertEqual(self.limit(), 168)                 # the click ends at 166, the next step at 169
+        self.s.shot('a', self.s.due())
+        self.assertEqual(self.limit(), 171)
+
+    def test_a_shot_then_a_key_is_never_late(self):
+        """pda_pages 2026-12-16: shot at 2422, key at 2425 queued with the client at 2424 (LATE, one frame on)."""
+        self.s.waited(2362)
+        self.s.shot('pda_character', 2422)
+        self.client_at(2424)                                # held there: the limit is 2424
+        self.assertEqual(self.limit(), 2424)
+        self.assertFalse(self.s.late(self.s.due()))         # 2425 > the limit: posted at the held Present
+        self.assertTrue(self.s.late(2424))                  # within the limit and passed: late
+
+    def test_inside_a_wait_the_client_runs_a_lease_past_what_e2e_saw(self):
+        self.s.waited(100)
+        with self.s.waiting():
+            self.client_at(150)
+            self.s.release()
+            self.assertEqual(self.limit(), 180)
+            self.client_at(175)
+            self.s.release()
+            self.assertEqual(self.limit(), 205)
+            self.s.waited(190)                              # seen at 190: the client is at most at 205
+        self.assertGreater(self.s.due(), self.limit())       # the next target (250) ahead of the client
+        self.assertEqual(self.limit(), 249)
+
+    def test_the_limit_never_falls(self):
+        with self.s.waiting():
+            self.client_at(500)
+            self.s.release()
+        self.assertEqual(self.limit(), 530)
+        self.s.waited(10)
+        self.assertEqual(self.limit(), 530)
+
+    def test_wait_since_targets_the_anchor_itself(self):
+        self.s.end = 50
+        self.s.waited(300, exact=True)
+        self.assertEqual(self.s.due(), 300)
+        self.assertEqual(self.limit(), 299)
+
+    def test_allow(self):
+        self.s.waited(100)
+        self.s.allow(162)
+        self.assertEqual(self.limit(), 162)
+
+    def test_off(self):
+        s = framesched.Schedule(self.dir.name, {'ENB_E2E_HOLD': '0'})
+        s.waited(100)
+        with s.waiting():
+            s.release()
+        self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 0)
+        s.map[0:4] = struct.pack('<i', 159)
+        self.assertTrue(s.late(160))
+        del s.map
+
+
+class SchedTest(unittest.TestCase):
+    def test_main(self):
+        main()
 
 
 if __name__ == '__main__':
