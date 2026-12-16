@@ -24,6 +24,8 @@ void Detclock_Present(void);
 void Detclock_Exit(void);
 /* 0 off, 1 census (the real clock, counted), 2 virtual */
 int Detclock_Mode(void);
+/* The virtual clock in whole ms since Init (0 unless Detclock_Mode() is 2) */
+unsigned long Detclock_Now_Ms(void);
 
 #ifdef __cplusplus
 }

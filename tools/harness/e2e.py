@@ -1515,7 +1515,28 @@ class Session:
 
             def waited(hit):
                 if sched:
-                    sched.waited(ev.frame_of(hit) if hit[1] == 'proxy' else sched.external())
+                    gate = gate_frame(hit) if hit[1] == 'antprox' else None
+                    sched.waited(ev.frame_of(hit) if hit[1] == 'proxy' else gate if gate is not None else sched.external())
+
+            def gate_frame(hit, within=2.0):
+                """--testserver under the network gate (detnet.c, docs/test-server.md section 9): the last frame the
+                client presented before its reads saw a server log line. The line's t= is the virtual ms of the sync
+                that served it, and detnet_gate.txt lists each sync that moved bytes as 'FRAMES T ...': the first at
+                or after it. None without the file or such a sync (the wait is then rounded as for any other source)."""
+                m = re.match(r't=(\d+) ', hit[2])
+                path = os.path.join(self.out, 'detnet_gate.txt')
+                if not m or not os.path.isfile(path):
+                    return None
+                t, end = int(m.group(1)), time.time() + within
+                while True:                     # detnet writes the sync's line just after the server's answer
+                    with open(path, encoding='ascii', errors='replace') as f:
+                        for line in f:
+                            w = line.split()
+                            if len(w) > 2 and w[0].isdigit() and w[1].isdigit() and int(w[1]) >= t:
+                                return int(w[0])
+                    if time.time() > end:
+                        return None
+                    time.sleep(0.05)
 
             def reach(frame, within=600.0):
                 """Waits until the client has presented frame FRAME."""
@@ -2334,7 +2355,7 @@ def run_shots(dirs):
                     cur = m.group(1)
                     out.setdefault(cur, [])
                     continue
-                m = re.match(r'\S+   shot (\S+) taken$', line.rstrip('\n'))
+                m = re.match(r'\S+   shot (\S+) (?:taken|at frame \d+)$', line.rstrip('\n'))   # 'at frame N': scheduled
                 if m and cur:
                     k = used.get(m.group(1), 0)
                     used[m.group(1)] = k + 1

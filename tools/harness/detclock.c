@@ -1121,6 +1121,12 @@ int Detclock_Mode(void)
 	return Mode;
 }
 
+/* the virtual clock in whole ms since Init (detnet.c's network gate sends it to the test server) */
+unsigned long Detclock_Now_Ms(void)
+{
+	return (unsigned long)(Now / U_PER_MS);
+}
+
 void Detclock_Init(HMODULE self)
 {
 	char v[32], p[MAX_PATH + 32];

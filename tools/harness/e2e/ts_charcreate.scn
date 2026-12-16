@@ -35,6 +35,6 @@ wait-event antprox 'created "' within 60
 # the client asks for the new character's ticket by itself (about 11 s later in a live retail run)
 wait-event antprox 'GLOBAL_TICKET_REQUEST' within 60
 wait-event antprox 'master#1 <- MASTER_JOIN' within 60
-wait-quiet proxy 1.5 within 60
-shot after_create
-alive 2
+# the sector's LOGIN, then the client waits for a world charselect_two does not serve and presents no frame: a
+# frame-scheduled run (the clock layer) has no later frame for a quiet wait or a shot (docs/test-server.md section 9)
+wait-event antprox 'sector#1 <- LOGIN' within 60

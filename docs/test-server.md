@@ -142,13 +142,13 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
   `enb_net` (TcpStreamConnection), `enb_packets` (the session packets), `enb_rsa`, `enb_ini`; it opens no sockets
   and reads no clock, so the server owns both. Not edited here: a fix goes as a patch under `upstream/`.
 - One thread: one `select` loop over every socket. Time is `TestClock` only (`advance(ms)`); the loop's pacing
-  driver moves it by the host's elapsed time with `--pace wall`, or only on the control port's `advance N` with
-  `--pace manual` (the hook for the network gate of §11's design, point 4).
+  driver moves it by the host's elapsed time with `--pace wall`, only on the control port's `advance N` and `sync T`
+  with `--pace manual`, or by the client's virtual clock with `--pace gate` (the network gate, §9).
 - Listeners on its address: the account login (HTTP, 3800), the global server (TCP 3805), the master (EA-UDP:
   handshake port 3801, data port 3101), a sector (EA-UDP: 3500, data 3102), the control port (TCP 3899, lines
   answered `t=NOW`: `advance N` by N ms; `sync T` to time T, then everything already received is served and the
   EA-UDP services pumped before the answer, so the caller knows the server's replies are on the wire: the network
-  gate's server half, §11 point 4, for the layer to call at each frame once the clocks are coupled; `time`; `quit`). The two EA-UDP services (`src/cord_service.*`) run EnB-Next's `CordConnection`
+  gate's server half, §11 point 4, with `sync T N` and its byte counts under `--pace gate`, §9; `time`; `quit`). The two EA-UDP services (`src/cord_service.*`) run EnB-Next's `CordConnection`
   server side per client port: ACK1 / ACK2 leave from the handshake port, everything else from the data port; the
   cookies come from a counter, so every run sends the same. Each CORD message holds game packets (the TCP frame
   layout); every packet is logged, the datagrams and acks under them are not. The master answers MASTER_JOIN (0x35)
@@ -235,6 +235,15 @@ Commands:
 - An EA-UDP reply goes to the address the client's datagram came from: the game binds its socket to any address,
   so replies to the server's own address with the client's port also reached it, which hid that bug until the
   self-test (bound to 127.0.0.1) did not get its ACK1.
+- client.exe imports ws2_32.dll by ordinal (pefile prints names for it): an import hook by name finds no slot;
+  detnet.c matches the slot's resolved address (`Dn_Slot_Of`).
+- Under the frame schedule a scenario cannot end, wait quietly or shoot after the client stops presenting: after
+  the sector LOGIN of a scenario without a world it loops in `SpaceClientClass::Render`'s early return (0x7446B4)
+  and presents nothing, so ts_charcreate ends at that LOGIN and a gated wait anchors at the last presented frame.
+- What still differs in gated retail runs comes from the client: GLOBAL_CREATE_CHARACTER's bytes after the names'
+  NULs (its buffers), LOGIN bytes 96-102, and the EA-UDP handshake's length by a byte (the session key from
+  `SecureRandomClass::Generate_Seed` 0x9E36E0, which mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and
+  time()); detnet_gate.txt's port numbers and the window handle in the input lines are the OS's.
 
 ## 8. Recorded playback (the antreplay stand-in, phase 3R)
 
@@ -306,3 +315,99 @@ Verified against `tools/testserver/scenarios/replay.ini` via `e2e.py --testserve
 
 `e2e.py` ran untouched, and both retail (`client.exe`) and ours (`client-exact.exe`, `0 gen hit, 0 own`) completed with zero test-server errors or unexpected messages.
 
+## 9. The network gate (§11 point 4): the server on the client's virtual clock
+
+On whenever the clock layer's virtual clock is (`D3D8SHOT_CLOCK=virtual`): run.py then starts the server with
+`--pace gate` and gives the client `DETNET_CONTROL_PORT`; `DETNET_GATE=0` keeps the wall pace. Two halves:
+
+- **The server** (`--pace gate`, main.cpp): between syncs it serves only the control port and the account login's
+  HTTP; the game's sockets (the global server's TCP, the master's and the sector's EA-UDP, the replay's ticks) are
+  not read, accepted, pumped or ticked, so nothing reaches the client between two syncs. A sync is `sync T N`: the
+  clock to T (never back), the game's sockets read until the N bytes the client says it has sent them have all
+  arrived (bounded at 1 s real: the rest is then counted lost and logged as a `gate` event), everything served at
+  T, the EA-UDP services pumped, and the answer `t=T out=tPORT:BYTES,...,uPORT:BYTES in=R`: every byte sent to each
+  client port so far (TCP `t`, UDP `u`) and every byte received. TestClock moves only by syncs, so every stamp the
+  server writes (the recorded entry's CLIENT_SET_TIME, REQUEST_TIME's answer `world_clock()` = the recorded server
+  clock + T - T at LOGIN, the log's `t=` column) is a function of the client's virtual ms: the census's
+  ServerTimeOffset spec, alternative 4 (the shared virtual clock + K).
+- **The client** (detnet.c section 4): client.exe's `connect`, `send`, `sendto`, `recv`, `recvfrom`, `select`,
+  `ioctlsocket` and `closesocket` imports are hooked (found by the slot's resolved address: client.exe imports
+  ws2_32 by ordinal). A socket that connects or sends to the server is counted; its bytes sent make N. The client's
+  first network read (select, recv, recvfrom, FIONREAD) after the virtual clock has moved sends the sync (T =
+  `Detclock_Now_Ms()`, the one addition to detclock.c), reads the answer, and holds the read until each counted
+  socket's bytes read + FIONREAD reach what the answer lists for its port (bounded at 2 s, logged as short). A
+  `connect` to the server returns once the connection is made (loopback completes it from the server's backlog),
+  so the client's next select sees it in every run. Not gated: authlogin.dll's WinINet (the account login).
+
+§11's design put the sync at each Present; it sits at the first network read after the clock moves instead: the
+same for what the client reads (no read comes between the clock's move and that sync), with no round trip in
+frames that read nothing, and one in the sector load's cycles, which present nothing but read the network (a sync
+at Present only would leave the load waiting for a sector that is never served). Cost: about 130 us real a sync.
+`detnet_gate.txt` (beside detnet.log) lists each sync that moved bytes: `FRAMES T SENT ANSWER`, FRAMES the frames
+presented before it.
+
+**Waits on the server's log** (e2e `wait-event antprox ...` with `--testserver`): the line's `t=` is the T of the
+sync that served it, and the first line of `detnet_gate.txt` at or after it gives the last frame the client
+presented before its reads saw it; e2e anchors the wait there instead of rounding the frame at which it saw the line
+up to a multiple of 60. The frame being built is not used: after the sector LOGIN of a scenario without a world the
+client never presents it, and e2e's end-of-scenario reach would wait for it.
+
+The runs also need the clock layer's `D3D8SHOT_CLOCK_REBASE` (Get_Milliseconds' origin: without it LOGIN's and
+REQUEST_TIME's TimeSent carry the host's uptime, 0x4B8820B8 against 223905, and the account pages' backdrop differs
+in 1.1-1.2 M pixels) and `D3D8SHOT_CLOCK_NOADVANCE` (`detcensus.py barrier` prints both per exe).
+
+### Runs (2026-12-16, retail 249f8524 and ours client-exact of 2026-12-14, the merged det/lockstep layer)
+
+Each scenario three times under `D3D8SHOT_CLOCK=virtual`, the loader barrier, `D3D8SHOT_BARRIER_EXIT`,
+`D3D8SHOT_CLOCK_NOADVANCE` and `D3D8SHOT_CLOCK_REBASE` (each exe's from `detcensus.py barrier`), e2e's frame schedule
+(`.work/batch.py`, run folders `.work/runs/R` retail and `.work/runs/O` ours of the det/gate worktree). Compared run 1
+against runs 2 and 3: `detcensus.py shots` (every shot's draw log and pixels), `logcmp.py --time` (the server's log:
+every message both ways, payload in hex, and its `t=`), `baseline.py compare-runs`, e2e.log's anchors and target
+frames, and the proxy's `input:` lines (window handle masked).
+
+| Scenario | Exe | Result | Shots (draw logs + pixels) | Server log, time included | Anchors, input |
+|---|---|---|---|---|---|
+| `ts_charselect` | retail | PASS 3 of 3 | 6 of 6 equal, both pairs | SAME (15 lines), both pairs | same |
+| `ts_charcreate` | retail | PASS 3 of 3 | 14 of 14 equal, both pairs | 3 of 30 lines differ, in client bytes only (below) | same |
+| `ts_account` | retail | PASS 3 of 3 | runs 1 / 3: 48 of 48 equal; run 2 took the slot click's other path (below): 22 of 48 | 1 / 3: 1 of 732 lines (LOGIN's client bytes); 2: the `t=` after the click | 1 / 3 same; 2 parts at the click |
+| `ts_charselect` | ours | PASS 3 of 3 | 6 of 6 equal; and against retail | SAME; and against retail | same; and against retail |
+| `ts_charcreate` | ours | PASS 3 of 3 | 14 of 14 equal; and against retail | 3 of 30 lines, client bytes only; against retail the same 3 lines | same; and against retail |
+| `ts_account` | ours | PASS 3 of 3 | runs 2 / 3: 48 of 48 equal; run 1 took the other path: 22 of 48 | 2 / 3: 1 of 732 lines (LOGIN's client bytes) | 2 / 3 same |
+
+Within one path of the slot click every pair is equal, retail and ours alike: retail 1 / 3, ours 2 / 3, retail 1 /
+ours 2, retail 1 / ours 3 and retail 2 / ours 1 (the other path) each give 48 of 48 shots (the world's at Jupiter
+included, `quit_menu`: 193 draws), 1 of 732 server lines (LOGIN's client bytes; ours
+also byte 128), the same anchors and input lines. ts_account tonight, 14 runs (11 retail, 3 ours): 5 one path, 9 the
+other.
+
+What still differs, each attributed:
+- **Client bytes, not time**: GLOBAL_CREATE_CHARACTER bytes 87-103 (after the first and last names' NULs: what the
+  client's buffers held; the server echoes them in GLOBAL_AVATAR_LIST 891-907), LOGIN bytes 96-103 (two heap
+  pointers, the same value twice) and, ours only, LOGIN byte 128 (0x60 against retail's 0xB8 in every run) and
+  GLOBAL_CREATE_CHARACTER bytes 528-538 (garbage in one run of three, zero in the others and in every retail run).
+  Every `t=` is equal: the server answered every message at the same virtual ms in all runs.
+- **The client's random keys**: the global server's RSA-wrapped RC4 key and the EA-UDP handshake's session key
+  are one byte longer or shorter from run to run (detnet_gate.txt's `in=`: 80 / 81, 750 / 751), from
+  `SecureRandomClass::Generate_Seed` (0x9E36E0), which mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and
+  time(). The decoded messages are equal; for the clock layer (a virtual GetDiskFreeSpaceA) if the bytes on the wire
+  are to repeat.
+- **The character-select slot click** (`ts_account` step 55, `click gadget select.slot1`): runs take one of two
+  paths. In one, the proxy logs a draws-stable line at frame 5031 (80 draws) and the next quiet wait ends at 5077;
+  in the other, the draws do not settle until 5108 and the shots after it come 73-121 frames later. Retail
+  ts_account tonight, 11 runs: 4 one way, 7 the other. Not the gate: no sync moved a byte between frames 4800 and
+  5400, the file opens are equal frame for frame, both paths start the same six threads (the loader, two Bink I/O
+  threads binkw32+0x1D940, WWAudio, two BrowserEngine), barrier waits 23 / 24 with no timeout; at frame 5108 the
+  proxy knows 13 textures in one path and 16 in the other. Not attributed (candidates: Bink's I/O threads, texture
+  loading outside the barrier's points).
+- **OS-chosen values**: the client's port numbers in detnet_gate.txt, the window handle in the input lines.
+
+The recorded playback (§8) under the gate: `world_entry` against `--testserver replay`, retail twice (`.work/runs/W`):
+PASS both, its world shot equal (draw log and pixels), the server's log 1 of 71 lines (LOGIN bytes 96-102, the
+client's heap pointers), the same anchors and input lines. `play1` (one run): FAIL at its `expect-ink play1_p52`
+(208 bright pixels, min 250), and the same with the gate off under the same virtual clock (`DETNET_GATE=0`: 207):
+the check's threshold under the clock layer and the schedule, not the gate. Not run: ours on replay.
+
+The earlier runs of the night, before the merge of clock2's layer (same gate): ts_charselect 6 retail runs, all
+equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
+(1.1-1.2 M pixels, equal draw logs), LOGIN's TimeSent carried the host's uptime, and a model's turn on character
+select (draws 164 / 169) its phase.

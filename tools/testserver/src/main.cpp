@@ -13,7 +13,12 @@
 // by the host's elapsed time (the driver below, standing in until the client's virtual clock drives it);
 // --pace manual advances it only on the control port's lines: "advance N" (by N ms), "sync T" (to T, then serve
 // everything already received before answering: the network gate's server half), "time", "quit"; each is
-// answered "t=NOW".
+// answered "t=NOW". --pace gate is manual coupled to the client's virtual clock (tools/harness/detnet.c, the
+// client half): the game's sockets (the global server's, the master's and the sector's) are read only inside a
+// "sync T N", after the N bytes the client has sent them in all have arrived, so nothing reaches the client
+// between two syncs; the answer adds what was sent to each client port ("t=T out=tPORT:BYTES,uPORT:BYTES ..."),
+// for the client to see it all in its sockets before it reads them. The account login (authlogin.dll's HTTP) is
+// served at once in every mode.
 #include "clock.h"
 #include "cord_service.h"
 #include "msglog.h"
@@ -159,6 +164,9 @@ public:
             }
             return 0;
         }
+        if (sent_to_port) {
+            *sent_to_port += static_cast<std::uint64_t>(sent);
+        }
         return static_cast<std::size_t>(sent);
     }
 
@@ -167,6 +175,7 @@ public:
     std::optional<enb::TcpStreamConnection> tcp;
     bool dead_ = false;
     bool opened_ = false;
+    std::uint64_t *sent_to_port = nullptr; // the gate's count for the client's port (Server::tcp_sent_)
 };
 
 // A TCP connection that trades text: an account login's HTTP request and reply, or the control port's lines
@@ -178,6 +187,7 @@ struct TextConnection {
     std::size_t sent = 0;
     bool done = false;
     bool waiting = false; // control: a "sync" not answered yet
+    std::uint64_t need = 0; // control, --pace gate: the bytes the client says it has sent the game's sockets
 };
 
 class Server {
@@ -244,23 +254,28 @@ public:
 
     // One pass: waits up to wait_ms (host time, only a bound on blocking) for any socket, then serves them all.
     // Returns how many sockets were ready (0: none within wait_ms).
-    int poll(int wait_ms) {
+    // game false (--pace gate between syncs): the game's sockets are left alone (no reads, accepts or pumps).
+    int poll(int wait_ms, bool game = true) {
         fd_set reads;
         fd_set writes;
         FD_ZERO(&reads);
         FD_ZERO(&writes);
         FD_SET(auth_, &reads);
-        FD_SET(global_, &reads);
-        master_.add_reads(reads);
-        sector_.add_reads(reads);
+        if (game) {
+            FD_SET(global_, &reads);
+            master_.add_reads(reads);
+            sector_.add_reads(reads);
+        }
         FD_SET(control_, &reads);
         for (auto &h : http_) {
             FD_SET(h.socket, h.reply.empty() ? &reads : &writes);
         }
-        for (auto &g : globals_) {
-            FD_SET(g->socket_, &reads);
-            if (g->tcp && g->tcp->unsent()) {
-                FD_SET(g->socket_, &writes);
+        if (game) {
+            for (auto &g : globals_) {
+                FD_SET(g->socket_, &reads);
+                if (g->tcp && g->tcp->unsent()) {
+                    FD_SET(g->socket_, &writes);
+                }
             }
         }
         for (auto &c : controls_) {
@@ -268,24 +283,28 @@ public:
         }
         timeval tv{0, wait_ms * 1000};
         const int ready = select(0, &reads, &writes, nullptr, &tv);
-        if (use_replay()) {
-            replay_.tick();
+        if (game) {
+            if (use_replay()) {
+                replay_.tick();
+            }
+            master_.pump();
+            sector_.pump();
         }
-        master_.pump();
-        sector_.pump();
         if (ready <= 0) {
             return 0;
         }
         if (FD_ISSET(auth_, &reads)) {
             accept_http();
         }
-        if (FD_ISSET(global_, &reads)) {
-            accept_global();
-        }
-        master_.serve(reads);
-        sector_.serve(reads);
-        if (use_replay()) {
-            replay_.tick();
+        if (game) {
+            if (FD_ISSET(global_, &reads)) {
+                accept_global();
+            }
+            master_.serve(reads);
+            sector_.serve(reads);
+            if (use_replay()) {
+                replay_.tick();
+            }
         }
         if (FD_ISSET(control_, &reads)) {
             accept_control();
@@ -297,6 +316,9 @@ public:
         }
         std::erase_if(http_, [](const TextConnection &h) { return h.done; });
         for (auto &g : globals_) {
+            if (!game) {
+                break;
+            }
             if (FD_ISSET(g->socket_, &reads)) {
                 read_global(*g);
             }
@@ -318,6 +340,23 @@ public:
         return std::any_of(controls_.begin(), controls_.end(), [](const TextConnection &c) { return c.waiting; });
     }
 
+    // --pace gate: every byte the waiting sync says the client sent has been read (or given up on: lost_)
+    [[nodiscard]] bool sync_received() const {
+        const std::uint64_t got = received() + lost_;
+        return std::all_of(controls_.begin(), controls_.end(), [got](const TextConnection &c) { return !c.waiting || got >= c.need; });
+    }
+
+    // --pace gate: the client's bytes did not all come within the bound (a datagram to a port nobody serves, or lost)
+    void sync_short() {
+        for (auto &c : controls_) {
+            if (c.waiting && received() + lost_ < c.need) {
+                log_.event("gate", "sync: " + std::to_string(c.need) + " bytes sent by the client, " +
+                                       std::to_string(received() + lost_) + " arrived: the rest counted lost");
+                lost_ = c.need - received();
+            }
+        }
+    }
+
     // A sync's end: everything received is served (the caller polled until no socket was ready), the EA-UDP
     // services pumped at the new time, then the answer, so the test knows the server's replies are on the wire
     void finish_sync() {
@@ -326,10 +365,24 @@ public:
         }
         master_.pump();
         sector_.pump();
+        std::string out;
+        if (options_.pace == "gate") { // what each client port has been sent in all: TCP ports t, UDP ports u
+            for (const auto &[port, bytes] : tcp_sent_) {
+                out += (out.empty() ? " out=t" : ",t") + std::to_string(port) + ":" + std::to_string(bytes);
+            }
+            std::map<std::uint16_t, std::uint64_t> udp = master_.sent_bytes;
+            for (const auto &[port, bytes] : sector_.sent_bytes) {
+                udp[port] += bytes;
+            }
+            for (const auto &[port, bytes] : udp) {
+                out += (out.empty() ? " out=u" : ",u") + std::to_string(port) + ":" + std::to_string(bytes);
+            }
+            out += " in=" + std::to_string(received());
+        }
         for (auto &c : controls_) {
             if (c.waiting) {
                 c.waiting = false;
-                const std::string reply = "t=" + std::to_string(clock_.now_ms()) + "\n";
+                const std::string reply = "t=" + std::to_string(clock_.now_ms()) + out + "\n";
                 send(c.socket, reply.data(), static_cast<int>(reply.size()), 0);
             }
         }
@@ -442,6 +495,11 @@ private:
         }
         const std::string prefix = scenario_.replay_log_format ? "Global connection #" : "global#";
         auto g = std::make_unique<GlobalConnection>(s, prefix + std::to_string(++global_count_));
+        sockaddr_in peer{};
+        int peer_size = sizeof(peer);
+        if (getpeername(s, reinterpret_cast<sockaddr *>(&peer), &peer_size) == 0) {
+            g->sent_to_port = &tcp_sent_[ntohs(peer.sin_port)];
+        }
         log_.event(g->name_, "connected");
         const auto key = enb::encode_tcp_public_key(key_.public_key());
         log_.message(g->name_, "->", "RSA public key, " + std::to_string(key.size()) + " bytes", key);
@@ -452,6 +510,9 @@ private:
     void read_global(GlobalConnection &g) {
         char buffer[8192];
         const int got = recv(g.socket_, buffer, sizeof(buffer), 0);
+        if (got > 0) {
+            global_received_ += static_cast<std::uint64_t>(got);
+        }
         if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
             log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(WSAGetLastError()));
             g.tcp->peer_closed();
@@ -766,7 +827,8 @@ private:
                 // the network gate's server half (test-plan section 11, point 4): the clock to T (it never goes
                 // back), then everything already received is served before the answer (finish_sync)
                 std::uint64_t t = 0;
-                words >> t;
+                c.need = 0;
+                words >> t >> c.need;
                 if (t > clock_.now_ms()) {
                     clock_.advance(t - clock_.now_ms());
                 }
@@ -795,6 +857,12 @@ private:
     std::vector<TextConnection> http_;
     std::vector<TextConnection> controls_;
     std::vector<std::unique_ptr<GlobalConnection>> globals_;
+    // the gate's counts: the bytes read from the game's sockets, those given up on, and those sent per client
+    // TCP port (UDP: CordService::sent_bytes)
+    [[nodiscard]] std::uint64_t received() const { return global_received_ + master_.received_bytes + sector_.received_bytes; }
+    std::uint64_t global_received_ = 0;
+    std::uint64_t lost_ = 0;
+    std::map<std::uint16_t, std::uint64_t> tcp_sent_;
 
     std::uint32_t world_server_time_ = 0;
     std::uint64_t world_login_at_ = 0;
@@ -838,7 +906,7 @@ std::optional<enb::RsaPrivateKey> load_key(const std::string &path) {
 
 int usage() {
     std::fprintf(stderr, "testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE] "
-                         "[--pace wall|manual] [--auth-port N] [--global-port N] [--master-port N] [--control-port N]\n");
+                         "[--pace wall|manual|gate] [--auth-port N] [--global-port N] [--master-port N] [--control-port N]\n");
     return 2;
 }
 
@@ -865,7 +933,7 @@ int run(int argc, char **argv) {
         else if (a == "--control-port") o.control_port = static_cast<std::uint16_t>(std::stoi(v));
         else return usage();
     }
-    if (o.scenario.empty() || o.key.empty() || (o.pace != "wall" && o.pace != "manual")) {
+    if (o.scenario.empty() || o.key.empty() || (o.pace != "wall" && o.pace != "manual" && o.pace != "gate")) {
         return usage();
     }
     std::string error;
@@ -942,6 +1010,23 @@ int run(int argc, char **argv) {
     // The pacing driver: the only place that reads the host's clock, and only to move TestClock in wall mode
     auto last = std::chrono::steady_clock::now();
     while (!server.quit()) {
+        if (o.pace == "gate") { // the game's sockets only inside a sync, once the client's bytes are all in
+            server.poll(10, false);
+            if (server.sync_waiting()) {
+                const auto start = std::chrono::steady_clock::now(); // a bound only: a lost datagram must not hang
+                for (;;) {
+                    const bool all_in = server.sync_received();
+                    if (server.poll(all_in ? 0 : 1) == 0 && all_in) {
+                        break;
+                    }
+                    if (!all_in && std::chrono::steady_clock::now() - start > std::chrono::milliseconds(1000)) {
+                        server.sync_short();
+                    }
+                }
+                server.finish_sync();
+            }
+            continue;
+        }
         server.poll(10);
         while (server.sync_waiting()) { // a sync: serve until nothing is left to read, then answer
             if (server.poll(0) == 0) {

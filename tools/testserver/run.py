@@ -133,8 +133,14 @@ def point_client(env, ready):
 def start(inst, out, env, args, scenario):
     """The server and inst's client (already prepared, its d3d8shot proxy in place: use_proxy) with env and the
     client arguments args ('-ENABLE_MESSAGES', ...); (server Popen, client PID, start time)."""
-    server, ready = start_server(out, scenario)
+    # the network gate (docs/test-server.md section 9): under the clock layer's virtual clock the server runs on the
+    # client's clock (--pace gate) and detnet.c syncs it at the client's first network read after each step;
+    # DETNET_GATE=0 keeps the wall pace (the runs before the gate)
+    gate = env.get('D3D8SHOT_CLOCK', '').startswith('virtual') and env.get('DETNET_GATE', '1') != '0'
+    server, ready = start_server(out, scenario, pace='gate' if gate else 'wall')
     point_client(env, ready)
+    if gate:
+        env['DETNET_CONTROL_PORT'] = ready['control_port']
     argv = [inst.exe, '-PROTOCOL', 'UDP'] + ['-' + a.lstrip('-') for a in args]
     client = subprocess.Popen(argv, cwd=inst.dir, env=env)
     print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}', flush=True)
