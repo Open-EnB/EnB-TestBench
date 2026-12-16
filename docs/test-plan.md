@@ -506,8 +506,8 @@ Measured (retail = 249f8524, ours = client-exact of 2026-12-14; every figure an 
 |---|---|---|
 | Movie and login page (`_det_idle`, `_det_login`, fixed frames) | equal, draw logs and pixels (18 / 18; 10 / 10 with the rebase) | equal |
 | UI-01 / character select on the test server, gate on (`ts_charselect`, `ts_charcreate`), 3 runs each | equal: every shot, draw log and pixel; server log equal to the virtual ms, the key exchanges byte-equal | equal |
-| UI-02 (`ts_account`) | 48 / 48 shots equal within one path; the character-select slot click splits runs two ways (5 / 9 of 14), not attributed | the same |
-| The default set (26 scenarios) on the test server's playback, `--det`, gate on, one session each | 11 / 26 SAME; 15 DIFF | 22 / 26 SAME; 4 DIFF |
+| UI-02 (`ts_account`) | 48 / 48 shots equal within one path; the character-select slot click splits runs two ways (5 / 9 of 14), not attributed (attributed and fixed the same day: below) | the same |
+| The default set (26 scenarios) on the test server's playback, `--det`, gate on, one session each | 11 / 26 SAME; 15 DIFF (23 / 26 with the jitter's fixes, below) | 22 / 26 SAME; 4 DIFF (23 / 26) |
 | The same set with the old checker against the store (2026-12-14 control) | 1 / 26 | 0 / 26 |
 
 What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout):
@@ -526,8 +526,27 @@ What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout
   under `--det`: PASS on retail three times and ours once, 450 bright pixels each (the real clock: 448), Dist 3.58k;
   retail against retail 4 of 4 shots equal, ours 3 of 4 (1 pixel, a texture matrix's last float).
 
+**The jitter, attributed and fixed (2026-12-16, builder jitter, branch `t3/trace-frame-jitter`;
+determinism-census.md, "The one-frame jitter and the slot click").** Three causes, none the client's own:
+- the default set's 1-frame shift: e2e queued a step after the client had passed its frame (every shifted session
+  has a `LATE` step at its first difference; 20 in the battery's 6 sessions, the proxy's `schedule: LATE` one to one).
+  Fixed by the hold: e2e writes the last frame the client may draw into the frame map, the proxy waits at the
+  Present before a frame past it (d3d8shot.c `Hold_Wait`, framesched.py);
+- ts_account's slot-click split: the proxy's draws-stable signature hashed texture pointers, and a 2D texture the
+  client re-creates at frame 5017 lands at its predecessor's address or not, as the heap has it. Fixed: textures by
+  creation serial, the MS condition on virtual ms;
+- one run in five 1 ulp off in a UV mapper at ts_account's last shot: Miles' `AIL_close_stream`
+  (`SoundStreamHandleClass::End_Sample` 0xA03320) Sleep(1)s on the main thread while its timer thread is busy, and
+  the layer moved the virtual clock by it. Fixed: Miles' own sleeps and waits do not move the clock.
+
+Measured with the three fixes (`.work/detrun/` of the jitter worktree): pda_pages retail x5, 10 / 10 pairs SAME;
+ts_account retail x5, one path in all five, every pair equal but the LOGIN's heap-pointer bytes 96-103; the default
+set retail x2 **23 / 26 SAME** (11 / 26 before), ours against retail 23 / 26 (22 / 26). Left in the default set:
+play1 and play6 (the flight, 2 below), play1_windows (LOGIN 96-103 only, 3 below).
+
 Open, in order:
-1. The 1-frame jitter (the UI sound in pda_pages; the slot-click split in ts_account; probably one cause).
+1. ~~The 1-frame jitter~~ (above). Left: nothing attributed to timing; ours' play1_windows UV mappers some ulps
+   from retail's (1-2 pixels, behaviour, not timing).
 2. ~~The flight under the virtual clock (play1's warp target)~~: done (above). Left from it: play6 run alone twice
    parts at the login by 24 frames (an 899 ms main-thread sleep at frame 976 in one run), not attributed; and
    whatever free Present a scenario makes inside the last 60 frames before a `wait-since` target would still move
@@ -537,9 +556,11 @@ Open, in order:
    first and last names and their echo in GLOBAL_AVATAR_LIST), counted on every scenario's line; no server reads
    them. The same runs compared again: retail against retail has no differing message byte left in the default set
    (11 / 26 SAME as before: those scenarios also differ in pictures or audio), `ts_charcreate` 5 of 5 SAME
-   (`docs/test-server.md` section 10).
+   (`docs/test-server.md` section 10). With it, ts_account (retail x5) and the default set's play1_windows read SAME.
 4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 stay DIFFs. Byte 128 is part of a pointer left on the stack,
    to the UDP message buffer, which sits at another address in client-exact; 528-538 is padding no client writes
    (`docs/test-server.md` section 10). Byte 128 is a client-exact layout bug (the user, 2026-12-16: client-exact matches retail's memory layout too), being fixed in EnB (udpconn.obj's .bss order); 528-538 stays open at low priority.
-5. The store captured again under `--det` (phase 6) once 1-2 are fixed; then the live scenarios moved to the test
+5. The store captured again under `--det` (phase 6) once 1-2 are fixed (rebuild `build/mss32log` and
+   `build/d3d8shot` in the tree that captures: the final battery ran with a mss32.dll older than the virtual
+   audio); then the live scenarios moved to the test
    server in the order they need it.

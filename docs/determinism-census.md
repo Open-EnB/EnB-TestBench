@@ -54,7 +54,8 @@ pixels exactly.
   one earlier clock read (WinMain's `StartupTickCount = GetTickCount()`, 0xBDBE4C) is never read back.
 - Time: units of 1/60000 s from 0 at install. **The main thread** (the one that loads D3D8.DLL, WinMain's; every
   Present came from it in every run, `present_off_main` 0) moves it: `Sleep(n)` by n; **a finite timed wait** (
-  `WaitForSingleObject` / `WaitForMultipleObjects`, timeout t > 0) by t whatever its result; each **Present** to
+  `WaitForSingleObject` / `WaitForMultipleObjects`, timeout t > 0) by t whatever its result (not when Miles calls
+  them: its waits for its own timer thread, since 2026-12-16; nor the lock spin's, `D3D8SHOT_CLOCK_NOADVANCE`); each **Present** to
   the next 60 Hz boundary (exact, a multiple of 1000 units); a spin guard (+1 ms at the 10000th clock read without
   an advance) never fired in any run. Other threads read it and never move it; their sleeps and waits stay real.
 - Values: `timeGetTime` / `GetTickCount` 0x60000000 + elapsed ms; `QueryPerformanceFrequency` 3000000, QPC 50 per
@@ -547,7 +548,22 @@ moves it.
 
 ### 4. Measured
 
-RESULTS_PLACEHOLDER
+All retail 249f8524 / ours client-exact of 2026-12-14, `--det`, the gate, `detrun.py` (each run under the client
+lock), compared with `baseline.py compare-runs` (exact: shots, draw logs, audio items with their frames, both
+packet directions):
+
+| Runs | Fixes | Result |
+|---|---|---|
+| pda_pages, retail x5 (`pda`) | hold, serial | 10 / 10 pairs SAME (3 shots, 3 draw logs, 224 audio items each); no LATE |
+| ts_account, retail x5 (`ts-miles` 1-2, `ts-miles2` 1 and 3, `ts-miles3`) | all three | every run on one path (quiet at 5109); 10 / 10 pairs equal in all 48 shots, draw logs, audio and server lines but **LOGIN bytes 96-103** (the client's heap pointers, open item 3): compare-runs says DIFF for that alone. Three of the five met Miles' close-stream sleep (frames 13189, 13189, 7978), two did not |
+| ts_account, retail x5 before (`ts-base`) | 1-2 none, 3-4 hold, 5 hold + serial | 3 / 2 on the two paths; within a path only LOGIN 96-103 |
+| the default set, retail x2 (`defset` retail-2, `defset-b`) | all three | **23 / 26 SAME** (the final battery: 11 / 26). play1_windows differs in LOGIN 96-103 only; play1 and play6 in the flight (open item 2, builder flight's) |
+| the default set, ours x1 (`defset` ours-1) against either retail | all three | 23 / 26 SAME (22 / 26): play1, play6 (the flight), play1_windows (LOGIN 96-103 and 128, and a few UV-mapper matrix entries some ulps apart, 1-2 pixels, with the virtual ms and main-thread sleeps equal at all 12600 frames: ours' arithmetic, not timing) |
+
+The default set's sessions with the hold: no LATE step in e2e or the proxy; 166 holds a retail run (9.3 s in all,
+the longest 235 ms); 618 s a run against the final battery's 615 s. flight's own runs of the same night (worktree
+`t3-b7d70bcd...`, `.work/runs/R1`, `R2`, without the hold) part the same way at play1_windows' `key y` after the
+`w_entered` shot: queued for 8645 with the client at 8647 in R1 and 8645 in R2, the sound at 8649 against 8647.
 
 ### 5. Found on the way
 
