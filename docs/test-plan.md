@@ -577,24 +577,33 @@ each in a slot of the lock (`tools/harness/clientlock.py`, installed over the co
 exclusive hold, waiters served in order), an instance and a test server of its own, its windows off the screen and
 never in the foreground (docs/test-server.md §11 has the details, the measurements and the traps).
 
-Proof, against serial runs of the same build (`baseline.py compare-runs`: every shot and pixel, draw log with texture
-matrices, audio item with its frame, packet both ways):
+Proof on the code merged with main (2026-12-16 11:43-12:09; test-server.md §11 has the table): serial retail = retail =
+ours for `_det_login`, `ts_charselect` and `world_entry`; four clients at once, 16 of 16 runs SAME against serial
+(a mixed four, then four of each scenario, retail 2 + ours 2: every shot, draw log, audio item and packet); the desktop
+untouched in all 22 runs; no barrier timeout, lost gate byte, late step or given-up hold; 4 world_entry clients in
+39 s against 157 s of client time; 0.1 GB and a few % of the CPU per client. The default set (26 scenarios, retail 2 +
+ours 2): 596 s at N=4 against 2380 s at N=1 (4.0 x), retail 26 / 26 SAME at N=4 (25 / 26 at N=1: one serial run's play1
+off in a texture matrix's last float digit), ours the known play1 / play1_windows / play6 (LOGIN byte 128); each
+parallel run SAME against the serial runs but the two serial outliers (test-server.md §11).
 
-| What | Result |
-|---|---|
-| Serial references: `_det_login`, `ts_charselect`, `world_entry`, retail and ours | retail = ours in each; world_entry equal to last night's final-gate retail-1 (the mutex rename, the off-screen window and the answered terms box change nothing compared) |
-| 4 at once, mixed (`_det_login` retail, `ts_charselect` ours, `world_entry` retail and ours) | 4 of 4 SAME |
-| 4 at once of each scenario (retail 2, ours 2) | world_entry 4 / 4, ts_charselect 4 / 4, `_det_login` 4 / 4 SAME |
-| The default set, 26 scenarios, `--testserver replay`, retail 2 + ours 2 | see test-server.md §11 (N=1 against N=4) |
+Open: (a) the last-digit float differences left in serial runs (play1's draw 245 texm m[9], quit_menu's view[1], 1 run
+of 4 each); (b) one loader-barrier timeout in one ours run per mode, harmless here; (c) battery.py's live Net-7 sets stay
+exclusive (one database); (d) creator-avatar scenarios (machine-wide Avatar<N>.dat) are not parallel-safe; (e) the
+11:40:48 explorer-parented client of another instance was not attributed (not this branch's launches).
 
 Found on the way, each fixed:
 1. The harness fell behind the client under contention (the first parallel run: ts_charselect and world_entry
    different in every parallel run, `_det_login`, which has no input, equal; e2e.log `LATE: frame 156, the client at
-   186`). The client now holds at a frame until e2e has read everything up to it (framesched / d3d8shot
-   `Schedule_Hold`); detrun counts late steps and hold timeouts per run.
-2. The retail terms box (and WinMain's message boxes) came before the d3d8 proxy: on the screen, in 5 of 8
-   parallel starts not dismissed (BM_CLICK on an inactive dialog), and able to take the foreground. The audio proxy,
-   loaded before WinMain, answers them with IDOK as the d3d8 proxy does from its own load (D69).
+   186`). This branch's own hold fixed it (16 / 16 SAME at 11:10-11:15); main's hold (builder jitter, the same cause
+   in serial runs) replaced it at the merge, and the proof above ran on main's. detrun counts late steps and
+   given-up holds per run.
+2. The user's desktop: the terms box and WinMain's message boxes came before the d3d8 proxy (on the screen, in 5 of 8
+   parallel starts not dismissed by BM_CLICK, able to take the foreground); WinMain's SetFocus and the system's own
+   hand-over when a window closes gave clients the foreground; the compatibility assistant relaunched instance exes
+   through explorer, and two such relaunches stopped at "already running" on the user's screen. Now the audio proxy
+   (loaded before WinMain) answers the boxes unseen and makes the windows WS_EX_NOACTIVATE and off-screen from their
+   creation; a mutex name per launch; the instance's leftovers killed before a start; clients in a kill-on-close job;
+   a relaunch guard. On this machine the compatibility assistant is off (the user's decision, policy DisablePCA).
 3. The lock itself: the first slot version's waiters died on a PermissionError (Windows refuses to move a file over
    one another process reads): flight's P6a and W1a and jitter's defset retail-1 and ts-miles2 retail-2 did not run.
    Rewritten: create-once tickets, retried removals, no takeover of a live holder; a concurrent hammer test.

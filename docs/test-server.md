@@ -586,6 +586,49 @@ dismissed (BM_CLICK); WinMain's SetFocus took the foreground in 3 of 4 starting 
 got the foreground for 35 s when another program's window closed (11:40); and the compatibility assistant relaunched
 two instance exes through explorer, whose boxes the user saw (§7).
 
+**Proof (2026-12-16 11:43-12:09, the code merged with main at b1f0f95 + 0b2bfbe + fd46672; `.work/par/p3` of the par
+worktree).** Serial references (each run alone under the lock), then four clients at once in slots, every parallel run
+compared with the serial run of its scenario and exe by `baseline.py compare-runs` (every shot and pixel, draw log with
+texture matrices, audio item with its frame, packet both ways):
+
+| What | Result |
+|---|---|
+| Serial, `_det_login` (fixed frames 3000, 4650, 4700), `ts_charselect`, `world_entry`: retail 1 / retail 2, ours 1 / retail 1 | all SAME (3 shots + 65 audio items + 3 packets; 3 shots + 193 items; 1 shot + 198 items) |
+| 4 at once, mixed: `_det_login` retail, `ts_charselect` ours, `world_entry` retail and ours | 4 / 4 SAME |
+| 4 at once of each scenario, retail 2 + ours 2 | `world_entry` 4 / 4, `ts_charselect` 4 / 4, `_det_login` 4 / 4 SAME |
+| deskguard, all 22 runs | untouched in every one (no foreground, focus, capture, clip; no window on a monitor) |
+| Who started each client (a watcher over every client.exe on the machine) | every one of these runs' clients: its python harness |
+| Health (detrun) | no barrier timeout, no gate byte lost, no late step, no hold given up, in any run |
+| A harness killed 4 s after its client started (12:07:45) | its client and test server gone within 3 s (the job); nothing relaunched in 2 minutes; no compatibility-assistant event |
+
+Wall time against client time: 4 `world_entry` at once 39.4 s (157.1 s of client time, 4.0 x), 4 `ts_charselect` 37.0 s
+(4 x about 38 s), 4 `_det_login` 97.5 s (389.5 s; its 85 s are fixed). Load with 4 clients (`hostload.csv`): their working
+sets 0.36-0.51 GB together (0.1 GB each), the machine's available memory 6.9-10 GB (other builders' runs included),
+the clients' CPU 1.6-5.6 % of the machine on average (peaks 8-20 %), the machine's 30-55 % on average with the other
+builders. Memory and CPU leave room for more than 4; `ENB_CLIENT_SLOTS` raises the slots.
+
+**The default set at N=1 against N=4** (2026-12-16 12:10-13:07, the same code; `.work/par/p2`): the 26 scenarios under
+`--det --testserver replay`, retail 2 + ours 2, one session per run, first all four at once (`--parallel 4`), then one
+after the other (each holding the lock alone):
+
+| | N=4 | N=1 |
+|---|---|---|
+| Client time (the waits for the lock left out) | 596 s of wall time for the four | 2380 s (595, 595, 598, 591) |
+| retail-1 against retail-2 | 26 / 26 SAME | 25 / 26 (play1) |
+| ours-1, ours-2 against retail-1 | 46 / 52 (play1, play1_windows, play6 each: LOGIN byte 128, ours' known difference) | 45 / 52 (the same, and ours-2's quit_menu) |
+| Health | ours-1: 1 loader-barrier timeout, otherwise nothing | ours-1: 1 loader-barrier timeout, otherwise nothing |
+| deskguard | untouched (9423-9425 samples each) | untouched |
+| Load | the four's working sets up to 0.77 GB, available memory down to 8.8 GB; the clients 6.9 % of the CPU on average (peak 24 %), the machine 35 % | 0.2 GB, 1.7 % |
+
+So 4.0 x faster, and the parallel table is the serial one. The cross-comparison (each N=4 run against each N=1 run) puts
+the two cells that differ on two serial runs, not on the parallel ones: the four parallel runs are SAME against serial
+retail-2 (26 / 26 each, ours but for the LOGIN byte) and against serial ours-1 (ours 26 / 26); serial retail-1 differs
+from all of them in play1 only (draw 245's texture matrix m[9], 0.004319127 against 0.004319187, pixels equal), serial
+ours-2 in quit_menu only (draw 0's view[1], -0.104026 against -0.1040259: 6119 pixels). Neither run has a late step, a
+given-up hold or a lost gate byte; a last-place float difference of this kind is left in the serial runs (test plan §11),
+and parallel runs did not add one. The loader-barrier timeout came in one ours run of each mode and changed nothing
+compared.
+
 **The finding: the harness fell behind the client (fixed by the hold).** The first proof run (2026-12-16 09:57-10:02,
 `.work/par/p1-nohold` of the par worktree; serial references 08:56-09:57) gave `_det_login` (no input) SAME in every
 pair, 1 to 4 clients at once, retail and ours; ts_charselect and world_entry differed from their serial runs in
