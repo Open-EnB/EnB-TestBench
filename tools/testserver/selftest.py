@@ -102,7 +102,8 @@ def main():
         raise SystemExit(f'FAIL: GLOBAL_AVATAR_LIST expected, got opcode {op}')
     names, at = [], 0
     for slot in range(5):
-        cid = struct.unpack_from('>q', p, at + 16)[0]
+        hi, lo = struct.unpack_from('<II', p, at + 16)      # an int64: two little-endian halves, high first
+        cid = (hi << 32) | lo
         first = p[at + 133:at + 153].split(b'\0')[0].decode()
         skel_at = at + 133 + 20 + 20 + 4 + 2 + 16 + 14 + 9 * 12 + 16
         skel_end = p.index(b'\0', skel_at)

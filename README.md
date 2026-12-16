@@ -15,6 +15,9 @@ Direct3D 8 and the Miles sound system, and the baseline store's capture and comp
   `uilookup.py`, `gadgetkeys.py`, `drawdump.py`, `dumpcmp.py`). `tools/harness/README.md` documents each.
 - `tools/test_*.py`, `tools/harness/test_*.py`: offline unit tests (standard library only; no client, server or game
   data).
+- `tools/testserver/`: the test server (C++20 on EnB-Next, a submodule: `git submodule update --init`), started with
+  a client by `run.py` or `e2e.py --testserver SCENARIO`; the client is pointed at it by `tools/harness/detnet.c`
+  in the d3d8shot proxy. `docs/test-server.md` documents both.
 - `docs/test-plan.md`: the test plan (cases, the bug ledger, milestones).
 
 ## What it needs
