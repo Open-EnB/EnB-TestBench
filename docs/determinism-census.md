@@ -560,6 +560,18 @@ packet directions):
 | the default set, retail x2 (`defset` retail-2, `defset-b`) | all three | **23 / 26 SAME** (the final battery: 11 / 26). play1_windows differs in LOGIN 96-103 only; play1 and play6 in the flight (open item 2, builder flight's) |
 | the default set, ours x1 (`defset` ours-1) against either retail | all three | 23 / 26 SAME (22 / 26): play1, play6 (the flight), play1_windows (LOGIN 96-103 and 128, and a few UV-mapper matrix entries some ulps apart, 1-2 pixels, with the virtual ms and main-thread sleeps equal at all 12600 frames: ours' arithmetic, not timing) |
 
+**With flight's fixes** (merged onto `t3/fix-virtual-flight-timing`: `D3D8SHOT_CLOCK_LOADPRESENT` and wait-since by
+the virtual clock, section 7 above) and the message masks (`pktmask.py`), `.work/detrun/merged` and `merged-ts`:
+the default set retail x2 **26 / 26 SAME** (play1 passes its ink check; play1_windows and play6 equal), ours
+against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128, open item 4, and UV-mapper matrix entries some
+ulps apart, 1-3 pixels); ts_account retail x2 SAME. The two mechanisms meet in two places. wait-since computes its
+target again from newer syncs while `reach()` takes the client towards it: under the hold `reach()` lets the client
+draw up to the frame it waits for and no further, so the client stands 60 frames before the target while e2e
+recomputes, and the step after it is queued in time. The loading screen's per-packet Presents are Presents to the
+hold like any other (a frame number each, the virtual clock standing): a hold can come inside the packet loop, which
+only stops the client in real time; the stability line's virtual ms do not move over such Presents either, so a
+loading flood never reads as 'stable'.
+
 The default set's sessions with the hold: no LATE step in e2e or the proxy; 166 holds a retail run (9.3 s in all,
 the longest 235 ms); 618 s a run against the final battery's 615 s. flight's own runs of the same night (worktree
 `t3-b7d70bcd...`, `.work/runs/R1`, `R2`, without the hold) part the same way at play1_windows' `key y` after the

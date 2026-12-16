@@ -542,7 +542,10 @@ determinism-census.md, "The one-frame jitter and the slot click").** Three cause
 Measured with the three fixes (`.work/detrun/` of the jitter worktree): pda_pages retail x5, 10 / 10 pairs SAME;
 ts_account retail x5, one path in all five, every pair equal but the LOGIN's heap-pointer bytes 96-103; the default
 set retail x2 **23 / 26 SAME** (11 / 26 before), ours against retail 23 / 26 (22 / 26). Left in the default set:
-play1 and play6 (the flight, 2 below), play1_windows (LOGIN 96-103 only, 3 below).
+play1 and play6 (the flight, 2 below), play1_windows (LOGIN 96-103 only, 3 below). Merged with the flight's fixes
+and the masks (2026-12-16, `.work/detrun/merged` of the jitter worktree): the default set retail x2 **26 / 26 SAME**,
+every scenario passing; ours against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128, 4 below, and
+UV mappers some ulps apart, 1-3 pixels); ts_account retail x2 SAME.
 
 Open, in order:
 1. ~~The 1-frame jitter~~ (above). Left: nothing attributed to timing; ours' play1_windows UV mappers some ulps
