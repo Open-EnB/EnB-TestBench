@@ -40,7 +40,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 SRC = os.path.join(HERE, 'mss32log.c')
-OUT_DIR = os.path.join(REPO, 'build', 'mss32log')
+OUT_DIR = os.environ.get('ENB_MSS32LOG_OUT') or os.path.join(REPO, 'build', 'mss32log')
 NAMES = os.path.join(REPO, '.work', 'audio-names.json')
 LOG_NAME = 'audio.jsonl'
 
@@ -158,7 +158,7 @@ def build(pool):
         vc6.scp(os.path.join(OUT_DIR, 'mss32log.c'), vc6.remote(w + '\\mss32log.c'))
         vc6.run_bat([f'cd /d "{w}"',
                      'cl /nologo /c /MT /O2 /W3 mss32log.c > build.log 2>&1',
-                     'link /nologo /dll /machine:ix86 /out:mss32.dll mss32log.obj kernel32.lib >> build.log 2>&1',
+                     'link /nologo /dll /machine:ix86 /out:mss32.dll mss32log.obj kernel32.lib user32.lib >> build.log 2>&1',
                      'dumpbin /exports mss32.dll > exports.txt 2>&1'])
         for f in ('mss32.dll', 'build.log', 'exports.txt'):
             try:

@@ -1288,9 +1288,22 @@ class Session:
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
                   + (' (the retail client)' if self.retail else '')
                   + f', window tag {self.window_tag or "none"}')
+        # the user's desktop (deskguard.py): does the client take the foreground, the focus or the capture, clip the
+        # cursor, or show a window on a monitor? one 'desktop:' line a change in e2e.log, the summary at close
+        self.desk = None
+        if self.pid:
+            import deskguard
+            self.desk = deskguard.Watch({self.pid}, self.note).start()
+            # WinMain's own refusal ("already running": its mutex held) is a modal box on the user's screen before
+            # any proxy: killed at once, the run fails on the dead client
+            clientrun.watch_refused(self.pid, lambda line: (self.note(line), print(line, flush=True)))
+        for p in getattr(self.inst, 'stale_killed', []):
+            self.note(f'instance {self.inst.name}: a client left running from an earlier run killed (pid {p})')
         if self.retail and self.pid:
             import threading
-            threading.Thread(target=clientrun.click_agree, args=(self.pid, 60), daemon=True).start()
+            threading.Thread(target=clientrun.click_agree,
+                             args=(self.pid, 60, env.get('D3D8SHOT_DESKTOP', '').lower() == 'off'),
+                             daemon=True).start()
         self.listener = None
         if self.messages and self.pid:
             self.listener = clientrun.start_listener(self.pid, self.out, sum(sc['timeout'] for sc in scs) + 10)
@@ -2076,6 +2089,10 @@ class Session:
     def close(self):
         if self.track:
             self.track.stop()
+        if getattr(self, 'desk', None):
+            line = self.desk.stop()
+            self.note(line)
+            print(line, flush=True)
         if self.pid:
             subprocess.run(['taskkill', '/F', '/PID', str(self.pid)], capture_output=True)
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.a.pid)], capture_output=True)
@@ -2095,7 +2112,20 @@ class Session:
                     raise
                 time.sleep(0.25)
         if self.audio:
-            self.inst.unuse_audio_log()
+            try:
+                self.inst.unuse_audio_log()
+            except PermissionError:
+                # a client still holds the instance's Mss32.dll: one this session did not start (a relaunch by the
+                # Program Compatibility Assistant), or its own not dead yet: killed, then the DLL put back
+                stale = self.inst.kill_stale()
+                self.note(f'CLOSE: Mss32.dll in use; killed client(s) {stale} of instance {self.inst.name}')
+                try:
+                    self.inst.unuse_audio_log()
+                except PermissionError as e:
+                    self.note(f'CLOSE: the real Mss32.dll not put back ({e}); prepare() restores it next run')
+        if self.inst.name:
+            # 90 s: any client.exe starting from the instance that no harness started is killed (relaunch_guard.log)
+            self.cp.guard_relaunch(self.inst.base, log=os.path.join(self.out, 'relaunch_guard.log'))
         self.cp.stop_listener(self.listener, self.inst, self.out if self.messages else None)
         self.ev.poll()
         self.ev.close()

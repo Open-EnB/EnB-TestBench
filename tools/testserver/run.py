@@ -137,13 +137,24 @@ def start(inst, out, env, args, scenario):
     # client's clock (--pace gate) and detnet.c syncs it at the client's first network read after each step;
     # DETNET_GATE=0 keeps the wall pace (the runs before the gate)
     gate = env.get('D3D8SHOT_CLOCK', '').startswith('virtual') and env.get('DETNET_GATE', '1') != '0'
+    # no antprox renames retail's mutex here: the instance's copy gets one of its own for this launch, so clients
+    # run side by side and no earlier client (or a relaunch of one) can hold it
+    inst.own_mutex()
     server, ready = start_server(out, scenario, pace='gate' if gate else 'wall')
+    import clientrun
+    clientrun.to_job(server)            # the server and the client die with this process, however it ends
     point_client(env, ready)
     if gate:
         env['DETNET_CONTROL_PORT'] = ready['control_port']
     argv = [inst.exe, '-PROTOCOL', 'UDP'] + ['-' + a.lstrip('-') for a in args]
-    client = subprocess.Popen(argv, cwd=inst.dir, env=env)
-    print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}', flush=True)
+    # the client's first window is not activated (STARTUPINFO SW_SHOWNOACTIVATE) when the proxy keeps the desktop
+    # the user's (D3D8SHOT_DESKTOP=off: the later ones, d3d8shot.c Hook_Desktop)
+    import deskguard
+    flags = deskguard.launch_flags() if env.get('D3D8SHOT_DESKTOP', '').lower() == 'off' else {}
+    client = subprocess.Popen(argv, cwd=inst.dir, env=env, **flags)
+    clientrun.to_job(client)
+    print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}'
+          + (f' (mutex {inst.mutex_name})' if inst.mutex_name else ''), flush=True)
     return server, client.pid, time.time()
 
 
