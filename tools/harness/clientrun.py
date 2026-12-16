@@ -788,7 +788,13 @@ def click_agree(pid, seconds, offscreen=False):
                     # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
                     user32.SetWindowPos(wintypes.HWND(h), None, right + 64, 0, 0, 0, 0x1 | 0x4 | 0x10 | 0x4000)
                 time.sleep(0.5)
-                user32.PostMessageW(b, 0x00F5, 0, 0)       # BM_CLICK
+                if offscreen:
+                    # the box is not active (the client is launched not to take the foreground), and BM_CLICK may
+                    # fail on an inactive dialog: the button's own notification, as its click would send it
+                    cid = user32.GetDlgCtrlID(wintypes.HWND(b))
+                    user32.PostMessageW(wintypes.HWND(h), 0x0111, cid & 0xFFFF, b)    # WM_COMMAND, BN_CLICKED (0)
+                else:
+                    user32.PostMessageW(b, 0x00F5, 0, 0)       # BM_CLICK
                 print(f'clicked I Agree (dialog 0x{h:X})', flush=True)
                 return
         time.sleep(0.01 if offscreen else 0.3)

@@ -471,3 +471,25 @@ the mutex rename prevents it. With the guard, every run below reports `desktop: 
 seen on screen in one 50 ms sample per retail run before it was moved (the poll is 10 ms since). A separate desktop
 (`CreateDesktop`, STARTUPINFO `lpDesktop`) was not needed and not tried: off-screen windows present and capture
 normally (the back buffer is read before Present).
+
+**The finding: the harness fell behind the client (fixed by the hold).** The first proof run (2026-12-16 09:57-10:02,
+`.work/par/p1-nohold` of the par worktree; serial references 08:56-09:57) gave `_det_login` (no input) SAME in every
+pair, 1 to 4 clients at once, retail and ours; ts_charselect and world_entry differed from their serial runs in
+every parallel run: the login music (`AvatarSelect1.mp3`) opened at frame 185-237 instead of 195, and in most runs
+the model's or the planet's turn (draw 7) and the pixels after it. Every serial run was equal to every other (retail
+1 and ours 1, this morning's and last night's final-gate world_entry: shots, draw logs, 193 / 198 audio items). The
+virtual clock was equal frame by frame (detclock_frames.txt: the same virtual ms at every frame, no barrier timeout, no
+gate byte lost); e2e.log said why: `LATE: frame 156, the client at 186: this run's frames differ`. Under CPU contention
+(the machine at 85-96 % with four clients and other builders' runs) the Python harness saw the line its wait was
+for after the client had already run past the frame of the step that follows it (the anchor + 60), so the step
+went in at a later frame, a different one in every run. Serially the client was never that far ahead, so the gap
+never showed; any load spike could have shown it.
+
+The hold closes it: framesched's frame map has a second word, the last frame the client may present, and the proxy
+waits at a Present while it has reached it (`Schedule_Hold`, real time; the virtual clock does not move; gadget
+queries and marks are answered meanwhile). e2e raises the limit after each poll of its sources to the frame the
+client had presented when the poll before began, plus the step offset (60): every line of the frames up to it was
+read by then, so a line seen for the first time is of a later frame and the step scheduled from it lies past the
+limit until it is queued. A hold that runs 30 s without a raise lets the client go on and says so (`schedule: HOLD
+TIMEOUT` in d3d8shot.log); detrun's health line counts those and e2e's late steps with the barrier timeouts and lost
+gate bytes. `ENB_E2E_HOLD=0` turns the hold off.

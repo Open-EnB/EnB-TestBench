@@ -2470,6 +2470,90 @@ static void Header(void)
     WriteFile(LogFile, Line, Len, &w, 0);
 }
 
+/* The dialogs before the d3d8 proxy (D3D8SHOT_DESKTOP=off, docs/test-server.md section 10). The d3d8shot proxy
+   answers the program's DialogBoxParamA and MessageBoxA with IDOK and shows nothing (D69, d3d8shot.c Hook_Safety),
+   but client.exe loads d3d8.dll after WinMain's first steps: the terms box (and a second client's mutex message box)
+   came before it, on the screen and, when Windows let it, in the foreground with the keyboard focus. This DLL is
+   one of the program's own imports, loaded before WinMain: with D3D8SHOT_DESKTOP=off (and without D3D8SHOT_DIALOGS=1)
+   it gives the program's two imports the same answer, from the start. Each call is a line of early_dialogs.log in
+   D3D8SHOT_DIR. Nothing here goes to the audio log. */
+static char Early_Log[MAX_PATH];
+static void Early_Line(const char *what, const char *a, const char *b)
+{
+    char line[600];
+    HANDLE h;
+    DWORD w;
+    int n;
+    if (!Early_Log[0])
+        return;
+    n = _snprintf(line, sizeof(line) - 1, "%s(%.250s%s%.250s): not shown, IDOK returned\r\n", what, a, b ? ", " : "", b ? b : "");
+    if (n < 0)
+        n = sizeof(line) - 1;
+    h = CreateFileA(Early_Log, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_ALWAYS, 0, 0);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    WriteFile(h, line, n, &w, 0);
+    CloseHandle(h);
+}
+static int __stdcall Early_DialogBoxParamA(HINSTANCE inst, const char *tmpl, HWND parent, void *proc, LPARAM param)
+{
+    char id[32];
+    (void)inst; (void)parent; (void)proc; (void)param;
+    if (((DWORD)tmpl >> 16) == 0) {
+        sprintf(id, "resource %lu", (DWORD)tmpl);
+        Early_Line("DialogBoxParamA", id, 0);
+    } else
+        Early_Line("DialogBoxParamA", tmpl, 0);
+    return IDOK;
+}
+static int __stdcall Early_MessageBoxA(HWND wnd, const char *text, const char *caption, UINT type)
+{
+    (void)wnd; (void)type;
+    Early_Line("MessageBoxA", caption ? caption : "", text ? text : "");
+    return IDOK;
+}
+static void Early_Dialogs(HMODULE exe)
+{
+    char v[16], dir[MAX_PATH];
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_DATA_DIRECTORY *d;
+    IMAGE_IMPORT_DESCRIPTOR *imp;
+    unsigned char *base = (unsigned char *)exe;
+    if (!exe || !GetEnvironmentVariableA("D3D8SHOT_DESKTOP", v, sizeof(v)) || lstrcmpiA(v, "off") != 0)
+        return;
+    if (GetEnvironmentVariableA("D3D8SHOT_DIALOGS", v, sizeof(v)) && v[0] == '1')
+        return;
+    if (GetEnvironmentVariableA("D3D8SHOT_DIR", dir, sizeof(dir) - 32))
+        _snprintf(Early_Log, sizeof(Early_Log) - 1, "%s\\early_dialogs.log", dir);
+    nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!d->VirtualAddress)
+        return;
+    for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + d->VirtualAddress); imp->Name; imp++) {
+        IMAGE_THUNK_DATA *names, *funcs;
+        if (lstrcmpiA((const char *)(base + imp->Name), "user32.dll") != 0 || !imp->OriginalFirstThunk)
+            continue;
+        names = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+        funcs = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+        for (; names->u1.AddressOfData; names++, funcs++) {
+            const char *n;
+            void *to = 0;
+            DWORD old;
+            if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG)
+                continue;
+            n = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)names->u1.AddressOfData))->Name;
+            if (!strcmp(n, "DialogBoxParamA"))
+                to = (void *)Early_DialogBoxParamA;
+            else if (!strcmp(n, "MessageBoxA"))
+                to = (void *)Early_MessageBoxA;
+            if (to && VirtualProtect(&funcs->u1.Function, sizeof(void *), PAGE_READWRITE, &old)) {
+                *(void **)&funcs->u1.Function = to;
+                VirtualProtect(&funcs->u1.Function, sizeof(void *), old, &old);
+            }
+        }
+    }
+}
+
 /* Mss32.dll exports its DllMain (_DllMain@12): so does the proxy, its own. */
 D BOOL __stdcall DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
@@ -2500,5 +2584,6 @@ D BOOL __stdcall DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         ImageLo = (char *)exe;
         ImageHi = ImageLo + nt->OptionalHeader.SizeOfImage;
     }
+    Early_Dialogs(exe);
     return TRUE;
 }
