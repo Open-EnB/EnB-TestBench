@@ -17,6 +17,7 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 | `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` | the frame barrier for the texture loader (phase 2, below): retail `94A070,C01280`, ours (client-exact of 2026-12-14) `94A080,C00FA0` |
 | `D3D8SHOT_BARRIER_EXIT=START,...` | one-shot workers finished at the next Present (below): retail `40C39C`, ours `40561E` (the lightmap worker) |
 | `D3D8SHOT_CLOCK_NOADVANCE=ADDR,...` | the main thread's timed waits returning (two levels up) to ADDR do not move the virtual clock: the lock spin of `FastCriticalSectionClass::Thread_Safe_Set_Flag`, retail `9CF013`, ours `9CF023` (residue 4 below) |
+| `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` | virtual only: Get_Milliseconds' origin (read before the layer loads, on the real clock) set to the virtual clock's start: retail `B72FF8,BE3A6C`, ours `B72FF8,BE3A5C` (the login page, 6 below) |
 | `TZ=UTC0` | set by `clientrun.py` for every `virtual*` run (unless TZ is set): the CRT's time zone, read before the layer loads (residue 5 below) |
 | `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` (frame, function, caller, caller's caller, argument, virtual ms) |
 | `D3D8SHOT_FRAMES=F,...` with e2e | fixed-frame shots, each draw-logged (`shot_frame_NNNNN.json` / `.png`) |
@@ -208,8 +209,9 @@ and the virtual ms as a sixth column of `detclock_calls.txt` (`D3D8SHOT_CLOCK_TR
 How the client computes it (client.exe; the EnB tree's `app/packets/pktime.cpp`, `app/client/cpacket.cpp`):
 
 - The client's clock is `Get_Milliseconds()` (0x4A3B40): `timeGetTime()` minus its first reading (the first call
-  returns 0). Under the virtual clock its origin is the same virtual ms in every run (the screens before the server
-  repeat exactly).
+  returns 0). **That first call comes before d3d8.dll and the layer load** (no run's census holds its first-call read,
+  return 0x4A3B4F), so its origin is the host's real tick: under the virtual clock every value is the virtual tick
+  minus a random number, unless `D3D8SHOT_CLOCK_REBASE` (below, 6) sets the origin to the virtual clock's start.
 - LOGIN carries `TimeSent` = `Get_Milliseconds()` at its Encode. REQUEST_TIME (0x0044, 4 bytes) carries `TimeSent` =
   `Get_Milliseconds()` at Encode (0x8AAEDD); the client sends it from START's handler (`StartPacketClass::Process_Packet`
   0x733440, before START_ACK) and again every 33rd own ADVANCED or FORMATION positional update.
@@ -245,6 +247,8 @@ frame: the server's real clock is in it.
 **The spec** (what the test server and the gate must do for the offset, so the sky, to repeat):
 1. Stamp every CLIENT_SET_TIME with `ServerReceived = ServerSent = ClientSent + K`, K one constant per scenario (e.g.
    the recording's server time minus its CS). Then `ServerTimeOffset = K - (CR - CS) / 2`: no server clock in it.
+   The sky's time is then `Get_Milliseconds() + K - (CR - CS) / 2`, so the client's origin must be fixed too: run
+   with `D3D8SHOT_CLOCK_REBASE` (without it the origin is the host's tick at start-up and the sky turns with it).
 2. The gate delivers the CLIENT_SET_TIME a fixed number of client pumps (100 virtual ms each; frames) after the
    REQUEST_TIME it answers left the client, so `CR - CS` is fixed (today 200 ms). The offset is then `K - 100` in
    every run, and the sky's time `CurrentTime + offset` a function of the virtual clock alone. The LOGIN answer the
@@ -349,9 +353,22 @@ likewise (0.858 against 0.326, both -0.1 a second). Same rate, different start: 
 (`ww3d2/mapper.cpp`) advance by `WW3D::Get_Sync_Time() - LastUsedSyncTime`, with `LastUsedSyncTime` taken from the
 sync time when the mapper is made. l6's start is about 73 s before frame 4606, as if made while the sync time was
 still 0 (the first `LoginTaskClass::Render`, 0x767EE0, is the first `WW3D::Sync` and comes at frame 4605); l5's
-about 1.3 s. Both runs call that `Sync` the same 496 times (the census). Where the mapper's start comes from in l5 is
-not found: the next step is to log `LastUsedSyncTime` at the mappers' construction (a hook on the mapper
-constructors, or the texture matrices at every frame 4500-4606) and the frame each backdrop mesh is made.
+about 1.3 s. Both runs call that `Sync` the same 496 times (the census).
+
+**The cause: Get_Milliseconds' origin.** `LoginTaskClass::Render` syncs W3D with `Get_Milliseconds()`, which is
+`timeGetTime()` minus its first reading (0x4A3B40: the first call stores the tick at 0xBE3A6C and clears the flag byte
+0xB72FF8). No run's census holds that first-call read (return 0x4A3B4F): the first call comes before d3d8.dll loads,
+on the real clock. So under the virtual clock every `Get_Milliseconds()` is the virtual tick (0x60000000 + elapsed)
+minus the host's real tick at start-up: a random origin per run. The mappers start at sync time 0 and first run at
+the login page's first sync, so their first step, and their phase, is that random number (mod 2 pi for the angle).
+Fix: `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` (retail `B72FF8,BE3A6C`, ours `B72FF8,BE3A5C`; `detcensus.py barrier`
+derives both from the code): at install, when the first call has happened, the layer writes the virtual clock's start
+into the origin, so `Get_Milliseconds()` is the virtual ms since install in every run (`detclock.log`: 'origin
+00BE3A6C was 14AFEBF6 (the real tick), now 60000000').
+
+Proof (all with the barriers, no-advance and rebase on; fixed frames 3000, 4606, 4650, 4700, 5000): retail l7 / l8
+**10 of 10 equal** (draw logs and pixels), retail l7 / ours ol1 **10 of 10 equal**. world_entry with the rebase (w1)
+passes, the lag light off. The census's 'login screen frame-exact' now holds from the movie through frame 5000.
 
 ## What is left (the census's verdicts)
 
@@ -359,8 +376,7 @@ constructors, or the texture matrices at every frame 4500-4606) and the frame ea
 |---|---|
 | virtualize: done | every clock read above, the main thread's sleeps and timed waits; Bink's and Miles' clocks |
 | barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
-| layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle) |
+| layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle, the login page's 1 ms); Get_Milliseconds' origin (`D3D8SHOT_CLOCK_REBASE`: the login backdrop, and every W3D sync time) |
 | gate (phase 3) | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase): the spec above (stamps = ClientSent + K, the answer a fixed number of pumps later) |
-| not attributed | the login page's backdrop: its texture mappers start at a different sync time per run (above, 6; equal rate) |
 | input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed |
 | harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads |

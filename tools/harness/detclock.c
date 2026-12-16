@@ -14,6 +14,9 @@
 **   D3D8SHOT_CLOCK_TRACE A-B: every hooked call of the main thread in frames A..B (1 = the frame before the first
 **                   Present) to detclock_calls.txt: frame, function, caller, argument, the virtual ms before the call (to attribute a frame two runs
 **                   disagree on: tools/harness/detcensus.py calls)
+**   D3D8SHOT_CLOCK_REBASE FLAG,ORIGIN (hex): virtual only: Get_Milliseconds' origin (ORIGIN, its first reading,
+**                   taken before the layer loads) set to the virtual clock's start when its first-call flag (FLAG) is
+**                   0: retail B72FF8,BE3A6C, ours B72FF8,BE3A5C (detcensus.py barrier)
 **   D3D8SHOT_CLOCK_NOADVANCE ADDR[,ADDR...] (hex): the main thread's timed waits whose caller's caller returns to one
 **                   of these do not move the virtual clock (a spin on a lock another thread holds: retail 9CF013, ours
 **                   9CF023, FastCriticalSectionClass::Thread_Safe_Set_Flag; below at No_Advance)
@@ -1147,6 +1150,25 @@ void Detclock_Init(HMODULE self)
 	if (FrameFile) {
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
 		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits\n");
+	}
+	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_REBASE", v, sizeof(v))) {
+		/* Get_Milliseconds (client.exe 0x4A3B40) returns timeGetTime() minus its first reading; that first call
+		   comes before d3d8.dll loads, so its origin is the host's real tick and every later value (WW3D::Sync,
+		   the texture mappers, the login backdrop) is virtual minus a random number. Its origin is set to the
+		   virtual clock's start (START_MS: Get_Milliseconds is then the virtual ms since install) when the first
+		   call has happened (its flag byte 0); docs/determinism-census.md, the login page */
+		char *q = v;
+		DWORD flag = (DWORD)strtoul(q, &q, 16), origin = 0;
+		if (*q == ',') origin = (DWORD)strtoul(q + 1, NULL, 16);
+		if (flag && origin && Readable((void *)flag, 1) && Readable((void *)origin, 4)) {
+			DWORD old, was = *(DWORD *)origin;
+			if (*(unsigned char *)flag == 0 && VirtualProtect((void *)origin, 4, PAGE_READWRITE, &old)) {
+				*(DWORD *)origin = START_MS;
+				VirtualProtect((void *)origin, 4, old, &old);
+				Clog("rebase (D3D8SHOT_CLOCK_REBASE): Get_Milliseconds' origin %08lX was %08lX (the real tick), now %08lX\n",
+					origin, was, START_MS);
+			} else Clog("rebase: the first call has not happened (flag %u): nothing to do\n", *(unsigned char *)flag);
+		} else Clog("rebase: %s not readable\n", v);
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_NOADVANCE", v, sizeof(v))) {
 		char *q = v;
