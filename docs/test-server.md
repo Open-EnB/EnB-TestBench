@@ -410,7 +410,13 @@ The recorded playback (§8) under the gate: `world_entry` against `--testserver 
 PASS both, its world shot equal (draw log and pixels), the server's log 1 of 71 lines (LOGIN bytes 96-102, the
 client's heap pointers), the same anchors and input lines. `play1` (one run): FAIL at its `expect-ink play1_p52`
 (208 bright pixels, min 250), and the same with the gate off under the same virtual clock (`DETNET_GATE=0`: 207):
-the check's threshold under the clock layer and the schedule, not the gate. Not run: ours on replay.
+not the gate. The
+check is right and stays: the box holds the target's nameplate, and under the virtual clock the nameplate is not
+there (the 207 pixels are effects). At the same 52 s of the playback (p1's frame 4715 is virtual 52.0 s after it
+began) the virtual runs have the target at 1.73k and no `Warp target reached` chat line (a line of the client's own);
+five stored retail runs on antreplay and one on this server's playback on the real clock (2026-12-16 05:22: PASS,
+448 bright pixels) have 3.59k / 3.58k and the line. So the client flies differently under the virtual clock: not
+attributed. Not run: ours on replay.
 
 The earlier runs of the night, before the merge of clock2's layer (same gate): ts_charselect 6 retail runs, all
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
