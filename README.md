@@ -18,7 +18,9 @@ Direct3D 8 and the Miles sound system, and the baseline store's capture and comp
 - `tools/testserver/`: the test server (C++20 on EnB-Next, a submodule: `git submodule update --init`), started with
   a client by `run.py` or `e2e.py --testserver SCENARIO`; the client is pointed at it by `tools/harness/detnet.c`
   in the d3d8shot proxy. `docs/test-server.md` documents both.
-- `docs/test-plan.md`: the test plan (cases, the bug ledger, milestones).
+- `docs/test-plan.md`: the test plan (principles, the deterministic method, oracles and tools, cases, the gates);
+  `docs/test-status-2026-12.md` its current status; `docs/client-contract.md` the harness-client contract. Bugs are
+  GitHub issues (`docs/issue-migration.md`).
 
 ## What it needs
 
@@ -43,7 +45,7 @@ python -m unittest discover -s tools/harness -p "test_*.py"
 
 ## Exact baseline comparison (deterministic layer)
 
-For runs captured under the deterministic layer (`docs/test-plan.md` §11), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent; a test server run's messages with their payloads, from its `testserver.log`, the server's loopback address masked):
+For runs captured under the deterministic layer (`docs/test-plan.md` section 2), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent; a test server run's messages with their payloads, from its `testserver.log`, the server's loopback address masked):
 
 ```powershell
 python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]

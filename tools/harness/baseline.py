@@ -38,6 +38,9 @@ arguments, a stored set's the run has no result for (SKIP under --set). Exit 1 o
 verify --exact and compare-runs take no tolerance: every shot, draw log, audio item and message must be equal, but
 for the message bytes the client fills with garbage (pktmask.py's table, by message and field, counted on each line;
 docs/test-server.md section 10).
+A build may declare that it differs from retail on purpose (deviations.py: its contract.json, or deviations.json):
+between that build and retail or client-exact, and nowhere else, such a difference reads 'SAME (N declared
+deviation(s))' with the bytes and the client's reference, counted apart from SAME.
 A stored run given as RUN (retail against retail) is left out of the stored runs it is compared with, and its noise
 is measured over the others (scenario_noise, noise.json's rule).
 
@@ -78,6 +81,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import machine                                  # noqa: E402
 import pktmask                                  # noqa: E402  (the client's garbage bytes in messages)
+import deviations                               # noqa: E402  (what a build declares it sends differently)
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
 import logcmp                                   # noqa: E402  (the test server's log: masking, byte ranges)
 
@@ -3054,13 +3058,17 @@ def _load_run_exact(run_arg, cut=None):
         for s in here:
             s['unread'] = unread
     return {'dirs': dirs, 'man': man, 'results': results, 'order': order, 'sessions': sessions,
-            'audio_cut': e2e_cut, 'scenarios': scenarios}
+            'audio_cut': e2e_cut, 'scenarios': scenarios,
+            'build': deviations.stored_build(man['client']['name']) if man is not None and 'client' in man
+            else deviations.run_build(dirs)}
 
 
-def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None):
+def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
-    with garbage (pktmask.MASKS), counted into MASKED when given.
-    Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked."""
+    with garbage (pktmask.MASKS), counted into MASKED when given. A difference one side's build declares
+    (deviations.py; a['build'], b['build']) is not a DIFF either: it is counted into DEVIATED (deviations.add), which
+    makes a same scenario's verdict deviations.verdict(DEVIATED) in place of SAME.
+    Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     if mask is None:
         mask = e2e.load_shot_mask()
@@ -3072,9 +3080,14 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None):
     use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
     pa = a['packets_2way'] if use_2way else a['packets_1way']
     pb = b['packets_2way'] if use_2way else b['packets_1way']
+    raw_a, raw_b = pa, pb
     pa, pb, report = pktmask.mask_packets(pa, pb)
     if masked is not None:
         pktmask.add(masked, report)
+    pa, pb, declared = deviations.apply(raw_a, raw_b, pa, pb, deviations.active(a.get('build'), b.get('build')))
+    if deviated is not None:
+        deviations.add(deviated, declared)
+    notes = [x for x in (pktmask.report_text(report), deviations.report_text(declared)) if x]
     pdiff = packet_exact_diff(pa, pb)
     if pdiff:
         diffs.append(pdiff)
@@ -3125,13 +3138,12 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None):
         if d_ok is False:
             diffs.append(f'database: {d_text}')
     if diffs:
-        return False, diffs, pktmask.report_text(report)
+        return False, diffs, ', '.join(notes)
     summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
     summary += f', audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else ', no audio (0 items)'
     summary += f', database equal ({len(a["db"])} dumps)' if a['db'] or b['db'] else ', 0 database dumps'
     summary += f', of the shots {a.get("frames", 0)} fixed frames'
-    if report:
-        summary += f', {pktmask.report_text(report)}'
+    summary += ''.join(f', {x}' for x in notes)
     return True, [], summary
 
 
@@ -3156,6 +3168,9 @@ def verify_exact_run(args):
     mask = e2e.load_shot_mask()
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
+    with_declared, total_declared = 0, {}
+    for p in loaded['build'].problems:
+        print(f'baseline verify --exact: {p}')
     for name in names:
         cands = [h for h in holders if name in h[4] and (not args.set or h[2] == args.set)]
         if not args.set and len(cands) > 1:
@@ -3196,15 +3211,21 @@ def verify_exact_run(args):
                 'packets_1way': en['packets'],
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
                 'db': db_dumps_in(en['dir']),
+                'build': deviations.stored_build(c),
             }
-            same, diffs, summary = exact_compare_scenario(mine, other, mask=mask, audio_cut=cut)
-            outcomes.append((en, same, diffs, summary))
+            declared = {}
+            same, diffs, summary = exact_compare_scenario(dict(mine, build=loaded['build']), other, mask=mask,
+                                                          audio_cut=cut, deviated=declared)
+            outcomes.append((en, same, diffs, summary, declared))
         tag = (f'  [{c}/{e}/{s}, {len(ents)} runs'
                + (', the run itself left out' if own else '')
                + (f'; {len(superseded)} of an older {name}.scn left out' if superseded else '') + ']')
         failing = [o for o in outcomes if not o[1]]
         if not failing:
-            print(f'{name}: SAME {outcomes[0][3]}{tag}')
+            most = max(outcomes, key=lambda o: sum(n for n, _ in o[4].values()))
+            print(f'{name}: {deviations.verdict(most[4])} {most[3]}{tag}')
+            with_declared += bool(most[4])
+            deviations.add(total_declared, most[4])
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
@@ -3212,7 +3233,11 @@ def verify_exact_run(args):
             print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{masked}{tag}')
             bad += 1
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
-    print(f'baseline verify --exact --run: {len(names) - bad} of {len(names)} scenarios the same as the baseline'
+    if total_declared:
+        print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
+    print(f'baseline verify --exact --run: {len(names) - bad - with_declared} of {len(names)} scenarios the same as '
+          'the baseline'
+          + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
           + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else ''))
     return 1 if bad or (missed and args.set) else 0
@@ -3239,6 +3264,10 @@ def compare_runs_cmd(args):
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
     bad, masked = 0, {}
+    with_declared, total_declared = 0, {}
+    for side, run in (('first', la), ('second', lb)):
+        for p in run['build'].problems:
+            print(f'baseline compare-runs: {side} run: {p}')
     for name in names:
         if name not in lb['scenarios']:
             print(f'{name}: DIFF missing in second run')
@@ -3248,16 +3277,23 @@ def compare_runs_cmd(args):
             print(f'{name}: DIFF missing in first run')
             bad += 1
             continue
-        same, diffs, summary = exact_compare_scenario(la['scenarios'][name], lb['scenarios'][name],
-                                                      mask=mask, audio_cut=cut, masked=masked)
+        declared = {}
+        same, diffs, summary = exact_compare_scenario(dict(la['scenarios'][name], build=la['build']),
+                                                      dict(lb['scenarios'][name], build=lb['build']),
+                                                      mask=mask, audio_cut=cut, masked=masked, deviated=declared)
+        deviations.add(total_declared, declared)
         if same:
-            print(f'{name}: SAME {summary}')
+            print(f'{name}: {deviations.verdict(declared)} {summary}')
+            with_declared += bool(declared)
         else:
             print(f'{name}: DIFF {"; ".join(diffs)}' + (f' ({summary})' if summary else ''))
             bad += 1
     if masked:
         print(f'baseline compare-runs: client garbage, all scenarios: {pktmask.report_text(masked)}')
-    print(f'baseline compare-runs: {len(names) - bad} of {len(names)} scenarios the same')
+    if total_declared:
+        print(f'baseline compare-runs: all scenarios: {deviations.report_text(total_declared)}')
+    print(f'baseline compare-runs: {len(names) - bad - with_declared} of {len(names)} scenarios the same'
+          + (f', {with_declared} more SAME only by declared deviations' if with_declared else ''))
     return 1 if bad else 0
 
 

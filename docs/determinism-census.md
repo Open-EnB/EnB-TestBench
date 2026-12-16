@@ -1,4 +1,4 @@
-# Determinism census, the virtual clock and the frame barrier (test-plan section 11, phases 0-2)
+# Determinism census, the virtual clock and the frame barrier (test-plan section 2, phases 0-2)
 
 Where the client reads time, sleeps, waits and starts threads; what the clock layer (`tools/harness/detclock.c`,
 built into the d3d8shot proxy) does with each; and what two runs under it measure. Retail is the Net-7-era
