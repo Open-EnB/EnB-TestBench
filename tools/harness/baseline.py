@@ -6,6 +6,8 @@ noise in the private repository Open-EnB/baselines, checked out at machine.py's 
     python tools/harness/baseline.py capture --set SET [NAME...] [--runs 3] ...     one e2e session a run (a set)
     python tools/harness/baseline.py verify [NAME...] [--store DIR]
     python tools/harness/baseline.py verify --run RUN [--client C] [--env E] [--store DIR]
+    python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
+    python tools/harness/baseline.py compare-runs A B
     python tools/harness/baseline.py list [--store DIR]
     python tools/harness/baseline.py inputs [SET...] [--write] [--save-db] [--apply-db] [--store DIR]
     python tools/harness/baseline.py tools [--add EXE...] [--store DIR]
@@ -675,6 +677,98 @@ def load_drawlog(path):
     sets = [('view', at(views, s['view'])) if 'view' in s else ('proj', at(projs, s.get('proj')))
             for s in d.get('sets', [])]
     return {'draws': draws, 'sets': sets, 'count': len(draws)}
+
+
+def _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=()):
+    """Pure-Python pixel-by-pixel comparison -> (differ_count, box_or_None)."""
+    differ = 0
+    min_x, min_y, max_x, max_y = wa, ha, -1, -1
+    for y in range(ha):
+        la, lb = ra[y], rb[y]
+        if la == lb and na == nb:
+            continue
+        row_masks = [(max(0, x0), min(wa, x1)) for x0, y0, x1, y1 in ignore if y0 <= y < y1]
+        for x in range(wa):
+            if any(x0 <= x < x1 for x0, x1 in row_masks):
+                continue
+            oa, ob = x * na, x * nb
+            if la[oa:oa + 3] != lb[ob:ob + 3]:
+                differ += 1
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    box = (min_x, min_y, max_x + 1, max_y + 1) if differ else None
+    return differ, box
+
+
+def shot_exact_diff(path_a, path_b, ignore=()):
+    """Two back-buffer shots -> {'differ': differing unmasked pixels, 'box': (x0, y0, x1, y1) or None};
+    {'size': ...} when sizes differ. Pixels inside any rectangle (x0, y0, x1, y1) of ignore are masked out."""
+    import e2e
+    wa, ha, na, ra = e2e.read_shot(path_a)
+    wb, hb, nb, rb = e2e.read_shot(path_b)
+    if (wa, ha) != (wb, hb):
+        return {'size': f'{wa}x{ha} vs {wb}x{hb}', 'differ': max(wa * ha, wb * hb), 'box': None}
+    if _np is not None:
+        a = _np.frombuffer(b''.join(ra), dtype=_np.uint8).reshape(ha, wa, na)[:, :, :3]
+        b = _np.frombuffer(b''.join(rb), dtype=_np.uint8).reshape(hb, wb, nb)[:, :, :3]
+        diff = _np.any(a != b, axis=2)
+        for x0, y0, x1, y1 in ignore:
+            diff[max(0, y0):min(ha, y1), max(0, x0):min(wa, x1)] = False
+        differ = int(_np.count_nonzero(diff))
+        if differ:
+            ys, xs = _np.nonzero(diff)
+            box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+        else:
+            box = None
+        return {'differ': differ, 'box': box}
+    differ, box = _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore)
+    return {'differ': differ, 'box': box}
+
+
+def _fmt_draw_val(field, val):
+    if field == 'fvf' and isinstance(val, int):
+        return f'{val:#x}'
+    return repr(val)
+
+
+def drawlog_exact_diff(a, b):
+    """First difference between two loaded draw logs (load_drawlog), or None when equal.
+    No tolerance, no multiset fallback: draw order, flat fields, textures, matrices and sets must match."""
+    tex_keys = [f'tex{s}.{f}' for s in (0, 1) for f in TEX_FIELDS]
+    head_set = set(DRAW_FIELDS) | set(tex_keys)
+    for i, ((fa, ma), (fb, mb)) in enumerate(zip(a['draws'], b['draws'])):
+        rest = sorted(k for k in (set(fa) | set(fb)) if k not in head_set)
+        for k in list(DRAW_FIELDS) + tex_keys + rest:
+            va, vb = fa.get(k), fb.get(k)
+            if va != vb:
+                return f'draw {i} {k}: {_fmt_draw_val(k, va)} vs {_fmt_draw_val(k, vb)}'
+        for k in DRAW_MATRICES:
+            va, vb = ma[k], mb[k]
+            if va != vb:
+                if va is None or vb is None or len(va) != len(vb):
+                    return f'draw {i} {k}: {va} vs {vb}'
+                idx = next(x for x, (p, q) in enumerate(zip(va, vb)) if p != q)
+                return f'draw {i} {k}[{idx}]: {va[idx]} vs {vb[idx]}'
+    na, nb = len(a['draws']), len(b['draws'])
+    if na != nb:
+        return f'{na} draws vs {nb} (first extra at draw {min(na, nb)})'
+    for k, ((ka, ma), (kb, mb)) in enumerate(zip(a['sets'], b['sets'])):
+        if ka != kb:
+            return f'sets[{k}]: {ka} vs {kb}'
+        if ma != mb:
+            if ma is None or mb is None or len(ma) != len(mb):
+                return f'sets[{k}] {ka}: {ma} vs {mb}'
+            idx = next(x for x, (p, q) in enumerate(zip(ma, mb)) if p != q)
+            return f'sets[{k}] {ka}[{idx}]: {ma[idx]} vs {mb[idx]}'
+    if len(a['sets']) != len(b['sets']):
+        return f'sets count {len(a["sets"])} vs {len(b["sets"])}'
+    return None
 
 
 def _mdelta(a, b):
@@ -1558,6 +1652,28 @@ def _audio_diff(a, b):
 def audio_first_diff(a, b):
     d = _audio_diff(a, b)
     return d and d[1]
+
+
+def audio_exact_items(a):
+    """Every event item (event, kind, sound, loop) of an audio summary's sequence, in order, with no random-set
+    folding and no 2D/3D split."""
+    return [(x[0], x[1], x[2], x[3]) for x in a.get('sequence', [])]
+
+
+def audio_exact_diff(a, b):
+    """First differing item between two audio summaries (same items, same order), or None when equal."""
+    sa, sb = audio_exact_items(a), audio_exact_items(b)
+
+    def item(x, src):
+        return f'{x[0]} {x[1]} {_snd(src, x[2])}' + (f' loop {x[3]}' if x[3] is not None else '')
+    for k, (x, y) in enumerate(zip(sa, sb)):
+        if x != y:
+            return f'item {k}: {item(x, a)} vs {item(y, b)}'
+    if len(sa) != len(sb):
+        n = min(len(sa), len(sb))
+        x, src, side = (sa[n], a, 'first') if len(sa) > n else (sb[n], b, 'second')
+        return f'{len(sa)} items vs {len(sb)}: item {n} {item(x, src)} only in {side}'
+    return None
 
 
 def audio_noise(entries):
@@ -2503,6 +2619,322 @@ def verify_run(args):
 _SESSION_HEAD = re.compile(r' session of \d+: (.+?); exe ')
 
 
+_PKT_REPLAY = re.compile(r'connection #\d+: (received|sent) (\S+)(.*)')
+_PKT_BYTES = re.compile(r'(\d+) bytes')
+_PKT_LIVE_UP = re.compile(r'Sending \[0x([0-9a-fA-F]+)\] via \w+ = received (\w+)$')
+_PKT_LIVE_DOWN = re.compile(r'<SERVER TO CLIENT UDP> -+> ([0-9a-fA-F]+) \[([0-9a-fA-F]+)\].*= sent (\w+)$')
+
+
+def exact_packets_dir(run_dir):
+    """A run folder's events.log -> {scenario: ['received|sent NAME [BYTES]', ...]} in exact log order,
+    without skipping keep-alives/time requests or reordering same-millisecond packets."""
+    out, cur = {}, None
+    path = os.path.join(run_dir, 'events.log')
+    if not os.path.isfile(path):
+        return out
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = re.match(r'\s*[\d.]+ (\S+)\s+(.*)', line)
+            if not m:
+                continue
+            src, text = m.groups()
+            if src == 'e2e' and text.startswith('scenario '):
+                cur = text.split()[1]
+                out.setdefault(cur, [])
+            elif src == 'proxy' and cur and re.search(r': mark (\S+)', text) and text.split(': mark ')[1].split()[0] == cur:
+                out[cur] = []
+            elif src == 'antprox' and cur:
+                mc = _PKT_REPLAY.search(text)
+                if mc:
+                    kind, name, rest = mc.groups()
+                    mb = _PKT_BYTES.search(rest)
+                    if mb:
+                        out[cur].append(f'{kind} {name} {mb.group(1)}')
+                        continue
+                m1 = _PKT_LIVE_UP.search(text)
+                if m1:
+                    op, name = m1.groups()
+                    out[cur].append('received ' + (name if name != 'OP_' else 'OP_' + op))
+                    continue
+                m2 = _PKT_LIVE_DOWN.search(text)
+                if m2:
+                    op, length_hex, name = m2.groups()
+                    tag = name if name != 'OP_' else 'OP_' + op
+                    out[cur].append(f'sent {tag} {int(length_hex, 16)}')
+    return out
+
+
+def packet_exact_diff(pa, pb):
+    """First differing message between two packet lists, or None when equal."""
+    for k, (a, b) in enumerate(zip(pa, pb)):
+        if a != b:
+            return f'packets {len(pa)} vs {len(pb)}: message {k}: {a} vs {b}'
+    if len(pa) != len(pb):
+        n = min(len(pa), len(pb))
+        msg, side = (pa[n], 'first') if len(pa) > n else (pb[n], 'second')
+        return f'packets {len(pa)} vs {len(pb)}: message {n}: {msg} only in {side}'
+    return None
+
+
+def _load_run_exact(run_arg, cut=None):
+    """Load an e2e or stored run using the shared loaders -> {'dirs', 'man', 'results', 'order', 'scenarios'}."""
+    import e2e
+    dirs, man = _run_input(run_arg)
+    results = e2e.run_results(dirs)
+    packets_1way = e2e.run_packets(dirs)
+    packets_2way = {}
+    for d in dirs:
+        if os.path.isfile(os.path.join(d, 'packets.json')):
+            packets_1way.update(read_json(os.path.join(d, 'packets.json')))
+        if os.path.isfile(os.path.join(d, 'events.log')):
+            packets_2way.update({k: v for k, v in exact_packets_dir(d).items() if k not in packets_2way or v})
+    raw_shots = e2e.run_shots(dirs)
+    sessions = _session_orders(dirs, man)
+    order = [n for o in sessions for n in o]
+    stored_meta = {}
+    if man is not None:
+        for en in (man.get('scenarios') or [dict(man, name=man.get('scenario'))]):
+            stored_meta[en['name']] = en
+    audio_by_cut = {}
+    e2e_cut = 'end'
+    if man is not None:
+        audio_map = {n: read_json(os.path.join(dirs[0], en['audio']))
+                     for n, en in stored_meta.items() if en.get('audio')}
+        audio_by_cut['stored'] = audio_map
+        e2e_cut = audio_cut_stored([v for v in audio_map.values() if v])
+    else:
+        wanted = (cut,) if cut else AUDIO_CUTS
+        sess_cuts = []
+        for c in wanted:
+            amap = {}
+            for d in dirs:
+                here = [(n, results[n]) for n in e2e.run_results([d]) if n in results]
+                here.sort(key=lambda nr: order.index(nr[0]) if nr[0] in order else 1 << 20)
+                if c == wanted[0]:
+                    sess_cuts.append(audio_cut_of(here))
+                amap.update(session_audio(d, here, c)[0])
+            audio_by_cut[c] = amap
+        e2e_cut = 'input' if sess_cuts and all(x == 'input' for x in sess_cuts) else 'end'
+    scenarios = {}
+    for name in results:
+        own_dir = next((x for x in dirs if os.path.isfile(os.path.join(x, f'result-{name}.json'))),
+                       dirs[0] if dirs else None)
+        if man is not None and name in stored_meta:
+            en = stored_meta[name]
+            shots = {k: os.path.join(dirs[0], f) for k, f in en.get('shots', [])}
+            drawlogs = {k: os.path.join(dirs[0], f) for k, f in en.get('drawlogs', [])}
+            if not drawlogs:
+                drawlogs = {k: drawlog_path(p) for k, p in shots.items() if drawlog_path(p)}
+        else:
+            shots = dict(shot_keys(raw_shots.get(name, [])))
+            drawlogs = {k: drawlog_path(p) for k, p in shots.items() if drawlog_path(p)}
+        has_ev = bool(own_dir and os.path.isfile(os.path.join(own_dir, 'events.log')))
+        scenarios[name] = {
+            'verdict': e2e.verdict(results[name]),
+            'shots': shots,
+            'drawlogs': drawlogs,
+            'packets_2way': packets_2way.get(name, []) if has_ev else None,
+            'packets_1way': packets_1way.get(name, []),
+            'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
+            'db': db_dumps_in(own_dir) if own_dir else {},
+        }
+    return {'dirs': dirs, 'man': man, 'results': results, 'order': order, 'sessions': sessions,
+            'audio_cut': e2e_cut, 'scenarios': scenarios}
+
+
+def exact_compare_scenario(a, b, mask=None, audio_cut='end'):
+    """Compare one scenario of run A against run B with zero tolerance.
+    Returns (same_bool, diffs_list, summary_str)."""
+    import e2e
+    if mask is None:
+        mask = e2e.load_shot_mask()
+    diffs = []
+    if a['verdict'] != b['verdict']:
+        diffs.append(f'verdict {a["verdict"]} vs {b["verdict"]}')
+    use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
+    pa = a['packets_2way'] if use_2way else a['packets_1way']
+    pb = b['packets_2way'] if use_2way else b['packets_1way']
+    pdiff = packet_exact_diff(pa, pb)
+    if pdiff:
+        diffs.append(pdiff)
+    shot_diffs = []
+    for key in sorted(set(a['shots']) | set(b['shots'])):
+        if key not in a['shots']:
+            shot_diffs.append(f'shot {key}: missing in first run')
+        elif key not in b['shots']:
+            shot_diffs.append(f'shot {key}: missing in second run')
+        elif is_lfs_pointer(a['shots'][key]) or is_lfs_pointer(b['shots'][key]):
+            shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
+        else:
+            regions, _ = e2e.mask_for(key.split('#')[0], mask)
+            r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions)
+            if r['differ']:
+                if 'size' in r:
+                    shot_diffs.append(f'shot {key}: size {r["size"]}')
+                else:
+                    bx = f'{r["box"][0]},{r["box"][1]}-{r["box"][2]},{r["box"][3]}'
+                    shot_diffs.append(f'shot {key}: {r["differ"]} pixel(s) differ, box {bx}')
+    if shot_diffs:
+        diffs.append(shot_diffs[0] + (f' (+{len(shot_diffs) - 1} more shots)' if len(shot_diffs) > 1 else ''))
+    dl_diffs = []
+    for key in sorted(set(a['drawlogs']) | set(b['drawlogs'])):
+        if key not in a['drawlogs']:
+            dl_diffs.append(f'draw log {key}: missing in first run')
+        elif key not in b['drawlogs']:
+            dl_diffs.append(f'draw log {key}: missing in second run')
+        elif is_lfs_pointer(a['drawlogs'][key]) or is_lfs_pointer(b['drawlogs'][key]):
+            dl_diffs.append(f'draw log {key}: Git LFS pointer: run git lfs pull')
+        else:
+            d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]))
+            if d:
+                dl_diffs.append(f'draw log {key}: {d}')
+    if dl_diffs:
+        diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
+    aa = a['audio_by_cut'].get('stored') if 'stored' in a['audio_by_cut'] else a['audio_by_cut'].get(audio_cut)
+    ab = b['audio_by_cut'].get('stored') if 'stored' in b['audio_by_cut'] else b['audio_by_cut'].get(audio_cut)
+    if (aa is None) != (ab is None):
+        diffs.append('audio: missing in ' + ('first run' if aa is None else 'second run'))
+    elif aa is not None:
+        na, nb = name_samples([aa, ab])
+        adiff = audio_exact_diff(na, nb)
+        if adiff:
+            diffs.append(f'audio: {adiff}')
+    if a['db'] or b['db']:
+        d_ok, d_text = db_dump_verdict(a['db'], [b['db']])
+        if d_ok is False:
+            diffs.append(f'database: {d_text}')
+    if diffs:
+        return False, diffs, ''
+    summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
+    summary += f', audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else ', no audio'
+    if a['db'] or b['db']:
+        summary += ', database equal'
+    return True, [], summary
+
+
+def verify_exact_run(args):
+    """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs."""
+    import e2e
+    store = store_root(args)
+    loaded = _load_run_exact(args.run)
+    dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
+    if man is None:
+        exe, retail = run_exe(dirs)
+        if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
+            return 2
+    client = args.client or (man and man['client']['name'])
+    env = args.env or (man and man['env'])
+    names = [n for n in results if not args.names or n in args.names]
+    if not names:
+        print(f'baseline: no result-*.json in {args.run}')
+        return 1
+    holders = [(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
+               if (not client or c == client) and (not env or e == env)]
+    mask = e2e.load_shot_mask()
+    self_dir = dirs[0] if man is not None else None
+    bad, used, left_out = 0, set(), 0
+    for name in names:
+        cands = [h for h in holders if name in h[4] and (not args.set or h[2] == args.set)]
+        if not args.set and len(cands) > 1:
+            pref = [h for h in cands if (len(h[4]) > 1) == (len(results) > 1)]
+            cands = pref or cands
+        if len(cands) != 1:
+            print(f'{name}: DIFF ' + ('no stored baseline' if not cands else
+                                      f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
+                                      ': give --client, --env or --set'))
+            bad += 1
+            continue
+        c, e, s, d, held = cands[0]
+        used.add((c, e, s))
+        superseded = []
+        ents = run_entries(d, name, superseded)
+        own = [en for en in ents if self_dir is not None and _same_dir(en['dir'], self_dir)]
+        if own:
+            ents = [en for en in ents if en not in own]
+            if not ents:
+                print(f'{name}: DIFF no other stored run to compare with (the run itself is left out)'
+                      f'  [{c}/{e}/{s}]')
+                bad += 1
+                continue
+            left_out += 1
+        stored_audio = [read_json(en['audio']) for en in ents if en.get('audio')]
+        cut = audio_cut_stored(stored_audio)
+        mine = loaded['scenarios'][name]
+        outcomes = []
+        for en in ents:
+            b_shots = {k: os.path.join(en['dir'], f) for k, f in en['shots']}
+            b_drawlogs = {k: os.path.join(en['dir'], f) for k, f in en['drawlogs']}
+            b_has_ev = os.path.isfile(os.path.join(en['dir'], 'events.log'))
+            other = {
+                'verdict': en['verdict'],
+                'shots': b_shots,
+                'drawlogs': b_drawlogs,
+                'packets_2way': exact_packets_dir(en['dir']).get(name, []) if b_has_ev else None,
+                'packets_1way': en['packets'],
+                'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
+                'db': db_dumps_in(en['dir']),
+            }
+            same, diffs, summary = exact_compare_scenario(mine, other, mask=mask, audio_cut=cut)
+            outcomes.append((en, same, diffs, summary))
+        tag = (f'  [{c}/{e}/{s}, {len(ents)} runs'
+               + (', the run itself left out' if own else '')
+               + (f'; {len(superseded)} of an older {name}.scn left out' if superseded else '') + ']')
+        failing = [o for o in outcomes if not o[1]]
+        if not failing:
+            print(f'{name}: SAME {outcomes[0][3]}{tag}')
+        else:
+            best = min(failing, key=lambda o: len(o[2]))
+            prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
+            print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{tag}')
+            bad += 1
+    missed = skipped_scenarios(args, dirs, results, names, holders, used)
+    print(f'baseline verify --exact --run: {len(names) - bad} of {len(names)} scenarios the same as the baseline'
+          + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
+          + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else ''))
+    return 1 if bad or (missed and args.set) else 0
+
+
+def compare_runs_cmd(args):
+    """compare-runs A B: exact comparison of two runs (stored or unstored e2e runs)."""
+    import e2e
+    a_arg, b_arg = args.names
+    la = _load_run_exact(a_arg)
+    lb = _load_run_exact(b_arg)
+    if not la['results']:
+        print(f'baseline: no result-*.json in {a_arg}')
+        return 1
+    if not lb['results']:
+        print(f'baseline: no result-*.json in {b_arg}')
+        return 1
+    if la['man'] is not None:
+        cut = la['audio_cut']
+    elif lb['man'] is not None:
+        cut = lb['audio_cut']
+    else:
+        cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
+    mask = e2e.load_shot_mask()
+    names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
+    bad = 0
+    for name in names:
+        if name not in lb['scenarios']:
+            print(f'{name}: DIFF missing in second run')
+            bad += 1
+            continue
+        if name not in la['scenarios']:
+            print(f'{name}: DIFF missing in first run')
+            bad += 1
+            continue
+        same, diffs, summary = exact_compare_scenario(la['scenarios'][name], lb['scenarios'][name],
+                                                      mask=mask, audio_cut=cut)
+        if same:
+            print(f'{name}: SAME {summary}')
+        else:
+            print(f'{name}: DIFF {"; ".join(diffs)}')
+            bad += 1
+    print(f'baseline compare-runs: {len(names) - bad} of {len(names)} scenarios the same')
+    return 1 if bad else 0
+
+
 def e2e_results_in(dirs, base):
     """{scenario: result} of the run folder among DIRS named BASE."""
     import e2e
@@ -2573,7 +3005,7 @@ def _db_snapshot_arg(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('command', choices=['capture', 'verify', 'list', 'inputs', 'tools'])
+    ap.add_argument('command', choices=['capture', 'verify', 'list', 'inputs', 'tools', 'compare-runs'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--store', help="the store's checkout (default machine.py baselines)")
     ap.add_argument('--runs', type=int, default=3, help='capture: PASS runs to store per scenario (default 3)')
@@ -2607,6 +3039,8 @@ def main(argv=None):
                          '2D sounds by count), one line a scenario; exit 1 on a DIFF, 4 RETAIL-UNSTABLE')
     ap.add_argument('--allow-stale', action='store_true',
                     help='verify --run: go on when our exe is older than the newest client-source commit')
+    ap.add_argument('--exact', action='store_true',
+                    help='verify --run: compare with zero tolerance (pixels, draw logs, audio items, packets both ways)')
     ap.add_argument('--set', help='capture: the scenarios as ONE e2e session a run, stored as this set (no names: '
                                   "e2e's default set); verify --run: compare with this stored set")
     args = ap.parse_intermixed_args(argv)   # names after an option too (capture --set SET NAME...)
@@ -2614,8 +3048,14 @@ def main(argv=None):
         if not args.names and not args.set:
             ap.error('capture NAME... | capture --set SET [NAME...]')
         return capture(args)
+    if args.command == 'compare-runs':
+        if len(args.names) != 2:
+            ap.error('compare-runs A B')
+        return compare_runs_cmd(args)
     if args.command == 'verify':
-        return verify_run(args) if args.run else verify_store(args)
+        if args.exact and not args.run:
+            ap.error('verify --exact requires --run')
+        return (verify_exact_run(args) if args.exact else verify_run(args)) if args.run else verify_store(args)
     if args.command == 'inputs':
         return inputs_cmd(args)
     if args.command == 'tools':
