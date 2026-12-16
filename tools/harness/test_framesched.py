@@ -42,7 +42,27 @@ def main():
         s.anchor = 500
         check('quiet: never before the anchor', s.quiet_frame([101], 30), 500)
         check('quiet: a line just before the anchor', s.quiet_frame([490], 30), 520)
+
+        import struct
+        word = lambda m, i: struct.unpack('<i', m[4 * i:4 * i + 4])[0]       # noqa: E731
+        check('the hold starts at OFFSET', (s.holding, word(s.map, 1)), (True, 60))
+        s.polled(100)
+        check('a poll raises it', word(s.map, 1), 160)
+        s.polled(50)
+        check('never lowered', word(s.map, 1), 160)
+        s.release()
+        check('released at the end', word(s.map, 1), 0)
+        # Events calls polled one poll behind, with the frame read when the poll before began
+        frames, seen = iter([10, 40, 90]), []
+        ev = e2e.Events({}, frame=lambda: next(frames), polled=seen.append)
+        ev.poll()
+        ev.poll()
+        ev.poll()
+        check('one poll behind', seen, [10, 40])
         del s.map
+        q = framesched.Schedule(out, {'ENB_E2E_HOLD': '0'})
+        check('hold off', (q.holding, word(q.map, 1)), (False, 0))
+        del q.map
 
     sc = e2e.parse('at 500 click 1,2\nafter 30 shot x\nafter 5 proxy "a b" key tab\nwait-quiet proxy 1\n')
     check('at', sc['steps'][0]['frame'], {'kind': 'at', 'n': 500})

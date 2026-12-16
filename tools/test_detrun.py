@@ -386,8 +386,11 @@ class HealthTest(unittest.TestCase):
             with open(os.path.join(a, 'testserver.log'), 'w') as f:
                 f.write('t=1 gate sync: 10 bytes sent by the client, 4 arrived: the rest counted lost\n')
             h = detrun.run_health(tmp)
+            with open(os.path.join(a, 'e2e.log'), 'w') as f:
+                f.write('10:00:28   LATE: frame 156, the client at 186: this run\'s frames differ\n')
             self.assertEqual(h, {'sessions': 2, 'barrier_timeouts': 2, 'worker_timeouts': 1,
-                                 'gate_lost_client': 1, 'gate_lost_server': 1})
+                                 'gate_lost_client': 1, 'gate_lost_server': 1, 'late_steps': 0, 'hold_timeouts': 0})
+            self.assertEqual(detrun.run_health(tmp)['late_steps'], 1)
             self.assertIn('REAL TIME LEAKED', detrun.health_line('r', h))
             ok = detrun.run_health(os.path.join(tmp, 'none'))
             self.assertIn('no barrier timeout', detrun.health_line('r', dict(ok, sessions=1)))

@@ -153,7 +153,8 @@ static long				QueuePos = 0;			/* the bytes of it read */
 static QueueEntry		Pending[QUEUE_MAX];
 static int				PendingHead = 0, PendingCount = 0;
 static FILE *			StampFile = NULL;		/* D3D8SHOT_STAMPS */
-static volatile LONG *	FrameMap = NULL;		/* D3D8SHOT_FRAMEMAP */
+static volatile LONG *	FrameMap = NULL;		/* D3D8SHOT_FRAMEMAP: [0] frames presented, [1] the harness's hold */
+static DWORD			HoldCount = 0, HoldMs = 0, HoldTimeouts = 0, HoldMax = 30000;
 static void Schedule_Present(void *dev);
 
 /* The draw log (D3D8SHOT_DRAWLOG): the frame being logged (0: none), and the SetTransform hook's part */
@@ -1595,10 +1596,59 @@ static void Schedule_Present(void *dev)
 	}
 }
 
+/* The harness's hold (test-plan section 11; docs/test-server.md section 10): FrameMap[1], when not 0, is the last
+   frame the program may present before e2e has looked at everything up to it. e2e raises it one poll behind the
+   frames it has read (framesched.py), so a step it schedules from a line it has just seen is never for a frame the
+   program has passed: under CPU contention (several clients at once) the program would otherwise run ahead of a
+   slow harness and take the step late, a different frame in every run. The wait is real time, before this
+   Present's queue is read; the virtual clock does not move. While held, a UI layout query or a mark through the
+   trigger file is answered (e2e waits for those before it schedules the next step). After HoldMax ms without a
+   raise (D3D8SHOT_HOLD_MAX, 30000) the program goes on and the line says so: real time has reached the run. */
+static void Hold_Trigger(void)
+{
+	char line[256];
+	FILE *t;
+	if (!Trigger[0] || LogFrame || GetFileAttributesA(Trigger) == (DWORD)-1) return;
+	t = fopen(Trigger, "r");
+	if (!t) return;
+	if (!fgets(line, sizeof(line), t)) line[0] = 0;
+	fclose(t);
+	if (!strncmp(line, "gadgets ", 8)) Ui_Request();
+	else if (!strncmp(line, "mark ", 5)) {
+		typedef void (__cdecl *MarkType)(const char *);
+		MarkType mark = (MarkType)GetProcAddress(GetModuleHandleA(NULL), "Stub_Log_Mark");
+		int i;
+		for (i = 5; line[i] && line[i] != '\r' && line[i] != '\n'; i++) ;
+		line[i] = 0;
+		DeleteFileA(Trigger);
+		Log("frame %d: mark %s%s\n", Presented, line + 5, mark ? "" : " (no Stub_Log_Mark export)");
+		if (mark) mark(line + 5);
+	}
+}
+static void Schedule_Hold(void)
+{
+	LONG limit = FrameMap[1];
+	DWORD t0, n = 0;
+	if (limit <= 0 || Presented < limit) return;
+	t0 = GetTickCount();
+	while ((limit = FrameMap[1]) > 0 && Presented >= limit) {
+		if (GetTickCount() - t0 > HoldMax) {
+			HoldTimeouts++;
+			Log("schedule: HOLD TIMEOUT at frame %d: no word from the harness in %lu ms, going on\n", Presented, HoldMax);
+			break;
+		}
+		if ((++n & 15) == 0) Hold_Trigger();
+		Sleep(1);
+	}
+	HoldCount++;
+	HoldMs += GetTickCount() - t0;
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
 {
 	Frame_Present(dev);
 	if (FrameMap) *FrameMap = Presented;
+	if (FrameMap) Schedule_Hold();
 	if (Queue[0]) Schedule_Present(dev);
 	return RealPresent(dev, src, dst, wnd, dirty);
 }
@@ -1970,8 +2020,9 @@ static void Init(void)
 	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
 	if (!GetEnvironmentVariableA("D3D8SHOT_QUEUE", Queue, sizeof(Queue))) Queue[0] = 0;
 	if (GetEnvironmentVariableA("D3D8SHOT_FRAMEMAP", path, sizeof(path))) {
-		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LONG), path);
-		if (map) FrameMap = (volatile LONG *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(LONG));
+		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 2 * sizeof(LONG), path);
+		if (map) FrameMap = (volatile LONG *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 2 * sizeof(LONG));
+		if (GetEnvironmentVariableA("D3D8SHOT_HOLD_MAX", frames, sizeof(frames))) HoldMax = (DWORD)atoi(frames);
 		if (!FrameMap) Log("schedule: no frame map %s (%lu)\n", path, GetLastError());
 	}
 	if (Queue[0]) Log("schedule: input and shots by frame from %s\n", Queue);
@@ -2145,6 +2196,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
+		if (HoldCount) Log("schedule: held %lu times, %lu ms in all, %lu hold timeouts\n", HoldCount, HoldMs, HoldTimeouts);
 		Log("detach: %d frames presented, %d saved\n", Presented, Saved);
 		fclose(LogFile);
 		LogFile = NULL;

@@ -205,11 +205,15 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
 def run_health(run_dir):
     """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
-    (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s). A run under contention
-    (detrun --parallel) that reaches one of these is no longer on the virtual clock alone; each is 0 in a sound run.
-    {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server'}"""
+    (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s), e2e's steps scheduled for a
+    frame the client had passed (e2e.log 'LATE: frame') and the proxy's holds that ran out (d3d8shot.log 'schedule:
+    HOLD TIMEOUT': the client went on without the harness). A run under contention (detrun --parallel) that reaches
+    one of these is no longer on the virtual clock alone; each is 0 in a sound run.
+    {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
+     'hold_timeouts'}"""
     import json
-    h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server'), 0)
+    h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
+                       'late_steps', 'hold_timeouts'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -225,7 +229,9 @@ def run_health(run_dir):
         except (OSError, ValueError):
             pass
         for fn, key, pat in (('detnet.log', 'gate_lost_client', 'counted lost'),
-                             ('testserver.log', 'gate_lost_server', 'the rest counted lost')):
+                             ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
+                             ('e2e.log', 'late_steps', 'LATE: frame'),
+                             ('d3d8shot.log', 'hold_timeouts', 'schedule: HOLD TIMEOUT')):
             try:
                 with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
                     h[key] += sum(1 for line in f if pat in line)
@@ -237,7 +243,7 @@ def run_health(run_dir):
 def health_line(label, h):
     bad = {k: v for k, v in h.items() if k != 'sessions' and v}
     return (f'detrun: {label}: {h["sessions"]} session(s), '
-            + ('no barrier timeout, no gate byte lost' if not bad
+            + ('no barrier timeout, no gate byte lost, no late step' if not bad
                else 'REAL TIME LEAKED: ' + ', '.join(f'{k} {v}' for k, v in bad.items())))
 
 

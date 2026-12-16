@@ -17,6 +17,13 @@ where the anchor is the frame at which the newest wait was satisfied:
     the server's side is the network gate's work (phase 3).
 OFFSET (ENB_E2E_FRAME_OFFSET, 60) must cover e2e's lag in seeing a wait; a step whose target has passed when it
 is queued is reported late (and the proxy logs 'schedule: LATE').
+
+The hold (ENB_E2E_HOLD=0 turns it off): the shared frame map's second word is the last frame the client may
+present (d3d8shot.c Schedule_Hold). It starts at OFFSET and, after each poll of e2e's sources, rises to the frame
+the client had presented when the poll BEFORE started, plus OFFSET: every line of a frame up to that one had been
+read by then, so a line seen for the first time now is of a later frame, and the step scheduled from it (its anchor
++ OFFSET or more) lies past the limit until e2e has queued it. Without it a client that outruns e2e (CPU contention:
+several clients at once, 2026-12-16) takes the step at a later frame, a different one in every run.
 """
 import math
 import mmap
@@ -48,8 +55,12 @@ class Schedule:
         self.queue = os.path.join(out, 'input.queue')
         self.stamps = os.path.join(out, 'd3d8shot_stamps.log')
         self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}'
-        self.map = mmap.mmap(-1, 4, tagname=self.name)
+        self.map = mmap.mmap(-1, 8, tagname=self.name)
         open(self.queue, 'w').close()
+        self.holding = env.get('ENB_E2E_HOLD', '1') != '0'
+        self.limit = 0
+        if self.holding:
+            self.hold(self.offset)
         self.anchor = 0             # the newest satisfied wait's frame
         self.end = 0                # the last scheduled frame
         self.first = None           # the first input frame since e2e reset it (a result's frame_input)
@@ -61,6 +72,21 @@ class Schedule:
     def frame(self):
         """The frames the client has presented."""
         return struct.unpack('<i', self.map[:4])[0]
+
+    def hold(self, limit):
+        """The client presents no frame past limit until it is raised (never lowered)."""
+        if limit > self.limit:
+            self.limit = limit
+            self.map[4:8] = struct.pack('<i', limit)
+
+    def polled(self, frame):
+        """Every line of the frames up to frame has been read and acted on: the client may go OFFSET further."""
+        self.hold(frame + self.offset)
+
+    def release(self):
+        """No hold any more (the session's end)."""
+        self.limit = 1 << 30
+        self.map[4:8] = struct.pack('<i', 0)
 
     def external(self):
         return (self.frame() // self.quantum + 1) * self.quantum

@@ -946,8 +946,12 @@ def audio_event_line(line):
 
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
-    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None):
+    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None, polled=None):
         self.files = dict(files)                # source -> path
+        # polled(frame): called at the end of each poll with the client's frame at the start of the poll before;
+        # every line of a frame up to it has been read (framesched.Schedule.polled: the client's hold)
+        self.polled = polled
+        self._prev_frame = None
         # frame-scheduled runs (framesched.py): frame() the client's frame now; each line's frame (the proxy's from its
         # '@N' stamp, another source's the frame it was read at), per source for wait-quiet, and the stable lines'
         self.frame_fn = frame
@@ -1030,6 +1034,15 @@ class Events:
             fn(now, src, text)
 
     def poll(self):
+        start_frame = self.frame_fn() if self.frame_fn and self.polled else None
+        got = self._poll()
+        if start_frame is not None:
+            if self._prev_frame is not None:
+                self.polled(self._prev_frame)
+            self._prev_frame = start_frame
+        return got
+
+    def _poll(self):
         for src, path in self.files.items():
             try:
                 with open(path, 'rb') as f:
@@ -1279,7 +1292,8 @@ class Session:
             self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
                                                           extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
-                         frame=self.sched.frame if self.sched else None)
+                         frame=self.sched.frame if self.sched else None,
+                         polled=self.sched.polled if self.sched and self.sched.holding else None)
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
@@ -2020,6 +2034,8 @@ class Session:
             ev.flush_repeats()
 
     def close(self):
+        if self.sched:
+            self.sched.release()        # the hold: nothing more is scheduled
         if self.track:
             self.track.stop()
         if getattr(self, 'desk', None):

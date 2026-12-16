@@ -424,3 +424,50 @@ The earlier runs of the night, before the merge of clock2's layer (same gate): t
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
 (1.1-1.2 M pixels, equal draw logs), LOGIN's TimeSent carried the host's uptime, and a model's turn on character
 select (draws 164 / 169) its phase.
+
+## 10. Several clients at once (2026-12-16, builder par)
+
+Until 2026-12-16 every client run took the host-wide client lock alone (`C:\EnBDevelopment\EnB\.work\coord\clientlock.py`),
+so a battery's runs went one after another and the builders' batteries queued behind each other on the one lock.
+`detrun.py --parallel N` now runs up to N clients at once on this machine, each against a test server of its own,
+under the virtual clock and the network gate, with results byte-equal to serial runs (the proof below).
+
+**What keeps each run its own:**
+
+| Shared thing | How a parallel run gets its own |
+|---|---|
+| The server's addresses and ports (3800, 3805, 3801/3101, 3500/3102, the control port 3899) | Each test server binds all its listeners on a loopback address of its own, the first of 127.0.0.2 .. 254 where all of them bind exclusively (§3): the same ports on different addresses. The client learns its server through its environment (`DETNET_*`). |
+| The client's folder, exe, ini and output files | An instance each (`clientrun.py`: `CLIENT_DATA_ROOT\inst\NAME`; detrun names it `NAME-LABEL` with `--parallel`), restored from its pristine snapshot at each start. The d3d8shot logs of the default set show the client writes only into the instance's own folders: `enb_client.log` and `chat.log` in its release folder and `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output` (its own copy). The other `Data` folders are junctions to the shared install and only read. |
+| WinMain's mutex `enb_mutex_lock` (a second client shows a message box and stops before the proxy loads) | run.py's `start` gives the instance's copy of every client it starts a mutex name of its own (`Inst.own_mutex`: the string rewritten in the copy, same length). Retail's and the exact image's copy too: antprox, which renamed retail's in memory, is not in these runs. Their renamed copy is stamped a second older than the source, so the next `prepare()` copies the original back for an antprox run (antprox knows retail by its bytes). The name is read only by that one `CreateMutexA`; nothing a test compares holds it (the comparison below: world_entry equal to the night's stored run). `ENB_OWN_MUTEX=0` turns it off. |
+| The debug-message port (`-ENABLE_MESSAGES`) | The client listens on the first free TCP port of 9999-10009 without SO_REUSEADDR; `msglisten.py --pid` finds each client's by its pid. |
+| The frame counter, schedule and stamps (framesched) | A named mapping per run (`enb-frame-<pid>-<ns>`), files in the run folder. |
+| The output folders | detrun's batch folder has one folder per run label; e2e's session folders are made with `makedirs` and a counter, so two sessions in one second do not share one. |
+| Not separable | The Creator's `Avatar<N>.dat` (`creator-avatar:` scenarios, Common AppData) and a live Net-7 database (battery.py, `--live`): such runs stay exclusive. |
+
+**The lock** (`tools/harness/clientlock.py`, installed over the coordinator's copy 2026-12-16; the old one kept as
+`clientlock.py.bak-20261216-exclusive`): `clientlock.py ID -- CMD` holds the machine alone as before; `clientlock.py ID
+--slot -- CMD` takes one of `ENB_CLIENT_SLOTS` (4) slots for a run that needs no screen of its own (replayed input, its
+own instance and test server). The slot holders hold `client.lockdir` as a group, so an older copy of the script waits
+for them as for any holder; waiters take the lock in the order they came (`client.queue`, one ticket each; slot
+requests share); holders refresh their time, so a battery longer than 25 minutes is no longer taken over as stale.
+detrun takes a slot per run with `--parallel`, the whole lock without it, none with `--no-lock`.
+
+**The user's desktop.** A run must not take the foreground, the keyboard focus or the mouse from the person at the
+machine. `deskguard.py` watches every e2e session from outside (the foreground window's process, the focus and
+capture of the foreground thread, the cursor clip, the client's top-level windows and whether any part of one is on a
+monitor; `desktop:` lines in e2e.log, a summary line at the end). With replayed input the proxy's
+`D3D8SHOT_DESKTOP=off` (d3d8shot.c `Hook_Desktop`) makes the client's `ShowWindow` and `SetWindowPos` non-activating,
+`SetCapture` / `ReleaseCapture` no-ops (retail imports SetCapture; with the windows off-screen the real cursor is never
+over them either), and puts its top-level windows past the right edge of the virtual screen (x + 5184 on this
+5120-wide desktop). The test server's launch passes `STARTUPINFO` `SW_SHOWNOACTIVATE`. The retail terms box comes
+before the proxy is loaded: `click_agree` moves it off-screen (not activated) when it finds it, within a 10 ms poll.
+`D3D8SHOT_DESKTOP=on` keeps the old placement.
+
+Measured: the serial retail run of 07:41 (before the guard) never took the foreground or focus, but its 1286 x 1053
+window covered the screen's top-left corner for the whole run. A client stopped by another holder of
+`enb_mutex_lock` (08:27-08:29, `ENB_OWN_MUTEX=0`) showed WinMain's message box, which held the foreground and the
+keyboard focus for 10 s (201 of 967 samples) before the run's end: the message box comes before the proxy, so only
+the mutex rename prevents it. With the guard, every run below reports `desktop: untouched` except the retail terms box,
+seen on screen in one 50 ms sample per retail run before it was moved (the poll is 10 ms since). A separate desktop
+(`CreateDesktop`, STARTUPINFO `lpDesktop`) was not needed and not tried: off-screen windows present and capture
+normally (the back buffer is read before Present).
