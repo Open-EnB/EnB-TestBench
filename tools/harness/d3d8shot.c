@@ -17,6 +17,9 @@
 **                   and the clock layer on (D3D8SHOT_CLOCK) each is draw-logged too, as shot_frame_NNNNN.json and .bmp
 **                   (a shot at a fixed frame: what the clock layer's runs are compared at, detclock.c)
 **   D3D8SHOT_MAX    at most this many screenshots (default 200)
+**   D3D8SHOT_DRAWTRACE FIRST-LAST: a compact line per draw call of every frame FIRST..LAST (frames numbered as the
+**                   shots are) to D3D8SHOT_DRAWTRACE_FILE (default <D3D8SHOT_DIR>\drawtrace.txt), for comparing two
+**                   runs frame by frame (tools/harness/drawtrace.py; the format at Trace_Draw). Off: nothing changes
 **   D3D8SHOT_DUMP   dump every draw call of these frames, comma-separated (M2.4: the land's geometry). With it set
 **                   (0: no frame, only the buffers shadowed from the start), a trigger shot named dump_* also dumps
 **                   the frame after the shot (an e2e 'shot dump_NAME' step: a dump on an event, not a frame number)
@@ -161,6 +164,11 @@ static FILE *			TexLog;					/* D3D8SHOT_TEXLOG (defined at Tex_Log) */
 static void Log_Set(DWORD state, const float *m);
 static int StableFrames;
 static void Stable_View(const float *m);
+
+/* The draw trace (D3D8SHOT_DRAWTRACE; defined at Trace_Draw) */
+static int				TraceOn = 0;			/* the frame being drawn is one of the range */
+static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride);
+static void Trace_Forget(void *tex);
 
 /* The UI layout query (d3d8shot_ui.c, test-plan C7): a trigger line 'gadgets ...' */
 static void Ui_Request(void);
@@ -1004,12 +1012,169 @@ static void Stable_Present(void)
 	StableDraws = StableFlat = 0;
 }
 
+/*
+** The draw trace (D3D8SHOT_DRAWTRACE=FIRST-LAST): every draw call of a range of frames as one text line, the state
+** read back with the Get calls, so two runs under the same virtual clock can be compared frame by frame
+** (tools/harness/drawtrace.py). Buffered, flushed and closed at the Present of frame LAST (or at detach): a client
+** killed before that loses the tail. Lines, space-separated:
+**   # d3d8shot-drawtrace 1 FIRST LAST
+**   T id hash width height format levels    a texture, before the first draw that binds it: FNV-1a 64 of level 0's
+**       rows read at that draw ('-' when it can't be read), the run's ids in first-drawn order (an address used
+**       again by a new CreateTexture gets a new id)
+**   D frame draw call prim prims verts stride fvf tex0 tex1 world view x y z s0 s1    one draw: call as the draw log's
+**       (DIP, DP, DPUP, DIPUP); tex0 / tex1 the T ids (-1 none); world and view FNV-1a 32 of the 16 floats; x y z the
+**       world matrix's translation (%.9g); s0 / s1 are '-' when that stage's TEXTURETRANSFORMFLAGS is DISABLE, else
+**       flags:m8,m9:dec8,dec9:hash, the D3DTS_TEXTUREn matrix's m[8] and m[9] (the offsets of a 2D transform) as
+**       bits (8 hex digits) and %.9g, and FNV-1a 32 of its 16 floats
+**   F frame draws      after a frame's draws: the frame presented and how many draws it had (0: none)
+*/
+static FILE *			TraceFile = NULL;
+static int				TraceFirst = 0, TraceLast = 0;
+static int				TraceDraws = 0;			/* this frame's */
+static long				TraceTotal = 0;
+#define TRACE_TEXES		32768
+typedef struct { void *Obj; int Id; } TraceTex;		/* open addressing on the texture pointer; Id -1: forgotten */
+static TraceTex			TraceTexes[TRACE_TEXES];
+static int				TraceTexCount = 0;
+
+static TraceTex *Trace_Find(void *obj, int add)
+{
+	UINT h = (UINT)(((size_t)obj >> 4) * 2654435761u) & (TRACE_TEXES - 1), n;
+	for (n = 0; n < TRACE_TEXES; n++, h = (h + 1) & (TRACE_TEXES - 1)) {
+		if (TraceTexes[h].Obj == obj) return &TraceTexes[h];
+		if (!TraceTexes[h].Obj) {
+			if (!add) return NULL;
+			TraceTexes[h].Obj = obj;
+			TraceTexes[h].Id = -1;
+			return &TraceTexes[h];
+		}
+	}
+	return NULL;
+}
+
+/* a new texture at this address (Hook_Create_Texture): the old id is not its */
+static void Trace_Forget(void *tex)
+{
+	TraceTex *e = Trace_Find(tex, 0);
+	if (e) e->Id = -1;
+}
+
+static int Trace_Texture(void *dev, void *tex)
+{
+	TraceTex *e;
+	SurfaceDesc d;
+	unsigned __int64 hash = 0;
+	int hashed = 0;
+	UINT levels = 0;
+	if (!tex) return -1;
+	e = Trace_Find(tex, 1);
+	if (!e) return -2;			/* the table is full */
+	if (e->Id >= 0) return e->Id;
+	memset(&d, 0, sizeof(d));
+	if (((GetTypeType)VT(tex, SLOT_BUF_GETTYPE))(tex) == 3 /* D3DRTYPE_TEXTURE */
+		&& SUCCEEDED(((GetLevelDescType)VT(tex, SLOT_TEX_GETLEVELDESC))(tex, 0, &d))) {
+		hashed = Hash_Texture(dev, tex, &d, &hash);
+		levels = ((GetLevelCountType)VT(tex, SLOT_TEX_GETLEVELCOUNT))(tex);
+	}
+	e->Id = TraceTexCount++;
+	if (hashed) fprintf(TraceFile, "T %d %016I64x %u %u %u %u\n", e->Id, hash, d.Width, d.Height, d.Format, levels);
+	else fprintf(TraceFile, "T %d - %u %u %u %u\n", e->Id, d.Width, d.Height, d.Format, levels);
+	return e->Id;
+}
+
+static void Trace_Stage(void *dev, int stage, char *out)
+{
+	DWORD flags = 0;
+	float m[16];
+	((GetStageStateType)VT(dev, SLOT_GETSTAGESTATE))(dev, stage, 24 /* TEXTURETRANSFORMFLAGS */, &flags);
+	if (!flags) { strcpy(out, "-"); return; }
+	memset(m, 0, sizeof(m));
+	((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 16 + stage, m);
+	sprintf(out, "%lu:%08lx,%08lx:%.9g,%.9g:%08lx", flags, *(DWORD *)&m[8], *(DWORD *)&m[9], (double)m[8], (double)m[9],
+		Fnv(2166136261UL, m, sizeof(m)));
+}
+
+static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
+{
+	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
+	float world[16], view[16];
+	DWORD fvf = 0;
+	void *obj, *tex[2];
+	UINT s0 = 0;
+	int id[2], k;
+	char a[96], b[96];
+	memset(world, 0, sizeof(world));
+	memset(view, 0, sizeof(view));
+	((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 256, world);
+	((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 2, view);
+	((GetVertexShaderType)VT(dev, SLOT_GETVERTEXSHADER))(dev, &fvf);
+	if (call < 2) {
+		obj = NULL;
+		((GetStreamSourceType)VT(dev, SLOT_GETSTREAMSOURCE))(dev, 0, &obj, &s0);
+		if (obj) ((ReleaseType)VT(obj, SLOT_RELEASE))(obj);
+		stride = s0;
+	}
+	for (k = 0; k < 2; k++) {
+		tex[k] = NULL;
+		((GetTextureType)VT(dev, SLOT_GETTEXTURE))(dev, k, &tex[k]);
+		id[k] = Trace_Texture(dev, tex[k]);
+		if (tex[k]) ((ReleaseType)VT(tex[k], SLOT_RELEASE))(tex[k]);
+	}
+	Trace_Stage(dev, 0, a);
+	Trace_Stage(dev, 1, b);
+	fprintf(TraceFile, "D %d %d %s %u %u %u %u %lu %d %d %08lx %08lx %.9g %.9g %.9g %s %s\n", Presented + 1, TraceDraws,
+		calls[call], type, prims, verts, stride, fvf, id[0], id[1], Fnv(2166136261UL, world, sizeof(world)),
+		Fnv(2166136261UL, view, sizeof(view)), (double)world[12], (double)world[13], (double)world[14], a, b);
+	TraceDraws++;
+	TraceTotal++;
+}
+
+static void Trace_Close(const char *why)
+{
+	if (!TraceFile) return;
+	fclose(TraceFile);
+	TraceFile = NULL;
+	TraceOn = 0;
+	Log("drawtrace: closed %s at frame %d: %ld draws, %d textures\n", why, Presented, TraceTotal, TraceTexCount);
+}
+
+/* at each Present, Presented already counting it: the frame's F line, then whether the next one is traced */
+static void Trace_Present(void)
+{
+	if (!TraceFile) return;
+	if (TraceOn) fprintf(TraceFile, "F %d %d\n", Presented, TraceDraws);
+	TraceDraws = 0;
+	if (Presented >= TraceLast) Trace_Close("after the range,");
+	else TraceOn = Presented + 1 >= TraceFirst;
+}
+
+/* D3D8SHOT_DRAWTRACE's value and the file (Init) */
+static void Trace_Init(const char *range, const char *dir)
+{
+	char path[MAX_PATH];
+	if (sscanf(range, "%d-%d", &TraceFirst, &TraceLast) != 2 || TraceFirst < 1 || TraceLast < TraceFirst) {
+		Log("drawtrace: D3D8SHOT_DRAWTRACE '%s' is not FIRST-LAST: off\n", range);
+		return;
+	}
+	if (!GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE_FILE", path, sizeof(path))) {
+		_snprintf(path, sizeof(path) - 1, "%s\\drawtrace.txt", dir);
+		path[sizeof(path) - 1] = 0;
+	}
+	TraceFile = fopen(path, "w");
+	if (!TraceFile) { Log("drawtrace: %s can't be written: off\n", path); return; }
+	setvbuf(TraceFile, NULL, _IOFBF, 1 << 20);
+	fprintf(TraceFile, "# d3d8shot-drawtrace 1 %d %d\n", TraceFirst, TraceLast);
+	TraceOn = TraceFirst == 1;
+	Log("drawtrace: frames %d-%d to %s\n", TraceFirst, TraceLast, path);
+}
+
 #define LOGGING()	(LogFrame && Presented + 1 == LogFrame)
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT minidx, UINT count, UINT start, UINT prims)
 {
 	int frame = Presented + 1;
 	if (LOGGING()) Log_Draw(dev, 0, type, prims, count, 0);
+	if (TraceOn) Trace_Draw(dev, 0, type, prims, count, 0);
 	if (StableFrames) Stable_Draw(0, type, prims, count);
 	if (Dumping(frame)) {
 		Shadow *vs, *is;
@@ -1065,6 +1230,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT mi
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT start, UINT prims)
 {
 	if (LOGGING()) Log_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
+	if (TraceOn) Trace_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
 	if (StableFrames) Stable_Draw(1, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawPrimitive(dev, type, start, prims);
@@ -1073,6 +1239,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive_UP(void *dev, UINT type, UINT prims, const void *data, UINT stride)
 {
 	if (LOGGING()) Log_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
+	if (TraceOn) Trace_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
 	if (StableFrames) Stable_Draw(2, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawPrimitiveUP(dev, type, prims, data, stride);
@@ -1082,6 +1249,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed_UP(void *dev, UINT type, UINT
 	const void *idx, UINT fmt, const void *data, UINT stride)
 {
 	if (LOGGING()) Log_Draw(dev, 3, type, prims, count, stride);
+	if (TraceOn) Trace_Draw(dev, 3, type, prims, count, stride);
 	if (StableFrames) Stable_Draw(3, type, prims, count);
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawIndexedUP(dev, type, minidx, count, prims, idx, fmt, data, stride);
@@ -1220,6 +1388,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, 
 			TexVtblCount++;
 			Patch(&vtbl[SLOT_RELEASE], (void *)Hook_Tex_Release);
 		}
+		if (TraceFile) Trace_Forget(*tex);
 		e = Tex_Find(*tex, 1);
 		if (e) e->Kind = kind + 1;	/* 0: no kind (the table was full) */
 		else TexUntracked++;
@@ -1424,6 +1593,10 @@ static void Frame_Present(void *dev)
 {
 	Detclock_Present();
 	Presented++;
+	if (TraceFile) {
+		Hook_Draw_Log(dev);		/* again: the runtime rewrites slots of its vtable copy */
+		Trace_Present();
+	}
 	if (Camera[0]) {
 		HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
 		if ((Presented & 1) == 0 && ViewCount > 0) {
@@ -1614,7 +1787,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 			Patch(slot, (void *)Hook_Present);
 		}
 		if (DumpCount > 0) Hook_Dump(*device);
-		if (DrawLog) Hook_Draw_Log(*device);
+		if (DrawLog || TraceFile) Hook_Draw_Log(*device);
 	}
 	return hr;
 }
@@ -1882,6 +2055,7 @@ static void Init(void)
 			Dumps[DumpCount++] = atoi(p);
 		}
 	}
+	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE", frames, sizeof(frames))) Trace_Init(frames, Dir);
 	DrawLog = GetEnvironmentVariableA("D3D8SHOT_DRAWLOG", frames, sizeof(frames)) && frames[0] == '1';
 	if (DrawLog) Log("draw log on (D3D8SHOT_DRAWLOG): a trigger shot is taken one frame later, with its JSON\n");
 	if (GetEnvironmentVariableA("D3D8SHOT_STABLE", frames, sizeof(frames))) {
@@ -2036,6 +2210,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
+		Trace_Close("at detach,");
 		Log("detach: %d frames presented, %d saved\n", Presented, Saved);
 		fclose(LogFile);
 		LogFile = NULL;
