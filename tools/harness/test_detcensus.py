@@ -1,5 +1,5 @@
-"""Unit tests for detcensus.py's release barrier: D3D8SHOT_BARRIER_RELEASE found in an exe's code (release_at) and the
-passes of runs compared (read_releases, compare_releases). No game, no exe: the code is built here."""
+"""Unit tests for detcensus.py's derivation of the per-exe switches from an exe's code (release_at and the others) and the
+release barrier's passes of runs compared (read_releases, compare_releases). No game, no exe: the code is built here."""
 import os
 import struct
 import sys
@@ -48,6 +48,56 @@ class ReleaseAt(unittest.TestCase):
         self.assertIsNone(detcensus.release_at(reader(0x9FBA30, release_proc(second_event=0xBCB6E0)), 0x9FBA30))
         self.assertIsNone(detcensus.release_at(reader(0x9FBA30, b'\x90' * 0x200), 0x9FBA30))
         self.assertIsNone(detcensus.release_at(reader(0x9FBA30, release_proc()), 0x9FBA20))
+
+
+def port_release_proc(event=0x8AB364):
+    """The same function as the current MSVC builds it (EnB-Next's transitional client, 0x72CDA0): the import in edi,
+    the second wait past +0x140; its waits return to +0x4A and +0x151."""
+    def push_wait():
+        return b'\x81\xc2\xd0\x07\x00\x00\x52\xff\x35' + struct.pack('<I', event) + b'\xff\xd7'
+    first = b'\x90' * 0x35 + b'\x8b\x3d' + struct.pack('<I', 0x7E0254) + push_wait()
+    return first + b'\x90' * (0x142 - len(first)) + push_wait() + b'\xc3' * 0x40
+
+
+class PortBuild(unittest.TestCase):
+    """The patterns the current MSVC's code needs (the bytes of EnB-Next's transitional client of 2026-12-15)."""
+
+    def test_release(self):
+        self.assertEqual(detcensus.release_at(reader(0x72CDA0, port_release_proc()), 0x72CDA0),
+                         '72CDA0,72CDEA,72CEF1')
+
+    def test_map_names_functions_not_their_data(self):
+        lines = [' 0001:002be180       ?Thread_Function@LoaderThreadClass@@UAEXXZ 006bf180 f   a:b.obj',
+                 ' 0001:003acaad       __ehhandler$?Thread_Function@LoaderThreadClass@@UAEXXZ 007adaad f   a:b.obj',
+                 ' 0002:00090ad0       __ehfuncinfo$?Thread_Function@LoaderThreadClass@@UAEXXZ 00870ad0     a:b.obj']
+        self.assertEqual(detcensus.map_addresses(lines, ['Thread_Function@LoaderThreadClass', 'Get_Milliseconds']),
+                         {'Thread_Function@LoaderThreadClass': 0x6BF180, 'Get_Milliseconds': None})
+
+    def test_loader(self):
+        for head in (b'\x81\x3d' + struct.pack('<II', 0x8E2060, 0x8E2060),                 # cmp dword [Q], Q
+                     b'\xbf' + struct.pack('<I', 0x8E2060) + b'\x39\x3d' + struct.pack('<I', 0x8E2060)):   # VC6
+            code = head + b'\x90' * (0x120 - len(head))
+            code += b'\xe8' + struct.pack('<i', 0x7558E0 - (0x6BF180 + len(code) + 5)) + b'\xc3'
+            rd = reader(0x6BF180, code)
+            self.assertEqual(detcensus.loader_at(rd, 0x6BF180, lambda t: t == 0x7558E0), '6BF2A5,8E2060')
+            self.assertIsNone(detcensus.loader_at(rd, 0x6BF180, lambda t: False))
+
+    def test_rebase(self):
+        tail = b'\x74\x15\xff\x15' + struct.pack('<I', 0x7E0564) + b'\xa3' + struct.pack('<I', 0x8D00CC)
+        port = b'\x80\x3d' + struct.pack('<I', 0x89D638) + b'\x00' + tail
+        vc6 = b'\xa0' + struct.pack('<I', 0x89D638) + b'\x84\xc0' + tail
+        for code in (port, vc6):
+            self.assertEqual(detcensus.rebase_at(reader(0x461B70, code), 0x461B70), '89D638,8D00CC')
+        self.assertIsNone(detcensus.rebase_at(reader(0x461B70, b'\x90' * 0x20), 0x461B70))
+
+    def test_loadpresent(self):
+        view = struct.pack('<I', 0x1300)
+        packets = b'\x90' * 0x6F + b'\x8b\x8e' + view + b'\x80\x79\x68\x00\x74\x07\x8b\x01\x6a\x01\xff\x50\x0c'
+        render = b'\x90' * 0x68 + b'\x8b\x8e' + view + b'\x6a\x01\x8b\x01\xff\x50\x0c'
+        image = packets.ljust(0x310, b'\x90') + render.ljust(0x200, b'\x90')
+        rd = reader(0x507450, image)
+        self.assertEqual(detcensus.loadpresent_at(rd, 0x507450, 0x507760), (0x5074D2, 0x5077D5))
+        self.assertEqual(detcensus.loadpresent_at(rd, 0x507600, 0x507760), (None, None))
 
 
 LOG = """detclock: virtual; main thread 1
