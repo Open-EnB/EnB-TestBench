@@ -14,6 +14,9 @@
 **   D3D8SHOT_CLOCK_TRACE A-B: every hooked call of the main thread in frames A..B (1 = the frame before the first
 **                   Present) to detclock_calls.txt: frame, function, caller, argument, the virtual ms before the call (to attribute a frame two runs
 **                   disagree on: tools/harness/detcensus.py calls)
+**   D3D8SHOT_CLOCK_NOADVANCE ADDR[,ADDR...] (hex): the main thread's timed waits whose caller's caller returns to one
+**                   of these do not move the virtual clock (a spin on a lock another thread holds: retail 9CF013, ours
+**                   9CF023, FastCriticalSectionClass::Thread_Safe_Set_Flag; below at No_Advance)
 **   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
 **                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
@@ -610,13 +613,42 @@ static int Worker_Early(HANDLE h, DWORD ms)
 	return early;
 }
 
-/* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real) */
-static void Main_Wait(DWORD ms)
+/* D3D8SHOT_CLOCK_NOADVANCE: return addresses (the wait's caller's caller, found in the first 12 words above the
+   wait's arguments) whose main-thread timed waits do not move the virtual clock: a spin on a lock another thread
+   holds (retail FastCriticalSectionClass::Thread_Safe_Set_Flag's Switch_Thread, 9CF013; ours 9CF023), whose count is
+   the other thread's real timing, not the program's pacing (docs/determinism-census.md, the world's residue 4) */
+#define NOADVANCES	8
+static DWORD			NoAdvance[NOADVANCES];
+static int				NoAdvanceCount = 0;
+static DWORD			NoAdvanceHits = 0;
+
+static int No_Advance(DWORD *raslot, int nargs)
+{
+	DWORD *p, top = Stack_Base();
+	int i, k;
+	if (!NoAdvanceCount) return 0;
+	for (i = 0, p = raslot + 1 + nargs; i < 12 && (DWORD)(p + 1) <= top; i++, p++) {
+		for (k = 0; k < NoAdvanceCount; k++) if (*p == NoAdvance[k]) return 1;
+	}
+	return 0;
+}
+
+/* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real); a no-advance wait
+   (above) only passes the barrier */
+static void Main_Wait_Ex(DWORD ms, int advance)
 {
 	DWORD err;
 	if (Mode != 2 || ms == 0 || ms == INFINITE || GetCurrentThreadId() != MainTid) return;
 	err = GetLastError();
 	Barrier();
+	if (!advance) {
+		EnterCriticalSection(&Lock);
+		NoAdvanceHits++;
+		LeaveCriticalSection(&Lock);
+		Clog("no-advance wait %lu ms at frame %lu\n", ms, Presents + 1);
+		SetLastError(err);
+		return;
+	}
 	EnterCriticalSection(&Lock);
 	Now += (unsigned __int64)ms * U_PER_MS;
 	SleepAdvance += (unsigned __int64)ms * U_PER_MS;
@@ -625,6 +657,11 @@ static void Main_Wait(DWORD ms)
 	SpinReads = 0;
 	LeaveCriticalSection(&Lock);
 	SetLastError(err);
+}
+
+static void Main_Wait(DWORD ms)
+{
+	Main_Wait_Ex(ms, 1);
 }
 
 static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
@@ -657,7 +694,7 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 		return r;
 	}
 	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;
-	Main_Wait(ms);
+	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2));
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
 
@@ -1110,6 +1147,16 @@ void Detclock_Init(HMODULE self)
 	if (FrameFile) {
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
 		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits\n");
+	}
+	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_NOADVANCE", v, sizeof(v))) {
+		char *q = v;
+		while (*q && NoAdvanceCount < NOADVANCES) {
+			DWORD a = (DWORD)strtoul(q, &q, 16);
+			if (a) NoAdvance[NoAdvanceCount++] = a;
+			while (*q == ',' || *q == ' ') q++;
+			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
+		}
+		Clog("no-advance waits (D3D8SHOT_CLOCK_NOADVANCE): %d return addresses\n", NoAdvanceCount);
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_TRACE", v, sizeof(v)) && strchr(v, '-')) {
 		TraceFrom = (DWORD)atol(v);

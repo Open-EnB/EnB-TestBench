@@ -369,6 +369,12 @@ class Inst:
         shutil.copyfile(PROXY, proxy)
         env['D3D8SHOT_DIR'] = out
         env['D3D8SHOT_NOREGISTER'] = '1'     # D249: the client's DllRegisterServer call for BrowserEngine.dll does nothing
+        if env.get('D3D8SHOT_CLOCK', '').startswith('virtual'):
+            # the virtual clock's wall time is UTC, but the client's CRT reads its time zone (__tzset) before
+            # d3d8.dll and the layer load: without TZ, time() would run the host's bias ahead of ftime() and CORD's
+            # idle count (time(0) - LastReceive_) start past 15 s, the chat panel's lag light on
+            # (docs/determinism-census.md, the world's residues 2 and 5)
+            env.setdefault('TZ', 'UTC0')
         if input:
             env['D3D8SHOT_INPUT'] = '1'
             if tag:
