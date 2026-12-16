@@ -2206,7 +2206,8 @@ static void Hook_Input(void)
    SWP_NOACTIVATE, SetCapture and ReleaseCapture do nothing (the real mouse is never captured: the input is the
    posted, tagged one), and every top-level window is placed past the right edge of the virtual screen (its
    requested position plus Dk_X: CreateWindowExA, SetWindowPos, MoveWindow; the windows that exist when the proxy
-   starts are moved there at once). The client's own coordinates (the posted messages, its client area) do not
+   starts are moved there at once), and gets WS_EX_NOACTIVATE (the system never hands it the foreground when another
+   window closes); a SetFocus that leaves the program in the foreground gives it back (Dk_SetFocus). The client's own coordinates (the posted messages, its client area) do not
    change; screen coordinates are moved by Dk_X. The launch's STARTUPINFO (SW_SHOWNOACTIVATE, deskguard.py) covers
    the program's first window, which comes before this proxy is loaded. */
 typedef BOOL (WINAPI *ShowWindowType)(HWND, int);
@@ -2253,7 +2254,27 @@ static HWND WINAPI Dk_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD s
 	HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
 {
 	if (!(style & WS_CHILD) && x != CW_USEDEFAULT && x < Dk_Right) { Dk_Once(1u << 18, "CreateWindowExA x", x, x + Dk_X); x += Dk_X; }
+	if (!(style & WS_CHILD)) ex |= 0x08000000L;		/* WS_EX_NOACTIVATE: never handed the foreground by the system */
 	return Dk_Real_CreateWindowExA(ex, cls, name, style, x, y, cx, cy, parent, menu, inst, param);
+}
+typedef HWND (WINAPI *SetFocusType)(HWND);
+static SetFocusType Dk_Real_SetFocus = NULL;
+/* SetFocus activates the program's window, and when Windows lets any process take the foreground that makes the
+   program the foreground process: the window that had it gets it back at once (mss32log.c Early_SetFocus does the same
+   before this proxy is loaded) */
+static HWND WINAPI Dk_SetFocus(HWND h)
+{
+	DWORD pid = 0, apid = 0, me = GetCurrentProcessId();
+	HWND before = GetForegroundWindow(), after, r;
+	if (before) GetWindowThreadProcessId(before, &pid);
+	r = Dk_Real_SetFocus(h);
+	after = GetForegroundWindow();
+	if (after) GetWindowThreadProcessId(after, &apid);
+	if (before && pid != me && apid == me && IsWindow(before)) {
+		SetForegroundWindow(before);
+		Log("desktop: SetFocus took the foreground: given back to %p\n", before);
+	}
+	return r;
 }
 static HWND WINAPI Dk_SetCapture(HWND h) { Dk_Once(1u << 19, "SetCapture (not taken)", 0, 0); return NULL; }
 static BOOL WINAPI Dk_ReleaseCapture(void) { return TRUE; }
@@ -2261,7 +2282,14 @@ static BOOL CALLBACK Dk_Move_Existing(HWND h, LPARAM self)
 {
 	DWORD pid = 0, tid = GetWindowThreadProcessId(h, &pid);
 	RECT r;
-	if (pid != (DWORD)self || !IsWindowVisible(h) || !GetWindowRect(h, &r) || r.left >= Dk_Right) return TRUE;
+	if (pid != (DWORD)self) return TRUE;
+	if (!(GetWindowLongA(h, GWL_STYLE) & WS_CHILD) && !(GetWindowLongA(h, GWL_EXSTYLE) & 0x08000000L)) {
+		/* WS_EX_NOACTIVATE: when the foreground window closes, the system hands the foreground to the next visible
+		   top-level window; never to this one (a window made before this proxy, without mss32log's early hook) */
+		SetWindowLongA(h, GWL_EXSTYLE, GetWindowLongA(h, GWL_EXSTYLE) | 0x08000000L);
+		Log("desktop: window %p made WS_EX_NOACTIVATE\n", h);
+	}
+	if (!IsWindowVisible(h) || !GetWindowRect(h, &r) || r.left >= Dk_Right) return TRUE;
 	/* another thread's window is moved without waiting for that thread (it may be waiting on this one) */
 	SetWindowPos(h, NULL, r.left + Dk_X, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
 		| (tid == GetCurrentThreadId() ? 0 : SWP_ASYNCWINDOWPOS));
@@ -2297,6 +2325,7 @@ static void Hook_Desktop(void)
 			else if (!strcmp(n, "MoveWindow")) { Dk_Real_MoveWindow = (MoveWindowType)funcs->u1.Function; to = (void *)Dk_MoveWindow; }
 			else if (!strcmp(n, "CreateWindowExA")) { Dk_Real_CreateWindowExA = (CreateWindowExAType)funcs->u1.Function; to = (void *)Dk_CreateWindowExA; }
 			else if (!strcmp(n, "SetCapture")) to = (void *)Dk_SetCapture;
+			else if (!strcmp(n, "SetFocus")) { Dk_Real_SetFocus = (SetFocusType)funcs->u1.Function; to = (void *)Dk_SetFocus; }
 			else if (!strcmp(n, "ReleaseCapture")) to = (void *)Dk_ReleaseCapture;
 			if (to) { Patch((void **)&funcs->u1.Function, to); hooked++; }
 		}

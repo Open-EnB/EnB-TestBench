@@ -246,6 +246,21 @@ Commands:
   NULs (its buffers), LOGIN bytes 96-102, and the EA-UDP handshake's length by a byte (the session key from
   `SecureRandomClass::Generate_Seed` 0x9E36E0, which mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and
   time()); detnet_gate.txt's port numbers and the window handle in the input lines are the OS's.
+- **The Program Compatibility Assistant relaunches a client it thinks failed** (2026-12-16, §11): a client.exe that
+  exits soon after it starts (killed at start-up, or WinMain's "already running" exit) can get a PCA resolver
+  (`Microsoft-Windows-Application-Experience/Program-Compatibility-Assistant`, event 17 ResolverFiredEvent,
+  `DetectorShim_ShortRunTime` and `DetectorShim_KernelDriver`), and PCA starts the same exe again a few seconds later
+  through explorer.exe, without the harness's environment: no proxy keeps that client off the screen or answers its
+  boxes, and no harness kills it. Twice that day the relaunch stopped at "Earth & Beyond is already running." on the
+  user's screen. On this machine PCA is off since then (the user's decision: policy `DisablePCA=1` under
+  `HKLM\SOFTWARE\Policies\Microsoft\Windows\AppCompat`, PcaSvc stopped). The harness guards against it anyway, for
+  machines where it is on: a fresh mutex name per launch (no client of ours exits at once for a held one), and after
+  each session a detached guard (clientrun.guard_relaunch) that for 90 s kills any client.exe starting from the
+  instance's folder whose parent is not a harness (python, antprox), logged in the instance's relaunch_guard.log.
+- A modal box before the d3d8 proxy (the terms box, WinMain's "already running") is on the user's screen and can hold
+  the foreground; BM_CLICK does not reliably press a button of a dialog that is not active. With `D3D8SHOT_DESKTOP=off`
+  the audio proxy (loaded before WinMain) answers them unseen (§11); without it e2e kills a client that shows the
+  "Error:" box within 0.1 s and the run says CLIENT REFUSED TO START.
 
 ## 8. Recorded playback (the antreplay stand-in, phase 3R)
 

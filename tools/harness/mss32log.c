@@ -2579,13 +2579,34 @@ static HWND __stdcall Early_CreateWindowExA(DWORD ex, const char *cls, const cha
     HWND h;
     if (!(style & WS_CHILD) && x != CW_USEDEFAULT && x < Early_Right)
         x += Early_X;
+    /* WS_EX_NOACTIVATE: the system never hands the foreground to this window by itself (when the foreground window
+       closes, the next visible top-level window gets it: 2026-12-16 11:40, a client off the screen for 35 s) */
+    if (!(style & WS_CHILD))
+        ex |= 0x08000000L;
     h = Early_Real_CreateWindowExA(ex, cls, name, style, x, y, cx, cy, parent, menu, inst, param);
     Early_Foreground("CreateWindowExA");
     return h;
 }
+/* SetFocus on the program's own (not yet active) window activates it, and when Windows lets any process take the
+   foreground (the person idle past the foreground lock timeout) the program becomes the foreground process
+   (2026-12-16: WinMain's SetFocus, 'FOREGROUND after SetFocus' in three of four clients). The window that had the
+   foreground gets it back at once: the program may do that, being the foreground process just then. */
 static HWND __stdcall Early_SetFocus(HWND h)
 {
-    HWND r = Early_Real_SetFocus(h);
+    DWORD pid = 0, me = GetCurrentProcessId();
+    HWND before = GetForegroundWindow(), after, r;
+    if (before)
+        GetWindowThreadProcessId(before, &pid);
+    r = Early_Real_SetFocus(h);
+    after = GetForegroundWindow();
+    if (after && before && pid != me && IsWindow(before)) {
+        DWORD apid = 0;
+        GetWindowThreadProcessId(after, &apid);
+        if (apid == me) {
+            SetForegroundWindow(before);
+            Early_Line("SetFocus took the foreground: given back", "", 0);
+        }
+    }
     Early_Foreground("SetFocus");
     return r;
 }
