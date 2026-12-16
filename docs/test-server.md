@@ -404,7 +404,14 @@ What still differs, each attributed (section 10: what the exact comparison has s
   5400, the file opens are equal frame for frame, both paths start the same six threads (the loader, two Bink I/O
   threads binkw32+0x1D940, WWAudio, two BrowserEngine), barrier waits 23 / 24 with no timeout; at frame 5108 the
   proxy knows 13 textures in one path and 16 in the other. Not attributed (candidates: Bink's I/O threads, texture
-  loading outside the barrier's points).
+  loading outside the barrier's points). **Attributed 2026-12-16 (builder jitter; determinism-census.md, "The
+  one-frame jitter and the slot click"):** the proxy's draws-stable signature, not the client. The "13 / 16 known"
+  were the signatures seen since the click, not textures. At frame 5017 the client releases two 2D text textures
+  and creates their successors (TextureBaseClass 0x94B020, on the main thread, the same frame in every run); the
+  128x128 successor lands at the freed one's address or not as the heap (shared with real-time threads) has it, and
+  the signature hashed the texture's pointer: same address, 'no change', stable at 5031; another, a new signature
+  and stable only at 5108. The signature now uses the texture's creation serial: ts_account retail x5, one path in
+  all five.
 - **OS-chosen values**: the client's port numbers in detnet_gate.txt, the window handle in the input lines.
 
 The recorded playback (§8) under the gate: `world_entry` against `--testserver replay`, retail twice (`.work/runs/W`):
