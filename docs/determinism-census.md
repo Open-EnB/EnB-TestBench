@@ -686,6 +686,19 @@ lines retail's 80,318; `play1_entered` at frame 19947 and byte for byte retail's
 0 / 26: the matrices, particles and, in play1 and play1_windows and play6, the LOGIN's `Name` bytes (retail
 sends stale stack there) and play6's `SHIELDH1.WAV` end / stop order.
 
+## The x87 control word (builder fpuwatch, 2026-12-16)
+
+`D3D8SHOT_FPUWATCH=1` (tools/harness/fpuwatch.c) logs the main thread's x87 control word. world_entry, retail and
+EnB-Next's transitional A2, identical in both: `027F` (53-bit precision) at the proxy's load; `007F` (24-bit) after
+`CreateDevice` (D3D8 sets single precision unless `D3DCREATE_FPU_PRESERVE`; retail 0x921F97
+`DX8Wrapper::Create_Device+0xA7`); back to `027F` at frame 3, when Miles loads its codec
+(`LoadLibraryA("mp3dec.asi")`, returning to `mss32r.dll+0x2A06D`); `027F` from then on (to frame 1550 at least). A retail
+fact: the game's float arithmetic after frame 3 runs at 53-bit precision, not D3D8's 24-bit, so a client that keeps
+24-bit precision (or never loads the codec) computes differently from retail. The transitional build's first
+divergence (proj[5] at frame 250, Open-EnB/EnB-Next#35) is not the precision state but VC6's excess precision:
+retail keeps `tan(hfov/2)` on the x87 stack in `CameraClass::Set_View_Plane`, the modern compiler (`/fp:precise`)
+rounds the float local first.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
