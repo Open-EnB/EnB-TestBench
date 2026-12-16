@@ -548,6 +548,23 @@ and the masks (2026-12-16, `.work/detrun/merged` of the jitter worktree): the de
 every scenario passing; ours against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128, 4 below, and
 UV mappers some ulps apart, 1-3 pixels); ts_account retail x2 SAME.
 
+**WWAudio's delayed-release thread on the virtual clock (2026-12-16, builder wwrelease, branch
+`t3/virtualize-wwaudio-release-thread`; determinism-census.md, "The release barrier").** The census had it harmless;
+it is not: `WWAudioThreadsClass::Delayed_Release_Thread_Proc` woke every 2000 + rand() % 1000 real ms, and freeing a
+3D sound hands its attached HLOD to `Release_Later`, so the frame its particle emitters left the scene was each exe's
+real speed (play1: ours 3275, retail 3269; the LOD optimizer's inputs, then the LOD cascade of TestBench PR #11's
+trace). `D3D8SHOT_BARRIER_RELEASE=START,SITE,SITE` (per exe from `detcensus.py barrier`, set by detswitches.py; retail
+`9FBA30,9FBA57,9FBB49`, ours `9FBA40,9FBA67,9FBB59`): its waits count virtual ms, it passes only at a Present that
+finds it due, the main thread waiting (2 s at most) until it is parked again; its rand() is the CRT's per-thread one
+(seed 1), so the timeouts repeat. Measured with `detrun --parallel 3`: the passes fall on the same frames in every
+run and both exes (play1 35, the default set's session 228; no give-up); play1's LOD trace equal at 3276 and
+everywhere in 3200-3400 but 3346-3347; the default set retail x2 **26 / 26 SAME**, ours against retail 23 / 26.
+Ours' three DIFFs (play1, play1_windows, play6) are LOGIN byte 128 (4 below) and 1-3 pixels of texture-matrix ulps,
+now attributed to client-exact's own behaviour, not to timing: one particle batch draws 315 triangles against
+retail's 246 at play1's frame 3345 and 266 against 211 from 4432 on, the same in every run of ours (for the EnB
+client; determinism-census.md has the draw trace). Also fixed on the way: parallel runs in a fresh tree made the
+test server's replay files at once and two of three failed (`tools/testserver/run.py` MadeOnce).
+
 Open, in order:
 1. ~~The 1-frame jitter~~ (above). Left: nothing attributed to timing; ours' play1_windows UV mappers some ulps
    from retail's (1-2 pixels, behaviour, not timing).

@@ -635,7 +635,25 @@ flush, never across a Present) and Miles' mutex (held by Miles' timer thread for
 of ours). The hold and the network gate act after `Detclock_Present` returns, the loader barrier before the clock
 moves; none waits on the release thread, and the release thread waits on none of them.
 
-RELEASE_MEASURED
+**Measured** (retail 249f8524, ours client-exact of 2026-12-14, `--det --testserver replay`, `detrun --parallel 3`:
+three clients at once, so each ran at another real speed than alone; `.work/detrun/wwrel-*` of the wwrelease
+worktree):
+
+| Runs | Release passes | Ours against retail |
+|---|---|---|
+| play1 alone, retail x2 + ours x1, `D3D8SHOT_LODTRACE=3200-3400` | 35 in each run at the same frames, virtual ms and timeouts (`detcensus.py releases`): 321 470 611 ... 3088 3266 3416 ... 6450; the same as an earlier retail run made alone; the thread created by the main thread at frame 199, first due 9341 ms; every pass parked again within 2.1 ms, no give-up | the LOD trace equal at 3276 (NumObjects 116, TotalCost 23829.125: the 6 empty particle buffers are gone) and in every frame 3200-3400 but 3346 (NumObjects 99 in both, TotalCost 23935.0625 against 23866.0625: +69) and 3347 (one object's LOD, its consequence) |
+| the default set (26 scenarios, one session), retail x2 + ours x1 | 228 in each session at the same frames, virtual ms and timeouts; 225-250 ms of real waiting in a whole session | retail against retail **26 / 26 SAME**; ours against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128 and 1-3 pixels of texture-matrix ulps, below); quit_menu equal in all three |
+
+What is left in ours against retail is not this thread's and not timing: ours repeats it exactly run to run (the
+untraced and the draw-traced play1 differ from retail by the same value), retail against retail is equal. A draw trace
+of play1 3300-5590 (`D3D8SHOT_DRAWTRACE`, retail and ours, `drawtrace.py diff --at 5584`) shows it: one world-space
+particle batch (textures 3b02561b905f5507 128x128 and 75cd7aef055fc33e 64x64, identity world matrix) draws 315
+triangles in ours against 246 in retail at frame 3345 only (the LOD trace's +69 at 3346, added outside the
+optimizer's array: its TotalCost is the listed objects' costs + 655 against + 586), and from frame 4432 on the same
+textures' batch draws 266 against 211 every frame; at 4433 a stage-1 texture offset is 0.90000093 in ours against
+0.9; meshes at (-42794, -83151) are drawn more often in retail at 4713-4757, their UV mappers part at 5059 and give
+play1_p52's 1 pixel (draw 44, stage 0 m[8] 0.8072486 against 0.8072481). A particle count client-exact gets wrong
+(or reads from memory laid out differently): for the EnB client.
 
 ## What is left (the census's verdicts)
 
