@@ -491,6 +491,59 @@ def loot(takes, size=20):
     return LOOT + [f'INVENTORY_MOVE {size}'] * takes + ['OPEN_INTERFACE 6']
 
 
+class TextureMatrices(unittest.TestCase):
+    """The draw log's texm record (d3d8shot.c Log_Tex_Matrices): read by load_drawlog, compared by the exact
+    comparison, left to the exact comparison by the tolerant one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def load(self, texm=None, logged=True, draw=2):
+        """drawlog() with draw DRAW's texm [(stage, ttf, tci, m[12])], written by a logger that records it or not."""
+        lg = drawlog()
+        if logged:
+            lg['texture_matrices'] = 1
+        if texm:
+            lg['draws'][draw]['texm'] = [{'s': s, 'ttf': ttf, 'tci': tci, 'm': IDENT[:12] + [x] + IDENT[13:]}
+                                         for s, ttf, tci, x in texm]
+        path = os.path.join(self.tmp.name, 'log.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(lg, f)
+        return baseline.load_drawlog(path)
+
+    def test_loaded(self):
+        a = self.load([(1, 2, 0x20000, 0.5)])
+        self.assertTrue(a['texm_logged'])
+        self.assertEqual(a['draws'][2][1]['texm'][1][:2], (2, 0x20000))
+        self.assertEqual(a['draws'][2][1]['texm'][1][2][12], 0.5)
+        self.assertNotIn('texm', a['draws'][0][1])
+        self.assertFalse(self.load(logged=False)['texm_logged'])
+
+    def test_exact_compare(self):
+        a = self.load([(0, 2, 0, 0.858)])
+        self.assertIsNone(baseline.drawlog_exact_diff(a, self.load([(0, 2, 0, 0.858)])))
+        self.assertEqual(baseline.drawlog_exact_diff(a, self.load([(0, 2, 0, 0.326)])),
+                         'draw 2 texm stage 0 m[12]: 0.858 vs 0.326')
+        self.assertEqual(baseline.drawlog_exact_diff(a, self.load([(0, 3, 0, 0.858)])),
+                         'draw 2 texm stage 0 ttf: 2 vs 3')
+        self.assertEqual(baseline.drawlog_exact_diff(a, self.load([(0, 2, 1, 0.858)])),
+                         'draw 2 texm stage 0 tci: 0 vs 1')
+        self.assertIn('draw 2 texm stage 1: only in B (the other stage has it off)',
+                      baseline.drawlog_exact_diff(a, self.load([(0, 2, 0, 0.858), (1, 2, 0, 0.0)])))
+
+    def test_a_log_without_texture_matrices_is_not_the_same(self):
+        a, old = self.load([(0, 2, 0, 0.5)]), self.load(logged=False)
+        self.assertIn('written without texture matrices', baseline.drawlog_exact_diff(a, old))
+        self.assertIsNone(baseline.drawlog_exact_diff(self.load(), old))       # no stage transforms: nothing missing
+
+    def test_tolerant_compare_ignores_them(self):
+        c = baseline.compare_drawlogs(self.load([(0, 2, 0, 0.858)]), self.load([(0, 2, 0, 0.326)]))
+        self.assertEqual((c['fields'], c['bad'], c['unmatched']), ({}, {}, 0))
+
+
 class Packets(unittest.TestCase):
     """Brief CS3 (c9): a packet difference of the kind the stored retail runs differ in among themselves, leave one
     out (sp_combat's random loot: the number of INVENTORY_MOVE takes), is RETAIL-UNSTABLE; any other is DIFF."""

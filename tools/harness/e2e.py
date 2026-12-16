@@ -123,6 +123,10 @@ causes is not missed however fast it comes.
     after N [SOURCE PATTERN] STEP STEP N frames after the last step or wait, or after the newest SOURCE line matching
                                   PATTERN (waited for up to 60 s)
 
+--det (test-plan section 11): a deterministic run in one flag: D3D8SHOT_CLOCK=virtual, the draw log, and the switches
+that are addresses in the exe (barriers, no-advance wait, rebase), derived from the exe about to start by
+detswitches.py, as for every run under the virtual clock; a variable already set wins.
+
 Frames (framesched.py, test-plan section 11): under D3D8SHOT_CLOCK=virtual (or ENB_E2E_FRAMES=1) input and shots are
 not posted when the wait ends but queued for a frame: OFFSET (60) frames after the frame the newest wait was
 satisfied at, computed from the proxy's frame stamps, so the same scenario gives the same frames whenever the client
@@ -162,6 +166,7 @@ import subprocess
 import sys
 import time
 
+import detswitches
 import framesched
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -1222,10 +1227,14 @@ class Session:
                 self.creator_slots.append(slot)
                 self.note(f'creator-avatar: {avatarfile.path_of(slot)}: {cname}, decal {decal}')
         env = dict(os.environ)
+        if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
+            detswitches.turn_on(env)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
         self.record = bool(getattr(args, 'record', False))
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
+        if self.inst.det_switches:
+            self.note(f'D3D8SHOT_CLOCK={env["D3D8SHOT_CLOCK"]}; {self.inst.det_switches}')
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
         self.audio = bool(getattr(args, 'audio', False)) or os.environ.get('ENB_E2E_AUDIO') == '1'
         if self.audio:
@@ -3062,6 +3071,9 @@ def main(argv=None):
                     'build/programs/client-exact/client-exact.exe, run as retail is; D326); another build runs in '
                     'ours-mode, its .map beside it')
     ap.add_argument('--messages', action='store_true', help='-ENABLE_MESSAGES and msglisten (source msg)')
+    ap.add_argument('--det', action='store_true',
+                    help='a deterministic run: the virtual clock (D3D8SHOT_CLOCK=virtual), the draw log and the '
+                         'barrier / no-advance / rebase switches of the exe (detswitches.py; test-plan section 11)')
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
     ap.add_argument('--keep', action='store_true', help='keep the instance (default: clientrun.py cleans it at the end)')

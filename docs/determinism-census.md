@@ -7,6 +7,15 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 
 ## How to run it
 
+One flag turns the whole layer on: `python tools/harness/e2e.py run SCN --det` (`detrun.py` runs take it by
+default). `--det` sets `D3D8SHOT_CLOCK=virtual` and the draw log; every `virtual*` run then gets the four
+exe-specific switches below (barrier loader and exit, no-advance, rebase) from `tools/harness/detswitches.py`,
+called where `clientrun.py` prepares a client's environment (`use_proxy`: e2e, detrun, `clientrun.py run`, the
+test server's `run`). They are derived from the exe about to start (and the .map beside it), cached by their
+SHA-256 in `.work/det-switches-cache.json`, and written to the run's output (e2e.log). A variable already set wins
+(experiments); an empty one too, which leaves that switch off. The addresses in the table are what was derived on
+2026-12-16.
+
 | Environment | Effect |
 |---|---|
 | `D3D8SHOT_CLOCK` unset | nothing patched, nothing changes (every existing run) |
@@ -26,7 +35,7 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 `python tools/harness/detcensus.py barrier [--exe EXE --map MAP]` prints the barriers' and the no-advance addresses
 for an exe from its code (retail without a map; ours moves them at every link, so give its map).
 
-e2e passes the environment through (`env = dict(os.environ)`), so no e2e change is needed:
+e2e passes the environment through (`env = dict(os.environ)`), so the other variables are given to it as they are:
 `D3D8SHOT_CLOCK=virtual D3D8SHOT_FRAMES=30,60,... python tools/harness/e2e.py run _det_idle --retail --instance X`.
 Output beside the draw logs: `detclock.json` (the census, rewritten every 300 Presents: e2e kills the client),
 `detclock_frames.txt` (per Present: virtual ms, the main thread's hooked calls and their hash, its sleep ms, the

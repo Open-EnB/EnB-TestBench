@@ -644,6 +644,8 @@ def capture(args):
 # (call, prim, fvf, stride) with difflib (a draw more or fewer does not shift every later one), then field by field.
 # The matrices (each draw's view, projection and world, and the frame's SetTransform sequence) compare with a
 # tolerance: per draw, the stored run's own spread for it times DRAW_MATRIX_SLACK plus DRAW_MATRIX_FLOOR.
+# The texture-stage matrices (texm: the stages that transform their texture coordinates) are compared by the exact
+# comparison only (drawlog_exact_diff).
 
 DRAW_FIELDS = ('call', 'prim', 'prims', 'verts', 'stride', 'fvf')
 TEX_FIELDS = ('type', 'w', 'h', 'format', 'levels', 'usage', 'pool', 'hash')
@@ -733,7 +735,8 @@ def drawlog_path(shot_path):
 
 
 def load_drawlog(path):
-    """A draw log -> {'draws': [(flat fields, {view, proj, world})], 'sets': [(kind, matrix)], 'count': n}."""
+    """A draw log -> {'draws': [(flat fields, {view, proj, world[, texm: {stage: (flags, coordinate index,
+    matrix)}]})], 'sets': [(kind, matrix)], 'count': n, 'texm_logged': whether the writer records texm}."""
     d = read_json(path)
     texs, views, projs = d.get('textures', []), d.get('views', []), d.get('projections', [])
     rsn, tsn = d.get('render_states', []), d.get('stage_states', [])
@@ -752,11 +755,13 @@ def load_drawlog(path):
         for s, vals in enumerate(dr.get('ts', [])):
             for n, v in zip(tsn, vals):
                 flat[f'ts{s}.{n}'] = v
-        draws.append((flat, {'view': at(views, dr.get('view')), 'proj': at(projs, dr.get('proj')),
-                             'world': dr.get('world')}))
+        mats = {'view': at(views, dr.get('view')), 'proj': at(projs, dr.get('proj')), 'world': dr.get('world')}
+        if dr.get('texm'):
+            mats['texm'] = {t['s']: (t.get('ttf'), t.get('tci'), t.get('m')) for t in dr['texm']}
+        draws.append((flat, mats))
     sets = [('view', at(views, s['view'])) if 'view' in s else ('proj', at(projs, s.get('proj')))
             for s in d.get('sets', [])]
-    return {'draws': draws, 'sets': sets, 'count': len(draws)}
+    return {'draws': draws, 'sets': sets, 'count': len(draws), 'texm_logged': bool(d.get('texture_matrices'))}
 
 
 def _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=()):
@@ -817,9 +822,28 @@ def _fmt_draw_val(field, val):
     return repr(val)
 
 
+def _texm_diff(ta, tb, both_logged):
+    """First difference between two draws' texture-stage matrices ({stage: (flags, index, matrix)}), or None."""
+    for s in sorted(set(ta) | set(tb)):
+        if s not in ta or s not in tb:
+            why = 'the other stage has it off' if both_logged else 'the other log was written without texture matrices'
+            return f'texm stage {s}: only in {"A" if s in ta else "B"} ({why})'
+        for name, va, vb in zip(('ttf', 'tci'), ta[s], tb[s]):
+            if va != vb:
+                return f'texm stage {s} {name}: {va} vs {vb}'
+        va, vb = ta[s][2], tb[s][2]
+        if va != vb:
+            if va is None or vb is None or len(va) != len(vb):
+                return f'texm stage {s}: {va} vs {vb}'
+            idx = next(x for x, (p, q) in enumerate(zip(va, vb)) if p != q)
+            return f'texm stage {s} m[{idx}]: {va[idx]} vs {vb[idx]}'
+    return None
+
+
 def drawlog_exact_diff(a, b):
     """First difference between two loaded draw logs (load_drawlog), or None when equal.
-    No tolerance, no multiset fallback: draw order, flat fields, textures, matrices and sets must match."""
+    No tolerance, no multiset fallback: draw order, flat fields, textures, matrices (the texture stages' too) and
+    sets must match."""
     tex_keys = [f'tex{s}.{f}' for s in (0, 1) for f in TEX_FIELDS]
     head_set = set(DRAW_FIELDS) | set(tex_keys)
     for i, ((fa, ma), (fb, mb)) in enumerate(zip(a['draws'], b['draws'])):
@@ -835,6 +859,10 @@ def drawlog_exact_diff(a, b):
                     return f'draw {i} {k}: {va} vs {vb}'
                 idx = next(x for x, (p, q) in enumerate(zip(va, vb)) if p != q)
                 return f'draw {i} {k}[{idx}]: {va[idx]} vs {vb[idx]}'
+        d = _texm_diff(ma.get('texm', {}), mb.get('texm', {}),
+                       a.get('texm_logged', False) and b.get('texm_logged', False))
+        if d:
+            return f'draw {i} {d}'
     na, nb = len(a['draws']), len(b['draws'])
     if na != nb:
         return f'{na} draws vs {nb} (first extra at draw {min(na, nb)})'

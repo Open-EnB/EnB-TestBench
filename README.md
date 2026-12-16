@@ -43,7 +43,7 @@ python -m unittest discover -s tools/harness -p "test_*.py"
 
 ## Exact baseline comparison (deterministic layer)
 
-For runs captured under the deterministic layer (`docs/test-plan.md` §11), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent):
+For runs captured under the deterministic layer (`docs/test-plan.md` §11), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent):
 
 ```powershell
 python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
@@ -58,12 +58,14 @@ Every scenario is reported as `SAME` or `DIFF` with the first differing pixel co
 
 ## Deterministic battery (`detrun.py`)
 
-`tools/harness/detrun.py` runs one or more scenarios N times on retail and M times on ours under the full deterministic layer (`D3D8SHOT_CLOCK=virtual`, loader/exit barrier addresses derived per exe via `detcensus.py barrier` and cached by exe hash, `D3D8SHOT_DRAWLOG=1`, `--audio`), one client at a time through the client lock, and prints a `SAME` / `DIFF` comparison table (retail pairs and each ours run against `retail-1`) using `baseline.py compare-runs`:
+`tools/harness/detrun.py` runs one or more scenarios N times on retail and M times on ours under the full deterministic layer (`e2e.py --det --audio`: `D3D8SHOT_CLOCK=virtual`, `D3D8SHOT_DRAWLOG=1`, and the exe's own barrier / no-advance / rebase switches, derived by `detswitches.py` and cached by exe hash; one already set in the environment wins), one client at a time through the client lock, and prints a `SAME` / `DIFF` comparison table (retail pairs and each ours run against `retail-1`) using `baseline.py compare-runs`:
 
 ```powershell
 python tools/harness/detrun.py _det_idle --retail 2 --ours 1
 python tools/harness/detrun.py ts_charselect --retail 2 --ours 1 --testserver charselect_two [--out DIR] [-- E2E_ARGS...]
 ```
+
+A single deterministic run is `python tools/harness/e2e.py run SCN --det` (same switches, without `--audio`).
 
 Extra `e2e.py` flags (such as frame-scheduled input or gate switches) pass through via `--e2e-arg ARG` or after `--`.
 
