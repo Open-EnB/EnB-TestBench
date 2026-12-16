@@ -401,6 +401,10 @@ What still differs, each attributed:
   loading outside the barrier's points).
 - **OS-chosen values**: the client's port numbers in detnet_gate.txt, the window handle in the input lines.
 
+The recorded playback (§8) under the gate: `world_entry` against `--testserver replay`, retail twice (`.work/runs/W`):
+PASS both, its world shot equal (draw log and pixels), the server's log 1 of 71 lines (LOGIN bytes 96-102, the
+client's heap pointers), the same anchors and input lines. Not run: play1, ours on replay.
+
 The earlier runs of the night, before the merge of clock2's layer (same gate): ts_charselect 6 retail runs, all
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
 (1.1-1.2 M pixels, equal draw logs), LOGIN's TimeSent carried the host's uptime, and a model's turn on character
