@@ -35,7 +35,7 @@
 **    proxy is in the process), so the mutex name stays as antprox and clientrun handle it (not here).
 **
 ** 4. The network gate (DETNET_CONTROL_PORT, the virtual clock): the client reads only what the server sent for
-**    times up to the virtual clock (Dn_Gate below; docs/test-server.md section 8).
+**    times up to the virtual clock (Dn_Gate below; docs/test-server.md section 9).
 **
 ** A log of what it did: <D3D8SHOT_DIR>\detnet.log.
 */
@@ -484,7 +484,7 @@ static void Dn_Hook(HMODULE module, const char *who, const char *dll, const char
 	Dn_Patch(slot, hook);
 }
 
-/* ---- 4. the network gate's client half (test-plan section 11 point 4, docs/test-server.md section 8) ----
+/* ---- 4. the network gate's client half (test-plan section 11 point 4, docs/test-server.md section 9) ----
 **
 ** On with DETNET_CONTROL_PORT (run.py sets it, and starts the server with --pace gate, when D3D8SHOT_CLOCK is
 ** virtual) and the clock layer's virtual clock. The server then reads its game sockets only inside a "sync": so
@@ -708,10 +708,11 @@ static void Dn_Gate(void)
 	}
 	reply[n] = 0;
 	Dn_Syncs++;
-	/* a sync that moved bytes: "FRAME T SENT ANSWER" (the frame as the proxy's stamps number it), so a server log
-	** line (its t= column is the sync's T) finds the frame whose reads first saw what it sent */
+	/* a sync that moved bytes: "FRAMES T SENT ANSWER" (FRAMES: the frames presented before it, the last one drawn
+	** before the client's reads saw what the server sent; e2e anchors a wait on a server log line there: its t=
+	** column is the sync's T. Not the frame being built: the client may never present it, e.g. in the sector's load) */
 	if (Dn_Gate_File && (strcmp(strchr(reply, ' ') ? strchr(reply, ' ') : "", Dn_Gate_Last) != 0)) {
-		fprintf(Dn_Gate_File, "%d %lu %lu %s", Presented + 1, t, Dn_Sent, reply);
+		fprintf(Dn_Gate_File, "%d %lu %lu %s", Presented, t, Dn_Sent, reply);
 		fflush(Dn_Gate_File);
 		strcpy(Dn_Gate_Last, strchr(reply, ' ') ? strchr(reply, ' ') : "");
 	}

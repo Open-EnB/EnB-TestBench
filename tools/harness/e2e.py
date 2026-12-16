@@ -1510,10 +1510,10 @@ class Session:
                     sched.waited(ev.frame_of(hit) if hit[1] == 'proxy' else gate if gate is not None else sched.external())
 
             def gate_frame(hit, within=2.0):
-                """--testserver under the network gate (detnet.c, docs/test-server.md section 8): the frame whose reads
-                first saw a server log line. The line's t= is the virtual ms of the sync that served it, and
-                detnet_gate.txt lists each sync that moved bytes as 'FRAME T ...': the first at or after it. None
-                without the file or such a sync (then the wait is rounded as for any other source)."""
+                """--testserver under the network gate (detnet.c, docs/test-server.md section 9): the last frame the
+                client presented before its reads saw a server log line. The line's t= is the virtual ms of the sync
+                that served it, and detnet_gate.txt lists each sync that moved bytes as 'FRAMES T ...': the first at
+                or after it. None without the file or such a sync (the wait is then rounded as for any other source)."""
                 m = re.match(r't=(\d+) ', hit[2])
                 path = os.path.join(self.out, 'detnet_gate.txt')
                 if not m or not os.path.isfile(path):
