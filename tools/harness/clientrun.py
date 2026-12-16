@@ -1239,14 +1239,17 @@ def _pid_alive(pid):
     return code.value == 259
 
 
-def guard_relaunch(folder, seconds=90.0):
+def guard_relaunch(folder, seconds=90.0, log=None):
     """After a session: a detached process that kills every client.exe starting from folder for the next seconds
-    (the Program Compatibility Assistant relaunches an exe it thinks failed, through explorer, without the
-    harness's environment: on the user's screen, or stopped at WinMain's box). Each kill goes to
-    folder\\relaunch_guard.log."""
+    whose parent is not a harness (the Program Compatibility Assistant relaunches an exe it thinks failed, through
+    explorer, without the harness's environment: on the user's screen, or stopped at WinMain's box). A client the next
+    run starts in the same instance (its parent a live python) is left alone. Each kill is a line of log (default
+    folder\\relaunch_guard.log)."""
     flags = 0x00000008 | 0x00000200 | 0x08000000        # DETACHED_PROCESS | NEW_PROCESS_GROUP | NO_WINDOW
-    return subprocess.Popen([sys.executable, os.path.abspath(__file__), 'guard', folder, '--seconds', str(seconds)],
-                            creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    argv = [sys.executable, os.path.abspath(__file__), 'guard', folder, '--seconds', str(seconds)]
+    if log:
+        argv += ['--log', log]
+    return subprocess.Popen(argv, creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, close_fds=True)
 
 
@@ -1280,20 +1283,27 @@ def _process_table():
     return out
 
 
-def _guard(folder, seconds):
+def guard_victims(clients, procs):
+    """Of the client pids found, those to kill: present in the process table (read AFTER the clients were listed: a
+    client started in between is in it) and not started by a harness. A pid missing from the table is left alone."""
+    return [p for p in clients if p in procs and not harness_started(p, procs)]
+
+
+def _guard(folder, seconds, log=None):
+    log = log or os.path.join(folder, 'relaunch_guard.log')
     end = time.time() + seconds
     while time.time() < end:
-        procs = _process_table()
-        for p in running_from(folder):
-            if harness_started(p, procs):
-                continue                    # the next run's own client (the same instance name)
-            subprocess.run(['taskkill', '/F', '/T', '/PID', str(p)], capture_output=True)
-            try:
-                with open(os.path.join(folder, 'relaunch_guard.log'), 'a') as f:
-                    f.write(f'{time.strftime("%H:%M:%S")} killed client.exe pid {p} (parent {procs.get(p, (0,))[0]}, '
-                            f'not a harness): started after its session\n')
-            except OSError:
-                pass
+        clients = running_from(folder)
+        if clients:
+            procs = _process_table()            # after the listing: every client listed is in it, its parent too
+            for p in guard_victims(clients, procs):
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(p)], capture_output=True)
+                try:
+                    with open(log, 'a') as f:
+                        f.write(f'{time.strftime("%H:%M:%S")} killed client.exe pid {p} in {folder} (parent '
+                                f'{procs[p][0]}, {procs.get(procs[p][0], (0, "gone"))[1]}): not a harness\'s\n')
+                except OSError:
+                    pass
         time.sleep(0.25)
 
 
@@ -1396,8 +1406,10 @@ def clean(name=None, older=None):
 
 
 def main():
-    if sys.argv[1:2] == ['guard']:          # guard FOLDER --seconds N: guard_relaunch's detached process
-        return _guard(sys.argv[2], float(sys.argv[4]) if len(sys.argv) > 4 else 90.0)
+    if sys.argv[1:2] == ['guard']:          # guard FOLDER --seconds N [--log FILE]: guard_relaunch's process
+        a = sys.argv[2:]
+        return _guard(a[0], float(a[a.index('--seconds') + 1]) if '--seconds' in a else 90.0,
+                      a[a.index('--log') + 1] if '--log' in a else None)
     ap = argparse.ArgumentParser()
     ap.add_argument('command', choices=['run', 'replay', 'log', 'clean'])
     ap.add_argument('--all', action='store_true', help='clean: every instance')

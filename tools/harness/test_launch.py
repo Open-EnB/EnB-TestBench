@@ -94,6 +94,12 @@ class GuardTest(unittest.TestCase):
         self.assertTrue(clientrun.harness_started(40, table))       # a python harness's
         self.assertFalse(clientrun.harness_started(50, table))      # its parent gone
 
+    def test_victims_need_a_table_entry(self):
+        """A client listed but not in the process table (started after the table was read) is never killed: the
+        2026-12-16 guard killed the next run's own client that way."""
+        table = {10: (1, 'explorer.exe'), 20: (10, 'client.exe'), 30: (1, 'python.exe'), 40: (30, 'client.exe')}
+        self.assertEqual(clientrun.guard_victims([20, 40, 60], table), [20])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2124,7 +2124,8 @@ class Session:
                 except PermissionError as e:
                     self.note(f'CLOSE: the real Mss32.dll not put back ({e}); prepare() restores it next run')
         if self.inst.name:
-            self.cp.guard_relaunch(self.inst.base)      # 90 s: any client.exe starting from the instance is killed
+            # 90 s: any client.exe starting from the instance that no harness started is killed (relaunch_guard.log)
+            self.cp.guard_relaunch(self.inst.base, log=os.path.join(self.out, 'relaunch_guard.log'))
         self.cp.stop_listener(self.listener, self.inst, self.out if self.messages else None)
         self.ev.poll()
         self.ev.close()
