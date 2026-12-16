@@ -1,4 +1,4 @@
-# The test server (test-plan §11, phase 3S)
+# The test server (test-plan section 2, phase 3S)
 
 The unmodified retail client (or ours) logs in to a server of this project and shows character select with the
 characters a test scripted: no antprox, no Net-7, no file, registry or hosts change. This page records what the
