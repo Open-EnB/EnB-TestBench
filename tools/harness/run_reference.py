@@ -38,7 +38,7 @@ INSTALL = os.path.join(machine.get('retail_install'), 'EBCONFIG')
 OUT = machine.enb('build', 'programs', 'vidtest')     # the reconstruction's vidtest folder
 DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 
-SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c')
+SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h')
 DEF = 'LIBRARY d3d8\r\nEXPORTS\r\n    Direct3DCreate8=_Direct3DCreate8@4\r\n    D3d8shot_Frame=_D3d8shot_Frame@0\r\n'
 
 
@@ -56,8 +56,8 @@ def build(pool):
         for f in SOURCES + ('d3d8shot.def',):
             vc6.scp(os.path.join(DLL_DIR, f), vc6.remote(w + '\\' + f))
         vc6.run_bat([f'cd /d "{w}"',
-                     'cl /nologo /c /MT /O2 /W3 d3d8shot.c detclock.c > build.log 2>&1',
-                     'link /nologo /dll /machine:ix86 /def:d3d8shot.def /out:d3d8.dll d3d8shot.obj detclock.obj '
+                     'cl /nologo /c /MT /O2 /W3 d3d8shot.c detclock.c fpuwatch.c > build.log 2>&1',
+                     'link /nologo /dll /machine:ix86 /def:d3d8shot.def /out:d3d8.dll d3d8shot.obj detclock.obj fpuwatch.obj '
                      'kernel32.lib user32.lib >> build.log 2>&1',
                      'dumpbin /exports d3d8.dll > exports.txt 2>&1'])
         for f in ('d3d8.dll', 'build.log', 'exports.txt'):
