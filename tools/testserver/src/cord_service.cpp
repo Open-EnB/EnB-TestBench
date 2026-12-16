@@ -29,6 +29,36 @@ SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
     return s;
 }
 
+std::optional<std::uint16_t> datagram_session(std::span<const std::uint8_t> datagram) {
+    if (datagram.empty()) {
+        return std::nullopt;
+    }
+    switch (static_cast<enb::CordPacketType>(datagram.front())) {
+    case enb::CordPacketType::syn1:
+        if (const auto s1 = enb::decode_cord_syn1(datagram)) {
+            return s1->session;
+        }
+        return std::nullopt;
+    case enb::CordPacketType::syn2:
+        if (const auto s2 = enb::decode_cord_syn2(datagram)) {
+            return s2->session;
+        }
+        return std::nullopt;
+    case enb::CordPacketType::from_client:
+        // Only bytes 0..4 are plaintext in data datagrams (session is BE16 at bytes 1..2).
+        if (datagram.size() >= enb::cord_data_header_size) {
+            return static_cast<std::uint16_t>((std::uint16_t{datagram[1]} << 8) | datagram[2]);
+        }
+        return std::nullopt;
+    case enb::CordPacketType::go_away:
+        if (const auto ga = enb::decode_cord_go_away(datagram)) {
+            return ga->session;
+        }
+        return std::nullopt;
+    default:
+        return std::nullopt;
+    }
+}
 } // namespace
 
 void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) {
@@ -92,8 +122,14 @@ void CordService::receive(SOCKET s, bool handshake) {
         }
         const std::uint16_t port = ntohs(from.sin_port);
         const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
-        const std::uint64_t key = static_cast<std::uint64_t>(sender) << 16 | port;
         std::span<const std::uint8_t> datagram(buffer, static_cast<std::size_t>(got));
+        const auto session = datagram_session(datagram);
+        if (!session) {
+            continue;
+        }
+        // Key by (sender, port, session): client.exe reuses its UDP socket across sector handoffs.
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(sender) << 32) | (static_cast<std::uint64_t>(port) << 16) | *session;
         auto it = peers_.find(key);
         if (it == peers_.end() || !it->second->conn || it->second->conn->is_closed()) {
             if (!handshake) {
@@ -108,7 +144,8 @@ void CordService::receive(SOCKET s, bool handshake) {
                 continue;
             }
             // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
-            auto peer = std::make_unique<CordPeer>(*this, name_ + "#" + std::to_string(++count_), sender, port);
+            const std::string prefix = prefix_.empty() ? (name_ + "#") : prefix_;
+            auto peer = std::make_unique<CordPeer>(*this, prefix + std::to_string(++count_), sender, port, *session);
             enb::CordServerHandshake hs{&key_, 0x5EB0000u + cookie_ * 2 + 1, 0x7E57u + cookie_, data_port_};
             ++cookie_;
             enb::CordConfig config{};
@@ -145,7 +182,7 @@ void CordService::read_messages(CordPeer &peer) {
                 break;
             }
             const auto payload = rest.subspan(enb::packet_header_size, header->size - enb::packet_header_size);
-            log_.message(peer.name_, "<-", frame_label(header->opcode, payload.size()) + " on channel " +
+            log_.message(peer.name_, "<-", log_.label(header->opcode, payload.size()) + " on channel " +
                                                std::to_string(message->channel), payload);
             if (on_packet) {
                 on_packet(peer, header->opcode, payload);
@@ -153,8 +190,12 @@ void CordService::read_messages(CordPeer &peer) {
             rest = rest.subspan(header->size);
         }
     }
-    if (peer.conn->is_closed()) {
+    if (peer.conn->is_closed() && !peer.close_logged) {
+        peer.close_logged = true;
         log_.event(peer.name_, "closed");
+        if (on_closed) {
+            on_closed(peer);
+        }
     }
 }
 
@@ -163,12 +204,17 @@ void CordService::pump() {
         return;
     }
     last_pump_ = clock_.now_ms();
-    for (auto &[port, peer] : peers_) {
+    for (auto &[key, peer] : peers_) {
         if (peer->conn && !peer->conn->is_closed()) {
             peer->conn->pump();
             read_messages(*peer);
         }
     }
+}
+
+CordPeer *CordService::find_peer(std::uint64_t key) {
+    const auto it = peers_.find(key);
+    return it == peers_.end() ? nullptr : it->second.get();
 }
 
 void CordService::send_frame(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload,
@@ -182,7 +228,39 @@ void CordService::send_frame(CordPeer &peer, std::uint16_t opcode, std::span<con
     frame.insert(frame.end(), header.begin(), header.end());
     frame.insert(frame.end(), payload.begin(), payload.end());
     const bool queued = peer.channel && peer.conn->write(*peer.channel, frame);
-    log_.message(peer.name_, "->", frame_label(opcode, payload.size()) + " " + what + (queued ? "" : " NOT SENT"), payload);
+    const std::string detail =
+        what.empty() ? std::string() : (log_.antreplay_format() ? ": " + what : " " + what);
+    log_.message(peer.name_, "->", log_.label(opcode, payload.size()) + detail + (queued ? "" : " NOT SENT"), payload);
     peer.conn->pump();
+}
+std::optional<std::uint16_t> datagram_session(std::span<const std::uint8_t> datagram) {
+    if (datagram.empty()) {
+        return std::nullopt;
+    }
+    switch (static_cast<enb::CordPacketType>(datagram.front())) {
+    case enb::CordPacketType::syn1:
+        if (const auto s1 = enb::decode_cord_syn1(datagram)) {
+            return s1->session;
+        }
+        return std::nullopt;
+    case enb::CordPacketType::syn2:
+        if (const auto s2 = enb::decode_cord_syn2(datagram)) {
+            return s2->session;
+        }
+        return std::nullopt;
+    case enb::CordPacketType::from_client:
+        // Only bytes 0..4 are plaintext in data datagrams (session is BE16 at bytes 1..2).
+        if (datagram.size() >= enb::cord_data_header_size) {
+            return static_cast<std::uint16_t>((std::uint16_t{datagram[1]} << 8) | datagram[2]);
+        }
+        return std::nullopt;
+    case enb::CordPacketType::go_away:
+        if (const auto ga = enb::decode_cord_go_away(datagram)) {
+            return ga->session;
+        }
+        return std::nullopt;
+    default:
+        return std::nullopt;
+    }
 }
 } // namespace testserver

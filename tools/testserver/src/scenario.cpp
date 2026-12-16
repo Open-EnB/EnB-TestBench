@@ -2,6 +2,9 @@
 
 #include "assets/ini.h"
 
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -109,9 +112,22 @@ bool character(const enb::Ini &ini, const std::string &section, std::int32_t slo
     }
     return true;
 }
+std::string resolve_path(const std::string &root, const std::string &file) {
+    if (root.empty() || file.empty()) {
+        return file;
+    }
+    const std::filesystem::path p(file);
+    return p.is_relative() ? (std::filesystem::path(root) / p).string() : file;
+}
+
+bool iequals(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+           });
+}
 } // namespace
 
-std::optional<Scenario> load_scenario(const std::string &path, std::string &error) {
+std::optional<Scenario> load_scenario(const std::string &path, std::string &error, const std::string &root) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         error = path + ": cannot be read";
@@ -174,6 +190,33 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
         s.used[slot] = true;
     }
+
+    const auto world_mode = ini.get_string("World", "Mode");
+    s.home_world = iequals(world_mode, "home");
+    const std::int32_t default_sector = s.used[0] && s.tickets[0].unknown_18[0] != 0 ? s.tickets[0].unknown_18[0] : 1070;
+    s.home_sector = ini.get_int("World", "Sector", default_sector);
+    s.home_sector_name = ini.get_string("World", "SectorName", "Jupiter");
+    s.replay_log_format = iequals(ini.get_string("Replay", "LogFormat"), "antreplay");
+    s.auto_play = ini.get_int("Replay", "AutoPlay", 0);
+    for (std::size_t i = 0; i < ini.section_count(); ++i) {
+        const auto sec = ini.section_name(i);
+        if (sec.size() <= 9 || !iequals(sec.substr(0, 9), "Recording")) {
+            continue;
+        }
+        const auto id_sv = sec.substr(9);
+        if (!std::all_of(id_sv.begin(), id_sv.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            continue;
+        }
+        const int id = std::stoi(std::string(id_sv));
+        const auto file = ini.get_string(sec, "File");
+        if (id <= 0 || file.empty()) {
+            error = std::string(sec) + ": missing File or non-positive id";
+            return std::nullopt;
+        }
+        s.recordings.push_back(RecordingSpec{id, resolve_path(root, file)});
+    }
+    std::sort(s.recordings.begin(), s.recordings.end(),
+              [](const RecordingSpec &a, const RecordingSpec &b) { return a.id < b.id; });
     return s;
 }
 } // namespace testserver
