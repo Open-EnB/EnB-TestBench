@@ -2512,6 +2512,84 @@ static int __stdcall Early_MessageBoxA(HWND wnd, const char *text, const char *c
     Early_Line("MessageBoxA", caption ? caption : "", text ? text : "");
     return IDOK;
 }
+/* The same for the program's first windows: client.exe creates, places and shows its window before the d3d8 proxy
+   (d3d8shot.c Hook_Desktop) loads, and with four clients started in one second one of them held the foreground and
+   the keyboard focus for 16 s behind its off-screen window (2026-12-16 11:10). The same rules as Hook_Desktop: show
+   without activating, SWP_NOACTIVATE, top-level windows past the right edge of the virtual screen; SetFocus and
+   SetActiveWindow are passed on. A call after which the foreground window is this process's is logged. */
+typedef BOOL (__stdcall *Early_ShowWindowType)(HWND, int);
+typedef BOOL (__stdcall *Early_SetWindowPosType)(HWND, HWND, int, int, int, int, UINT);
+typedef BOOL (__stdcall *Early_MoveWindowType)(HWND, int, int, int, int, BOOL);
+typedef HWND (__stdcall *Early_CreateWindowExAType)(DWORD, const char *, const char *, DWORD, int, int, int, int, HWND,
+    HMENU, HINSTANCE, void *);
+typedef HWND (__stdcall *Early_SetFocusType)(HWND);
+static Early_ShowWindowType Early_Real_ShowWindow;
+static Early_SetWindowPosType Early_Real_SetWindowPos;
+static Early_MoveWindowType Early_Real_MoveWindow;
+static Early_CreateWindowExAType Early_Real_CreateWindowExA;
+static Early_SetFocusType Early_Real_SetFocus;
+static int Early_Right = 0, Early_X = 0, Early_Fg_Logged = 0;
+static void Early_Foreground(const char *after)
+{
+    DWORD pid = 0;
+    HWND fg = GetForegroundWindow();
+    if (!fg || Early_Fg_Logged >= 8)
+        return;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) {
+        Early_Fg_Logged++;
+        Early_Line("FOREGROUND after", after, 0);
+    }
+}
+static int Early_Top(HWND h) { return h && !(GetWindowLongA(h, GWL_STYLE) & WS_CHILD); }
+static BOOL __stdcall Early_ShowWindow(HWND h, int cmd)
+{
+    BOOL r;
+    int to = cmd;
+    switch (cmd) {
+    case SW_SHOWNORMAL: case SW_RESTORE: case SW_SHOWDEFAULT: to = SW_SHOWNOACTIVATE; break;
+    case SW_SHOW: to = SW_SHOWNA; break;
+    case SW_MINIMIZE: case SW_SHOWMINIMIZED: to = SW_SHOWMINNOACTIVE; break;
+    }
+    r = Early_Real_ShowWindow(h, to);
+    Early_Foreground("ShowWindow");
+    return r;
+}
+static BOOL __stdcall Early_SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UINT flags)
+{
+    BOOL r;
+    if (Early_Top(h) && !(flags & SWP_NOMOVE) && x < Early_Right)
+        x += Early_X;
+    r = Early_Real_SetWindowPos(h, after, x, y, cx, cy, flags | SWP_NOACTIVATE);
+    Early_Foreground("SetWindowPos");
+    return r;
+}
+static BOOL __stdcall Early_MoveWindow(HWND h, int x, int y, int cx, int cy, BOOL repaint)
+{
+    BOOL r;
+    if (Early_Top(h) && x < Early_Right)
+        x += Early_X;
+    r = Early_Real_MoveWindow(h, x, y, cx, cy, repaint);
+    Early_Foreground("MoveWindow");
+    return r;
+}
+static HWND __stdcall Early_CreateWindowExA(DWORD ex, const char *cls, const char *name, DWORD style, int x, int y,
+    int cx, int cy, HWND parent, HMENU menu, HINSTANCE inst, void *param)
+{
+    HWND h;
+    if (!(style & WS_CHILD) && x != CW_USEDEFAULT && x < Early_Right)
+        x += Early_X;
+    h = Early_Real_CreateWindowExA(ex, cls, name, style, x, y, cx, cy, parent, menu, inst, param);
+    Early_Foreground("CreateWindowExA");
+    return h;
+}
+static HWND __stdcall Early_SetFocus(HWND h)
+{
+    HWND r = Early_Real_SetFocus(h);
+    Early_Foreground("SetFocus");
+    return r;
+}
+
 static void Early_Dialogs(HMODULE exe)
 {
     char v[16], dir[MAX_PATH];
@@ -2525,6 +2603,8 @@ static void Early_Dialogs(HMODULE exe)
         return;
     if (GetEnvironmentVariableA("D3D8SHOT_DIR", dir, sizeof(dir) - 32))
         _snprintf(Early_Log, sizeof(Early_Log) - 1, "%s\\early_dialogs.log", dir);
+    Early_Right = GetSystemMetrics(76) + GetSystemMetrics(78);
+    Early_X = Early_Right + 64;
     nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     d = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!d->VirtualAddress)
@@ -2546,6 +2626,22 @@ static void Early_Dialogs(HMODULE exe)
                 to = (void *)Early_DialogBoxParamA;
             else if (!strcmp(n, "MessageBoxA"))
                 to = (void *)Early_MessageBoxA;
+            else if (!strcmp(n, "ShowWindow")) {
+                Early_Real_ShowWindow = (Early_ShowWindowType)funcs->u1.Function;
+                to = (void *)Early_ShowWindow;
+            } else if (!strcmp(n, "SetWindowPos")) {
+                Early_Real_SetWindowPos = (Early_SetWindowPosType)funcs->u1.Function;
+                to = (void *)Early_SetWindowPos;
+            } else if (!strcmp(n, "MoveWindow")) {
+                Early_Real_MoveWindow = (Early_MoveWindowType)funcs->u1.Function;
+                to = (void *)Early_MoveWindow;
+            } else if (!strcmp(n, "CreateWindowExA")) {
+                Early_Real_CreateWindowExA = (Early_CreateWindowExAType)funcs->u1.Function;
+                to = (void *)Early_CreateWindowExA;
+            } else if (!strcmp(n, "SetFocus")) {
+                Early_Real_SetFocus = (Early_SetFocusType)funcs->u1.Function;
+                to = (void *)Early_SetFocus;
+            }
             if (to && VirtualProtect(&funcs->u1.Function, sizeof(void *), PAGE_READWRITE, &old)) {
                 *(void **)&funcs->u1.Function = to;
                 VirtualProtect(&funcs->u1.Function, sizeof(void *), old, &old);
