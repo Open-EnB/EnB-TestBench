@@ -28,11 +28,13 @@ class CordService;
 
 class CordPeer : public enb::DatagramSink {
 public:
-    CordPeer(CordService &service, std::string name, std::uint16_t port) : service_(service), name_(std::move(name)), port_(port) {}
+    CordPeer(CordService &service, std::string name, std::uint32_t address, std::uint16_t port)
+        : service_(service), name_(std::move(name)), address_(address), port_(port) {}
     void send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) override;
 
     CordService &service_;
     std::string name_;
+    std::uint32_t address_; // the client's, host order: replies go where its datagrams came from
     std::uint16_t port_;
     std::optional<enb::CordConnection> conn;
     std::optional<std::uint16_t> channel; // the server's reliable ordered channel, opened on the first send
@@ -84,7 +86,7 @@ private:
     std::uint16_t data_port_ = 0;
     SOCKET handshake_ = INVALID_SOCKET;
     SOCKET data_ = INVALID_SOCKET;
-    std::map<std::uint16_t, std::unique_ptr<CordPeer>> peers_;
+    std::map<std::uint64_t, std::unique_ptr<CordPeer>> peers_; // by the client's address << 16 | port
     int count_ = 0;
     std::uint64_t last_pump_ = 0;
 };

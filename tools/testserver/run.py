@@ -1,7 +1,10 @@
 """Starts the test server and a client pointed at it (docs/test-server.md): no antprox, no Net-7.
 
     python tools/testserver/run.py build                     cmake configure + build (Release, x64)
-    python tools/testserver/run.py selftest [--scenario S]   the server alone against selftest.py's scripted client
+    python tools/testserver/run.py selftest [--scenario S] [--python]
+                                                             the server alone against a scripted client (no game):
+                                                             testserver_selftest twice in lock-step (--pace manual),
+                                                             the two server logs compared with their time column
     python tools/testserver/run.py run --scenario S --instance NAME [--retail] [--seconds N] [--shots N,M] [-- ARGS]
                                                              one client, no input (e2e.py --testserver S drives one)
 
@@ -127,19 +130,44 @@ def cmd_build(_a):
     print(EXE)
 
 
-def cmd_selftest(a):
+def selftest_once(scenario, python=False):
+    """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
+    --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
+    server under --pace wall); (exit code, run folder)."""
     out = os.path.join(REPO, '.work', 'testserver', 'selftest-' + time.strftime('%H%M%S'))
-    server, ready = start_server(out, a.scenario)
+    n = 1
+    while os.path.exists(out + ('' if n == 1 else f'-{n}')):
+        n += 1
+    out += '' if n == 1 else f'-{n}'
+    server, ready = start_server(out, scenario, pace='wall' if python else 'manual')
     try:
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
-                            os.path.join(out, 'testserver.ready')])
-        print('control:', control(ready, 'quit'))
-        server.wait(5)
+        if python:
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
+                                os.path.join(out, 'testserver.ready')])
+            control(ready, 'quit')
+        else:
+            exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
+            r = subprocess.run([exe, '--ready', os.path.join(out, 'testserver.ready')], timeout=120)
+        if r.returncode == 0:
+            server.wait(10)         # the self-test's 'quit'; a failed one leaves the server to the kill below
     finally:
         if server.poll() is None:
             server.kill()
-    print('log:', os.path.join(out, 'testserver.log'))
-    return r.returncode
+    return r.returncode, out
+
+
+def cmd_selftest(a):
+    if a.python:
+        rc, out = selftest_once(a.scenario, python=True)
+        print('log:', os.path.join(out, 'testserver.log'))
+        return rc
+    # twice, and the two server logs compared with their time column: the server's own determinism
+    rc1, out1 = selftest_once(a.scenario)
+    rc2, out2 = selftest_once(a.scenario)
+    print('logs:', out1, out2)
+    if rc1 or rc2:
+        return rc1 or rc2
+    return subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), out1, out2, '--time']).returncode
 
 
 def cmd_run(a):
@@ -177,7 +205,8 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('build')
     s = sub.add_parser('selftest')
-    s.add_argument('--scenario', default='charselect_two')
+    s.add_argument('--scenario', default='jupiter_karen')
+    s.add_argument('--python', action='store_true', help='the Python self-test (login and global server only)')
     r = sub.add_parser('run')
     r.add_argument('--scenario', required=True)
     r.add_argument('--instance', required=True)

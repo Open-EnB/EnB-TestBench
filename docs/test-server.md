@@ -150,8 +150,12 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
   number, the connection, the direction, the message's name, size and decoded summary, and its payload in hex. No
   wall time and no OS-chosen value is written (the `t=` column is the TestClock's: with `--pace wall` it varies,
   compare without it).
-- `run.py selftest` plays the client's side in Python (`selftest.py`: account login, key exchange, RC4, version,
-  GLOBAL_CONNECT, the avatar list, the ticket).
+- `run.py selftest` plays the client's whole path without the game: `testserver_selftest` (C++, EnB-Next's client
+  side of both transports: the account login, the global server's key exchange, RC4 and messages to the ticket, the
+  master's EA-UDP handshake and MASTER_JOIN, the sector's handshake, LOGIN, the recorded entry to START,
+  LOGOFF_REQUEST) in lock-step with the server under `--pace manual` (each step of its clock is sent to the control
+  port as `advance N`), twice, and compares the two server logs with their time column: SAME (682 lines, 2026-12-16).
+  Its random input is fixed. `--python` runs the older `selftest.py` (the login and the global server only).
 
 ## 5. The world: a recorded sector entry
 
@@ -206,3 +210,6 @@ Commands:
 - Space never goes draws-stable (the planet turns): `wait-quiet proxy` there times out; use `alive N`.
 - clientlock.py runs `bash` as WSL's (System32), not Git Bash: hold the lock over a Python batch (`.work/batch.py`).
 - EnB-Next names opcode 152 `galaxy_map_init` (n7trace: GALAXY_MAP_REQUEST).
+- An EA-UDP reply goes to the address the client's datagram came from: the game binds its socket to any address,
+  so replies to the server's own address with the client's port also reached it, which hid that bug until the
+  self-test (bound to 127.0.0.1) did not get its ACK1.

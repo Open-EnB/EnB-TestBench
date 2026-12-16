@@ -60,7 +60,7 @@ void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16
     const bool handshake = !datagram.empty() && datagram[0] < 4; // ACK1 / ACK2 from the listening port
     sockaddr_in to{};
     to.sin_family = AF_INET;
-    to.sin_addr.s_addr = htonl(service_.address_);
+    to.sin_addr.s_addr = htonl(address_);
     to.sin_port = htons(peer_port);
     sendto(handshake ? service_.handshake_ : service_.data_, reinterpret_cast<const char *>(datagram.data()),
            static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
@@ -116,8 +116,10 @@ void CordService::receive(SOCKET s, bool handshake) {
             return;
         }
         const std::uint16_t port = ntohs(from.sin_port);
+        const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
+        const std::uint64_t key = static_cast<std::uint64_t>(sender) << 16 | port;
         std::span<const std::uint8_t> datagram(buffer, static_cast<std::size_t>(got));
-        auto it = peers_.find(port);
+        auto it = peers_.find(key);
         if (it == peers_.end() || !it->second->conn || it->second->conn->is_closed()) {
             if (!handshake) {
                 // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
@@ -131,7 +133,7 @@ void CordService::receive(SOCKET s, bool handshake) {
                 continue;
             }
             // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
-            auto peer = std::make_unique<CordPeer>(*this, name_ + "#" + std::to_string(++count_), port);
+            auto peer = std::make_unique<CordPeer>(*this, name_ + "#" + std::to_string(++count_), sender, port);
             enb::CordServerHandshake hs{&key_, 0x5EB0000u + cookie_ * 2 + 1, 0x7E57u + cookie_, data_port_};
             ++cookie_;
             enb::CordConfig config{};
@@ -142,7 +144,7 @@ void CordService::receive(SOCKET s, bool handshake) {
                 continue;
             }
             log_.event(peer->name_, "a client: waiting for its handshake");
-            it = peers_.insert_or_assign(port, std::move(peer)).first;
+            it = peers_.insert_or_assign(key, std::move(peer)).first;
         }
         CordPeer &peer = *it->second;
         const auto result = peer.conn->receive(datagram, port);

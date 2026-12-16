@@ -862,7 +862,7 @@ int run(int argc, char **argv) {
     if (!o.ready.empty()) {
         std::ofstream ready(o.ready, std::ios::binary);
         ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port
-              << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\ncontrol_port=" << o.control_port << "\n";
+              << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\nworld=" << server.world_.size() << "\ncontrol_port=" << o.control_port << "\n";
     }
     std::printf("testserver listening on %s\n", where.c_str());
     std::fflush(stdout);
