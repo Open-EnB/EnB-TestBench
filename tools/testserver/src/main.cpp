@@ -22,6 +22,7 @@
 #include "net/tcp_stream.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
+#include "packets/world_packets.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -602,7 +603,33 @@ private:
             }
             return;
         }
-        log_.event(peer.name_, "ignored");
+        switch (static_cast<enb::PacketOpcode>(op)) {
+        case enb::PacketOpcode::request_time: {
+            // the server's clock: the recorded one at LOGIN, then TestClock's milliseconds since
+            const auto request = enb::decode_payload<enb::RequestTimePacket>(payload);
+            enb::SetClientTimePacket time;
+            time.client_sent = request.value ? request.value->time_sent : 0;
+            time.server_received = time.server_sent = world_clock();
+            sector_.send(peer, time, "(server clock " + std::to_string(time.server_sent) + ")");
+            break;
+        }
+        case enb::PacketOpcode::logoff_request:
+            sector_.send(peer, enb::LogoffConfirmationPacket{}, "(the client logs off)");
+            break;
+        case enb::PacketOpcode::start_ack:
+        case enb::PacketOpcode::debug:
+        case enb::PacketOpcode::client_chat_request:
+        case enb::PacketOpcode::galaxy_map_init:
+            log_.event(peer.name_, "needs no answer");
+            break;
+        default:
+            log_.event(peer.name_, "ignored");
+            break;
+        }
+    }
+
+    [[nodiscard]] std::uint32_t world_clock() const {
+        return world_server_time_ + static_cast<std::uint32_t>(clock_.now_ms() - world_login_at_);
     }
 
     // The recorded sector's answer to LOGIN, up to and with START: every server message after the recorded LOGIN,
@@ -610,6 +637,7 @@ private:
     // in what follows stay consistent with it). The client's own requests in between (GALAXY_MAP_REQUEST) were
     // answered in the recording and are not waited for.
     void replay_entry(CordPeer &peer, std::span<const std::uint8_t> client_sent) {
+        world_login_at_ = clock_.now_ms();
         std::size_t i = 0;
         while (i < world_.size() && !(!world_[i].to_client && world_[i].opcode == 2)) {
             ++i;
@@ -625,6 +653,10 @@ private:
             if (m.opcode == static_cast<std::uint16_t>(enb::PacketOpcode::set_client_time) && payload.size() >= 4 &&
                 client_sent.size() == 4) {
                 std::copy(client_sent.begin(), client_sent.end(), payload.begin());
+                if (payload.size() >= 8) { // the recorded server clock, which REQUEST_TIME's answers go on from
+                    world_server_time_ = static_cast<std::uint32_t>(payload[4] | payload[5] << 8 | payload[6] << 16 |
+                                                                    static_cast<std::uint32_t>(payload[7]) << 24);
+                }
                 what = "(recorded, the client's LOGIN time echoed)";
             }
             sector_.send_frame(peer, m.opcode, payload, m.name + " " + what);
@@ -695,6 +727,9 @@ private:
     std::vector<HttpConnection> http_;
     std::vector<HttpConnection> controls_;
     std::vector<std::unique_ptr<GlobalConnection>> globals_;
+
+    std::uint32_t world_server_time_ = 0;
+    std::uint64_t world_login_at_ = 0;
 
 public:
     std::vector<WorldMessage> world_;

@@ -32,6 +32,15 @@ SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
 std::string frame_name(std::uint16_t op) {
     switch (op) {
     case 2: return "LOGIN";
+    case 5: return "START";
+    case 6: return "START_ACK";
+    case 26: return "DEBUG";
+    case 52: return "CLIENT_SET_TIME";
+    case 68: return "REQUEST_TIME";
+    case 152: return "GALAXY_MAP_INIT";
+    case 163: return "CLIENT_CHAT_REQUEST";
+    case 185: return "LOGOFF_REQUEST";
+    case 186: return "LOGOFF_CONFIRMATION";
     case 53: return "MASTER_JOIN";
     case 54: return "CLIENT_REDIRECT";
     case 58: return "SERVER_HANDOFF";
@@ -111,7 +120,14 @@ void CordService::receive(SOCKET s, bool handshake) {
         auto it = peers_.find(port);
         if (it == peers_.end() || !it->second->conn || it->second->conn->is_closed()) {
             if (!handshake) {
-                log_.event(name_, "a datagram from a client port with no session: ignored");
+                // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
+                const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);
+                if (reply) {
+                    sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
+                           reinterpret_cast<const sockaddr *>(&from), sizeof(from));
+                }
+                log_.event(name_, std::string("a datagram from a client port with no session") +
+                                      (reply ? ": GO_AWAY sent" : ": ignored"));
                 continue;
             }
             // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
