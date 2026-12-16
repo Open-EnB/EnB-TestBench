@@ -329,7 +329,7 @@ def draws(a):
 RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
           'Update_Lightmap_Threaded@LandClass': 0x46DDD0, 'Thread_Safe_Set_Flag@FastCriticalSectionClass': 0x9CEFF0,
           'Get_Milliseconds': 0x4A3B40, 'Process_Packets@SpaceClientClass': 0x7427C0,
-          'Render@SpaceClientClass': 0x744690}
+          'Render@SpaceClientClass': 0x744690, 'Optimize_LODs@PredictiveLODOptimizerClass': 0x96F180}
 
 
 def image_reader(path):
@@ -349,6 +349,26 @@ def image_reader(path):
                 return d[o:o + n]
         return b''
     return rd
+
+
+def lodtrace_at(rd, fn):
+    """d3d8shot.c's D3D8SHOT_LODTRACE_AT for PredictiveLODOptimizerClass::Optimize_LODs at fn (ww3d2 predlod.cpp):
+    'ENTRY,EXIT,OBJECTS,COUNT,COST' (hex), or None. The entry is mov eax, [ObjectArray]; sub esp, 0x28; test eax, eax;
+    push ebx; je; mov ebx, [NumObjects]. The exit is where the inlined Clear() starts, mov eax, [ObjectArray] again,
+    then test; je; mov eax, [NumObjects]; xor esi, esi; TotalCost from its end, mov [TotalCost], 0;
+    mov [NumObjects], 0. Retail 96F180,96F4B5,C07540,C07548,C0754C."""
+    import struct
+    code = rd(fn, 0x400)
+    w = re.match(rb'\xa1(....)\x83\xec\x28\x85\xc0\x53\x0f\x84....\x8b\x1d(....)', code, re.S)
+    if not w:
+        return None
+    oa, no = w.group(1), w.group(2)
+    x = re.search(rb'\xa1' + re.escape(oa) + rb'\x85\xc0\x74.\xa1' + re.escape(no) + rb'\x33\xf6', code, re.S)
+    c = re.search(rb'\xc7\x05(....)\x00\x00\x00\x00\xc7\x05' + re.escape(no) + rb'\x00\x00\x00\x00', code, re.S)
+    if not x or not c:
+        return None
+    u = lambda b: struct.unpack('<I', b)[0]  # noqa: E731
+    return f'{fn:X},{fn + x.start():X},{u(oa):X},{u(no):X},{u(c.group(1)):X}'
 
 
 def barrier(a):
@@ -417,6 +437,11 @@ def barrier(a):
     else:
         print(f'# the loading view\'s renders: not found (Process_Packets {pp:X}: {"found" if w else "not found"}, '
               f'Render {rr:X}: {"found" if w2 else "not found"})')
+    lod = lodtrace_at(rd, addr['Optimize_LODs@PredictiveLODOptimizerClass'])
+    if lod:
+        out.append(f'D3D8SHOT_LODTRACE_AT={lod}')
+    else:
+        print(f'# Optimize_LODs: not found at {addr["Optimize_LODs@PredictiveLODOptimizerClass"]:X}')
     if not any(o.startswith('D3D8SHOT_CLOCK_NOADVANCE') for o in out):
         print(f'# the lock spin: not found at {fs:X}')
     for line in out:

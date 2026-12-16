@@ -20,6 +20,11 @@
 **   D3D8SHOT_DRAWTRACE FIRST-LAST: a compact line per draw call of every frame FIRST..LAST (frames numbered as the
 **                   shots are) to D3D8SHOT_DRAWTRACE_FILE (default <D3D8SHOT_DIR>\drawtrace.txt), for comparing two
 **                   runs frame by frame (tools/harness/drawtrace.py; the format at Trace_Draw). Off: nothing changes
+**   D3D8SHOT_LODTRACE FIRST-LAST: PredictiveLODOptimizerClass::Optimize_LODs at its entry and its exit in every frame
+**                   FIRST..LAST: max_cost, TotalCost, NumObjects and each object of its array (pointer, vtable, LOD level,
+**                   cost, value, post-increment value) before and after, to D3D8SHOT_LODTRACE_FILE (default
+**                   <D3D8SHOT_DIR>\lodtrace.txt; tools/harness/lodtrace.py compares two). Needs D3D8SHOT_LODTRACE_AT
+**                   (the exe's addresses; detswitches.py sets it under the virtual clock). Off: the code is not patched
 **   D3D8SHOT_DUMP   dump every draw call of these frames, comma-separated (M2.4: the land's geometry). With it set
 **                   (0: no frame, only the buffers shadowed from the start), a trigger shot named dump_* also dumps
 **                   the frame after the shot (an e2e 'shot dump_NAME' step: a dump on an event, not a frame number)
@@ -1201,6 +1206,201 @@ static void Trace_Init(const char *range, const char *dir)
 	Log("drawtrace: frames %d-%d to %s\n", TraceFirst, TraceLast, path);
 }
 
+/*
+** The LOD trace (D3D8SHOT_LODTRACE=FIRST-LAST): PredictiveLODOptimizerClass::Optimize_LODs (ww3d2 predlod.cpp, a
+** static: max_cost on the stack) at its entry and where its inlined Clear() starts, in every frame FIRST..LAST (frames
+** numbered as the shots are), to D3D8SHOT_LODTRACE_FILE (default <D3D8SHOT_DIR>\lodtrace.txt): the optimizer's
+** statics and, for each object of its ObjectArray in array order, what its LOD getters return before the optimization
+** and after it (the objects are still referenced there: Clear() releases them). D3D8SHOT_LODTRACE_AT=ENTRY,EXIT,
+** OBJECTS,COUNT,COST (hex) are the addresses in the exe: the function, its Clear()'s first instruction, ObjectArray,
+** NumObjects and TotalCost (retail 96F180,96F4B5,C07540,C07548,C0754C); tools/harness/detcensus.py barrier finds them
+** in an exe's code and detswitches.py sets them under the virtual clock. Without them, off.
+** Both places are the same 5-byte instruction, mov eax, [ObjectArray] (A1 + the address; checked before patching,
+** else off), replaced by a jmp to a stub that saves the registers, the flags and the FPU (fnsave, then the program's
+** own control word loaded again, so the getters compute as they do in the program), calls Lod_Hook, restores them,
+** does the mov and jumps back. Lod_Hook calls only const getters, through the vtable (RenderObjClass slots 0x114
+** Get_Cost, 0x118 Get_Value, 0x11C Get_Post_Increment_Value, 0x124 Get_LOD_Level, 0x128 Get_LOD_Count; the same in
+** retail and ours): Optimize_LODs itself calls the first three; none writes the object (HLodClass,
+** ParticleBufferClass, the ring / sphere / line classes and the app's proxies read members or Get_Num_Polys). Lines:
+**   # d3d8shot-lodtrace 1 FIRST LAST ENTRY EXIT OBJECTS COUNT COST
+**   O frame call ra max_cost total_cost count    at the entry: the frame, the call's number in the frame (from 0), the
+**       return address (the caller, as the exe's address), the max_cost argument, TotalCost, NumObjects
+**   B i object vtable lod lod_count cost value post    an object before (at the entry), i its ObjectArray index
+**   A i object vtable lod lod_count cost value post    the same after (at the Clear)
+**   E frame call total_cost count                       at the Clear: TotalCost, NumObjects
+** A float is its bits (8 hex digits) '/' %.9g. An early return (no array, no objects) has an O line alone. Buffered,
+** closed at the Present of frame LAST (or at detach). Off: the code is not patched.
+*/
+static FILE *			LodFile = NULL;
+static int				LodFirst = 0, LodLast = 0;
+static DWORD			LodEntry, LodExit, LodObjects, LodCount, LodCost;		/* D3D8SHOT_LODTRACE_AT */
+static DWORD			LodEntryBack, LodExitBack;		/* the instructions after the two patched ones */
+static int				LodFrame = -1, LodCall = 0;		/* the frame of the last entry, and its calls so far */
+static int				LodOpen = 0;					/* an entry logged, its exit not yet */
+static long				LodLines = 0;
+#define LOD_SLOT_COST		(0x114 / 4)
+#define LOD_SLOT_VALUE		(0x118 / 4)
+#define LOD_SLOT_POST		(0x11C / 4)
+#define LOD_SLOT_LEVEL		(0x124 / 4)
+#define LOD_SLOT_COUNT		(0x128 / 4)
+/* a thiscall method of no arguments called as __fastcall: `this` in ECX, EDX unused, the result in ST0 / EAX */
+typedef float (__fastcall *LodFloatType)(void *self, void *unused);
+typedef int (__fastcall *LodIntType)(void *self, void *unused);
+
+static void Lod_Float(char *out, float f)
+{
+	sprintf(out, "%08lx/%.9g", *(DWORD *)&f, (double)f);
+}
+
+static void Lod_Objects(char kind)
+{
+	void **array = *(void ***)LodObjects;
+	int n = *(int *)LodCount, i;
+	char c[40], v[40], p[40];
+	if (!array) return;
+	for (i = 0; i < n; i++) {
+		void *o = array[i];
+		if (!o) { fprintf(LodFile, "%c %d 00000000\n", kind, i); continue; }
+		Lod_Float(c, ((LodFloatType)VT(o, LOD_SLOT_COST))(o, NULL));
+		Lod_Float(v, ((LodFloatType)VT(o, LOD_SLOT_VALUE))(o, NULL));
+		Lod_Float(p, ((LodFloatType)VT(o, LOD_SLOT_POST))(o, NULL));
+		fprintf(LodFile, "%c %d %08lx %08lx %d %d %s %s %s\n", kind, i, (DWORD)o, (DWORD)*(void **)o,
+			((LodIntType)VT(o, LOD_SLOT_LEVEL))(o, NULL), ((LodIntType)VT(o, LOD_SLOT_COUNT))(o, NULL), c, v, p);
+		LodLines++;
+	}
+}
+
+/* sp: the stack pointer at the patched instruction; at the entry sp[0] is the return address, sp[1] max_cost */
+static void __cdecl Lod_Hook(DWORD *sp, int exit)
+{
+	int frame = Presented + 1;
+	char m[40], t[40];
+	if (!LodFile || frame < LodFirst || frame > LodLast) return;
+	Lod_Float(t, *(float *)LodCost);
+	if (!exit) {
+		if (frame != LodFrame) { LodFrame = frame; LodCall = 0; }
+		else LodCall++;
+		Lod_Float(m, *(float *)&sp[1]);
+		fprintf(LodFile, "O %d %d %08lx %s %s %d\n", frame, LodCall, sp[0], m, t, *(int *)LodCount);
+		Lod_Objects('B');
+		LodOpen = 1;
+	} else if (LodOpen) {
+		Lod_Objects('A');
+		fprintf(LodFile, "E %d %d %s %d\n", frame, LodCall, t, *(int *)LodCount);
+		LodOpen = 0;
+	}
+}
+
+static __declspec(naked) void Lod_Entry_Stub(void)
+{
+	__asm {
+		pushfd
+		pushad
+		sub esp, 108
+		fnsave [esp]
+		fldcw word ptr [esp]		/* the program's control word (fnsave left the FPU initialized) */
+		lea eax, [esp + 108 + 36]	/* the stack pointer at the patched instruction */
+		push 0
+		push eax
+		call Lod_Hook
+		add esp, 8
+		frstor [esp]
+		add esp, 108
+		popad
+		popfd
+		mov eax, LodObjects
+		mov eax, [eax]				/* the patched instruction: mov eax, [ObjectArray] */
+		jmp dword ptr [LodEntryBack]
+	}
+}
+
+static __declspec(naked) void Lod_Exit_Stub(void)
+{
+	__asm {
+		pushfd
+		pushad
+		sub esp, 108
+		fnsave [esp]
+		fldcw word ptr [esp]
+		lea eax, [esp + 108 + 36]
+		push 1
+		push eax
+		call Lod_Hook
+		add esp, 8
+		frstor [esp]
+		add esp, 108
+		popad
+		popfd
+		mov eax, LodObjects
+		mov eax, [eax]
+		jmp dword ptr [LodExitBack]
+	}
+}
+
+/* at: mov eax, [ObjectArray] (A1 + the address), else nothing is patched */
+static int Lod_Patchable(DWORD at)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	unsigned char *p = (unsigned char *)at;
+	if (!VirtualQuery(p, &mi, sizeof(mi)) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))
+		|| at + 5 > (DWORD)mi.BaseAddress + mi.RegionSize) return 0;
+	return p[0] == 0xA1 && *(DWORD *)(p + 1) == LodObjects;
+}
+
+static void Lod_Jump(DWORD at, void *stub)
+{
+	unsigned char *p = (unsigned char *)at;
+	DWORD old;
+	VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old);
+	p[0] = 0xE9;
+	*(DWORD *)(p + 1) = (DWORD)stub - (at + 5);
+	VirtualProtect(p, 5, old, &old);
+	FlushInstructionCache(GetCurrentProcess(), p, 5);
+}
+
+static void Lod_Close(const char *why)
+{
+	if (!LodFile) return;
+	fclose(LodFile);
+	LodFile = NULL;
+	Log("lodtrace: closed %s at frame %d: %ld object lines\n", why, Presented, LodLines);
+}
+
+/* D3D8SHOT_LODTRACE's value, D3D8SHOT_LODTRACE_AT and the file (Init) */
+static void Lod_Init(const char *range, const char *dir)
+{
+	char path[MAX_PATH], at[128];
+	if (sscanf(range, "%d-%d", &LodFirst, &LodLast) != 2 || LodFirst < 1 || LodLast < LodFirst) {
+		Log("lodtrace: D3D8SHOT_LODTRACE '%s' is not FIRST-LAST: off\n", range);
+		return;
+	}
+	if (!GetEnvironmentVariableA("D3D8SHOT_LODTRACE_AT", at, sizeof(at))
+		|| sscanf(at, "%lx,%lx,%lx,%lx,%lx", &LodEntry, &LodExit, &LodObjects, &LodCount, &LodCost) != 5) {
+		Log("lodtrace: no D3D8SHOT_LODTRACE_AT=ENTRY,EXIT,OBJECTS,COUNT,COST (detswitches.py sets it under the "
+			"virtual clock): off\n");
+		return;
+	}
+	if (!Lod_Patchable(LodEntry) || !Lod_Patchable(LodExit)) {
+		Log("lodtrace: %08lx / %08lx are not mov eax, [%08lx] in this exe: off\n", LodEntry, LodExit, LodObjects);
+		return;
+	}
+	if (!GetEnvironmentVariableA("D3D8SHOT_LODTRACE_FILE", path, sizeof(path))) {
+		_snprintf(path, sizeof(path) - 1, "%s\\lodtrace.txt", dir);
+		path[sizeof(path) - 1] = 0;
+	}
+	LodFile = fopen(path, "w");
+	if (!LodFile) { Log("lodtrace: %s can't be written: off\n", path); return; }
+	setvbuf(LodFile, NULL, _IOFBF, 1 << 18);
+	fprintf(LodFile, "# d3d8shot-lodtrace 1 %d %d %08lx %08lx %08lx %08lx %08lx\n", LodFirst, LodLast, LodEntry,
+		LodExit, LodObjects, LodCount, LodCost);
+	LodEntryBack = LodEntry + 5;
+	LodExitBack = LodExit + 5;
+	Lod_Jump(LodEntry, Lod_Entry_Stub);
+	Lod_Jump(LodExit, Lod_Exit_Stub);
+	Log("lodtrace: frames %d-%d to %s (Optimize_LODs %08lx, its Clear %08lx)\n", LodFirst, LodLast, path, LodEntry,
+		LodExit);
+}
+
 #define LOGGING()	(LogFrame && Presented + 1 == LogFrame)
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT minidx, UINT count, UINT start, UINT prims)
@@ -1670,6 +1870,7 @@ static void Frame_Present(void *dev)
 		Hook_Draw_Log(dev);		/* again: the runtime rewrites slots of its vtable copy */
 		Trace_Present();
 	}
+	if (LodFile && Presented >= LodLast) Lod_Close("after the range,");
 	if (Camera[0]) {
 		HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
 		if ((Presented & 1) == 0 && ViewCount > 0) {
@@ -2245,6 +2446,7 @@ static void Init(void)
 		}
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE", frames, sizeof(frames))) Trace_Init(frames, Dir);
+	if (GetEnvironmentVariableA("D3D8SHOT_LODTRACE", frames, sizeof(frames))) Lod_Init(frames, Dir);
 	DrawLog = GetEnvironmentVariableA("D3D8SHOT_DRAWLOG", frames, sizeof(frames)) && frames[0] == '1';
 	if (DrawLog) Log("draw log on (D3D8SHOT_DRAWLOG): a trigger shot is taken one frame later, with its JSON\n");
 	if (GetEnvironmentVariableA("D3D8SHOT_STABLE", frames, sizeof(frames))) {
@@ -2400,6 +2602,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Trace_Close("at detach,");
+		Lod_Close("at detach,");
 		Log("detach: %d frames presented, %d saved\n", Presented, Saved);
 		fclose(LogFile);
 		LogFile = NULL;

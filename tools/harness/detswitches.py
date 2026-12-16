@@ -2,7 +2,7 @@
 
 D3D8SHOT_BARRIER_LOADER, D3D8SHOT_BARRIER_EXIT, D3D8SHOT_CLOCK_NOADVANCE, D3D8SHOT_CLOCK_REBASE and
 D3D8SHOT_CLOCK_LOADPRESENT (detclock.c) are
-addresses in the program, so they differ per exe (ours moves them at every link). `detcensus.py barrier` derives them
+addresses in the program (and D3D8SHOT_LODTRACE_AT, d3d8shot.c's LOD trace, read only with D3D8SHOT_LODTRACE set), so they differ per exe (ours moves them at every link). `detcensus.py barrier` derives them
 from the exe's code (and the .map beside it); here the answer is cached by the exe's and map's SHA-256 and put into a
 client's environment (clientrun.Inst.use_proxy, so every run with D3D8SHOT_CLOCK=virtual* gets them; detrun.py).
 
@@ -19,7 +19,7 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 DETCENSUS = os.path.join(HERE, 'detcensus.py')
 CACHE = os.path.join(REPO, '.work', 'det-switches-cache.json')
 NAMES = ('D3D8SHOT_BARRIER_LOADER', 'D3D8SHOT_BARRIER_EXIT', 'D3D8SHOT_CLOCK_NOADVANCE', 'D3D8SHOT_CLOCK_REBASE',
-         'D3D8SHOT_CLOCK_LOADPRESENT')
+         'D3D8SHOT_CLOCK_LOADPRESENT', 'D3D8SHOT_LODTRACE_AT')
 
 
 def virtual(env):

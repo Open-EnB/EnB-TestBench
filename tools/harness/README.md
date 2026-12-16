@@ -263,6 +263,21 @@ differ in presence, order, camera or texture offset, and, for each object whose 
 it was drawn in, the frames its mesh was drawn a different number of times at any place (instances of a mesh share
 its material, so its offset depends on all of them) and the first frame its offsets differ (unit tests:
 `tools/harness/test_drawtrace.py`).
+**LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
+`PredictiveLODOptimizerClass::Optimize_LODs` (ww3d2 predlod.cpp) in those frames to `lodtrace.txt` in the run folder
+(`D3D8SHOT_LODTRACE_FILE=PATH` another file): at its entry the max_cost argument, TotalCost and NumObjects, then for
+each object of its ObjectArray, in array order, its pointer, vtable, LOD level and count, Get_Cost, Get_Value and
+Get_Post_Increment_Value (floats as bits and decimals); the same again where its inlined `Clear()` starts (after the
+optimization, the objects still referenced), and TotalCost there. The proxy patches those two places (the same 5-byte
+`mov eax, [ObjectArray]` in both exes, checked before patching) with a jump to a stub that saves the registers and
+the FPU; it calls only the objects' const getters. The addresses come from `D3D8SHOT_LODTRACE_AT=ENTRY,EXIT,OBJECTS,
+COUNT,COST`, which `detcensus.py barrier` finds in an exe's code and `detswitches.py` sets under the virtual clock
+(`e2e.py --det`; retail `96F180,96F4B5,C07540,C07548,C0754C`, client-exact of 2026-12-14
+`96F190,96F4C5,C07260,C07268,C0726C`); without it the trace is off. The line format is above d3d8shot.c's
+`Lod_Hook`. Off, nothing is patched. `python tools/harness/lodtrace.py diff A B` (run folders or files) prints the
+first call where the two runs differ: a frame with another number of calls, the arguments, the same objects in another
+array order, or an object's values before or after the optimization (pointers and vtables are printed, not compared);
+`lodtrace.py show A --frame N` lists one frame's calls (unit tests: `tools/harness/test_lodtrace.py`).
 **Textures created against released (2026-11-26, CS8; test-plan SP-05, B-12):** with the draw log the proxy also
 hooks IDirect3DDevice8::CreateTexture (slot 20) and the texture vtable's Release (patched once per vtable), and each
 draw log carries `texture_life`: every texture created since the device's creation and every one whose last Release
