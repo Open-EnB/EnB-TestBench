@@ -74,7 +74,7 @@ Open differences that were not ledger rows, reviewed the same way:
 | Item | Verdict | Disposition |
 |---|---|---|
 | client-exact's LOGIN byte 128 (a stack pointer to the UDP buffer at another address) | valid: exact under `--det`, attributed to `.bss` layout | EnB-10 |
-| client-exact's particle batch (315 against 246 triangles at play1's frame 3345, 266 against 211 from 4432) and the texture-matrix ulps it brings | valid: the same in every `--det` run of ours, retail runs equal | EnB-11 |
+| client-exact's particle batch (315 against 246 triangles at play1's frame 3345, 266 against 211 from 4432) and the texture-matrix ulps it brings | valid, fixed: EnB 65dfe63d1 (PR #693) | EnB-11 (closed) |
 | client-exact's GLOBAL_CREATE_CHARACTER bytes 528-538 (padding no client writes) | valid | EnB-12 |
 | UI-02's `code_back`: the narrator's head on the one-stage link | the one-stage link is no test target (D326); client-exact matches retail | dropped |
 | AU-01's `sb_manufacture_make` hangar ambience | artifact: soundlib's random picks on the real clock | dropped; compared again when the scenario moves to the test server |
@@ -199,8 +199,11 @@ Labels: `bug`, `client-exact`
 - Evidence: TestBench's draw trace and LOD trace (PRs #8, #11) under `--det`; the same in every run of ours, retail
   runs equal; client-exact equal to retail statically (every float constant and table); EA retail equals Net-7 retail
   there.
-- Status: being investigated in EnB (builder emitcount: the x87 control word, then the emitter's state at 3340-3345 /
-  4425-4433).
+- Status: fixed in EnB 65dfe63d1 (PR #693). Cause: CameraClass's two FOV getters had their names swapped in the
+  source (0x945970 reads the view plane's width, 0x945990 its height, as EA's camera.cpp orders them); 9 app calls got the
+  other angle, DebrisFieldClass::Render set MinDist from 73.7 degrees instead of 90 at frame 976 (8.833 against 9.819), and
+  its LOD cost followed. The masked byte match had accepted either body at either address. Rerun 2026-12-16: play1,
+  play1_windows and play6 equal to retail in every shot, draw log and audio item. File it closed, as completed.
 - Case: play1 under `--det` with `D3D8SHOT_DRAWTRACE` over frames 3300-3350 and 4400-4450; the draw logs exact.
 
 **EnB-12. client-exact: GLOBAL_CREATE_CHARACTER bytes 528-538 differ from retail's**
