@@ -235,3 +235,74 @@ Commands:
 - An EA-UDP reply goes to the address the client's datagram came from: the game binds its socket to any address,
   so replies to the server's own address with the client's port also reached it, which hid that bug until the
   self-test (bound to 127.0.0.1) did not get its ACK1.
+
+## 8. Recorded playback (the antreplay stand-in, phase 3R)
+
+### How `antreplay` plays a recording
+
+`Antares.Replay` (`ReplayServer`, `HomeEntry`, `RecordingReader`, `Playback`, `SectorServer`) replaces Net-7 for
+offline client tests:
+
+- **Home world (`HomeCharacter.Karen` / `HomeEntry.Karen`):** an account login opens character select with Karen
+  (`id 208841`, slot 0, Sunrise galaxy). Entering the world puts her in an empty Jupiter (`sector 1070`, no planet
+  or scene objects so the renderer stabilizes and `wait-quiet proxy` passes) with 22 messages: `CLIENT_SET_TIME`
+  (`751796671`), `CLIENT_TYPE`, server `AUX_DATA`, `CREATE`, `SUBPARTS`, 8-region `COLORIZATION`, `CLIENT_AVATAR`,
+  `CLIENT_SHIP`, 260-byte `AVATAR_DESCRIPTION`, `DECAL`, `NAME_DECAL`, `RELATIONSHIP`,
+  `ADVANCED_POSITIONAL_UPDATE`, ship `AUX_DATA`, `SERVER_PARAMETERS`, welcome + 5 command help `MESSAGE_STRING`
+  packets (color 5), and `START`.
+- **Recordings (`RecordingReader` / `RecordingLibrary`):** reads decoded packet traces—EA captures (`ea:*`
+  channels, `ClientToServer` / `ServerToClient`) and Net-7 captures (`proxy:*` channels, `ClientToProxy` /
+  `ProxyToClient`, skipping sessions where the server sent nothing after `LOGIN`)—groups sector sessions by
+  `LOGIN`'s `AvatarIdLow`, orders them chronologically, and measures each `s>c` packet's timestamp in milliseconds
+  from that session's `LOGIN`.
+- **Playback state machine (`Playback` / `SectorServer`):**
+  - Answers chat slash commands from `CLIENT_CHAT` (`0x0033`) and slash-prefixed `AVATAR_EMOTE` (`0x005e`):
+    `/help`, `/list`, `/play <id>`, `/pause`, `/resume`, and `/stop`.
+  - `/play <id>` sends a `SERVER_HANDOFF` (`0x003a`) to session 1's sector; the client asks the master for
+    `MASTER_JOIN` (`0x0035`), gets `CLIENT_REDIRECT` (`0x0036`), and connects to the sector with a fresh `LOGIN`.
+    `EaUdpServerTransport` keys handshakes by `(endpoint, session)` because `client.exe` reuses its local UDP
+    socket across sector handoffs with a new 16-bit CORD session ID.
+  - Each due `s>c` packet is sent at its offset from `LOGIN` minus paused duration (`TimeProvider`); `CLIENT_SET_TIME`
+    (`0x0034`) keeps the recorded server clock while rewriting `client_sent` to the live client's extrapolated clock
+    (and anchors `REQUEST_TIME` / `0x0044` answers to the recording's clock, pausing with playback).
+  - A recorded `SERVER_HANDOFF` ends the session and queues the next recorded sector session (or returns home after
+    the last session); reaching the end or a recorded `LOGOFF_CONFIRMATION` sends a synthesized `SERVER_HANDOFF` to
+    the next session or back to Jupiter (`1070`). `/stop` returns home via `SERVER_HANDOFF`.
+
+### How `tools/testserver/` implements it
+
+- **`tools/testserver/replay_from_trace.py`:** invokes `n7trace.exe decode` on a `.pcapng` (or reads `.trace.jsonl`)
+  and writes a `.replay` text file (`avatar`, `date`, `kind`, `file`, `session <chan> <sector> <dur_ms>`, and
+  `<ms> s>c 0x<op> <NAME> <hex>` lines). `run.py`'s `replay_files()` generates missing `.replay` files under
+  `.work/testserver/replay/` on first launch. `ReplayFromTraceTest` in `tools/test_testserver.py` covers the extractor.
+- **`tools/testserver/src/home_entry.{h,cpp}`:** builds the 22 `HomeEntry` messages from `enb_packets` and
+  `enb_auxdata` (`aux_player_schema()`, `aux_ship_schema()`), writing the 8-region `COLORIZATION` payload and
+  260-byte `AVATAR_DESCRIPTION` matching `HomeEntry.cs`.
+- **`tools/testserver/src/playback.{h,cpp}`:** lazy-loads recording headers at startup (~0.2 s across all 10
+  default recordings) and parses hex payloads on `/play`. `ReplayController` drives playback strictly on `TestClock`
+  from `Server::poll()` and `finish_sync()`, never host time.
+- **`tools/testserver/src/cord_service.{h,cpp}`:** extracts the plaintext 16-bit CORD `session` ID from `SYN1`,
+  `SYN2`, `from_client`, and `go_away` datagrams and keys `peers_` by `(address << 32) | (port << 16) | session`,
+  matching EA-UDP reconnects on a reused client port without dropping lingering closes on prior sessions.
+- **`tools/testserver/src/msglog.{h,cpp}` & `scenario.{h,cpp}`:** `[World] Mode=home`, `[Replay] LogFormat=antreplay`,
+  and `[RecordingN]` config keys. `LogFormat=antreplay` keeps the default server log format untouched for existing
+  scenarios (`jupiter_karen`, `station_karen`, `charselect_two`) while emitting `antreplay`-compatible `testserver.log`
+  lines (`scenarios/replay.ini`) for the default `e2e.py` scenarios.
+- **`tools/testserver/run.py selftest --playback`:** runs a synthetic 2-session `.replay` through home entry,
+  `/list`, `/play 1`, session 1 `CLIENT_SET_TIME` rebase and handoff, session 2 `/pause`, recording-clock
+  `REQUEST_TIME`, `/resume`, `/stop`, and return to Jupiter in lock-step (`--pace manual`), twice (`SAME`, 137 lines,
+  `53150 ms` on the shared clock).
+
+### Runs
+
+Verified against `tools/testserver/scenarios/replay.ini` via `e2e.py --testserver replay`:
+
+| Scenario (`e2e`) | Server scenario | What it covers | Retail (`client.exe`) | Ours (`client-exact.exe`) |
+|---|---|---|---|---|
+| `world_entry` | `replay` | login, Karen home entry (`1070`, 22 messages, `START_ACK`), `wait-quiet proxy`, world idle | PASS (`27.3 s`, `20261216-021330-session`) | PASS (`28.8 s`, `20261216-022040-session`) |
+| `play1` | `replay` | `/play 1` (`ea/alex3`), session 1 (`141` msgs, `45051`) -> session 2 (`4505`), `play1_p52` ink (`461` retail / `451` ours bright px, min `250`), `/stop` back home (`2918` msgs) | PASS (`71.4 s`, `20261216-021330-session`) | PASS (`71.4 s`, `20261216-022040-session`) |
+| `play1_windows` | `replay` | `/play 1` with PDA/skill/faction/missions/equipment/cargo/group/symbol-chat windows (`w_skill_info` `1818`, `w_symbolchat` `593` bright px), `/stop` back home | PASS (`76.4 s`, `20261216-025109-session`) | PASS (`55.5 s`, `20261216-022040-session`) |
+| `play6` | `replay` | `/play 6` (`Zanor`, Net-7), session 1 (`1485` msgs, `4520`) -> session 2 (`543` msgs, `4510`), natural end-of-recording handoff home to `1070` | PASS (`98.4 s`, `20261216-025109-session`) | PASS (`98.4 s`, `20261216-022040-session`) |
+
+`e2e.py` ran untouched, and both retail (`client.exe`) and ours (`client-exact.exe`, `0 gen hit, 0 own`) completed with zero test-server errors or unexpected messages.
+
