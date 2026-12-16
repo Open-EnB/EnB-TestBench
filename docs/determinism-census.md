@@ -106,7 +106,9 @@ play1 (a recorded session in space, census run p1) starts the same six client th
 All retail unless named; run folders under `.work/runs/` of this worktree (not committed).
 
 **The screens before the server, no input** (`_det_idle`: the movie plays unskipped, the login screen, nothing
-typed; the only outside input is the version check). 18 fixed frames 30..3000, each draw-logged:
+typed; the only outside input is the version check). 18 fixed frames 30..3000, each draw-logged. **All 18 lie in
+the movie** (the login page starts at frame 4605): the table says nothing about the login page, which was not
+frame-exact (builder input's finding; the login page below):
 
 | Pair | Clock | Draw logs equal | Pixels equal |
 |---|---|---|---|
@@ -313,6 +315,21 @@ every `D3D8SHOT_CLOCK=virtual*` run unless TZ is set. (A census run keeps the ho
 clock.) Through it (p1, p2, p3 retail, op1 ours, TZ not set by hand): the light off at all 7 fixed frames, 1824
 textures with 4 of this kind, every load 601 cycles (no lock spin came up in these four: `detclock.log` logs each
 `no-advance wait`).
+
+### 6. The login page (after the movie, frame 4605 on)
+
+Builder input found frames 4650 and 4700 of two retail virtual runs draw-log equal and pixel different. Again here
+(`_det_login.scn`: `_det_idle` held 85 s; l1, l2 retail, virtual, barriers on, TZ=UTC0; frame 3000 equal, 4650 and
+4700 different in 1.28-1.30 M pixels: the red nebula behind the login dialog is turned a little). The draw dump of
+frame 4650 (`D3D8SHOT_DUMP=4650`, `.work/vdiff.py`): of 33 draws, draws 2-5 (the nebula's meshes, FVF 0x252, world
+matrix identity: the sorting renderer transforms their vertices on the CPU) differ in the vertices' position and
+normal (words 0-5) and nothing else (UVs, colour, indices, states equal). `detcensus.py frames`: the virtual ms are
+equal at all 5100 frames, and the main thread's first difference that is not Miles is frame 4605, the login page's
+first: 1 ms of wait in l1, none in l2. l1's census holds one main-thread wait from the lock spin (`Switch_Thread`
+<- 0x9CF013), l2's none: the same race as the load's 602nd cycle (4): the main thread met a lock the texture loader
+held while the login page's textures loaded, and the 1 ms moved the virtual clock inside that frame, so the
+nebula's animation started 1 ms apart and stays turned by that much. The layer's fix is the same
+(`D3D8SHOT_CLOCK_NOADVANCE`).
 
 ## What is left (the census's verdicts)
 
