@@ -257,7 +257,8 @@ frame: the server's real clock is in it.
    same clock: the server's time for a message = the client virtual ms it answers or is delivered at, + K; never the
    server's real clock. The drift correction then stays at zero (it fires only on a mean error over 50 ms).
 4. Equivalent alternative: the server's clock is the shared virtual clock + K (the stamps of 1 then follow from the
-   frame the request is handled at, which 2 fixes).
+   frame the request is handled at, which 2 fixes); the sky's time is then independent of the client's
+   `Get_Milliseconds` origin, as it is with antreplay's real-clock stamps).
 
 ### 2. The blinking quad: the chat panel's lag light
 
