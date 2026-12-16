@@ -668,7 +668,10 @@ def indexed_shots(dirs):
         log = os.path.join(d, 'e2e.log')
         if not os.path.exists(log):
             continue
-        cur, used, names = None, set(), sorted(os.listdir(d))
+        # e2e.run_shots reads 'shot X at frame N' itself since det/gate: keep its files, add only what it missed
+        cur, names = None, sorted(os.listdir(d))
+        used = {os.path.basename(p) for v in out.values() for _, p in v if os.path.dirname(p) == d}
+        have_names = {(sc, n) for sc, v in out.items() for n, p in v if os.path.dirname(p) == d}
         with open(log, encoding='utf-8', errors='replace') as fh:
             for line in fh:
                 m = re.match(r'\S+ scenario (\S+)', line)
@@ -677,7 +680,7 @@ def indexed_shots(dirs):
                     out.setdefault(cur, [])
                     continue
                 m = _SCHEDULED_SHOT.match(line.rstrip('\n'))
-                if not (m and cur):
+                if not (m and cur) or (cur, m.group(1)) in have_names:
                     continue
                 pat = re.compile(re.escape(f'shot_{m.group(1)}_') + r'(\d+)\.(?:bmp|png)$')
                 have = sorted((int(x.group(1)), f) for f in names for x in [pat.match(f)]
