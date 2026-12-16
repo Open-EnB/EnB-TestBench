@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -299,6 +300,186 @@ def drawlog(n=4, fog=0, view_x=0.0, extra_at=None, cull=1, tex_hash='00000000000
                           'hash': tex_hash}],
             'views': [view], 'projections': [IDENT], 'sets': [{'draw': 0, 'view': 0}, {'draw': 0, 'proj': 0}],
             'draws': draws}
+
+
+def bits_of(x):
+    """A float's binary32 bits as the draw log writes them."""
+    return struct.pack('>f', x).hex()
+
+
+def with_bits(lg):
+    """drawlog() as a format 2 log: every float's bits beside its decimal (d3d8shot.c Buf_Bits)."""
+    lg['format'] = 'd3d8shot-drawlog 2'
+    for k in ('views', 'projections'):
+        lg[f'{k}_bits'] = [[bits_of(x) for x in m] for m in lg[k]]
+    for d in lg['draws']:
+        d['world_bits'] = [bits_of(x) for x in d['world']]
+        d['rs_bits'] = {n: bits_of(float(d['rs'][i])) for i, n in enumerate(lg['render_states'])
+                        if n in baseline.FLOAT_STATES}
+        for t in d.get('texm', []):
+            t['m_bits'] = [bits_of(x) for x in t['m']]
+    return lg
+
+
+def one_ulp(h):
+    return f'{int(h, 16) + 1:08x}'
+
+
+class DrawLogBits(unittest.TestCase):
+    """d3d8shot-drawlog 2 (O-DRW-3): floats compared as bits when both logs have them, else the decimals."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.n = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def log(self, edit=None, bits=True, **kw):
+        """load_drawlog of drawlog(**kw), with a float render state and a texture matrix; EDIT(log) before writing."""
+        lg = drawlog(**kw)
+        lg['render_states'] = lg['render_states'] + ['FOGSTART']
+        for d in lg['draws']:
+            d['rs'] = d['rs'] + [100.0]
+        lg['texture_matrices'] = 1
+        lg['draws'][1]['texm'] = [{'s': 1, 'ttf': 2, 'tci': 0, 'm': [0.9] + IDENT[1:]}]
+        for d in lg['draws']:                   # drawlog() shares IDENT: EDIT writes into these
+            d['world'] = list(d['world'])
+        lg['projections'] = [list(IDENT)]
+        lg['draws'][2]['world'] = IDENT[:12] + [0.70710677, 0.0, -0.0, 1]
+        if bits:
+            with_bits(lg)
+        if edit:
+            edit(lg)
+        return self.load(lg)
+
+    def load(self, lg):
+        self.n += 1
+        path = os.path.join(self.tmp.name, f'log{self.n}.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(lg, f)
+        return baseline.load_drawlog(path)
+
+    def diff(self, edit, **kw):
+        return baseline.drawlog_exact_diff(self.log(), self.log(edit, **kw))
+
+    def test_parsed(self):
+        a = self.log()
+        self.assertTrue(a['has_bits'])
+        b = a['draws'][2][1]['bits']
+        self.assertEqual(b['world'][12:15], ('3f3504f3', '00000000', '80000000'))
+        self.assertEqual(b['view'][0], '3f800000')
+        self.assertEqual(b['rs.FOGSTART'], '42c80000')
+        self.assertEqual(a['draws'][1][1]['bits']['texm'][1][0], '3f666666')
+        self.assertEqual(a['set_bits'], [b['view'], b['proj']])
+        self.assertEqual(a['draws'][2][1]['world'][12], 0.70710677)           # the decimals are still there
+        self.assertEqual(baseline.float_of_bits('bf3504f3'), -baseline.float_of_bits('3f3504f3'))
+        self.assertAlmostEqual(baseline.float_of_bits('3f3504f3'), 0.7071067, places=6)
+        old = self.log(bits=False)
+        self.assertFalse(old['has_bits'])
+        self.assertNotIn('set_bits', old)
+        self.assertNotIn('bits', old['draws'][0][1])
+
+    def test_a_format_2_log_without_bits_is_an_error(self):
+        for key in ('views_bits', 'projections_bits'):
+            with self.assertRaises(SystemExit, msg=key):
+                self.log(lambda lg: lg.pop(key))
+        for name, edit in (('world_bits', lambda d: d.pop('world_bits')),
+                           ('short', lambda d: d['world_bits'].pop()),
+                           ('not hex', lambda d: d['world_bits'].__setitem__(0, '1.0')),
+                           ('rs_bits', lambda d: d.pop('rs_bits'))):
+            with self.assertRaises(SystemExit, msg=name):
+                self.log(lambda lg: edit(lg['draws'][0]))
+        with self.assertRaises(SystemExit):
+            self.log(lambda lg: lg['draws'][1]['texm'][0].pop('m_bits'))
+        with self.assertRaises(SystemExit):
+            self.log(lambda lg: lg.__setitem__('format', 'd3d8shot-drawlog 3'))
+
+    def test_one_ulp_the_decimals_do_not_show(self):
+        def edit(lg):
+            w = lg['draws'][2]['world_bits']
+            w[12] = one_ulp(w[12])              # the decimal stays: "%.7g" prints both the same
+        self.assertEqual(self.diff(edit), 'draw 2 world[12]: 0.70710677 (3f3504f3) vs 0.70710677 (3f3504f4)')
+        for name, m in (('views_bits', 'draw 0 view[0]'), ('projections_bits', 'draw 0 proj[0]')):
+            def cam(lg, name=name):
+                lg[name][0][0] = one_ulp(lg[name][0][0])
+            self.assertEqual(self.diff(cam), f'{m}: 1 (3f800000) vs 1 (3f800001)')
+
+        def texm(lg):
+            lg['draws'][1]['texm'][0]['m_bits'][0] = '3f666667'
+        self.assertEqual(self.diff(texm), 'draw 1 texm stage 1 m[0]: 0.9 (3f666666) vs 0.9 (3f666667)')
+
+        def fog(lg):
+            lg['draws'][3]['rs_bits']['FOGSTART'] = '42c80001'
+        self.assertEqual(self.diff(fog), 'draw 3 rs.FOGSTART: 100.0 (42c80000) vs 100.0 (42c80001)')
+
+    def test_sets_compare_bits(self):
+        a, b = self.log(), self.log()
+        b['set_bits'][1] = ('3f800001',) + b['set_bits'][1][1:]
+        self.assertEqual(baseline.drawlog_exact_diff(a, b), 'sets[1] proj[0]: 1 (3f800000) vs 1 (3f800001)')
+
+    def test_signed_zero_and_nan(self):
+        def zero(lg):
+            lg['draws'][2]['world_bits'][14] = '00000000'       # -0 became +0: the same decimal, other bits
+        self.assertIn('(80000000) vs -0.0 (00000000)', self.diff(zero))
+
+        def nan(lg):
+            lg['draws'][0]['world'] = [None] + IDENT[1:]
+            lg['draws'][0]['world_bits'][0] = '7fc00000'
+        self.assertIsNone(baseline.drawlog_exact_diff(self.log(nan), self.log(nan)))
+
+    def test_old_and_new_compare_decimals(self):
+        old = self.log(bits=False)
+
+        def ulp(lg):
+            lg['draws'][2]['world_bits'][12] = '3f3504f4'
+        for a, b in ((old, self.log(ulp)), (self.log(ulp), old), (old, self.log(bits=False))):
+            self.assertIsNone(baseline.drawlog_exact_diff(a, b))
+            c = baseline.compare_drawlogs(a, b)
+            self.assertEqual((c['fields'], c['bad'], c['unmatched']), ({}, {}, 0))
+        moved = self.log(lambda lg: lg['draws'][0]['world'].__setitem__(12, 5.0), bits=False)
+        self.assertEqual(baseline.drawlog_exact_diff(self.log(), moved), 'draw 0 world[12]: 0 vs 5.0')
+
+    def test_tolerant_compare_reads_the_bits(self):
+        def far(lg):                            # a translation whose 7 digits hide 0.004
+            lg['draws'][0]['world'][12] = 50000.0
+            lg['draws'][0]['world_bits'][12] = bits_of(50000.0)
+
+        def farther(lg):
+            far(lg)
+            lg['draws'][0]['world_bits'][12] = one_ulp(bits_of(50000.0))
+        c = baseline.compare_drawlogs(self.log(far), self.log(farther))
+        self.assertEqual(c['matrix']['world'], 0.00390625)
+        self.assertEqual(c['bad']['world'][:2], [1, 0])
+
+        def fog(lg):
+            lg['draws'][3]['rs_bits']['FOGSTART'] = '42c80001'
+        self.assertEqual(baseline.compare_drawlogs(self.log(), self.log(fog))['fields'], {'rs.FOGSTART': 3})
+        nan = lambda lg: lg['draws'][0]['world_bits'].__setitem__(0, '7fc00000')       # noqa: E731
+        self.assertEqual(baseline.compare_drawlogs(self.log(), self.log(nan))['matrix']['world'], float('inf'))
+        self.assertIs(baseline.multiset_verdict(self.log(), [self.log()])[0], True)
+        reasons = set()
+        self.assertIs(baseline.multiset_verdict(self.log(fog), [self.log()], reasons)[0], False)
+        self.assertIn('states:rs.FOGSTART', reasons)
+        self.assertIs(baseline.multiset_verdict(self.log(fog), [self.log(bits=False)])[0], True)
+
+    def test_noise_identical(self):
+        def write(name, edit=None, bits=True):
+            d = os.path.join(self.tmp.name, name)
+            os.makedirs(d)
+            lg = with_bits(drawlog()) if bits else drawlog()
+            if edit:
+                edit(lg)
+            path = os.path.join(d, 'shot_one_00010.json')
+            baseline.write_json(path, lg)
+            return path
+
+        def ulp(lg):
+            lg['draws'][0]['world_bits'][0] = '3f800001'
+        a, b, c, old = write('a'), write('b'), write('c', ulp), write('old', bits=False)
+        self.assertTrue(baseline.drawlog_noise({'a': a, 'b': b}, ['a', 'b'])['identical'])
+        self.assertFalse(baseline.drawlog_noise({'a': a, 'c': c}, ['a', 'c'])['identical'])
+        self.assertTrue(baseline.drawlog_noise({'a': a, 'c': c, 'old': old}, ['a', 'c', 'old'])['identical'])
 
 
 class DrawLogs(unittest.TestCase):

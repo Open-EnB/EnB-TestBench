@@ -252,6 +252,17 @@ stride, FVF, the textures of stages 0 and 1, the world matrix, 34 render states,
 1), the frame's distinct view and projection matrices with the order they were set in, and each texture drawn
 (creation parameters and an FNV-1a 64 hash of level 0's contents at that frame). The schema is above
 d3d8shot.c's `Log_Draw`. Without the variable nothing changes (the shot in the trigger's own frame, no JSON).
+**Format 2: floats as bits (client contract C-DRW-1, C-DRW-3, O-DRW-3, `docs/client-contract.md`):** the format is
+`d3d8shot-drawlog 2`. Every float is written twice: its `%.7g` decimal for reading (format 1's text: 7 digits do not
+round-trip a binary32, so two floats one ulp apart can print the same) and its IEEE-754 bits as 8 lower-case hex
+digits in a field named after it: `views_bits`, `projections_bits`, each draw's `world_bits`, its `texm`'s `m_bits`,
+and `rs_bits` `{"FOGSTART": ..., "FOGEND": ...}` for the two float render states. -0 is `80000000` and a NaN keeps its
+payload. `baseline.py` (and `detcensus.py draws`) compares the **bits** when both logs have them: `compare-runs` and
+`verify --exact` bit for bit, a difference printed as `draw 2 world[12]: 0.70710677 (3f3504f3) vs 0.70710677
+(3f3504f4)`; the tolerant compares (`verify --run`, the noise measures) keep their tolerances and measure them from
+the bits' values, and a float render state differs when its bits do. When either log is format 1 (the runs stored
+before), both are read by their decimals, as before. A format 2 log that lacks a float's bits, or an unknown format,
+is an error, never a silent fall back.
 **Draw trace over a range of frames:** `D3D8SHOT_DRAWTRACE=FIRST-LAST` in the environment (frames numbered as the
 shots are) writes one line per draw call of those frames to `drawtrace.txt` in the run folder
 (`D3D8SHOT_DRAWTRACE_FILE=PATH` another file): call, primitive type and counts, FVF, the textures of stages 0 and 1
@@ -796,7 +807,7 @@ largest number of draws without a partner, `matrix_spread` (view, proj, world, s
 between two runs) and the file sizes. The compare (`compare_drawlogs`): each draw flattened to fields (`call prim
 prims verts stride fvf`, `tex0.*` / `tex1.*` the texture's parameters and hash, `rs.NAME`, `ts0.NAME`, `ts1.NAME`), the
 two logs' draws aligned on (call, prim, fvf, stride) with difflib so one draw more does not shift the rest, then
-field by field; matrices within `DRAW_MATRIX_SLACK` (1.5) times the stored spread plus `DRAW_MATRIX_FLOOR` (1e-4).
+field by field (floats from their bits when both logs have them, format 2 above); matrices within `DRAW_MATRIX_SLACK` (1.5) times the stored spread plus `DRAW_MATRIX_FLOOR` (1e-4).
 `verify --run` per shot: SAME when equal to a stored run's log or different only in fields and draw counts the stored
 runs vary in themselves; else the multiset compare below decides, and a DIFF gives the counts, the first differing
 draw and its fields (`N fields differ in M of P paired draws`), the matrices out of tolerance, then the multiset's

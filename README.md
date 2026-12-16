@@ -52,6 +52,8 @@ python tools/harness/baseline.py compare-runs A B
 
 Every scenario is reported as `SAME` or `DIFF` with the first differing pixel count/box, draw/field, audio item, and packet message.
 
+Draw-log floats (matrices, fog start and end) are compared as their IEEE-754 bits (`d3d8shot-drawlog 2`, client contract O-DRW-3); a run whose logs are format 1 is compared by the 7-digit decimals (`tools/harness/README.md`, "Format 2").
+
 - Shots are e2e's shot steps (frame-scheduled ones too) and every `shot_frame_NNNNN` that `D3D8SHOT_FRAMES` wrote (the session's: listed with its first scenario; `capture` stores them as `frame_shots` / `frame_drawlogs`). A frame only one run has is a `DIFF`.
 - Under the virtual clock the audio log's ticks are virtual, so e2e's result says `"clock": "virtual"` and bounds the scenario in scheduled frames (`frame_start`, `frame_input`, `frame_end`; the client is let reach `frame_end` before the scenario ends). The audio is cut by the events' frame.
 - Nothing is passed over in silence: shots, draw logs or audio events on a run's disk that the comparison did not read make the scenario `DIFF NOTHING COMPARED: ...` (`NOT COMPARED:` when only some). A `SAME` line gives the count of every kind compared.

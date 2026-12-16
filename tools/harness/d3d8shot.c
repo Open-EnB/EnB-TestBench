@@ -647,7 +647,14 @@ static void Log_Lights(void *dev, int draw)
 ** is then taken one frame later than without it: the trigger seen at Present N arms frame N+1, every draw call of
 ** that frame is logged, and at Present N+1 shot_NAME_<N+1>.json is written, then the back buffer saved as
 ** shot_NAME_<N+1>.bmp, then the trigger file deleted (e2e waits for that). Between shots the hooks only compare
-** the frame number. The JSON (one draw per line, fixed key order, floats "%.7g" with -0 written 0, NaN null):
+** the frame number. The JSON (one draw per line, fixed key order). Format "d3d8shot-drawlog 2" (client contract
+** C-DRW-1, C-DRW-3, O-DRW-3: floats are compared as bits): every float is written twice, its decimal for reading
+** ("%.7g" with -0 written 0, NaN and infinity null: format 1's text, which does not round-trip a binary32) and, in a
+** field named after it with "_bits", its exact IEEE-754 binary32 bits as 8 lower-case hex digits (-0 is "80000000", a
+** NaN keeps its payload). A compare uses the bits when both logs have them, else the decimals (baseline.py
+** load_drawlog). The float fields: views and views_bits, projections and projections_bits (arrays of 16), each
+** draw's world and world_bits (16), its texm's m and m_bits (16), and the float render states of rs (FOGSTART,
+** FOGEND), whose bits are the draw's rs_bits {name: bits}. Format 1 is the same without the _bits fields.
 **   format, shot, frame; counts {draws, DIP, DP, DPUP, DIPUP, views, projections, textures, lost};
 **   render_states, stage_states: the names of the values in each draw's rs and ts[stage] (stages 0 and 1);
 **   textures: each texture drawn in the frame, in first-draw order: id, type (3 texture, 4 volume, 5 cube),
@@ -658,9 +665,10 @@ static void Log_Lights(void *dev, int draw)
 **   draws: i, call (DIP DrawIndexedPrimitive, DP DrawPrimitive, DPUP, DIPUP), prim (D3DPRIMITIVETYPE), prims,
 **     verts (DIP / DIPUP: NumVertices; DP / DPUP: from the primitive count), stride (stream 0's, or the UP call's),
 **     fvf (the vertex shader: an FVF code), tex [stage 0, stage 1] (an index into textures, -1 none), view and proj
-**     (indices into views and projections, read back with GetTransform), world (16 floats), rs, ts, and texm only
+**     (indices into views and projections, read back with GetTransform), world (16 floats), world_bits, rs, rs_bits,
+**     ts, and texm only
 **     when a stage (0-7) has TEXTURETRANSFORMFLAGS other than DISABLE: one {s stage, ttf those flags, tci
-**     TEXCOORDINDEX, m D3DTS_TEXTUREs matrix} for each such stage (texture_matrices 1 in the head says so).
+**     TEXCOORDINDEX, m D3DTS_TEXTUREs matrix, m_bits} for each such stage (texture_matrices 1 in the head says so).
 ** Pointers and buffer offsets (start index, base vertex, min index) are left out: they differ run to run.
 */
 #define LOG_MATS	256
@@ -740,6 +748,15 @@ static void Buf_Floats(Buf *b, const float *m, int n)
 		Fmt_Float(t, m[i]);
 		Buf_Add(b, i ? ",%s" : "%s", t);
 	}
+	Buf_Add(b, "]");
+}
+
+/* the same floats as their binary32 bits, 8 hex digits each: exact, where Fmt_Float's 7 digits are not (O-DRW-3) */
+static void Buf_Bits(Buf *b, const float *m, int n)
+{
+	int i;
+	Buf_Add(b, "[");
+	for (i = 0; i < n; i++) Buf_Add(b, i ? ",\"%08lx\"" : "\"%08lx\"", *(const DWORD *)&m[i]);
 	Buf_Add(b, "]");
 }
 
@@ -853,6 +870,8 @@ static void Log_Tex_Matrices(void *dev, Buf *b)
 		((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 16 + n /* D3DTS_TEXTUREn */, m);
 		Buf_Add(b, "%s{\"s\":%d,\"ttf\":%lu,\"tci\":%lu,\"m\":", found ? "," : ",\"texm\":[", n, flags, index);
 		Buf_Floats(b, m, 16);
+		Buf_Add(b, ",\"m_bits\":");
+		Buf_Bits(b, m, 16);
 		Buf_Add(b, "}");
 		found = 1;
 	}
@@ -865,6 +884,7 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 	int v, p, t0, t1, n;
 	UINT i;
 	char t[32];
+	DWORD fog[2] = { 0, 0 };	/* FOGSTART, FOGEND as read: rs_bits */
 	Query_State(dev);
 	v = Log_Matrix(LogViews, &LogViewCount, Matrices[1]);
 	p = Log_Matrix(LogProjs, &LogProjCount, Matrices[2]);
@@ -874,18 +894,21 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 		"\"tex\":[%d,%d],\"view\":%d,\"proj\":%d,\"world\":", LogDrawCount ? ",\n" : "", LogDrawCount, calls[call],
 		type, prims, verts, call < 2 ? Stride0 : stride, Shader, t0, t1, v, p);
 	Buf_Floats(&LogDraws, Matrices[0], 16);
+	Buf_Add(&LogDraws, ",\"world_bits\":");
+	Buf_Bits(&LogDraws, Matrices[0], 16);
 	Buf_Add(&LogDraws, ",\"rs\":[");
 	for (i = 0; i < sizeof(LogStates) / sizeof(LogStates[0]); i++) {
 		DWORD x = 0;
 		((GetRenderStateType)VT(dev, SLOT_GETRENDERSTATE))(dev, LogStates[i], &x);
 		if (LogStates[i] == 36 || LogStates[i] == 37) {		/* FOGSTART, FOGEND: floats */
+			fog[LogStates[i] - 36] = x;
 			Fmt_Float(t, *(float *)&x);
 			Buf_Add(&LogDraws, i ? ",%s" : "%s", t);
 		} else {
 			Buf_Add(&LogDraws, i ? ",%lu" : "%lu", x);
 		}
 	}
-	Buf_Add(&LogDraws, "],\"ts\":[");
+	Buf_Add(&LogDraws, "],\"rs_bits\":{\"FOGSTART\":\"%08lx\",\"FOGEND\":\"%08lx\"},\"ts\":[", fog[0], fog[1]);
 	for (n = 0; n < 2; n++) {
 		Buf_Add(&LogDraws, n ? ",[" : "[");
 		for (i = 0; i < sizeof(LogStageStates) / sizeof(LogStageStates[0]); i++) {
@@ -919,7 +942,7 @@ static void Write_Draw_Log(int frame)
 	FILE *fp;
 	int i;
 	memset(&b, 0, sizeof(b));
-	Buf_Add(&b, "{\"format\":\"d3d8shot-drawlog 1\",\"texture_matrices\":1,\"shot\":\"%s\",\"frame\":%d,\n",
+	Buf_Add(&b, "{\"format\":\"d3d8shot-drawlog 2\",\"texture_matrices\":1,\"shot\":\"%s\",\"frame\":%d,\n",
 		TriggerName, frame);
 	Buf_Add(&b, "\"counts\":{\"draws\":%d,\"DIP\":%d,\"DP\":%d,\"DPUP\":%d,\"DIPUP\":%d,\"views\":%d,\"projections\":%d,"
 		"\"textures\":%d,\"lost\":%d},\n", LogDrawCount, LogCalls[0], LogCalls[1], LogCalls[2], LogCalls[3],
@@ -939,8 +962,12 @@ static void Write_Draw_Log(int frame)
 	}
 	Buf_Add(&b, "],\n\"views\":[\n");
 	for (i = 0; i < LogViewCount; i++) { if (i) Buf_Add(&b, ",\n"); Buf_Floats(&b, LogViews[i], 16); }
+	Buf_Add(&b, "],\n\"views_bits\":[\n");
+	for (i = 0; i < LogViewCount; i++) { if (i) Buf_Add(&b, ",\n"); Buf_Bits(&b, LogViews[i], 16); }
 	Buf_Add(&b, "],\n\"projections\":[\n");
 	for (i = 0; i < LogProjCount; i++) { if (i) Buf_Add(&b, ",\n"); Buf_Floats(&b, LogProjs[i], 16); }
+	Buf_Add(&b, "],\n\"projections_bits\":[\n");
+	for (i = 0; i < LogProjCount; i++) { if (i) Buf_Add(&b, ",\n"); Buf_Bits(&b, LogProjs[i], 16); }
 	Buf_Add(&b, "],\n\"sets\":[\n%s],\n\"draws\":[\n%s]}\n", LogSets.Text ? LogSets.Text : "",
 		LogDraws.Text ? LogDraws.Text : "");
 	_snprintf(name, sizeof(name) - 1, "%s\\shot_%s_%05d.json", Dir, TriggerName, frame);
