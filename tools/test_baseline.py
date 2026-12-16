@@ -1352,7 +1352,7 @@ class ExactMode(unittest.TestCase):
         ])
         rc, out = self._run_cli('compare-runs', a, c)
         self.assertEqual(rc, 1, out)
-        self.assertIn('audio: item 0: open m 1492_00_323Se.mp3 vs open m 1492_00_324Se.mp3', out)
+        self.assertIn('audio: item 0: open m 1492_00_323Se.mp3 at frame 1 vs open m 1492_00_324Se.mp3 at frame 1', out)
 
     def test_diff_packet_both_ways_and_keepalive(self):
         a = self._run_dir(self.tmp.name, 'a')
