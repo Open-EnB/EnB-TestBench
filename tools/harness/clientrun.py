@@ -877,7 +877,8 @@ def click_agree(pid, seconds, offscreen=False):
                 print(f'clicked I Agree (dialog 0x{h:X})', flush=True)
                 return
         time.sleep(0.01 if offscreen else 0.3)
-    print('terms box not seen: no "I Agree" click', flush=True)
+    print('terms box not seen: no "I Agree" click' + (' (with the audio proxy it is answered before it opens: '
+                                                      'early_dialogs.log)' if offscreen else ''), flush=True)
 
 
 def exit_report(antprox_out, last_input, killed):
