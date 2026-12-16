@@ -22,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace testserver {
 class CordService;
@@ -44,6 +45,7 @@ public:
     std::optional<enb::CordConnection> conn;
     std::optional<std::uint16_t> channel; // the server's reliable ordered channel, opened on the first send
     bool opened = false;
+    std::vector<std::uint8_t> handshake_bytes; // the client's datagrams up to the end of the handshake, for the log
     bool close_logged = false;
 };
 

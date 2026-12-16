@@ -15,13 +15,19 @@ import sys
 
 
 def lines(path, keep_time):
-    """The log's lines; the server's own loopback address (its first line names it: each run picks the first free
-    one) is written ADDR, and its little-endian bytes in a payload (the galaxy entry, CLIENT_REDIRECT) xxxxxxxx."""
+    """The log's lines, masked (see mask)."""
     if os.path.isdir(path):
         path = os.path.join(path, 'testserver.log')
+    with open(path, encoding='utf-8', errors='replace') as f:
+        return mask(f, keep_time)
+
+
+def mask(log, keep_time):
+    """A server log's lines; the server's own loopback address (its first line names it: each run picks the first free
+    one) is written ADDR, and its little-endian bytes in a payload (the galaxy entry, CLIENT_REDIRECT) xxxxxxxx."""
     out, address, packed = [], None, None
-    for line in open(path, encoding='utf-8', errors='replace'):
-        line = line.rstrip('\n')
+    for line in log:
+        line = line.rstrip('\r\n')
         if address is None:
             m = re.search(r'listening on (\d+)\.(\d+)\.(\d+)\.(\d+)', line)
             if m:

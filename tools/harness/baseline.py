@@ -73,6 +73,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import machine                                  # noqa: E402
+sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
+import logcmp                                   # noqa: E402  (the test server's log: masking, byte ranges)
 
 SCHEMA = 1
 LOGS = ('e2e.log', 'events.log', 'antprox.out', 'd3d8shot.log', 'camera.txt', 'camera-track.txt', 'messages.log')
@@ -2759,13 +2761,47 @@ _PKT_LIVE_UP = re.compile(r'Sending \[0x([0-9a-fA-F]+)\] via \w+ = received (\w+
 _PKT_LIVE_DOWN = re.compile(r'<SERVER TO CLIENT UDP> -+> ([0-9a-fA-F]+) \[([0-9a-fA-F]+)\].*= sent (\w+)$')
 
 
+# the test server's message lines (tools/testserver/src/msglog.cpp): the line number, then either the message log's
+# 'CONN <-|-> WHAT' (<- from the client) or antreplay's 'CONN: received|sent WHAT'; ' | HEX' is the payload
+_PKT_TS_LINE = re.compile(r'(?:t=\d+ )?#(\d+) (.*)$')
+_PKT_TS_PLAIN = re.compile(r'(\S+) (<-|->) (.*)$')
+_PKT_TS_REPLAY = re.compile(r'(.*?connection #\d+): (received|sent) (.*)$')
+
+
+def _testserver_item(text):
+    """'received|sent CONN WHAT[ | HEX]' of a test server line (after its number), None for one that is no message."""
+    head, bar, payload = text.partition(' | ')
+    m = _PKT_TS_REPLAY.match(head)
+    if m:
+        conn, kind, what = m.groups()
+    else:
+        m = _PKT_TS_PLAIN.match(head)
+        if not m:
+            return None
+        conn, arrow, what = m.groups()
+        kind = 'received' if arrow == '<-' else 'sent'
+    return f'{kind} {conn} {what}{bar}{payload}'
+
+
+def _testserver_log(run_dir):
+    """{line number: the rest of the line} of a run folder's testserver.log, addresses masked (logcmp.mask)."""
+    path = os.path.join(run_dir, 'testserver.log')
+    if not os.path.isfile(path):
+        return {}
+    found = (_PKT_TS_LINE.match(line) for line in logcmp.lines(path, False))
+    return {int(m.group(1)): m.group(2) for m in found if m}
+
+
 def exact_packets_dir(run_dir):
     """A run folder's events.log -> {scenario: ['received|sent NAME [BYTES]', ...]} in exact log order,
-    without skipping keep-alives/time requests or reordering same-millisecond packets."""
+    without skipping keep-alives/time requests or reordering same-millisecond packets. A test server run's messages
+    are 'received|sent CONN NAME ... [ | PAYLOAD]': events.log says which scenario each line number fell in, and
+    testserver.log, where the run has it, what the line holds (with the lines written after e2e's last read)."""
     out, cur = {}, None
     path = os.path.join(run_dir, 'events.log')
     if not os.path.isfile(path):
         return out
+    server, seen, last = _testserver_log(run_dir), [], 0      # seen: (scenario, line number, its place)
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
             m = re.match(r'\s*[\d.]+ (\S+)\s+(.*)', line)
@@ -2778,6 +2814,14 @@ def exact_packets_dir(run_dir):
             elif src == 'proxy' and cur and re.search(r': mark (\S+)', text) and text.split(': mark ')[1].split()[0] == cur:
                 out[cur] = []
             elif src == 'antprox' and cur:
+                mt = _PKT_TS_LINE.match(text) if text.startswith('t=') else None
+                if mt:
+                    number = int(mt.group(1))
+                    last = max(last, number)
+                    item = _testserver_item(server.get(number, mt.group(2)))
+                    if item:
+                        out[cur].append(item)
+                    continue
                 mc = _PKT_REPLAY.search(text)
                 if mc:
                     kind, name, rest = mc.groups()
@@ -2795,18 +2839,29 @@ def exact_packets_dir(run_dir):
                     op, length_hex, name = m2.groups()
                     tag = name if name != 'OP_' else 'OP_' + op
                     out[cur].append(f'sent {tag} {int(length_hex, 16)}')
+    if cur and last:
+        out[cur] += filter(None, (_testserver_item(server[n]) for n in sorted(server) if n > last))
     return out
+
+
+def _packet_pair_text(a, b):
+    """Two differing messages: the payload's byte ranges when that is all that differs, else both, cut short."""
+    ha, _, pa = a.partition(' | ')
+    hb, _, pb = b.partition(' | ')
+    if ha == hb and pa and pb:
+        return f'{ha}: {logcmp.byte_ranges(pa, pb)}'
+    return f'{a[:160]} vs {b[:160]}'
 
 
 def packet_exact_diff(pa, pb):
     """First differing message between two packet lists, or None when equal."""
     for k, (a, b) in enumerate(zip(pa, pb)):
         if a != b:
-            return f'packets {len(pa)} vs {len(pb)}: message {k}: {a} vs {b}'
+            return f'packets {len(pa)} vs {len(pb)}: message {k}: {_packet_pair_text(a, b)}'
     if len(pa) != len(pb):
         n = min(len(pa), len(pb))
         msg, side = (pa[n], 'first') if len(pa) > n else (pb[n], 'second')
-        return f'packets {len(pa)} vs {len(pb)}: message {n}: {msg} only in {side}'
+        return f'packets {len(pa)} vs {len(pb)}: message {n}: {msg[:160]} only in {side}'
     return None
 
 

@@ -59,7 +59,7 @@ pixels exactly.
 - Values: `timeGetTime` / `GetTickCount` 0x60000000 + elapsed ms; `QueryPerformanceFrequency` 3000000, QPC 50 per
   unit; wall clock 2004-03-16 12:00:00 UTC + elapsed (`GetSystemTime(AsFileTime)`, `GetLocalTime`), time zone UTC
   (`GetTimeZoneInformation` bias 0, TIME_ZONE_ID_UNKNOWN); `GetMessageTime` the virtual ms.
-- Real time: the main thread's sleeps and waits still take their real time, and each Present waits until the real
+- The random key seed: the program's own GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and the\n  GetCurrentProcessId after them answer constants (`SecureRandomClass::Generate_Seed` 0x9E36E0; test-server.md §9).\n- Real time: the main thread's sleeps and waits still take their real time, and each Present waits until the real
   time since install has caught up with the virtual clock (it never runs ahead of the wall clock).
 
 Three calls this needed, each found by a run:
@@ -387,6 +387,6 @@ passes, the lag light off. The census's 'login screen frame-exact' now holds fro
 | virtualize: done | every clock read above, the main thread's sleeps and timed waits; Bink's and Miles' clocks |
 | barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
 | layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle, the login page's 1 ms); Get_Milliseconds' origin (`D3D8SHOT_CLOCK_REBASE`: the login backdrop, and every W3D sync time) |
-| gate (phase 3) | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase): the spec above (stamps = ClientSent + K, the answer a fixed number of pumps later) |
+| gate (phase 3): done | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase). Built as the network gate (test-server.md §9, 2026-12-16): three test-server scenarios, three runs each on retail and on ours, equal in shots, draw logs and every server `t=` within one path of `ts_account`'s slot click (two paths, not the gate's) |
 | input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed |
 | harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads |

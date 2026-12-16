@@ -608,6 +608,48 @@ class Packets(unittest.TestCase):
             self.assertEqual(rc, 0, out)
 
 
+class TestServerPackets(unittest.TestCase):
+    """compare-runs' exact packets of a test server run (--testserver): both directions with their payloads, the
+    scenario of each line from events.log, the line itself from testserver.log."""
+
+    def run_dir(self, tmp, name, address, login='0a0b0c', t=100, tail=True):
+        d = os.path.join(tmp, name)
+        os.makedirs(d)
+        packed = bytes(int(x) for x in reversed(address.split('.'))).hex()
+        server = [f't=0 #1 server -- scenario "s", listening on {address}: auth 3800',
+                  f't={t} #2 global#1 -- connected',
+                  f't={t} #3 global#1 <- GLOBAL_CONNECT (0x006d) 3 bytes | 010203',
+                  f't={t} #4 sector#1 -> CLIENT_REDIRECT (0x0036) 6 bytes (sector 1070 at {address}:3500) | 2e04{packed}',
+                  f't={t} #5 Global connection #1: received LOGIN 0x0002, 3 bytes | {login}']
+        with open(os.path.join(d, 'testserver.log'), 'w', newline='\r\n') as f:
+            f.write('\n'.join(server) + '\n')
+        read = server[:4] if tail else server        # e2e stops reading before the server's last line
+        with open(os.path.join(d, 'events.log'), 'w') as f:
+            f.write(f'    0.00 antprox {read[0]}\n    0.00 e2e     scenario a\n'
+                    + ''.join(f'    1.00 antprox {x}\n' for x in read[1:]))
+        return d
+
+    def test_both_ways_with_payloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = baseline.exact_packets_dir(self.run_dir(tmp, 'one', '127.0.0.2'))
+            self.assertEqual(one['a'], [
+                'received global#1 GLOBAL_CONNECT (0x006d) 3 bytes | 010203',
+                'sent sector#1 CLIENT_REDIRECT (0x0036) 6 bytes (sector 1070 at ADDR:3500) | 2e04xxxxxxxx',
+                'received Global connection #1 LOGIN 0x0002, 3 bytes | 0a0b0c'])
+            # another loopback address, another pace and e2e having read every line: the same
+            two = baseline.exact_packets_dir(self.run_dir(tmp, 'two', '127.0.0.7', t=900, tail=False))
+            self.assertIsNone(baseline.packet_exact_diff(one['a'], two['a']))
+            three = baseline.exact_packets_dir(self.run_dir(tmp, 'three', '127.0.0.2', login='0a0bff'))
+            self.assertEqual(baseline.packet_exact_diff(one['a'], three['a']),
+                             'packets 3 vs 3: message 2: received Global connection #1 LOGIN 0x0002, 3 bytes: bytes 2')
+
+    def test_without_the_server_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = self.run_dir(tmp, 'one', '127.0.0.2', tail=False)
+            os.remove(os.path.join(d, 'testserver.log'))     # a stored run keeps events.log
+            self.assertEqual(len(baseline.exact_packets_dir(d)['a']), 3)
+
+
 def make_set_run(sdir, run, order=('a', 'b'), box=None, packets=None, stored=True, logs=None):
     """A run of a set: one session folder holding every scenario's result, shots and draw logs; stored=True adds the
     store's manifest (set, order, scenarios) and packets.json."""
