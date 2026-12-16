@@ -13,7 +13,8 @@ import detswitches  # noqa: E402
 FOUND = {'D3D8SHOT_BARRIER_LOADER': '94A070,C01280', 'D3D8SHOT_BARRIER_EXIT': '40C39C',
          'D3D8SHOT_CLOCK_NOADVANCE': '9CF013', 'D3D8SHOT_CLOCK_REBASE': 'B72FF8,BE3A6C',
          'D3D8SHOT_CLOCK_LOADPRESENT': '742835,7446FD',
-         'D3D8SHOT_LODTRACE_AT': '96F180,96F4B5,C07540,C07548,C0754C'}
+         'D3D8SHOT_LODTRACE_AT': '96F180,96F4B5,C07540,C07548,C0754C',
+         'D3D8SHOT_BARRIER_RELEASE': '9FBA30,9FBA57,9FBB49'}
 
 
 def fake_detcensus(found, calls, returncode=0):
@@ -74,7 +75,7 @@ class Apply(Base):
     def apply(self, env, found=FOUND, returncode=0):
         return detswitches.apply(env, self.exe, self.cache, fake_detcensus(found, self.calls, returncode))
 
-    def test_sets_all_six(self):
+    def test_sets_all_seven(self):
         env = {}
         line = self.apply(env)
         self.assertEqual(env, FOUND)

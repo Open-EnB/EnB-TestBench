@@ -8,8 +8,9 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 ## How to run it
 
 One flag turns the whole layer on: `python tools/harness/e2e.py run SCN --det` (`detrun.py` runs take it by
-default). `--det` sets `D3D8SHOT_CLOCK=virtual` and the draw log; every `virtual*` run then gets the five
-exe-specific switches below (barrier loader and exit, no-advance, rebase, load presents) from `tools/harness/detswitches.py`,
+default). `--det` sets `D3D8SHOT_CLOCK=virtual` and the draw log; every `virtual*` run then gets the
+exe-specific switches below (the barriers for the loader, one-shot workers and WWAudio's release thread, no-advance,
+rebase, load presents) from `tools/harness/detswitches.py`,
 called where `clientrun.py` prepares a client's environment (`use_proxy`: e2e, detrun, `clientrun.py run`, the
 test server's `run`). They are derived from the exe about to start (and the .map beside it), cached by their
 SHA-256 in `.work/det-switches-cache.json`, and written to the run's output (e2e.log). A variable already set wins
@@ -25,6 +26,7 @@ SHA-256 in `.work/det-switches-cache.json`, and written to the run's output (e2e
 | `D3D8SHOT_CLOCK=virtual-fast` | virtual, without real sleeps or pacing (e2e misses its first event with it: below) |
 | `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` | the frame barrier for the texture loader (phase 2, below): retail `94A070,C01280`, ours (client-exact of 2026-12-14) `94A080,C00FA0` |
 | `D3D8SHOT_BARRIER_EXIT=START,...` | one-shot workers finished at the next Present (below): retail `40C39C`, ours `40561E` (the lightmap worker) |
+| `D3D8SHOT_BARRIER_RELEASE=START,SITE,SITE` | virtual only: WWAudio's delayed-release thread passes only at a Present that finds its virtual deadline passed (the release barrier, below): retail `9FBA30,9FBA57,9FBB49`, ours `9FBA40,9FBA67,9FBB59` |
 | `D3D8SHOT_CLOCK_NOADVANCE=ADDR,...` | the main thread's timed waits returning (two levels up) to ADDR do not move the virtual clock: the lock spin of `FastCriticalSectionClass::Thread_Safe_Set_Flag`, retail `9CF013`, ours `9CF023` (residue 4 below) |
 | `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` | virtual only: Get_Milliseconds' origin (read before the layer loads, on the real clock) set to the virtual clock's start: retail `B72FF8,BE3A6C`, ours `B72FF8,BE3A5C` (the login page, 6 below) |
 | `D3D8SHOT_CLOCK_LOADPRESENT=PACKETS,FRAME` | virtual only: a Present made by the loading screen's render in the packet loop (`SpaceClientClass::Process_Packets`) leaves the clock; the frame's own loading render keeps its step: retail and ours `742835,7446FD` (the flight, 7 below) |
@@ -92,7 +94,7 @@ own addresses (`.work/log/oc1-show.txt` style output from `detcensus.py show --m
 | `GetTimeZoneInformation` | 5 / 4 | main | authlogin (2), `ftime`, `time` | **virtualize** (UTC) |
 | `GetMessageTime` | 54 / 54 | main | 0x4314C0, 0x4307A0 (the input path) | **virtualize** (done); when input arrives is phase 4 |
 | `Sleep` | 6 / 6 | main only | WinMain 4000 ms (the splash), Miles 1-2 ms (5) | **virtualize** (done, still real) |
-| `WaitForSingleObject` | 58359 / 60411 | texture loader 17383, Miles 7658 + 1113, main 31954, Bink 236, WWAudio 15 | loader: `Switch_Thread` <- `LoaderThreadClass::Thread_Function` 0x949FA0 (1 ms each); main: `Switch_Thread` <- `SpaceClientClass::Render` (1 ms, each world frame), Bink polls (0 ms), Miles' mutex mss32+0x12704 / +0x13E9A (INFINITE); Miles' timer thread (1 and 5 ms) | main's timed waits **virtualize** (done); loader **barrier**; Miles **harmless** for draws (audio, phase 5); Bink **harmless** (the movie is frame-exact) |
+| `WaitForSingleObject` | 58359 / 60411 | texture loader 17383, Miles 7658 + 1113, main 31954, Bink 236, WWAudio 15 | loader: `Switch_Thread` <- `LoaderThreadClass::Thread_Function` 0x949FA0 (1 ms each); main: `Switch_Thread` <- `SpaceClientClass::Render` (1 ms, each world frame), Bink polls (0 ms), Miles' mutex mss32+0x12704 / +0x13E9A (INFINITE); Miles' timer thread (1 and 5 ms) | main's timed waits **virtualize** (done); loader **barrier**; Miles **harmless** for draws (audio, phase 5); Bink **harmless** (the movie is frame-exact); the WWAudio release thread's `WaitForSingleObject(event, 2000 + rand() % 1000)` **barrier** (below) |
 | `WaitForMultipleObjects` | 196 / 116 | Bink thread (0 ms polls), main and Miles once (INFINITE) | binkw32+0x1DA24 | **harmless** |
 | `CreateThread` | 6 / 6 | main | the threads below | - |
 | network (WS2_32) | not hooked | main (TCPMgr, UDP) | `SetClientTimePacketClass::Process_Packet` sets `ServerTimeOffset` from the server's stamps and the arrival | **gate** (phase 3) |
@@ -105,7 +107,7 @@ Threads (retail and ours alike; `detcensus.py show`, `all_threads`):
 | texture loader | `ThreadClass::Internal_Thread_Function` 0x9DEE60 running `LoaderThreadClass::Thread_Function` 0x949FA0 | `beginthread` <- `ThreadClass::Execute` | **barrier**: v7 / v8 created two texture kinds in the other order (`texture_life.kinds` 17 / 18 swapped); one task per loop, queue root `_BackgroundQueue` at 0xC01280 in retail |
 | Miles service / timer | mss32+0x1530, mss32+0x20C30 | mss32 | **harmless** for draws (audio events: phase 5); its QPC reads are virtual |
 | Bink I/O (two) | binkw32+0x1D940 | binkw32 | **harmless** (the movie's frames are equal in every virtual run) |
-| WWAudio delayed release | `WWAudioThreadsClass::Delayed_Release_Thread_Proc` 0x9FBA30 | `beginthread` <- `Add_Delayed_Release_Object` | **harmless** (frees sounds) |
+| WWAudio delayed release | `WWAudioThreadsClass::Delayed_Release_Thread_Proc` 0x9FBA30 | `beginthread` <- `Add_Delayed_Release_Object` | **barrier** (`D3D8SHOT_BARRIER_RELEASE`, below). Not harmless, as this table said until 2026-12-16: freeing a 3D sound frees its attached render object (the sound's destructor hands its HLOD to `Release_Later`, SoundSceneObj.cpp:141-142, flushed by the main thread), so the frame its particle emitters leave the scene was the thread's real-time wake |
 | system threads (ntdll thread pool, the driver, COM) | ntdll+0x54F80 etc. | Windows | not patched; read the real clock |
 | never started in retail | `LandClass::Update_Lightmap_Threaded` 0x46DDD0 (its worker `Lightmap_Thread` 0x46D880, thunk 0x40C39C) and `SettingsStoreClass::Start_Check_Thread` 0x7CB8A0: no reference to either function or to its thunk (0x404958, 0x40D7E7) anywhere in client.exe | - | **harmless** (dead code; the exit barrier below would serve the lightmap worker in a build that calls it) |
 | the lkey check | `Check_Thread_Proc` (thunk 0x406E56), created by `SettingsStoreClass::Unknown_7CB6F0`'s CreateThread 0x7CB816, polled with GetExitCodeThread every frame of the login and game tasks | 0x7CB6F0 | first 90 minutes (virtual) after the settings store is made (`NextLKeyCheckTime = now + 5400000`), then every 15-115: no scenario reaches it. **gate** (an HTTP check) and the exit barrier (`D3D8SHOT_BARRIER_EXIT=406E56`) |
@@ -587,14 +589,80 @@ the longest 235 ms); 618 s a run against the final battery's 615 s. flight's own
   (`python tools/harness/audiolog.py build`) before the next battery. The same tree's `build/d3d8shot/detclock.c`
   is older than the key-seed fix (0d621bf).
 
+## The release barrier: WWAudio's delayed-release thread (builder wwrelease, 2026-12-16)
+
+**What it was.** `WWAudioThreadsClass::Delayed_Release_Thread_Proc` (retail 0x9FBA30, ours 0x9FBA40; wwaudio
+Threads.cpp) is created lazily by the first `Add_Delayed_Release_Object` and loops on
+`WaitForSingleObject(m_hDelayedReleaseEvent, 2000 + rand() % 1000)`; each pass (unless `AIL_background()`) frees the
+sounds whose release time, `TIMEGETTIME() + delay` taken on the main thread, has passed. The census called it harmless
+(frees sounds). It is not: a 3D sound's destructor hands its attached render object to `Release_Later`
+(SoundSceneObj.cpp:141-142), the main thread's `Flush_Release_List` (`WWAudioClass::On_Frame_Update`) frees it the
+next frame, and with an HLOD its particle emitters die and their buffers leave the scene. The release time was
+virtual, but the pass came when the thread woke on the real clock, so the frame those objects left at was each exe's
+real speed: play1 under `--det` freed them at frame 3275 in ours and 3269 in EA retail (builder partlife's Frida
+trace, `C:\EnBDevelopment\EnB\.work\partlife-20261216`), the LOD optimizer saw 6 empty particle buffers more or
+fewer, a particle batch drew 69 more triangles at 3345, and the LOD cascade followed (TestBench PR #11's trace).
+
+**The thread, found.** Its waits are `call ebx` with WaitForSingleObject's import loaded into ebx once at its start
+(`mov ebx, [0xC43E78]`), once before the loop and once at its end, each after `add edx, 0x7D0; push edx; mov edx,
+[m_hDelayedReleaseEvent]; push edx`: return addresses retail 0x9FBA57 / 0x9FBB49, ours 0x9FBA67 / 0x9FBB59
+(`detcensus.py barrier`, the function's start from the map). The thread is created after the layer patched the
+imports (by the first delayed release, frame 2805 in play1), so ebx holds the hook. Its other wait, Miles'
+`AIL_lock_mutex` inside the pass (mss32r+0x1884 <- 0x9FBA85), is left alone.
+
+**Its rand() is per thread.** client.exe's `rand` (0xA28A31) is the static multithreaded CRT's:
+`_getptd()->_holdrand` (+0x14), which `_initptd` (0xA2E19E) sets to 1 in every thread `_beginthread` makes. The
+thread's own rand calls are the only ones on it, so its timeouts are 2041, 2467, 2334, 2500, 2169, ... in every run
+and both exes: the final-gate censuses (play1 in the default set's sessions, before this barrier) show the first
+wait 2041 ms and the next 81 summing to 206015 ms in retail and ours alike, exactly that sequence.
+
+**The barrier (`D3D8SHOT_BARRIER_RELEASE=START,SITE,SITE`, virtual only; detclock.c).** The thread's wait at a SITE
+is due at BASE + its timeout in virtual ms. BASE is the clock at its creation for the first wait (read in the
+CreateThread hook before the thread can run: `_beginthread`'s `_tiddata` names the start at +0x48) and the clock at
+which its last pass was let go for every later one. It waits on its event and on an event of the layer's, in real
+time, as long as it takes. At each Present of the main thread, after the clock has moved to the new frame, the layer
+lets it go when the clock is at or past its due time and waits (real time, 2 s at most, a give-up counted and logged)
+until it is parked again (or gone: its own event, End_Delayed_Release_Thread at shutdown, still ends it at once). A
+thread created and not yet parked is waited for (bounded) at the next Present, so its first due time is known before
+it could be. The pass, its frees and the `Release_Later` it makes thus happen at the same Present in every run and in
+every exe; the main thread is the only one moving the clock and is held while the pass runs, so the pass reads one
+virtual time. Each pass is a line in `detclock.log` (`release: pass N at frame F, virtual V ms (due D, timeout T
+ms): parked again after R ms`); `detclock.json` counts them (`release`); `python tools/harness/detcensus.py releases
+RUN RUN...` lists each run's passes and where they part from the first run's.
+
+Deadlocks: the pass takes `m_ListMutex` (taken by the main thread only inside `Add_Delayed_Release_Object` and the
+flush, never across a Present) and Miles' mutex (held by Miles' timer thread for its service, which waits on nothing
+of ours). The hold and the network gate act after `Detclock_Present` returns, the loader barrier before the clock
+moves; none waits on the release thread, and the release thread waits on none of them.
+
+**Measured** (retail 249f8524, ours client-exact of 2026-12-14, `--det --testserver replay`, `detrun --parallel 3`:
+three clients at once, so each ran at another real speed than alone; `.work/detrun/wwrel-*` of the wwrelease
+worktree):
+
+| Runs | Release passes | Ours against retail |
+|---|---|---|
+| play1 alone, retail x2 + ours x1, `D3D8SHOT_LODTRACE=3200-3400` | 35 in each run at the same frames, virtual ms and timeouts (`detcensus.py releases`): 321 470 611 ... 3088 3266 3416 ... 6450; the same as an earlier retail run made alone; the thread created by the main thread at frame 199, first due 9341 ms; every pass parked again within 2.1 ms, no give-up | the LOD trace equal at 3276 (NumObjects 116, TotalCost 23829.125: the 6 empty particle buffers are gone) and in every frame 3200-3400 but 3346 (NumObjects 99 in both, TotalCost 23935.0625 against 23866.0625: +69) and 3347 (one object's LOD, its consequence) |
+| the default set (26 scenarios, one session), retail x2 + ours x1 | 228 in each session at the same frames, virtual ms and timeouts; 225-250 ms of real waiting in a whole session | retail against retail **26 / 26 SAME**; ours against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128 and 1-3 pixels of texture-matrix ulps, below); quit_menu equal in all three |
+
+What is left in ours against retail is not this thread's and not timing: ours repeats it exactly run to run (the
+untraced and the draw-traced play1 differ from retail by the same value), retail against retail is equal. A draw trace
+of play1 3300-5590 (`D3D8SHOT_DRAWTRACE`, retail and ours, `drawtrace.py diff --at 5584`) shows it: one world-space
+particle batch (textures 3b02561b905f5507 128x128 and 75cd7aef055fc33e 64x64, identity world matrix) draws 315
+triangles in ours against 246 in retail at frame 3345 only (the LOD trace's +69 at 3346, added outside the
+optimizer's array: its TotalCost is the listed objects' costs + 655 against + 586), and from frame 4432 on the same
+textures' batch draws 266 against 211 every frame; at 4433 a stage-1 texture offset is 0.90000093 in ours against
+0.9; meshes at (-42794, -83151) are drawn more often in retail at 4713-4757, their UV mappers part at 5059 and give
+play1_p52's 1 pixel (draw 44, stage 0 m[8] 0.8072486 against 0.8072481). A particle count client-exact gets wrong
+(or reads from memory laid out differently): for the EnB client.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
 |---|---|
 | virtualize: done | every clock read above, the main thread's sleeps and timed waits; Bink's and Miles' clocks |
-| barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
+| barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); WWAudio's delayed-release thread: done (`D3D8SHOT_BARRIER_RELEASE`, per exe, 2026-12-16); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
 | layer fix (flight) | the loading screen's per-packet Presents out of the clock (`D3D8SHOT_CLOCK_LOADPRESENT`: play1's sector entry, 7 above) and e2e's `wait-since` by the virtual clock |
 | layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle, the login page's 1 ms); Get_Milliseconds' origin (`D3D8SHOT_CLOCK_REBASE`: the login backdrop, and every W3D sync time) |
 | gate (phase 3): done | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase). Built as the network gate (test-server.md §9, 2026-12-16): three test-server scenarios, three runs each on retail and on ours, equal in shots, draw logs and every server `t=` within one path of `ts_account`'s slot click (two paths, not the gate's: the proxy's draws-stable signature, fixed 2026-12-16, above) |
 | input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed. The hold (2026-12-16): e2e's steps can no longer go out after their frame (the default set's 1-frame jitter); the draws-stable line on virtual ms and texture serials (ts_account's slot-click split) |
-| harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads. Except Miles' own main-thread sleeps (AIL_close_stream waiting for its timer thread): out of the virtual clock since 2026-12-16 (Miles_Wait, above) |
+| harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, system threads. Except Miles' own main-thread sleeps (AIL_close_stream waiting for its timer thread): out of the virtual clock since 2026-12-16 (Miles_Wait, above) |

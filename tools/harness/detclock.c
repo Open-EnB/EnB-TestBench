@@ -38,6 +38,10 @@
 **   D3D8SHOT_BARRIER_EXIT START[,START...] (hex): one-shot worker threads with this start address (the address
 **                   CreateThread is given: retail's LandClass::Lightmap_Thread is reached through its thunk 40C39C,
 **                   0x46E01E) finish at the first Present after they were created (below)
+**   D3D8SHOT_BARRIER_RELEASE START,SITE[,SITE...] (hex): virtual only: the WWAudio delayed-release thread's passes at
+**                   Presents (below). START: WWAudioThreadsClass::Delayed_Release_Thread_Proc (the _beginthread start),
+**                   SITE: the return addresses after its two WaitForSingleObject(event, 2000 + rand() % 1000) calls.
+**                   Retail 9FBA30,9FBA57,9FBB49; ours (client-exact) 9FBA40,9FBA67,9FBB59
 **   D3D8SHOT_DIR    where detclock.json (the census), detclock_frames.txt (one line per Present) and detclock.log go
 **
 ** Reach. The import tables of the program and of every module loaded from the program's folder (its DLLs: binkw32,
@@ -90,6 +94,23 @@
 ** as the main thread sees it, exactly at the first Present after its creation: a zero-timeout wait on its handle in
 ** the frame it was created answers WAIT_TIMEOUT without asking; at the next Present the main thread waits until it
 ** has exited (bounded, 10 s), so every later poll finds it done.
+** The release barrier (D3D8SHOT_BARRIER_RELEASE, 2026-12-16): WWAudioThreadsClass::Delayed_Release_Thread_Proc
+** (retail 0x9FBA30, wwaudio Threads.cpp) loops on WaitForSingleObject(event, 2000 + rand() % 1000) and each pass frees
+** the sounds whose release time (virtual: Add_Delayed_Release_Object's TIMEGETTIME() + delay) has passed. A 3D sound's
+** destructor hands its attached render object (an HLOD with particle emitters) to Release_Later, which the main
+** thread's WWAudioClass::On_Frame_Update flushes: so the frame at which those objects leave the scene was the frame
+** the thread happened to wake in real time (play1: ours at 3275, retail 3269; the LOD optimizer's inputs and the
+** particle batches parted from there). Under the barrier the thread's wait at a SITE counts virtual ms: it is due at
+** BASE + its timeout, BASE being the clock when it was created (its first wait; the main thread's CreateThread call,
+** read before the thread runs) or when its last pass was let go. It stays parked (a real wait on its event and the
+** layer's own) until a Present of the main thread finds the clock at or past that: the main thread then lets it go and
+** waits (real time, 2 s at most, a give-up logged) until it is parked again or gone. So every pass, and every
+** Release_Later it makes, falls at the same Present in every run and in every exe. Its event (End_Delayed_Release_
+** Thread, at shutdown) still ends it at once. rand() is the static CRT's per-thread one (_getptd()->_holdrand, set to
+** 1 by _initptd in _beginthread: 0xA2E19E), so the timeouts are 2041, 2467, 2334, ... in every run. A thread created
+** and not yet parked is waited for (bounded) at the next Present, so its first deadline is known before it can pass.
+** Each pass is logged: "release: pass N at frame F, virtual V ms (due D, timeout T ms): parked again after R ms"
+** (detcensus.py releases compares runs).
 ** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
 ** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart. Not while the harness
@@ -233,6 +254,22 @@ static DWORD			TraceFrom = 0, TraceTo = 0;
 static DWORD			LoadPacketsRa = 0, LoadFrameRa = 0;	/* D3D8SHOT_CLOCK_LOADPRESENT */
 static DWORD			LoadPresents = 0, FramePresents = 0;	/* Presents decided by each of the two */
 static DWORD			LoadDepthMin = 0xFFFFFFFF, LoadDepthMax = 0, FrameDepthMin = 0xFFFFFFFF, FrameDepthMax = 0;
+/* D3D8SHOT_BARRIER_RELEASE (the release barrier) */
+#define RELSITES		4
+static DWORD			RelStart = 0, RelSites[RELSITES];
+static int				RelSiteCount = 0;
+static HANDLE			RelGo = NULL;		/* auto-reset: the main thread lets the parked thread go */
+static DWORD			RelTid = 0;			/* the thread (its first wait at a SITE) */
+static DWORD			RelCreator = 0;		/* the thread that created it (0: not seen created) */
+static DWORD			RelBornFrame = 0;
+static unsigned __int64	RelBorn = 0;		/* the clock at its creation: its first wait's base */
+static unsigned __int64	RelBase = 0;		/* the clock when its last pass was let go: the next wait's base */
+static unsigned __int64	RelDue = 0;			/* when its current wait is due */
+static DWORD			RelTimeout = 0;
+static volatile LONG	RelParked = 0;
+static volatile LONG	RelGone = 0;
+static DWORD			RelWaits = 0, RelPasses = 0, RelGiveUps = 0, RelBirthWaits = 0;
+static double			RelMs = 0;
 
 typedef LONG (WINAPI *NtQueryInformationThreadType)(HANDLE, int, void *, ULONG, ULONG *);
 typedef HANDLE (WINAPI *OpenThreadType)(DWORD, BOOL, DWORD);
@@ -749,10 +786,130 @@ static DWORD WINAPI H_SleepEx(DWORD ms, BOOL alertable)
 	return REAL(F_SLEEPEX, DWORD (WINAPI *)(DWORD, BOOL))(ms, alertable);
 }
 
+/* ------------------------------------------------------------------------------------------------------------ */
+/* the release barrier (D3D8SHOT_BARRIER_RELEASE; the header says why) */
+
+/* a jmp rel32 thunk's target (incremental linking), else v */
+static DWORD Thunk_Target(DWORD v)
+{
+	const unsigned char *b = (const unsigned char *)v;
+	if (v && Readable(b, 5) && b[0] == 0xE9) return v + 5 + *(const LONG *)(b + 1);
+	return v;
+}
+
+static int Release_Site(DWORD ra)
+{
+	int i;
+	for (i = 0; i < RelSiteCount; i++) if (RelSites[i] == ra) return 1;
+	return 0;
+}
+
+/* the release thread's wait at a SITE: due BASE + ms (virtual); parked until the main thread lets it go (WAIT_TIMEOUT,
+   its pass runs) or its event comes (the program ends it: the real wait's answer) */
+static DWORD Release_Wait(HANDLE h, DWORD ms, DWORD ra)
+{
+	HANDLE hs[2];
+	DWORD r, tid = GetCurrentThreadId(), err = GetLastError();
+	unsigned __int64 base;
+	int first = 0;
+	EnterCriticalSection(&Lock);
+	if (RelTid && RelTid != tid) {			/* another thread at the site: not ours to hold */
+		LeaveCriticalSection(&Lock);
+		SetLastError(err);
+		return WaitForSingleObject_Real(h, ms);
+	}
+	if (!RelTid) {
+		RelTid = tid;
+		first = 1;
+		base = RelCreator ? RelBorn : Now;
+	}
+	else base = RelBase;
+	RelDue = base + (unsigned __int64)ms * U_PER_MS;
+	RelTimeout = ms;
+	RelWaits++;
+	LeaveCriticalSection(&Lock);
+	if (first) {
+		Clog("release: the delayed-release thread is %lu (its wait at %08lX), created by thread %lu at frame %lu; first due "
+			"%.3f ms (timeout %lu ms)%s\n", tid, ra, RelCreator, RelBornFrame, (double)(__int64)RelDue / U_PER_MS,
+			ms, RelCreator == 0 ? " (not seen created: its base is the clock at its first wait, which is not exact)" :
+			RelCreator != MainTid ? " (created off the main thread: its base is not exact)" : "");
+	}
+	InterlockedExchange((LONG *)&RelParked, 1);
+	hs[0] = h;
+	hs[1] = RelGo;
+	SetLastError(err);
+	r = REAL(F_WAITFORMULTIPLEOBJECTS, DWORD (WINAPI *)(DWORD, const HANDLE *, BOOL, DWORD))(2, hs, FALSE, INFINITE);
+	if (r == WAIT_OBJECT_0 + 1) return WAIT_TIMEOUT;		/* let go (the main thread cleared RelParked) */
+	err = GetLastError();
+	InterlockedExchange((LONG *)&RelParked, 0);
+	InterlockedExchange((LONG *)&RelGone, 1);
+	Clog("release: the thread's wait answered %lu at frame %lu (its event: the program ends it)\n", r, Presents);
+	SetLastError(err);
+	return r;
+}
+
+/* a real wait (2 s at most) until the release thread is parked again or gone; 0 on a give-up */
+static int Release_Parked_Wait(LARGE_INTEGER *t0)
+{
+	LARGE_INTEGER t;
+	int spins = 0;
+	for (;;) {
+		if (RelParked || RelGone) return 1;
+		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
+		QueryPerformanceCounter(&t);
+		if ((t.QuadPart - t0->QuadPart) * 1000 / RealFreq.QuadPart > 2000) return RelParked || RelGone;
+	}
+}
+
+/* at the main thread's Present, after the clock moved: a thread created and not yet parked is waited for; a parked
+   one whose wait is due is let go, and waited for until it is parked again */
+static void Release_Pass(void)
+{
+	LARGE_INTEGER t0, t;
+	int due;
+	unsigned __int64 when, deadline;
+	DWORD n, timeout;
+	double ms;
+	if (!RelGo || GetCurrentThreadId() != MainTid || RelGone) return;
+	if (RelCreator && !RelTid) {
+		RelBirthWaits++;
+		QueryPerformanceCounter(&t0);
+		if (!Release_Parked_Wait(&t0)) {
+			RelGiveUps++;
+			Clog("release: the thread created at frame %lu not parked 2 s after Present %lu: given up\n", RelBornFrame, Presents);
+		}
+	}
+	EnterCriticalSection(&Lock);
+	due = RelTid && !RelGone && RelParked && Now >= RelDue;
+	if (due) {
+		InterlockedExchange((LONG *)&RelParked, 0);
+		RelBase = Now;
+		RelPasses++;
+	}
+	when = Now;
+	deadline = RelDue;
+	timeout = RelTimeout;
+	n = RelPasses;
+	LeaveCriticalSection(&Lock);
+	if (!due) return;
+	QueryPerformanceCounter(&t0);
+	SetEvent(RelGo);
+	due = Release_Parked_Wait(&t0);
+	QueryPerformanceCounter(&t);
+	ms = (double)((t.QuadPart - t0.QuadPart) * 1000) / (double)RealFreq.QuadPart;
+	RelMs += ms;
+	if (!due) RelGiveUps++;
+	Clog("release: pass %lu at frame %lu, virtual %.3f ms (due %.3f, timeout %lu ms): %s after %.2f ms\n", n, Presents,
+		(double)(__int64)when / U_PER_MS, (double)(__int64)deadline / U_PER_MS, timeout,
+		!due ? "NOT parked again (given up)" : RelGone ? "gone" : "parked again", ms);
+}
+
 static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 {
 	DWORD r;
 	Count(F_WAITFORSINGLEOBJECT, ((DWORD *)&h) - 1, 2, ms, 1);
+	if (RelGo && ms != 0 && ms != INFINITE && GetCurrentThreadId() != MainTid && Release_Site(((DWORD *)&h)[-1]))
+		return Release_Wait(h, ms, ((DWORD *)&h)[-1]);
 	if (LoaderTid && GetCurrentThreadId() == LoaderTid) {
 		InterlockedExchange((LONG *)&LoaderParked, 1);
 		r = REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
@@ -776,7 +933,17 @@ static HANDLE WINAPI H_CreateThread(LPSECURITY_ATTRIBUTES sa, DWORD stack, LPTHR
 {
 	DWORD tid = 0, ra = ((DWORD *)&sa)[-1];
 	HANDLE h;
-	Count(F_CREATETHREAD, ((DWORD *)&sa) - 1, 6, 0, 0);
+	unsigned __int64 now = Count(F_CREATETHREAD, ((DWORD *)&sa) - 1, 6, 0, 0);
+	/* the release thread (the static CRT's _beginthread: its _tiddata's start at +0x48): its creation's clock, read
+	   before it can run, is its first wait's base */
+	if (RelGo && !RelCreator && param && Module_Of((DWORD)start) >= 0 && Module_Of((DWORD)param) < 0
+		&& Readable((char *)param + 0x48, 4) && Thunk_Target(*(DWORD *)((char *)param + 0x48)) == RelStart) {
+		EnterCriticalSection(&Lock);
+		RelCreator = GetCurrentThreadId();
+		RelBorn = now;
+		RelBornFrame = Presents + 1;
+		LeaveCriticalSection(&Lock);
+	}
 	h = REAL(F_CREATETHREAD, HANDLE (WINAPI *)(LPSECURITY_ATTRIBUTES, DWORD, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD))(
 		sa, stack, start, param, flags, &tid);
 	if (tidp) *tidp = tid;
@@ -1134,6 +1301,9 @@ static void Write_Census(void)
 		"\"frame_presents\": %lu, \"frame_depths\": [%ld, %ld]},\n",
 		LoadPacketsRa, LoadFrameRa, LoadPresents, LoadPresents ? (long)LoadDepthMin : -1L, LoadPresents ? (long)LoadDepthMax : -1L,
 		FramePresents, FramePresents ? (long)FrameDepthMin : -1L, FramePresents ? (long)FrameDepthMax : -1L);
+	fprintf(f, "\"release\": {\"start\": \"0x%08lX\", \"tid\": %lu, \"creator\": %lu, \"born_frame\": %lu, \"waits\": %lu, "
+		"\"passes\": %lu, \"give_ups\": %lu, \"birth_waits\": %lu, \"gone\": %ld, \"ms\": %.1f},\n",
+		RelStart, RelTid, RelCreator, RelBornFrame, RelWaits, RelPasses, RelGiveUps, RelBirthWaits, RelGone, RelMs);
 	fprintf(f, "\"modules\": [");
 	for (i = 0; i < ModuleCount; i++) {
 		fprintf(f, "%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
@@ -1360,6 +1530,20 @@ void Detclock_Init(HMODULE self)
 			while (*q == ',' || *q == ' ') q++;
 		}
 	}
+	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_BARRIER_RELEASE", v, sizeof(v)) && strchr(v, ',')) {
+		char *q = v;
+		RelStart = Thunk_Target((DWORD)strtoul(q, &q, 16));
+		while (*q == ',' || *q == ' ') q++;
+		while (*q && RelSiteCount < RELSITES) {
+			DWORD a = (DWORD)strtoul(q, &q, 16);
+			if (a) RelSites[RelSiteCount++] = a;
+			while (*q == ',' || *q == ' ') q++;
+			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
+		}
+		if (RelStart && RelSiteCount) RelGo = CreateEventA(NULL, FALSE, FALSE, NULL);
+		Clog("release barrier (D3D8SHOT_BARRIER_RELEASE): start %08lX, %d wait sites%s\n", RelStart, RelSiteCount,
+			RelGo ? "" : ": off");
+	}
 	if (GetEnvironmentVariableA("D3D8SHOT_BARRIER_LOADER", v, sizeof(v)) && strchr(v, ',')) {
 		LoaderSite = strtoul(v, NULL, 16);
 		LoaderQueue = strtoul(strchr(v, ',') + 1, NULL, 16);
@@ -1478,6 +1662,7 @@ void Detclock_Present(void)
 	SpinAdvances = 0;
 	FrameHash = 2166136261UL;
 	LeaveCriticalSection(&Lock);
+	if (Mode == 2) Release_Pass();
 	InterlockedIncrement((LONG *)&WatchPresents);
 	if (Mode == 2 && !FastSleep && RealFreq.QuadPart) {
 		LARGE_INTEGER t;

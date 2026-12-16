@@ -47,6 +47,41 @@ def read_ready(path):
     return dict(line.strip().split('=', 1) for line in open(path) if '=' in line)
 
 
+class MadeOnce:
+    """A cross-process lock (an atomic mkdir beside REPO's .work/testserver) around making a recorded scenario's files:
+    parallel runs in a fresh tree (detrun --parallel) all find a file missing and would write it at once (2026-12-16:
+    two of three play1 runs failed on the same .trace.jsonl). The holder makes it; the others wait, then find it made.
+    A lock older than STALE seconds is taken over (a holder that died)."""
+    STALE = 600
+
+    def __init__(self, name):
+        self.dir = os.path.join(REPO, '.work', 'testserver', name + '.making')
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.dir), exist_ok=True)
+        t0 = time.time()
+        while True:
+            try:
+                os.mkdir(self.dir)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - os.path.getmtime(self.dir) > self.STALE:
+                        os.rmdir(self.dir)
+                        continue
+                except OSError:
+                    pass
+                if time.time() - t0 > 2 * self.STALE:
+                    raise SystemExit(f'{self.dir}: held for {2 * self.STALE} s; remove it if no run is making files')
+                time.sleep(0.5)
+
+    def __exit__(self, *exc):
+        try:
+            os.rmdir(self.dir)
+        except OSError:
+            pass
+
+
 def world_file(scenario):
     """The scenario's [World] File (relative to the repository; under .work/: recorded game data stays out of git),
     made from its Capture (a recording in machine.py's recordings folder) and Channel when missing; or None."""
@@ -57,7 +92,9 @@ def world_file(scenario):
     if not ini.has_option('World', 'File'):
         return None
     path = os.path.join(REPO, ini.get('World', 'File'))
-    if not os.path.isfile(path):
+    with MadeOnce('world'):
+        if os.path.isfile(path):
+            return path
         import machine
         capture = os.path.join(machine.get('recordings'), ini.get('World', 'Capture'))
         r = subprocess.run([sys.executable, os.path.join(HERE, 'world_from_trace.py'), capture,
@@ -68,7 +105,13 @@ def world_file(scenario):
 
 
 def replay_files(scenario):
-    """Generates any missing [RecordingN] File under .work/ from its Capture via replay_from_trace.py."""
+    """Generates any missing [RecordingN] File under .work/ from its Capture via replay_from_trace.py (one process at
+    a time: MadeOnce)."""
+    with MadeOnce('replay'):
+        _replay_files(scenario)
+
+
+def _replay_files(scenario):
     import configparser
     ini = configparser.ConfigParser(strict=False, comment_prefixes=(';', '#'), interpolation=None)
     ini.optionxform = str

@@ -133,5 +133,47 @@ class ReplayFromTraceTest(unittest.TestCase):
             ])
 
 
+class MadeOnceTest(unittest.TestCase):
+    """run.py's lock around making recorded files: one maker at a time, a dead holder's lock taken over."""
+
+    def setUp(self):
+        import importlib
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = importlib.import_module('run')
+        self.repo, self.run.REPO = self.run.REPO, self.tmp.name
+
+    def tearDown(self):
+        self.run.REPO = self.repo
+        self.tmp.cleanup()
+
+    def test_one_at_a_time(self):
+        import threading
+        import time
+        inside, most = [0], [0]
+
+        def make():
+            with self.run.MadeOnce('replay'):
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+                time.sleep(0.2)
+                inside[0] -= 1
+        ts = [threading.Thread(target=make) for _ in range(3)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(most[0], 1)
+        self.assertFalse(os.path.exists(self.run.MadeOnce('replay').dir))
+
+    def test_stale_lock_taken_over(self):
+        lock = self.run.MadeOnce('world')
+        os.makedirs(lock.dir)
+        old = os.path.getmtime(lock.dir) - 2 * lock.STALE
+        os.utime(lock.dir, (old, old))
+        with lock:
+            self.assertTrue(os.path.isdir(lock.dir))
+        self.assertFalse(os.path.exists(lock.dir))
+
+
 if __name__ == '__main__':
     unittest.main()
