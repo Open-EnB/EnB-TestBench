@@ -806,7 +806,7 @@ static int Release_Site(DWORD ra)
 
 /* the release thread's wait at a SITE: due BASE + ms (virtual); parked until the main thread lets it go (WAIT_TIMEOUT,
    its pass runs) or its event comes (the program ends it: the real wait's answer) */
-static DWORD Release_Wait(HANDLE h, DWORD ms)
+static DWORD Release_Wait(HANDLE h, DWORD ms, DWORD ra)
 {
 	HANDLE hs[2];
 	DWORD r, tid = GetCurrentThreadId(), err = GetLastError();
@@ -830,7 +830,7 @@ static DWORD Release_Wait(HANDLE h, DWORD ms)
 	LeaveCriticalSection(&Lock);
 	if (first) {
 		Clog("release: the delayed-release thread is %lu (its wait at %08lX), created by thread %lu at frame %lu; first due "
-			"%.3f ms (timeout %lu ms)%s\n", tid, ((DWORD *)&h)[-1], RelCreator, RelBornFrame, (double)(__int64)RelDue / U_PER_MS,
+			"%.3f ms (timeout %lu ms)%s\n", tid, ra, RelCreator, RelBornFrame, (double)(__int64)RelDue / U_PER_MS,
 			ms, RelCreator == 0 ? " (not seen created: its base is the clock at its first wait, which is not exact)" :
 			RelCreator != MainTid ? " (created off the main thread: its base is not exact)" : "");
 	}
@@ -909,7 +909,7 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 	DWORD r;
 	Count(F_WAITFORSINGLEOBJECT, ((DWORD *)&h) - 1, 2, ms, 1);
 	if (RelGo && ms != 0 && ms != INFINITE && GetCurrentThreadId() != MainTid && Release_Site(((DWORD *)&h)[-1]))
-		return Release_Wait(h, ms);
+		return Release_Wait(h, ms, ((DWORD *)&h)[-1]);
 	if (LoaderTid && GetCurrentThreadId() == LoaderTid) {
 		InterlockedExchange((LONG *)&LoaderParked, 1);
 		r = REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);

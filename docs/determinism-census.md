@@ -589,6 +589,54 @@ the longest 235 ms); 618 s a run against the final battery's 615 s. flight's own
   (`python tools/harness/audiolog.py build`) before the next battery. The same tree's `build/d3d8shot/detclock.c`
   is older than the key-seed fix (0d621bf).
 
+## The release barrier: WWAudio's delayed-release thread (builder wwrelease, 2026-12-16)
+
+**What it was.** `WWAudioThreadsClass::Delayed_Release_Thread_Proc` (retail 0x9FBA30, ours 0x9FBA40; wwaudio
+Threads.cpp) is created lazily by the first `Add_Delayed_Release_Object` and loops on
+`WaitForSingleObject(m_hDelayedReleaseEvent, 2000 + rand() % 1000)`; each pass (unless `AIL_background()`) frees the
+sounds whose release time, `TIMEGETTIME() + delay` taken on the main thread, has passed. The census called it harmless
+(frees sounds). It is not: a 3D sound's destructor hands its attached render object to `Release_Later`
+(SoundSceneObj.cpp:141-142), the main thread's `Flush_Release_List` (`WWAudioClass::On_Frame_Update`) frees it the
+next frame, and with an HLOD its particle emitters die and their buffers leave the scene. The release time was
+virtual, but the pass came when the thread woke on the real clock, so the frame those objects left at was each exe's
+real speed: play1 under `--det` freed them at frame 3275 in ours and 3269 in EA retail (builder partlife's Frida
+trace, `C:\EnBDevelopment\EnB\.work\partlife-20261216`), the LOD optimizer saw 6 empty particle buffers more or
+fewer, a particle batch drew 69 more triangles at 3345, and the LOD cascade followed (TestBench PR #11's trace).
+
+**The thread, found.** Its waits are `call ebx` with WaitForSingleObject's import loaded into ebx once at its start
+(`mov ebx, [0xC43E78]`), once before the loop and once at its end, each after `add edx, 0x7D0; push edx; mov edx,
+[m_hDelayedReleaseEvent]; push edx`: return addresses retail 0x9FBA57 / 0x9FBB49, ours 0x9FBA67 / 0x9FBB59
+(`detcensus.py barrier`, the function's start from the map). The thread is created after the layer patched the
+imports (by the first delayed release, frame 2805 in play1), so ebx holds the hook. Its other wait, Miles'
+`AIL_lock_mutex` inside the pass (mss32r+0x1884 <- 0x9FBA85), is left alone.
+
+**Its rand() is per thread.** client.exe's `rand` (0xA28A31) is the static multithreaded CRT's:
+`_getptd()->_holdrand` (+0x14), which `_initptd` (0xA2E19E) sets to 1 in every thread `_beginthread` makes. The
+thread's own rand calls are the only ones on it, so its timeouts are 2041, 2467, 2334, 2500, 2169, ... in every run
+and both exes: the final-gate censuses (play1 in the default set's sessions, before this barrier) show the first
+wait 2041 ms and the next 81 summing to 206015 ms in retail and ours alike, exactly that sequence.
+
+**The barrier (`D3D8SHOT_BARRIER_RELEASE=START,SITE,SITE`, virtual only; detclock.c).** The thread's wait at a SITE
+is due at BASE + its timeout in virtual ms. BASE is the clock at its creation for the first wait (read in the
+CreateThread hook before the thread can run: `_beginthread`'s `_tiddata` names the start at +0x48) and the clock at
+which its last pass was let go for every later one. It waits on its event and on an event of the layer's, in real
+time, as long as it takes. At each Present of the main thread, after the clock has moved to the new frame, the layer
+lets it go when the clock is at or past its due time and waits (real time, 2 s at most, a give-up counted and logged)
+until it is parked again (or gone: its own event, End_Delayed_Release_Thread at shutdown, still ends it at once). A
+thread created and not yet parked is waited for (bounded) at the next Present, so its first due time is known before
+it could be. The pass, its frees and the `Release_Later` it makes thus happen at the same Present in every run and in
+every exe; the main thread is the only one moving the clock and is held while the pass runs, so the pass reads one
+virtual time. Each pass is a line in `detclock.log` (`release: pass N at frame F, virtual V ms (due D, timeout T
+ms): parked again after R ms`); `detclock.json` counts them (`release`); `python tools/harness/detcensus.py releases
+RUN RUN...` lists each run's passes and where they part from the first run's.
+
+Deadlocks: the pass takes `m_ListMutex` (taken by the main thread only inside `Add_Delayed_Release_Object` and the
+flush, never across a Present) and Miles' mutex (held by Miles' timer thread for its service, which waits on nothing
+of ours). The hold and the network gate act after `Detclock_Present` returns, the loader barrier before the clock
+moves; none waits on the release thread, and the release thread waits on none of them.
+
+RELEASE_MEASURED
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
