@@ -361,6 +361,13 @@ class ParallelTest(unittest.TestCase):
                     detrun.main(['s', '--retail', '1', '--no-lock', '--out', os.path.join(tmp, 'out')])
             self.assertNotIn(lock_file, seen[0])
 
+    def test_busy_seconds(self):
+        self.assertEqual(detrun.busy_seconds([]), 0.0)
+        self.assertEqual(detrun.busy_seconds([(0, 10), (20, 25)]), 15.0)        # a wait for the lock left out
+        self.assertEqual(detrun.busy_seconds([(0, 10), (5, 12), (11, 13)]), 13.0)
+        self.assertTrue(detrun._TAKEN_RE.match('clientlock.py: slot 2 of 4 taken by detrun-ours-1 after 3 s'))
+        self.assertTrue(detrun._TAKEN_RE.match('clientlock.py: lock taken by detrun-retail-1 after 0 s'))
+
 
 class HealthTest(unittest.TestCase):
     def test_counts_timeouts_and_lost_bytes(self):

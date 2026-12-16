@@ -252,6 +252,24 @@ def _unique_out_dir(base=DEFAULT_OUT_BASE):
 
 
 _OUT_LOCK = threading.Lock()
+_TAKEN_RE = re.compile(r'^clientlock\.py: (?:lock|slot \d+ of \d+) taken by ')
+TAKEN = {}          # log_path -> the time its run's clientlock said it took the lock (its client starts then)
+
+
+def busy_seconds(spans):
+    """The length of the union of [start, end] spans: the time some client of the batch was running, the waits for
+    the lock (other builders' runs) left out."""
+    total, cur_s, cur_e = 0.0, None, None
+    for s_, e_ in sorted(spans):
+        if cur_e is None or s_ > cur_e:
+            if cur_e is not None:
+                total += cur_e - cur_s
+            cur_s, cur_e = s_, e_
+        else:
+            cur_e = max(cur_e, e_)
+    if cur_e is not None:
+        total += cur_e - cur_s
+    return total
 
 
 def _run_one(cmd, env, log_path, prefix='  '):
@@ -262,6 +280,8 @@ def _run_one(cmd, env, log_path, prefix='  '):
                             text=True, encoding='utf-8', errors='replace')
     with open(log_path, 'w', encoding='utf-8', newline='\n') as logf:
         for line in proc.stdout:
+            if _TAKEN_RE.match(line):
+                TAKEN[log_path] = time.time()
             logf.write(line)
             logf.flush()
             with _OUT_LOCK:
@@ -371,11 +391,17 @@ def main(argv=None):
     lock_desc = ('no (--no-lock)' if args.no_lock else 'no lock script' if not use_lock
                  else 'a slot each' if args.parallel > 1 else 'yes')
 
+    spans = []
+
     def one(label, cmd, env, log_path):
         idx = order[label]
         print(f'detrun: [{idx}/{len(runs)}] {label}: starting (lock={lock_desc})', flush=True)
+        t0 = time.time()
         rc, secs = _run_one(cmd, env, log_path, prefix=f'  [{label}] ' if args.parallel > 1 else '  ')
-        print(f'detrun: [{idx}/{len(runs)}] {label}: finished exit={rc} in {secs:.1f}s', flush=True)
+        start = TAKEN.get(log_path, t0)
+        spans.append((start, t0 + secs))
+        print(f'detrun: [{idx}/{len(runs)}] {label}: finished exit={rc} in {secs:.1f}s'
+              + (f' ({start - t0:.0f}s of it waiting for the lock)' if start - t0 >= 1 else ''), flush=True)
         return rc, secs
 
     t_all = time.time()
@@ -389,8 +415,9 @@ def main(argv=None):
     for label, _ in runs:
         print(health_line(label, run_health(run_dirs[label])), flush=True)
     run_rcs = {label: rc for label, (rc, _) in results.items()}
-    print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time'
-          f' (the runs\' own times add up to {sum(s for _, s in results.values()):.1f}s)', flush=True)
+    print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time, '
+          f'{busy_seconds(spans):.1f}s of it with a client of this batch running (the waits for the lock left out; '
+          f'the runs\' own times add up to {sum(s for _, s in results.values()):.1f}s)', flush=True)
 
     retail_labels = [label for label, kind in runs if kind == 'retail']
     ours_labels = [label for label, kind in runs if kind == 'ours']

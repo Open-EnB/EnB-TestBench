@@ -139,6 +139,18 @@ class LockTest(unittest.TestCase):
             t.join()
         self.assertLess(time.time() - clientlock.read_json(self.p['owner'])['t'], 5)
 
+    def test_write_json_waits_for_a_reader(self):
+        path = os.path.join(self.tmp.name, 'x.json')
+        clientlock.write_json(path, {'a': 1})
+        if sys.platform == 'win32':
+            f = open(path)              # a reader holds it: the move fails until it lets go
+            with mock.patch.object(clientlock.time, 'sleep', lambda s: None):
+                self.assertFalse(clientlock.write_json(path, {'a': 2}, tries=3))
+            f.close()
+            self.assertFalse(os.path.exists(path + f'.{os.getpid()}.tmp'))
+        self.assertTrue(clientlock.write_json(path, {'a': 3}))
+        self.assertEqual(clientlock.read_json(path), {'a': 3})
+
 
 class DeskguardTest(unittest.TestCase):
     def test_launch_flags(self):

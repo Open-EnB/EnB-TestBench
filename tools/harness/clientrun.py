@@ -791,7 +791,7 @@ def click_agree(pid, seconds, offscreen=False):
                 user32.PostMessageW(b, 0x00F5, 0, 0)       # BM_CLICK
                 print(f'clicked I Agree (dialog 0x{h:X})', flush=True)
                 return
-        time.sleep(0.05 if offscreen else 0.3)
+        time.sleep(0.01 if offscreen else 0.3)
     print('terms box not seen: no "I Agree" click', flush=True)
 
 

@@ -85,11 +85,23 @@ def read_json(path):
         return None
 
 
-def write_json(path, obj):
+def write_json(path, obj, tries=40):
+    """Atomic: a temporary file moved over path. On Windows the move fails while another process has path open (a
+    reader); it is tried again for up to about 2 s. True when written; False (the temporary file removed) if not."""
     tmp = f'{path}.{os.getpid()}.tmp'
     with open(tmp, 'w') as f:
         json.dump(obj, f)
-    os.replace(tmp, path)
+    for i in range(tries):
+        try:
+            os.replace(tmp, path)
+            return True
+        except PermissionError:
+            time.sleep(0.05)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return False
 
 
 def _rmdir_with(d, *files):
@@ -264,7 +276,10 @@ class Ticket:
         self.refresh()
 
     def refresh(self):
-        write_json(self.path, dict(self.data, t=time.time()))
+        try:
+            write_json(self.path, dict(self.data, t=time.time()))
+        except OSError:
+            pass                    # the next refresh tries again; a ticket lives TICKET_FRESH seconds
 
     def remove(self):
         try:
@@ -283,6 +298,12 @@ def tickets(p):
         return out
     for name in os.listdir(p['queue']):
         if not name.endswith('.json'):
+            if name.endswith('.tmp'):
+                try:
+                    if time.time() - os.path.getmtime(os.path.join(p['queue'], name)) > 60:
+                        os.remove(os.path.join(p['queue'], name))
+                except OSError:
+                    pass
             continue
         path = os.path.join(p['queue'], name)
         t = read_json(path)
