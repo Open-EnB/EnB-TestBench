@@ -41,6 +41,8 @@
 **             CreateThread (the static CRT's _beginthread calls it: client.exe 0xA26C2C passes threadstart and its
 **             _tiddata, whose +0x48 is the real start, recorded as the thread's crt_start)
 **   winmm:    timeGetTime          user32: GetMessageTime
+**   virtual, the program's own imports only, outside the census: GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA
+**             and the GetCurrentProcessId after them answer constants (the random key seed, at Patch_Seed)
 ** The clock is reached from d3d8.dll's DLL_PROCESS_ATTACH: client.exe loads D3D8.DLL in WW3D::Init (dx8wrapper.cpp,
 ** WinMain 0x526DE0); WinMain's one earlier clock read (StartupTickCount = GetTickCount(), 0xBDBE4C) is never read
 ** back (client.py refs: its only reference is that write).
@@ -888,6 +890,90 @@ static int Patch_Module(Module *mod)
 	return patched;
 }
 
+/* ------------------------------------------------------------------------------------------------------------ */
+/* the random key seed (virtual only) */
+
+/* SecureRandomClass::Generate_Seed (client.exe 0x9E36E0, run once, by the first SecureRandomClass) seeds the key
+   generator from GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA (all 128 bytes of each name buffer, the stack
+   garbage behind the NUL too), time(), GetCurrentProcessId and GetTickCount: the keys, and so the bytes on the
+   wire, differed between runs. The two clocks are virtual already; the program's own imports of the other four
+   answer constants. GetCurrentProcessId is constant only for the call that follows GetUserNameA on the same thread
+   (Generate_Seed's, its only other input there; anything else gets the real id). */
+static DWORD	SeedPidThread;
+
+static BOOL WINAPI H_GetDiskFreeSpaceA(LPCSTR root, LPDWORD spc, LPDWORD bps, LPDWORD free_clusters, LPDWORD total)
+{
+	if (spc) *spc = 8;
+	if (bps) *bps = 512;
+	if (free_clusters) *free_clusters = 0x00100000;
+	if (total) *total = 0x00200000;
+	return TRUE;
+}
+
+/* the name, then zeros to the buffer's end */
+static BOOL Seed_Name(LPSTR buf, LPDWORD size, const char *name, DWORD counted_nul)
+{
+	DWORD n = (DWORD)strlen(name);
+	if (!size || !buf || *size <= n) { SetLastError(ERROR_BUFFER_OVERFLOW); if (size) *size = n + 1; return FALSE; }
+	memset(buf, 0, *size);
+	memcpy(buf, name, n);
+	*size = n + counted_nul;
+	return TRUE;
+}
+
+static BOOL WINAPI H_GetComputerNameA(LPSTR buf, LPDWORD size)
+{
+	return Seed_Name(buf, size, "DETCLOCK", 0);
+}
+
+static BOOL WINAPI H_GetUserNameA(LPSTR buf, LPDWORD size)
+{
+	SeedPidThread = GetCurrentThreadId();
+	return Seed_Name(buf, size, "detclock", 1);
+}
+
+static DWORD WINAPI H_GetCurrentProcessId(void)
+{
+	if (SeedPidThread && SeedPidThread == GetCurrentThreadId()) {
+		SeedPidThread = 0;
+		return 1000;
+	}
+	return GetCurrentProcessId();
+}
+
+static void Patch_Seed(Module *mod)
+{
+	static const struct { const char *name; void *hook; } Seed[4] = {
+		{ "GetDiskFreeSpaceA", (void *)H_GetDiskFreeSpaceA }, { "GetComputerNameA", (void *)H_GetComputerNameA },
+		{ "GetUserNameA", (void *)H_GetUserNameA }, { "GetCurrentProcessId", (void *)H_GetCurrentProcessId },
+	};
+	unsigned char *base = (unsigned char *)mod->base;
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	IMAGE_IMPORT_DESCRIPTOR *imp;
+	int patched = 0;
+	if (!dir->VirtualAddress) return;
+	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
+		IMAGE_THUNK_DATA *names, *funcs;
+		int i, k;
+		if (!imp->OriginalFirstThunk) continue;
+		names = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+		funcs = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+		for (k = 0; names[k].u1.AddressOfData; k++) {
+			const char *n;
+			if (names[k].u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
+			n = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)names[k].u1.AddressOfData))->Name;
+			for (i = 0; i < 4; i++) {
+				if (strcmp(n, Seed[i].name)) continue;
+				Patch((void **)&funcs[k].u1.Function, Seed[i].hook);
+				patched++;
+				break;
+			}
+		}
+	}
+	Clog("key seed (SecureRandomClass::Generate_Seed): %d of %s's imports answer constants\n", patched, mod->name);
+}
+
 /* every module of the program's folder in the loader's list, patched once; one no longer listed marked dead */
 static void Patch_All(void)
 {
@@ -933,6 +1019,7 @@ static void Patch_All(void)
 			seen[ModuleCount] = 1;
 			ModuleCount++;
 			Clog("module %s at %08lX (code %08lX-%08lX): %d imports patched\n", m->name, base, m->lo, m->hi, Patch_Module(m));
+			if (Mode == 2 && (HMODULE)base == GetModuleHandleA(NULL)) Patch_Seed(m);
 		}
 	}
 	for (i = 0; i < ModuleCount; i++) {

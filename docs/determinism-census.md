@@ -59,7 +59,7 @@ pixels exactly.
 - Values: `timeGetTime` / `GetTickCount` 0x60000000 + elapsed ms; `QueryPerformanceFrequency` 3000000, QPC 50 per
   unit; wall clock 2004-03-16 12:00:00 UTC + elapsed (`GetSystemTime(AsFileTime)`, `GetLocalTime`), time zone UTC
   (`GetTimeZoneInformation` bias 0, TIME_ZONE_ID_UNKNOWN); `GetMessageTime` the virtual ms.
-- Real time: the main thread's sleeps and waits still take their real time, and each Present waits until the real
+- The random key seed: the program's own GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and the\n  GetCurrentProcessId after them answer constants (`SecureRandomClass::Generate_Seed` 0x9E36E0; test-server.md §9).\n- Real time: the main thread's sleeps and waits still take their real time, and each Present waits until the real
   time since install has caught up with the virtual clock (it never runs ahead of the wall clock).
 
 Three calls this needed, each found by a run:

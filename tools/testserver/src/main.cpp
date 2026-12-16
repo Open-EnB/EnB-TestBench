@@ -175,6 +175,7 @@ public:
     std::optional<enb::TcpStreamConnection> tcp;
     bool dead_ = false;
     bool opened_ = false;
+    std::vector<std::uint8_t> key_bytes_; // what the client sent up to the end of the key exchange, for the log
     std::uint64_t *sent_to_port = nullptr; // the gate's count for the client's port (Server::tcp_sent_)
 };
 
@@ -519,6 +520,9 @@ private:
             g.dead_ = true;
         } else if (got > 0) {
             std::span<const std::uint8_t> chunk(reinterpret_cast<const std::uint8_t *>(buffer), got);
+            if (!g.opened_) {
+                g.key_bytes_.insert(g.key_bytes_.end(), chunk.begin(), chunk.end());
+            }
             while (!chunk.empty()) {
                 const auto taken = g.tcp->receive(chunk);
                 if (taken == 0) {
@@ -529,7 +533,7 @@ private:
         }
         if (!g.opened_ && g.tcp->state() == enb::TcpState::open) {
             g.opened_ = true;
-            log_.event(g.name_, "key exchange done: RC4 both ways");
+            log_.message(g.name_, "--", "key exchange done: RC4 both ways", g.key_bytes_);
         }
         if (g.tcp->state() == enb::TcpState::failed) {
             log_.event(g.name_, "key exchange or frame failed: closed");

@@ -386,11 +386,16 @@ What still differs, each attributed:
   pointers, the same value twice) and, ours only, LOGIN byte 128 (0x60 against retail's 0xB8 in every run) and
   GLOBAL_CREATE_CHARACTER bytes 528-538 (garbage in one run of three, zero in the others and in every retail run).
   Every `t=` is equal: the server answered every message at the same virtual ms in all runs.
-- **The client's random keys**: the global server's RSA-wrapped RC4 key and the EA-UDP handshake's session key
-  are one byte longer or shorter from run to run (detnet_gate.txt's `in=`: 80 / 81, 750 / 751), from
-  `SecureRandomClass::Generate_Seed` (0x9E36E0), which mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and
-  time(). The decoded messages are equal; for the clock layer (a virtual GetDiskFreeSpaceA) if the bytes on the wire
-  are to repeat.
+- **The client's random keys** (fixed the same morning): the global server's RSA-wrapped RC4 key and the EA-UDP
+  handshake's session key were one byte longer or shorter from run to run (detnet_gate.txt's `in=`: 80 / 81,
+  750 / 751): `SecureRandomClass::Generate_Seed` (0x9E36E0) mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA
+  (all 128 bytes of each name buffer), time(), GetCurrentProcessId and GetTickCount. The two clocks were virtual;
+  under `virtual*` detclock.c now answers the other four in the program's own imports with constants
+  (`Patch_Seed`; the process id only for the call after GetUserNameA). The server logs what the client sent for
+  each key exchange (the `key exchange done` / `handshake done` lines' payload), so `logcmp.py` compares the keys:
+  two retail `ts_charcreate` runs (2026-12-16 05:19-05:21) give all three equal (80, 89 and 88 bytes), `in=` equal
+  in every sync, 14 of 14 shots equal, and 3 of 30 server lines differing in the client bytes above (names'
+  leftovers, heap pointers) only. Ours not run.
 - **The character-select slot click** (`ts_account` step 55, `click gadget select.slot1`): runs take one of two
   paths. In one, the proxy logs a draws-stable line at frame 5031 (80 draws) and the next quiet wait ends at 5077;
   in the other, the draws do not settle until 5108 and the shots after it come 73-121 frames later. Retail

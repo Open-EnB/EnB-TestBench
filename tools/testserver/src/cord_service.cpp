@@ -163,13 +163,17 @@ void CordService::receive(SOCKET s, bool handshake) {
             it = peers_.insert_or_assign(key, std::move(peer)).first;
         }
         CordPeer &peer = *it->second;
+        if (!peer.opened) {
+            peer.handshake_bytes.insert(peer.handshake_bytes.end(), datagram.begin(), datagram.end());
+        }
         const auto result = peer.conn->receive(datagram, port);
         if (result == enb::CordReceiveResult::rejected) {
             log_.event(peer.name_, std::string("a ") + (handshake ? "handshake" : "data") + " datagram rejected");
         }
         if (!peer.opened && peer.conn->state() == enb::CordState::open) {
             peer.opened = true;
-            log_.event(peer.name_, "handshake done (session key exchanged with the server's RSA key)");
+            log_.message(peer.name_, "--", "handshake done (session key exchanged with the server's RSA key)",
+                         peer.handshake_bytes);
         }
         read_messages(peer);
     }
