@@ -1,8 +1,8 @@
 """The e2e battery: every stored retail baseline set run on one client, in the store's order, then compared.
 
     python tools/harness/battery.py retail TAG [--only NAME ...] [--no-verify]
-    python tools/harness/battery.py ours   TAG [--exe PATH]          our one client build (default this tree's)
-    python tools/harness/battery.py exact  TAG [--exe PATH]          the two-stage exact image, run as retail is
+    python tools/harness/battery.py ours   TAG [--exe PATH]          ours: the two-stage exact image, run as retail is
+                                                                    (D326; `exact` is the same); --exe another build
     python tools/harness/battery.py verify TAG [--only NAME ...]     only the compares of an earlier battery
 
 Each set runs from the stored database state (`baseline.py inputs --apply-db`; Net7.exe restarted before the space
@@ -61,7 +61,7 @@ def retail_client():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('which', choices=['retail', 'ours', 'exact', 'verify'])
+    ap.add_argument('which', choices=['retail', 'ours', 'exact', 'verify'])   # exact: ours since D326
     ap.add_argument('tag', help='the battery\'s folder under .work/e2e')
     ap.add_argument('--exe', help='ours / exact: the exe (default this tree\'s build)')
     ap.add_argument('--only', nargs='+', metavar='NAME', help='only these sets (names as in SETS)')
@@ -86,12 +86,12 @@ def main(argv=None):
 
     py = sys.executable
     if a.which != 'verify':
-        inst = {'retail': 'bat-r', 'ours': 'bat-o', 'exact': 'bat-x'}[a.which]
+        inst = {'retail': 'bat-r', 'ours': 'bat-x', 'exact': 'bat-x'}[a.which]
         client = ['--instance', inst]
         if a.which == 'retail':
             client += ['--retail']
-        elif a.which == 'exact':
-            client += ['--retail', '--exe', os.path.abspath(a.exe or EXACT)]
+        elif a.which == 'exact' or (a.which == 'ours' and not a.exe):
+            client += ['--retail', '--exe', os.path.abspath(a.exe or EXACT)]     # ours (D326)
         elif a.exe:
             client += ['--exe', os.path.abspath(a.exe)]
         say(f'battery {a.which} {a.tag}: {len(sets)} sets, client {" ".join(client)}, proxy '
@@ -120,7 +120,7 @@ def main(argv=None):
             say(f'verify {name}: no run folder')
             continue
         cmd = [py, os.path.join(HERE, 'baseline.py'), 'verify', '--run', out, '--client', cl, '--env', env]
-        if a.which == 'exact':
+        if a.which == 'exact' or (a.which == 'ours' and not a.exe):
             cmd.append('--allow-stale')
         with open(out + '.verify.txt', 'w', encoding='utf-8') as f:
             rc = subprocess.call(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=ROOT)

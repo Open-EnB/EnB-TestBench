@@ -2399,9 +2399,10 @@ def summary_line(res):
 
 
 def default_exe():
-    """The reconstruction's one client build (machine.py's enb_root); clientrun.py refuses a missing one."""
-    import machine
-    return machine.enb('build', 'programs', 'client', 'client.exe')
+    """Ours (D326): the reconstruction's two-stage exact image (machine.py's enb_root), run as retail is;
+    clientrun.py refuses a missing one."""
+    import clientrun
+    return clientrun.CLIENT_EXE
 
 
 # --db-snapshot (D270): the live station scenarios change the character (a warhead bought, a job item per accepted
@@ -2792,7 +2793,9 @@ def main(argv=None):
     ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--instance', default='e2e', help='clientrun.py instance name (default e2e)')
-    ap.add_argument('--exe', help='our exe, its .map beside it (default: this tree\'s build/programs/client/client.exe)')
+    ap.add_argument('--exe', help='our exe (default: enb_root\'s two-stage exact image, '
+                    'build/programs/client-exact/client-exact.exe, run as retail is; D326); another build runs in '
+                    'ours-mode, its .map beside it')
     ap.add_argument('--messages', action='store_true', help='-ENABLE_MESSAGES and msglisten (source msg)')
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
@@ -2832,6 +2835,8 @@ def main(argv=None):
             return 2
         if args.exe is None and not args.retail:
             args.exe = default_exe()
+        if os.path.basename(args.exe or '').lower() == 'client-exact.exe':
+            args.retail = True                  # the exact image runs as retail is (D326)
         os.makedirs(OUT, exist_ok=True)
         sys.path.insert(0, HERE)
         return record(args)
@@ -2869,6 +2874,8 @@ def main(argv=None):
         return 2
     if args.exe is None and not args.retail:
         args.exe = default_exe()
+    if os.path.basename(args.exe or '').lower() == 'client-exact.exe':
+        args.retail = True                  # the exact image runs as retail is (D326)
     os.makedirs(OUT, exist_ok=True)
     sys.path.insert(0, HERE)
     snap = None

@@ -1,5 +1,5 @@
-"""Runs our client: the one client build, `client` (build/programs/client/client.exe with client.map beside it,
-linked from every library with no stand-in; `tools/vc6/build.py link --program client`), or a copy of retail.
+"""Runs our client: the two-stage exact image (D326; enb_root's build/programs/client-exact/client-exact.exe,
+`tools/vc6/build.py link --program client-exact`), run as retail is (the terms box clicked), or a copy of retail.
 
     python tools/harness/clientrun.py run [--instance NAME] [--exe PATH] [--seconds N] [--shots N,M,...] [-- CLIENT ARGS...]
     python tools/harness/clientrun.py replay [--instance NAME] [--exe PATH | --retail] --input FILE [--seconds N] [--shots N,M] [--messages] [-- CLIENT ARGS...]
@@ -9,8 +9,8 @@ linked from every library with no stand-in; `tools/vc6/build.py link --program c
                                                   delete instances (a builder its own before reporting; the
                                                   coordinator --all at handoff); junctions unlinked, never followed
 
-The exe: --exe PATH (its .map beside it), else this tree's build/programs/client/client.exe (a worktree's own
-build/ in a worktree); it must exist. The runtime data (the DLLs and Data the client loads) stays outside git in
+The exe: --exe PATH (another build runs in ours-mode, its .map beside it), else the exact image of the EnB tree
+(enb_root: ENB_ROOT, which tools/tests/testbench.py sets to the calling tree, a worktree's own); it must exist. The runtime data (the DLLs and Data the client loads) stays outside git in
 CLIENT_DATA_ROOT, C:\\EnBDevelopment\\ClientPOC (release\\ and Data\\; the user's folder, its name kept): each run
 copies the exe and its map into the folder it runs in (release\\, or an instance's release\\).
 
@@ -169,7 +169,15 @@ PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
 AUDIO_PROXY = os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll')     # test-plan C2 (audiolog.py build)
 SHOTS = os.path.join(ROOT, '.work', 'poc', 'shots')
 # the one client build of this tree (a worktree's own build/ in a worktree): every run's default exe
-CLIENT_EXE = machine.enb('build', 'programs', 'client', 'client.exe')     # the reconstruction's (enb_root)
+# ours (D326): the reconstruction's two-stage exact image (enb_root), run as retail is: the terms box, no stubs.log.
+# The one-stage link (build/programs/client/client.exe) is not a test target; --exe PATH runs it, or any other
+# build (EnB-Next's), in ours-mode.
+CLIENT_EXE = machine.enb('build', 'programs', 'client-exact', 'client-exact.exe')
+
+
+def runs_as_retail(exe):
+    """The exact image behaves as retail does (the terms box, no stubs.log, retail's mutex)."""
+    return bool(exe) and os.path.basename(exe).lower() == 'client-exact.exe'
 
 
 class Inst:
@@ -183,21 +191,22 @@ class Inst:
             raise SystemExit('--ea needs --instance')
         self.base = None if not name else os.path.join(os.path.dirname(self.source), 'inst', name)
         self.dir = RELEASE if not name else os.path.join(self.base, 'release')
-        self.retail = retail
-        # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log)
+        # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log); the exact
+        # image, ours by default (D326), always runs so
         self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
+        self.retail = retail or runs_as_retail(self.src_exe)
         self.exe = os.path.join(self.dir, 'client.exe')
         self.map = os.path.join(self.dir, 'client.map')
         self.log = os.path.join(self.dir, 'stubs.log')
         self.exc = os.path.join(self.dir, '_except.txt')
         if name and not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
             raise SystemExit('--instance: letters, digits, _ . - only')
-        if retail and not name:
+        if retail and not name and not runs_as_retail(self.src_exe):
             raise SystemExit('--retail needs --instance (the release folder holds our client)')
 
     def prepare(self):
         if not os.path.isfile(self.src_exe):
-            raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client, '
+            raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client-exact, '
                              f'or give --exe PATH)')
         if self.name:
             os.makedirs(self.dir, exist_ok=True)

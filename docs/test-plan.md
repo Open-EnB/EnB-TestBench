@@ -10,14 +10,14 @@ Companion to: E&B Cross-Platform Port Plan; Tree: master c4dadd26; Working copy:
 
 * **Retail is the truth.** An expected result comes from retail `client.exe` wherever the client's behaviour can be observed. Our own build is the baseline only for things retail can't show: structure layouts, library internals and parser outputs. Those tests are marked as such.
 * **Capture once, keep the baseline.** Today's e2e comparison re-runs retail every time and its results go only to `.work/e2e`, with no date in the folder name and no record of the build, the data or the settings; no retail run of the default set, `_play7–10` or sp_* survives (checked 2026-11-24). New baselines are stored in a format-neutral form (PNG, JSON, text) with a manifest that names the retail build, the data version, the settings and the machine that captured them.
-* **Two repositories, both in git.** Tools, scenarios and this plan live in `Open-EnB/EnB` (public). Everything that comes from running the game lives in `Open-EnB/baselines` (private): baselines, their manifests, the measured noise, and the inputs a second device needs to repeat a run (replay captures, record tracks, database snapshots). The game's own files go in neither: each device supplies its install and the tools check it against the SHA-256 in the manifest.
+* **Two repositories, both in git.** Tools, scenarios and this plan live in `Open-EnB/EnB-TestBench` (public; moved out of `Open-EnB/EnB` on 2026-12-15, D325). Everything that comes from running the game lives in `Open-EnB/baselines` (private): baselines, their manifests, the measured noise, and the inputs a second device needs to repeat a run (replay captures, record tracks, database snapshots). The game's own files go in neither: each device supplies its install and the tools check it against the SHA-256 in the manifest.
 * **Usable on any device from the start.** No tool holds a machine's paths: one per-machine config file names the install, the POC folders, antprox, the Net-7 server and the store's checkout. Comparing a run against the store needs neither the retail client nor Windows.
 * **Measure retail against itself first.** Retail differs from itself between runs: 153 to 167 of 256 cells in sp_flight, the worst scene that is tolerated, and 207 in `w_entered`, which is skipped for that reason. Capture every baseline at least 3 times, keep all three runs, and set each test's tolerance from that measured noise, not by guessing. The figures are stored as data beside the baseline (the calibration of 2026-11-19 survives only as prose in `shot_mask.txt`).
 * **Logs cross devices, frames may not.** Packets, draw tables, camera matrices and audio events are compared across machines as they are. Frames are compared against a baseline of the same capture environment (GPU, driver, OS, resolution) until the difference between two machines has been measured the way run-to-run noise is.
 * **Oracles that survive the port.** Every test states its oracle (packets, state dump, frame, draw log, audio log, file snapshot) and how it will be observed once the D3D8 proxy is gone.
 * **Target the risk.** 179 entries in `docs/data/not-exact.md` say functional, written from, field-offset or shape. Each P0 or P1 UI and camera test names the risky functions it reaches.
 
-* **Three clients, named per run (2026-12-14).** R is retail (either image, D287), X the two-stage exact image (`build/programs/client-exact`, run as retail is: `e2e.py --retail --exe`), O the one client build (`build/programs/client`). X has retail's imports, resources and dialogs; O is the reduced link (D286: 348 of 423 imports, no .rsrc, so no TYPELIB for WB-03 and no EULA / -MENU dialogs). A verdict names the client and its exe's SHA-256 (the run's manifest).
+* **The clients under test, named per run (D326, 2026-12-15).** R is retail (either image, D287): the baselines' source. X, **ours**, is the reconstruction's two-stage exact image (`build/programs/client-exact`, EnB's deliverable), run as retail is (the terms box, no stubs.log): the default of `clientrun.py`, `e2e.py` and `battery.py ours`. EnB-Next's transitional build (only to prove a step of the transition) and its portable build (EnB-Next's deliverable) run with `--exe`. The one-stage link (`build/programs/client`: 348 of 423 imports, no .rsrc) is no test target: EA never built the game that way; EnB keeps it as a link check only. A verdict names the client and its exe's SHA-256 (the run's manifest).
 
 ### Five layers of evidence
 
@@ -121,8 +121,9 @@ P0 before the port starts; P1 before the phase that needs it; P2 when convenient
 | IN-01 | P1 | Modifier keys, chords, key repeat, and every hot key in hot_keys.scn with modifiers | Packets, shots | R |
 | IN-02 | P2 | Joystick path (`DIRECTX_JOYSTICK`), with a virtual device | Pose, packets | R |
 | ST-01 | P1 | Options: change every setting, quit, restart, check that each one is kept | C4 registry and INI diff, shots | R |
-| ST-03 | P1 | The start-up dialogs: the ROC / demo EULA (0x847D20) and the -MENU dialog (0x846C90) accepted, cancelled (the client exits) and absent (the one client build has no .rsrc and skips both silently) | d3d8shot answers every dialog with OK today: a switch for IDCANCEL and a log of FindResource; R, X, O | R |
+| ST-03 | P1 | The start-up dialogs: the ROC / demo EULA (0x847D20) and the -MENU dialog (0x846C90) accepted and cancelled (the client exits) | d3d8shot answers every dialog with OK today: a switch for IDCANCEL and a log of FindResource; R, X | R |
 | ST-02 | P1 | First run with no settings: the defaults written | C4 diff | R |
+| ST-04 | P1 | Logout and a second login in one process: the web panels' names, rectangles and supplied HTML, `AudioInfo` and the query fields (0x7CC890: lkey, characterid) set again for the second character, nothing kept from the first. Synthetic values only; no ticket or key stored | Panel log and packets of both logins | R |
 
 ### Web panels (replacing BrowserEngine.dll)
 
@@ -166,7 +167,7 @@ Replay issues an account and a ticket; it proves none of the failure paths. Net-
 | ID | Pri | Test | Oracle | Base |
 |---|---|---|---|---|
 | IMG-01 | P0 | No exact pair lost: every landing's verify against the baseline (exists, D240) | `pairs_cmp.py`: lost outright is empty | R |
-| IMG-02 | P0 | Whole-image diff at every handoff: the one client build linked and compared with retail section by section. The figure only rises; a fall names the landing that caused it | `imagediff.py`: bytes in place, header fields, differing ranges, names in place and in client order | R |
+| IMG-02 | P0 | Whole-image diff at every handoff: the two-stage exact image (D326) linked and compared with retail section by section. The figure only rises; a fall names the landing that caused it | `imagediff.py`: bytes in place, header fields, differing ranges, names in place and in client order | R |
 | IMG-04 | P1 | The executable's identity at every handoff: imports (DLLs, names, order, IAT addresses), resources (TYPELIB, the 9 dialogs, strings, version) and the section set of the exact image and of the one client build against retail; the one client build's intended differences listed (D286: 348 of 423 imports from 16 of 17 DLLs, no .rsrc) | `tools/re/peidentity.py EXE` (exit 1 on an unlisted or stale difference; the one client build's list is its `CLIENT_INTENDED`): the exact image EQUAL, the one client build 92 listed differences, 0 unlisted (2026-12-14); run beside imagediff at every handoff | R |
 | IMG-03 | P1 | The link reproduced: section set, thunk table, object order, resources, relocations, debug record | `imagediff.py` reports IDENTICAL (the end goal) | R |
 
@@ -176,6 +177,7 @@ Replay issues an account and a ticket; it proves none of the failure paths. Net-
 |---|---|---|---|---|
 | LY-01 | P0 | Packet layout: `static_assert` on the size and every field offset of each packet and aux struct, generated from pkdecode / pkemit. Also covers the 8 `#pragma pack` files | Compile-time asserts | O (VC6) |
 | LY-02 | P0 | Serialization round trip: every packet type built, written, read back and compared byte for byte, on 32- and 64-bit builds | Bytes equal to the VC6 build's | O (VC6) |
+| LY-03 | P1 | The CORD handshake's fixed frame lengths: SYN1 / ACK1 / SYN2 / ACK2 of 4 / 16 / 20 / 12 bytes, against the VC6 reference and the EA captures | `udpreplay.py` (EnB `tools/tests`) frame lengths | R |
 | UT-01 | P1 | wwmath: vectors, matrices, quaternions, the inline-assembly paths against their C versions | Golden values with float tolerance | O (VC6) |
 | UT-02 | P1 | wwlib: strings, hash lists, INI, chunk I/O, RC4, CRC, mix files | Golden values | O (VC6) |
 | UT-03 | P1 | ww3d2 loaders: every W3D, DDS and TGA in the data, parsed and hashed | Hash of the parsed result | O (VC6) |
