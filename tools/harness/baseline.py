@@ -399,7 +399,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
     done to the server before the run (db_apply's 'server', or {'restore': 'none'}); SECS: the session's seconds."""
     import e2e
     names = [n for n, _ in set_scens] if set_scens else [name]
-    all_shots = e2e.run_shots([session])
+    all_shots = indexed_shots([session])
     first = next((s for n in names for s in all_shots.get(n, [])), None)
     size = png_size(first[1]) if first else None
     env = f'{label}-{size[0]}x{size[1]}' if size else f'{label}-noshots'
@@ -428,6 +428,13 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
                 shutil.copy2(dl, os.path.join(dest, os.path.basename(dl)))
                 draw_list.append([key, os.path.basename(dl)])
         entries.append({'name': x, 'shots': shot_list, 'drawlogs': draw_list})
+    # D3D8SHOT_FRAMES's shots are the session's: kept with the first scenario, under their own keys (only verify
+    # --exact and compare-runs read them)
+    for field, found in zip(('frame_shots', 'frame_drawlogs'), fixed_frames(session)):
+        if found:
+            for path in found.values():
+                shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
+            entries[0][field] = [[key, os.path.basename(path)] for key, path in sorted(found.items())]
     audio, alog = session_audio(session, set_scens or [(name, result)])
     for en in entries:
         if en['name'] in audio:
@@ -470,7 +477,8 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
                f'{sum(len(e["drawlogs"]) for e in entries)} draw logs, {sum("audio" in e for e in entries)} audio'
     else:
         man.update(verdict=e2e.verdict(result), failure=result.get('failure'), shots=entries[0]['shots'],
-                   drawlogs=entries[0]['drawlogs'], **({'audio': entries[0]['audio']} if 'audio' in entries[0] else {}))
+                   drawlogs=entries[0]['drawlogs'],
+                   **{k: entries[0][k] for k in ('audio', 'frame_shots', 'frame_drawlogs') if k in entries[0]})
         what = f'{len(entries[0]["shots"])} shots, {len(entries[0]["drawlogs"])} draw logs'
     man['files'] = files
     write_json(os.path.join(dest, 'manifest.json'), man)
@@ -642,6 +650,78 @@ TEX_FIELDS = ('type', 'w', 'h', 'format', 'levels', 'usage', 'pool', 'hash')
 DRAW_MATRICES = ('view', 'proj', 'world')
 DRAW_MATRIX_FLOOR = 1e-4        # "%.7g" of values up to the thousands: below this two prints are the same matrix
 DRAW_MATRIX_SLACK = 1.5
+
+
+# e2e's line for a frame-scheduled shot (framesched.py): not the 'shot X taken' that e2e.run_shots reads
+_SCHEDULED_SHOT = re.compile(r'\S+   shot (\S+?)(?: at frame (\d+)|: queued for frame (\d+), files .*)$')
+_SHOT_FILE = re.compile(r'(shot_.+_\d+)\.(bmp|png|json)$')
+
+
+def indexed_shots(dirs):
+    """{scenario: [(shot name, path)]}: e2e.run_shots, plus the shots of a frame-scheduled session, whose e2e.log
+    line is 'shot X at frame N': the first shot_X_NNNNN file from frame N on."""
+    import e2e
+    out = e2e.run_shots(dirs)
+    for d in dirs:
+        log = os.path.join(d, 'e2e.log')
+        if not os.path.exists(log):
+            continue
+        cur, used, names = None, set(), sorted(os.listdir(d))
+        with open(log, encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                m = re.match(r'\S+ scenario (\S+)', line)
+                if m:
+                    cur = m.group(1)
+                    out.setdefault(cur, [])
+                    continue
+                m = _SCHEDULED_SHOT.match(line.rstrip('\n'))
+                if not (m and cur):
+                    continue
+                pat = re.compile(re.escape(f'shot_{m.group(1)}_') + r'(\d+)\.(?:bmp|png)$')
+                have = sorted((int(x.group(1)), f) for f in names for x in [pat.match(f)]
+                              if x and int(x.group(1)) >= int(m.group(2) or m.group(3)) and f not in used)
+                if have:
+                    used.add(have[0][1])
+                    out[cur].append((m.group(1), os.path.join(d, have[0][1])))
+    return out
+
+
+def fixed_frames(folder):
+    """({'frame_NNNNN': image}, {'frame_NNNNN': draw log}) of the shot_frame_NNNNN files D3D8SHOT_FRAMES wrote."""
+    shots, logs = {}, {}
+    for f in sorted(os.listdir(folder)):        # .bmp before .png: the converted file wins
+        m = re.match(r'shot_(frame_\d+)\.(bmp|png|json)$', f)
+        if m:
+            (logs if m.group(2) == 'json' else shots)[m.group(1)] = os.path.join(folder, f)
+    return shots, logs
+
+
+def unread_files(folder, shots, drawlogs, audio):
+    """What FOLDER holds that its scenarios do not compare: [text]. SHOTS / DRAWLOGS: the paths they read; AUDIO:
+    {scenario: its audio summary or None} of the scenarios run in the folder. A comparison over such a run would
+    say SAME about something it never looked at."""
+    import audiolog
+    out = []
+    on_disk = [m for f in sorted(os.listdir(folder)) for m in [_SHOT_FILE.match(f)] if m]
+    for kind, exts, paths in (('shot', ('bmp', 'png'), shots), ('draw log', ('json',), drawlogs)):
+        have = sorted({m.group(1) for m in on_disk if m.group(2) in exts})
+        read = {os.path.splitext(os.path.basename(p))[0] for p in paths}
+        left = [s for s in have if s not in read]
+        if left and len(left) == len(have):
+            out.append(f'NOTHING COMPARED: {len(have)} {kind}(s) on disk, none read ({left[0]} ...)')
+        elif left:
+            out.append(f'NOT COMPARED: {len(left)} of {len(have)} {kind}(s) on disk ({left[0]} ...)')
+    log = os.path.join(folder, audiolog.LOG_NAME)
+    if audio and os.path.isfile(log):
+        n = sum(e.get('ev') in AUDIO_SEQ for e in audiolog.load(log))
+        if n:
+            uncut = [name for name, a in audio.items() if a is None]
+            if uncut:
+                out.append(f'NOTHING COMPARED: {n} audio event(s) on disk, none cut for {", ".join(uncut)} '
+                           f'(no scenario bounds in the result)')
+            elif not any(audio_exact_items(a) for a in audio.values()):
+                out.append(f'NOTHING COMPARED: {n} audio event(s) on disk, 0 inside the scenario bounds')
+    return out
 
 
 def drawlog_path(shot_path):
@@ -1355,6 +1435,7 @@ def run_entries(scen_dir, name, superseded=None):
             e = man
         out.append({'run': r, 'dir': d, 'verdict': e['verdict'], 'shots': e.get('shots', []),
                     'drawlogs': e.get('drawlogs', []), 'order': man.get('order', [man['scenario']]),
+                    'frame_shots': e.get('frame_shots', []), 'frame_drawlogs': e.get('frame_drawlogs', []),
                     'audio': e.get('audio') and os.path.join(d, e['audio']),
                     'packets': read_json(os.path.join(d, 'packets.json')).get(name, []),
                     'scn': (man.get('scenario_files') or {}).get(f'tools/harness/e2e/{name}.scn')})
@@ -1519,11 +1600,18 @@ def _akind(h):
 AUDIO_CUTS = ('end', 'input')
 
 
+def audio_virtual(results):
+    """True for the results of a run under the virtual clock (e2e's 'clock'): its audio log's ticks are the virtual
+    clock's, not the ones in tick_start / tick_end, so its scenarios are bounded in frames."""
+    return any(res.get('clock') == 'virtual' for _, res in results)
+
+
 def audio_cut_of(results):
     """The cut a session's results allow: 'input' when every scenario after the first has a tick_input (e2e since
-    2026-11-25 evening), else 'end'."""
+    2026-11-25 evening; a virtual-clock run: a frame_input), else 'end'."""
+    key = 'frame_input' if audio_virtual(results) else 'tick_input'
     later = [res for _, res in results[1:]]
-    return 'input' if later and all(res.get('tick_input') is not None for res in later) else 'end'
+    return 'input' if later and all(res.get(key) is not None for res in later) else 'end'
 
 
 def audio_slices(events, results, cut='end'):
@@ -1532,19 +1620,27 @@ def audio_slices(events, results, cut='end'):
     CUT 'end': a scenario's slice ends at its own tick_end; 'input' (brief CS2, c3): at the next scenario's first
     input (its tick_input), so what the scenario's last input started and the client plays only after the scenario's
     end (sp_galaxymap's message_1.wav, 1 ms into sp_warp's slice) stays with it; the last scenario ends at its
-    tick_end, and a next scenario without a tick_input falls back to the 'end' boundary."""
+    tick_end, and a next scenario without a tick_input falls back to the 'end' boundary.
+    A virtual-clock run (audio_virtual) is cut the same way by the events' frame "f" against frame_end /
+    frame_input; without those bounds, or without "f", a scenario gets no slice."""
     events = [e for e in events if e.get('ev') not in ('log', 'bad-line')]
-    if len(results) == 1 and results[0][1].get('tick_end') is None:
+    virtual = audio_virtual(results)
+    at, end_key, input_key = ('f', 'frame_end', 'frame_input') if virtual else ('tick', 'tick_end', 'tick_input')
+    if virtual and not any('f' in e for e in events):
+        return {}
+    if not virtual and len(results) == 1 and results[0][1].get('tick_end') is None:
         return {results[0][0]: events}
     out, lo = {}, None
     for k, (name, res) in enumerate(results):
-        hi = res.get('tick_end')
+        hi = res.get(end_key)
         if hi is None:
             continue
-        nxt = results[k + 1][1].get('tick_input') if cut == 'input' and k + 1 < len(results) else None
+        nxt = results[k + 1][1].get(input_key) if cut == 'input' and k + 1 < len(results) else None
+        if nxt is not None and virtual:
+            nxt -= 1                # a message of frame F is read in frame F: what it causes has f >= F
         if nxt is not None and nxt > (lo if lo is not None else -1):
             hi = nxt                # read before the input is posted: the client answers it at a later tick
-        out[name] = [e for e in events if (lo is None or e.get('tick', 0) > lo) and e.get('tick', 0) <= hi]
+        out[name] = [e for e in events if (lo is None or e.get(at, 0) > lo) and e.get(at, 0) <= hi]
         lo = hi
     return out
 
@@ -2425,7 +2521,7 @@ def verify_run(args):
             return 2
     client = args.client or (man and man['client']['name'])
     env = args.env or (man and man['env'])
-    results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), e2e.run_shots(dirs)
+    results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), indexed_shots(dirs)
     for d in dirs:                      # a stored run's packets.json is the same reading, kept
         if os.path.isfile(os.path.join(d, 'packets.json')):
             packets.update(read_json(os.path.join(d, 'packets.json')))
@@ -2688,7 +2784,7 @@ def _load_run_exact(run_arg, cut=None):
             packets_1way.update(read_json(os.path.join(d, 'packets.json')))
         if os.path.isfile(os.path.join(d, 'events.log')):
             packets_2way.update({k: v for k, v in exact_packets_dir(d).items() if k not in packets_2way or v})
-    raw_shots = e2e.run_shots(dirs)
+    raw_shots = indexed_shots(dirs)
     sessions = _session_orders(dirs, man)
     order = [n for o in sessions for n in o]
     stored_meta = {}
@@ -2715,8 +2811,8 @@ def _load_run_exact(run_arg, cut=None):
                 amap.update(session_audio(d, here, c)[0])
             audio_by_cut[c] = amap
         e2e_cut = 'input' if sess_cuts and all(x == 'input' for x in sess_cuts) else 'end'
-    scenarios = {}
-    for name in results:
+    scenarios, folders = {}, {}
+    for name in sorted(results, key=lambda n: order.index(n) if n in order else 1 << 20):
         own_dir = next((x for x in dirs if os.path.isfile(os.path.join(x, f'result-{name}.json'))),
                        dirs[0] if dirs else None)
         if man is not None and name in stored_meta:
@@ -2725,9 +2821,18 @@ def _load_run_exact(run_arg, cut=None):
             drawlogs = {k: os.path.join(dirs[0], f) for k, f in en.get('drawlogs', [])}
             if not drawlogs:
                 drawlogs = {k: drawlog_path(p) for k, p in shots.items() if drawlog_path(p)}
+            frames = {k: os.path.join(dirs[0], f) for k, f in en.get('frame_shots', [])}
+            shots.update(frames)
+            drawlogs.update({k: os.path.join(dirs[0], f) for k, f in en.get('frame_drawlogs', [])})
         else:
             shots = dict(shot_keys(raw_shots.get(name, [])))
             drawlogs = {k: drawlog_path(p) for k, p in shots.items() if drawlog_path(p)}
+            frames = {}
+            if own_dir and own_dir not in folders:      # the fixed frames: with the folder's first scenario
+                frames, frame_logs = fixed_frames(own_dir)
+                shots.update(frames)
+                drawlogs.update(frame_logs)
+        folders.setdefault(own_dir, []).append(name)
         has_ev = bool(own_dir and os.path.isfile(os.path.join(own_dir, 'events.log')))
         scenarios[name] = {
             'verdict': e2e.verdict(results[name]),
@@ -2737,7 +2842,17 @@ def _load_run_exact(run_arg, cut=None):
             'packets_1way': packets_1way.get(name, []),
             'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
             'db': db_dumps_in(own_dir) if own_dir else {},
+            'frames': len(frames),
         }
+    for folder, names in folders.items():
+        if folder is None:
+            continue
+        here = [scenarios[n] for n in names]
+        audio = {n: next((a for c, a in scenarios[n]['audio_by_cut'].items() if a is not None), None) for n in names}
+        unread = unread_files(folder, [p for s in here for p in s['shots'].values()],
+                              [p for s in here for p in s['drawlogs'].values()], audio)
+        for s in here:
+            s['unread'] = unread
     return {'dirs': dirs, 'man': man, 'results': results, 'order': order, 'sessions': sessions,
             'audio_cut': e2e_cut, 'scenarios': scenarios}
 
@@ -2751,6 +2866,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end'):
     diffs = []
     if a['verdict'] != b['verdict']:
         diffs.append(f'verdict {a["verdict"]} vs {b["verdict"]}')
+    for side, run in (('first', a), ('second', b)):
+        diffs.extend(f'{text} in {side} run' for text in run.get('unread', ()))
     use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
     pa = a['packets_2way'] if use_2way else a['packets_1way']
     pb = b['packets_2way'] if use_2way else b['packets_1way']
@@ -2806,9 +2923,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end'):
     if diffs:
         return False, diffs, ''
     summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
-    summary += f', audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else ', no audio'
-    if a['db'] or b['db']:
-        summary += ', database equal'
+    summary += f', audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else ', no audio (0 items)'
+    summary += f', database equal ({len(a["db"])} dumps)' if a['db'] or b['db'] else ', 0 database dumps'
+    summary += f', of the shots {a.get("frames", 0)} fixed frames'
     return True, [], summary
 
 
@@ -2862,8 +2979,8 @@ def verify_exact_run(args):
         mine = loaded['scenarios'][name]
         outcomes = []
         for en in ents:
-            b_shots = {k: os.path.join(en['dir'], f) for k, f in en['shots']}
-            b_drawlogs = {k: os.path.join(en['dir'], f) for k, f in en['drawlogs']}
+            b_shots = {k: os.path.join(en['dir'], f) for k, f in en['shots'] + en['frame_shots']}
+            b_drawlogs = {k: os.path.join(en['dir'], f) for k, f in en['drawlogs'] + en['frame_drawlogs']}
             b_has_ev = os.path.isfile(os.path.join(en['dir'], 'events.log'))
             other = {
                 'verdict': en['verdict'],
