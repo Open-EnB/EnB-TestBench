@@ -6,7 +6,7 @@ is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
 ## 0. What this is, and why
 
-The deterministic test bed (test-plan section 11) controls everything the client takes from outside: its time, its
+The deterministic test bed (test-plan section 2) controls everything the client takes from outside: its time, its
 input, its network, its background threads. It also records what the client produces: shots, draw logs, audio
 events and messages. Today all of that reaches the client by impersonating two DLLs that the retail client and
 client-exact load:
@@ -43,7 +43,7 @@ needs are listed in appendix C.
   implemented by the shim). A proposed obligation is part of v1 for a native client that declares its profile.
 
 Rationale is in prose and the obligations are in tables. The measurements behind a rule are in
-`docs/determinism-census.md`, `docs/test-server.md` and test-plan section 11; this document cites them only where they
+`docs/determinism-census.md`, `docs/test-server.md` and `docs/test-status-2026-12.md`; this document cites them only where they
 decide a rule.
 
 ## 1. Terms
@@ -325,7 +325,7 @@ stay part of the contract.
 | C-AUD-3 | Only the game's own audio calls are logged, not the middleware's internal ones. | shim: `From_Exe`, `Want` |
 | C-AUD-4 | The harness cuts the log per scenario by `f` against the result's `frame_end` and `frame_input` (`baseline.py:audio_slices`). It compares `open`, `start`, `stop`, `end`, `pause`, `resume` and `close` exactly, each with handle kind, sound, the loop count at a start, and frame (`audio_exact_items`, `audio_exact_diff`). | the harness |
 | C-AUD-5 | The playback state game code reads (position, length, loops left) is a function of the virtual clock, the sound's length, its rate and its loop count, never of the device. | shim: `Pos_Read`, `Virt_Progress`, `Virt_Transition` under `D3D8SHOT_CLOCK=virtual*` (sample and stream ms position, 3D sample offset and length, loop count) |
-| C-AUD-6 | Status queries and end-of-sound notifications are also computed from the virtual clock, and are delivered at frame points. | proposed. The shim forwards `AIL_sample_status`, `AIL_stream_status`, `AIL_3D_sample_status` and `AIL_register_EOS_callback` to the real Miles (naked thunks in `mss32log.c`), so they run on real time; test-plan section 11 design point 6 is half done |
+| C-AUD-6 | Status queries and end-of-sound notifications are also computed from the virtual clock, and are delivered at frame points. | proposed. The shim forwards `AIL_sample_status`, `AIL_stream_status`, `AIL_3D_sample_status` and `AIL_register_EOS_callback` to the real Miles (naked thunks in `mss32log.c`), so they run on real time; test-plan phase 5 is half done |
 
 ### 10.4 The state log (state)
 
@@ -504,10 +504,10 @@ The shim's own record for retail and client-exact meets core, network, draw (dev
 - retail against retail is 26 / 26 SAME on the default set, serial and with four clients at once;
 - `ts_*` are exact within one path;
 - `_det_idle` and `_det_login` are equal;
-- the measurements are in test-plan section 11 and test-server.md section 11.
+- the measurements are in determinism-census.md and test-server.md section 11 (summed up in test-status-2026-12.md).
 
 Comparison with retail is not part of conformance. It is the oracle layers' report (section 13). For client-exact it
-reads 23 / 26 today, with the attributed differences listed in test-plan section 11.
+reads 23 / 26 today, with the attributed differences listed in test-status-2026-12.md.
 
 ## 15. Versioning
 
