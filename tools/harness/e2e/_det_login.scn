@@ -1,0 +1,7 @@
+name: the clock layer's control past the movie: _det_idle held long enough for the login page's frames 4600-4800 (no input)
+# Named only. Run with D3D8SHOT_CLOCK=virtual and D3D8SHOT_FRAMES (and D3D8SHOT_DUMP) at login-page frames: two runs
+# must give the same draw logs and pixels there (docs/determinism-census.md, the login page).
+timeout: 150
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+alive 85

@@ -16,11 +16,15 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 | `D3D8SHOT_CLOCK=virtual-fast` | virtual, without real sleeps or pacing (e2e misses its first event with it: below) |
 | `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` | the frame barrier for the texture loader (phase 2, below): retail `94A070,C01280`, ours (client-exact of 2026-12-14) `94A080,C00FA0` |
 | `D3D8SHOT_BARRIER_EXIT=START,...` | one-shot workers finished at the next Present (below): retail `40C39C`, ours `40561E` (the lightmap worker) |
-
-`python tools/harness/detcensus.py barrier [--exe EXE --map MAP]` prints both for an exe from its code (retail
-without a map; ours moves them at every link, so give its map).
-| `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` |
+| `D3D8SHOT_CLOCK_NOADVANCE=ADDR,...` | the main thread's timed waits returning (two levels up) to ADDR do not move the virtual clock: the lock spin of `FastCriticalSectionClass::Thread_Safe_Set_Flag`, retail `9CF013`, ours `9CF023` (residue 4 below) |
+| `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` | virtual only: Get_Milliseconds' origin (read before the layer loads, on the real clock) set to the virtual clock's start: retail `B72FF8,BE3A6C`, ours `B72FF8,BE3A5C` (the login page, 6 below) |
+| `TZ=UTC0` | set by `clientrun.py` for every `virtual*` run (unless TZ is set): the CRT's time zone, read before the layer loads (residue 5 below) |
+| `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` (frame, function, caller, caller's caller, argument, virtual ms) |
 | `D3D8SHOT_FRAMES=F,...` with e2e | fixed-frame shots, each draw-logged (`shot_frame_NNNNN.json` / `.png`) |
+| `D3D8SHOT_TEXLOG=1` | every CreateTexture to `texlog.txt`: Present, thread, size, levels, format, kind, the client's return addresses |
+
+`python tools/harness/detcensus.py barrier [--exe EXE --map MAP]` prints the barriers' and the no-advance addresses
+for an exe from its code (retail without a map; ours moves them at every link, so give its map).
 
 e2e passes the environment through (`env = dict(os.environ)`), so no e2e change is needed:
 `D3D8SHOT_CLOCK=virtual D3D8SHOT_FRAMES=30,60,... python tools/harness/e2e.py run _det_idle --retail --instance X`.
@@ -103,7 +107,9 @@ play1 (a recorded session in space, census run p1) starts the same six client th
 All retail unless named; run folders under `.work/runs/` of this worktree (not committed).
 
 **The screens before the server, no input** (`_det_idle`: the movie plays unskipped, the login screen, nothing
-typed; the only outside input is the version check). 18 fixed frames 30..3000, each draw-logged:
+typed; the only outside input is the version check). 18 fixed frames 30..3000, each draw-logged. **All 18 lie in
+the movie** (the login page starts at frame 4605): the table says nothing about the login page, which was not
+frame-exact (builder input's finding; the login page below):
 
 | Pair | Clock | Draw logs equal | Pixels equal |
 |---|---|---|---|
@@ -190,12 +196,188 @@ with the barrier on, so it is not the loader thread. Every virtual run creates 1
 census run 1824: one more 64x64 one-level DXT2 texture (5 created against 4, 3 released in both; not checked
 which).
 
+## The world's residues (builder clock2, 2026-12-16)
+
+Runs r1, r2 (retail, virtual, barriers on), rc1 (retail, census), t1, t2, ot1 (TZ=UTC0; ot1 ours), p1, p2, p3, op1
+(the fixes through clientrun.py, op1 ours) under `.work/runs/` of
+`det/clock2`; scripts in its `.work/` (`timesync.py`, `blinkphase.py`). New diagnostics: `D3D8SHOT_TEXLOG=1`
+(d3d8shot: every CreateTexture to `texlog.txt` with the Present count, the thread and the client's return addresses)
+and the virtual ms as a sixth column of `detclock_calls.txt` (`D3D8SHOT_CLOCK_TRACE`).
+
+### 1. The planet: `ServerTimeOffset` (the spec for the test server and the gate)
+
+How the client computes it (client.exe; the EnB tree's `app/packets/pktime.cpp`, `app/client/cpacket.cpp`):
+
+- The client's clock is `Get_Milliseconds()` (0x4A3B40): `timeGetTime()` minus its first reading (the first call
+  returns 0). **That first call comes before d3d8.dll and the layer load** (no run's census holds its first-call read,
+  return 0x4A3B4F), so its origin is the host's real tick: under the virtual clock every value is the virtual tick
+  minus a random number, unless `D3D8SHOT_CLOCK_REBASE` (below, 6) sets the origin to the virtual clock's start.
+- LOGIN carries `TimeSent` = `Get_Milliseconds()` at its Encode. REQUEST_TIME (0x0044, 4 bytes) carries `TimeSent` =
+  `Get_Milliseconds()` at Encode (0x8AAEDD); the client sends it from START's handler (`StartPacketClass::Process_Packet`
+  0x733440, before START_ACK) and again every 33rd own ADVANCED or FORMATION positional update.
+- CLIENT_SET_TIME (0x0034, 12 bytes: `ClientSent`, `ServerReceived`, `ServerSent`, u32 little-endian): the decode
+  stamps `ClientReceived` = `Get_Milliseconds()` (0x8AB0CE). The client reads datagrams only when CORD is pumped:
+  `CordMgrTask::Get_Interval` is 100 (virtual) ms.
+- `SetClientTimePacketClass::Process_Packet` (0x737960): `rtt = (CR - CS) - (SS - SR)` (into `State_Blend_Time`);
+  **`ServerTimeOffset = ((SS + SR) - (CS + CR)) / 2`** (`__int64`, truncated); the lag average and its count reset.
+  Each CLIENT_SET_TIME replaces the offset; SERVER_HANDOFF sets it to 0.
+- Drift (`SimplePositionalUpdatePacketClass` 0x733DC0, `AdvancedPositionalUpdatePacketClass` 0x734130): each update's
+  `TimeStamp - ServerTimeOffset` against `CurrentTime` goes into a running average (window 32); once more than 64
+  samples and `|average / 32| > 50` ms, the offset moves by `-average / 32` (`ClientClass` 0x728180).
+- Use: `MainViewClass::Update` (0x50F1B0) draws the sky (the planet, the sun) at `hours = (CurrentTime +
+  ServerTimeOffset) * 2.777778e-07`, `CurrentTime` = `Get_Milliseconds()` at the top of `Do_Frame`; every packet's
+  server stamp becomes client time by subtracting the offset.
+
+What antreplay (the /REPLAY server) does today: `ServerReceived = ServerSent = ServerClock.Now` =
+`RecordedServerTime` + **real** ms since antreplay started (`Antares.Replay/HomeEntry.cs`, `SectorServer.cs`), for the
+entry's CLIENT_SET_TIME (answering LOGIN) and for each REQUEST_TIME; the entry's ship stamps use the same clock. So the
+offset is `S - (CS + CR) / 2` with S from the server's real clock and CS, CR from the client's virtual one.
+
+Measured (r1, r2; `timesync.py`: CS and CR from the call trace, S from antreplay's log line 'server time N' plus its
+ms to the REQUEST_TIME line): START's REQUEST_TIME went out at frames 964 / 942 and its answer was read 12 frames,
+200.0 virtual ms, later in both (two CORD pumps); yet `S - (CS + CR) / 2` was 751798439.0 against 751798406.7: **the
+offsets differ by 32 ms with the same arrival**. The difference is antreplay's real clock against the client's
+virtual one (the server's ms between its start and the request: +399 ms between the runs, the client's virtual ms
++367). Decisive: p1 and p3 (with the fixes below) took their clicks on the same frames: CS 20266.667 and CR 20466.667
+virtual ms in both, the same frames (941, 953), and still `S - (CS + CR) / 2` = 751798462.3 against 751798420.3, 42 ms
+apart, all of it S. Their fixed frames 1150-1350 and the world shot differ in draws 7-9's world matrix and nothing
+else (the planet), 1100 and 1400 are equal in draw log and pixels. So the offset does not differ only by the arrival
+frame: the server's real clock is in it.
+
+**The spec** (what the test server and the gate must do for the offset, so the sky, to repeat):
+1. Stamp every CLIENT_SET_TIME with `ServerReceived = ServerSent = ClientSent + K`, K one constant per scenario (e.g.
+   the recording's server time minus its CS). Then `ServerTimeOffset = K - (CR - CS) / 2`: no server clock in it.
+   The sky's time is then `Get_Milliseconds() + K - (CR - CS) / 2`, so the client's origin must be fixed too: run
+   with `D3D8SHOT_CLOCK_REBASE` (without it the origin is the host's tick at start-up and the sky turns with it).
+2. The gate delivers the CLIENT_SET_TIME a fixed number of client pumps (100 virtual ms each; frames) after the
+   REQUEST_TIME it answers left the client, so `CR - CS` is fixed (today 200 ms). The offset is then `K - 100` in
+   every run, and the sky's time `CurrentTime + offset` a function of the virtual clock alone. The LOGIN answer the
+   same (its `ClientSent` is LOGIN's `TimeSent`).
+3. Every other server stamp (positional updates' `TimeStamp`, the aux data's ramps, the entry's ship stamps) on the
+   same clock: the server's time for a message = the client virtual ms it answers or is delivered at, + K; never the
+   server's real clock. The drift correction then stays at zero (it fires only on a mean error over 50 ms).
+4. Equivalent alternative: the server's clock is the shared virtual clock + K (the stamps of 1 then follow from the
+   frame the request is handled at, which 2 fixes); the sky's time is then independent of the client's
+   `Get_Milliseconds` origin, as it is with antreplay's real-clock stamps).
+
+### 2. The blinking quad: the chat panel's lag light
+
+Draw 167 (a 64x64 one-level DXT2 at 2D -260.75, 180.5) is the chat panel's lag light (a red broken-cable icon left
+of the chat window). `SpaceClientClass::Do_Frame` (0x742B60) reads `Connection->Get_Stats`; its last value is
+`CordCon::getStats`' `idle = time(0) - LastReceive_` (seconds); `idle > 15` calls `ChatPanelInterface::Set_Lag_Flag`
+(0x56BA40: the light hidden, its timer 0), and while the flag is on the panel's update adds
+`WW3D::Get_Frame_Time() * 0.001` and toggles the light every 0.5 s (30 frames): ON when `(frame - flag frame) mod 60`
+is in 30..59.
+
+Phase: in all 11 barrier runs (b1, b2, b3, fw1, fw2, bo1, bo2, ov1, v10, r1, r2; `blinkphase.py`) the light is ON
+at a fixed frame exactly when `(frame - load frame) mod 60` is in 30..59: the flag goes on at the sector load (or a
+multiple of 60 frames from it) and the blink follows the virtual clock. Its residue is the load's frame, that is
+input (phase 4). (v9, barrier off, is a frame or two late: the skipped frame after the load.)
+
+Why the flag is on at all: the time zone (5). With it fixed the light never shows in world_entry (t1, t2, ot1: off
+at all 7 fixed frames), so the blink is gone with it; the flag's own phase rule above stays for a session whose
+server does go quiet for 15 s.
+
+### 3. Texture kinds 17 / 18
+
+The draw log's kinds 17 and 18 (index from 0) are a 64x64 two-level DXT5 and a 32x32 one-level DXT2 (not
+A8R8G8B8 as written before). `texlog.txt`: **every** texture of the session is created on the main thread (1824-1826
+of 1824-1826 in r1, r2, rc1), these two through the texture loader's finish path (`TextureLoader::Update` ...
+0x94A87D, 0x94A340), so no thread races for them. They are created in the movie / login stretch (frames 191-272
+virtual), and the order follows the frame e2e's movie-skip click lands on: r2 and rc1 (the click early) create the
+DXT5 first, r1 (the click 25 frames later: its first loader texture at 216 against 191, and one more 64x64 A4R4G4B4
+at 207) the DXT2 first, both at frame 272. Input (phase 4).
+
+### 4. The load's 601 / 602 cycles
+
+`detclock_calls.txt` of the load frame (r1 964, r2 942, t2 965: 601 one-ms waits): the clock reads fall in steps at
+100 virtual ms (r1: 20050 the frame's start, LOGIN sent at 20151, the 22 entry messages read at 20350, then 20451,
+20550, START read and its REQUEST_TIME sent at 20650): the CORD pump task (`CordMgrTask`, interval 100) moves the
+session one exchange per pump; every one of the 601 waits is `SpaceClientClass::Render`'s `Switch_Thread` (return
+0x7446B4), one per main-loop cycle.
+
+t1 (retail, 602) has the same 601 and **one more 1 ms wait from `FastCriticalSectionClass::Thread_Safe_Set_Flag`**
+(the `Switch_Thread` at 0x9CF00E, return 0x9CF013), at virtual 20267.667, the cycle after START: the main thread found
+a lock (`lock bts`) held by another thread (the texture loader, busy with the sector's textures) and spun. It is a
+**thread race**, and its only effect on the frames is that the 1 ms moved the virtual clock. The layer now leaves
+such waits out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`, the return address from `detcensus.py barrier`: retail
+9CF013, ours 9CF023, the function byte-identical in both): the spin still happens and still passes the barrier, but
+the clock moves only by the program's own pacing waits.
+
+### 5. The extra 64x64 DXT2 texture of virtual runs, and the lag light: the time zone
+
+The extra texture is the lag light's: created 29 frames after the load in every virtual run (r1 993 = 964 + 29, r2
+971 = 942 + 29: the frame before the light first shows), never in census runs (rc1 ran 2700 frames past its load with
+4; c1, c2 and rc1's world shots draw no lag light). The light was on only under the virtual clock because of the
+time zone: the virtual wall clock is UTC (`GetLocalTime` = `GetSystemTime`, `GetTimeZoneInformation` bias 0), but
+the client's static CRT reads its time zone (`__tzset`, cached) before d3d8.dll and the layer load, so it holds the
+host's bias (PST, 8 h). `time()` (local time plus the cached bias) then runs 28800 s ahead of `ftime()` (the UTC
+FILETIME), and CORD's `idle = time(0) - LastReceive_` (`LastReceive_` from `Xtime`, that is `ftime`) is past 15 at
+once: the lag flag goes on with the first `Do_Frame` that has a connection. Proof: with `TZ=UTC0` in the client's
+environment (the CRT takes TZ before asking Windows), retail t1, t2 and ours ot1 never show the light (off at all 7
+fixed frames) and create 4 such textures, as census runs do. Fix: `clientrun.py`'s `use_proxy` sets `TZ=UTC0` for
+every `D3D8SHOT_CLOCK=virtual*` run unless TZ is set. (A census run keeps the host's zone, consistent with the real
+clock.) Through it (p1, p2, p3 retail, op1 ours, TZ not set by hand): the light off at all 7 fixed frames, 1824
+textures with 4 of this kind, every load 601 cycles (no lock spin came up in these four: `detclock.log` logs each
+`no-advance wait`).
+
+### 6. The login page (after the movie, frame 4605 on)
+
+Builder input found frames 4650 and 4700 of two retail virtual runs draw-log equal and pixel different. Again here
+(`_det_login.scn`: `_det_idle` held 85 s; l1, l2 retail, virtual, barriers on, TZ=UTC0; frame 3000 equal, 4650 and
+4700 different in 1.28-1.30 M pixels: the red nebula behind the login dialog is turned a little). The draw dump of
+frame 4650 (`D3D8SHOT_DUMP=4650`, `.work/vdiff.py`): of 33 draws, draws 2-5 (the nebula's meshes, FVF 0x252, world
+matrix identity: the sorting renderer transforms their vertices on the CPU) differ in the vertices' position and
+normal (words 0-5) and nothing else (UVs, colour, indices, states equal). `detcensus.py frames`: the virtual ms are
+equal at all 5100 frames, and the main thread's first difference that is not Miles is frame 4605, the login page's
+first: 1 ms of wait in l1, none in l2. l1's census holds one main-thread wait from the lock spin (`Switch_Thread`
+<- 0x9CF013), l2's none: the same race as the load's 602nd cycle (4): the main thread met a lock the texture loader
+held while the login page's textures loaded, and the 1 ms moved the virtual clock inside that frame, so the
+nebula's meshes started 1 ms apart and stay turned by that much. The layer's fix is the same
+(`D3D8SHOT_CLOCK_NOADVANCE`).
+
+That is not all of it. l3, l4 (the same with `D3D8SHOT_CLOCK_NOADVANCE=9CF013`; no spin came up in either): the main
+thread's sleep, the virtual ms and the clock reads outside Miles and Bink are equal at every frame 4600-4660, the draw
+dump of 4650 is equal in every vertex, index and state, the draw logs of 4650 and 4700 are equal (texture hashes
+too), and still 1.27-1.29 M pixels differ: the nebula's cloud pattern is different, the stars and the UI equal. So
+the remaining difference is outside what the draw log and the dump record: the candidates are the texture stages'
+matrices (draws 0 and 1, the full-screen backdrop quads, and the nebula meshes' stage 1 use
+`TEXTURETRANSFORMFLAGS` COUNT2; stage 1 with camera-space reflection), which no log holds. Bink is not it: its
+calls end at frame 4605 (the intro movie closing).
+
+**The texture matrices.** `D3D8SHOT_TEXLOG=1` now also writes every `SetTransform(D3DTS_TEXTUREn)` of a draw-logged
+frame to `d3d8shot.log` ('frame F texture matrix N: ...'). l5, l6 (frames 3000, 4606, 4620, 4650; no-advance on,
+no spin): draw logs equal at all four, pixels different from 4606, the login page's second frame, and the texture
+matrices different: the backdrop's UV rotations stand at 0.0495 / 0.0361 rad in l5 and 2.765 / -2.342 rad in l6
+at frame 4606, and turn at the same rate in both (+0.00879 rad per 14 frames, 0.0377 rad/s); the stage-1 UV offset
+likewise (0.858 against 0.326, both -0.1 a second). Same rate, different start: the W3D texture mappers
+(`ww3d2/mapper.cpp`) advance by `WW3D::Get_Sync_Time() - LastUsedSyncTime`, with `LastUsedSyncTime` taken from the
+sync time when the mapper is made. l6's start is about 73 s before frame 4606, as if made while the sync time was
+still 0 (the first `LoginTaskClass::Render`, 0x767EE0, is the first `WW3D::Sync` and comes at frame 4605); l5's
+about 1.3 s. Both runs call that `Sync` the same 496 times (the census).
+
+**The cause: Get_Milliseconds' origin.** `LoginTaskClass::Render` syncs W3D with `Get_Milliseconds()`, which is
+`timeGetTime()` minus its first reading (0x4A3B40: the first call stores the tick at 0xBE3A6C and clears the flag byte
+0xB72FF8). No run's census holds that first-call read (return 0x4A3B4F): the first call comes before d3d8.dll loads,
+on the real clock. So under the virtual clock every `Get_Milliseconds()` is the virtual tick (0x60000000 + elapsed)
+minus the host's real tick at start-up: a random origin per run. The mappers start at sync time 0 and first run at
+the login page's first sync, so their first step, and their phase, is that random number (mod 2 pi for the angle).
+Fix: `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` (retail `B72FF8,BE3A6C`, ours `B72FF8,BE3A5C`; `detcensus.py barrier`
+derives both from the code): at install, when the first call has happened, the layer writes the virtual clock's start
+into the origin, so `Get_Milliseconds()` is the virtual ms since install in every run (`detclock.log`: 'origin
+00BE3A6C was 14AFEBF6 (the real tick), now 60000000').
+
+Proof (all with the barriers, no-advance and rebase on; fixed frames 3000, 4606, 4650, 4700, 5000): retail l7 / l8
+**10 of 10 equal** (draw logs and pixels), retail l7 / ours ol1 **10 of 10 equal**. world_entry with the rebase (w1)
+passes, the lag light off. The census's 'login screen frame-exact' now holds from the movie through frame 5000.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
 |---|---|
 | virtualize: done | every clock read above, the main thread's sleeps and timed waits; Bink's and Miles' clocks |
 | barrier (phase 2) | the texture loader: done (`D3D8SHOT_BARRIER_LOADER`, per exe); the lightmap thread and the settings-store thread when a scenario starts them (not started in world_entry or the idle screens) |
-| gate (phase 3) | the server's packets: arrival frame, `ServerTimeOffset` (the planet's phase), whatever the server's state starts (the blink's phase: to check) |
-| input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair) |
+| layer fixes (clock2) | the time zone (`TZ=UTC0` from clientrun.py: the lag light and its texture); the lock spin's wait out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`: the 602nd cycle, the login page's 1 ms); Get_Milliseconds' origin (`D3D8SHOT_CLOCK_REBASE`: the login backdrop, and every W3D sync time) |
+| gate (phase 3) | the server's packets: arrival frame; `ServerTimeOffset` (the planet's phase): the spec above (stamps = ClientSent + K, the answer a fixed number of pumps later) |
+| input (phase 4) | e2e's clicks and the trigger shots by frame (the first difference in every world_entry pair); the texture kinds' creation order (the movie-skip frame); the sector load's frame, which the lag light's phase followed |
 | harmless for draws | Miles' threads and its main-thread calls (audio, phase 5), Bink's threads, the WWAudio release thread, system threads |

@@ -12,8 +12,14 @@
 **                   census60: census, and Present paced to 60 a real second from the first (the real clock's control
 **                   for fixed-frame shots: the same frames cover the same real time as a virtual run's).
 **   D3D8SHOT_CLOCK_TRACE A-B: every hooked call of the main thread in frames A..B (1 = the frame before the first
-**                   Present) to detclock_calls.txt: frame, function, caller, argument (to attribute a frame two runs
+**                   Present) to detclock_calls.txt: frame, function, caller, argument, the virtual ms before the call (to attribute a frame two runs
 **                   disagree on: tools/harness/detcensus.py calls)
+**   D3D8SHOT_CLOCK_REBASE FLAG,ORIGIN (hex): virtual only: Get_Milliseconds' origin (ORIGIN, its first reading,
+**                   taken before the layer loads) set to the virtual clock's start when its first-call flag (FLAG) is
+**                   0: retail B72FF8,BE3A6C, ours B72FF8,BE3A5C (detcensus.py barrier)
+**   D3D8SHOT_CLOCK_NOADVANCE ADDR[,ADDR...] (hex): the main thread's timed waits whose caller's caller returns to one
+**                   of these do not move the virtual clock (a spin on a lock another thread holds: retail 9CF013, ours
+**                   9CF023, FastCriticalSectionClass::Thread_Safe_Set_Flag; below at No_Advance)
 **   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
 **                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
@@ -371,7 +377,8 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 		k[4] = (unsigned char)fn; k[5] = (unsigned char)(arg & 0xFF); k[6] = (unsigned char)((arg >> 8) & 0xFF); k[7] = 0;
 		for (i = 0; i < 8; i++) { FrameHash ^= k[i]; FrameHash *= 16777619UL; }
 		if (CallFile && Presents + 1 >= TraceFrom && Presents + 1 <= TraceTo) {
-			fprintf(CallFile, "%lu %s %08lX %08lX %lu\n", Presents + 1, Funcs[fn].name, ra, ra2, arg);
+			fprintf(CallFile, "%lu %s %08lX %08lX %lu %.3f\n", Presents + 1, Funcs[fn].name, ra, ra2, arg,
+				(double)(__int64)Now / U_PER_MS);
 		}
 		if (Mode == 2 && Funcs[fn].clock && ++SpinReads >= SPIN) {
 			Now += U_PER_MS;
@@ -609,13 +616,42 @@ static int Worker_Early(HANDLE h, DWORD ms)
 	return early;
 }
 
-/* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real) */
-static void Main_Wait(DWORD ms)
+/* D3D8SHOT_CLOCK_NOADVANCE: return addresses (the wait's caller's caller, found in the first 12 words above the
+   wait's arguments) whose main-thread timed waits do not move the virtual clock: a spin on a lock another thread
+   holds (retail FastCriticalSectionClass::Thread_Safe_Set_Flag's Switch_Thread, 9CF013; ours 9CF023), whose count is
+   the other thread's real timing, not the program's pacing (docs/determinism-census.md, the world's residue 4) */
+#define NOADVANCES	8
+static DWORD			NoAdvance[NOADVANCES];
+static int				NoAdvanceCount = 0;
+static DWORD			NoAdvanceHits = 0;
+
+static int No_Advance(DWORD *raslot, int nargs)
+{
+	DWORD *p, top = Stack_Base();
+	int i, k;
+	if (!NoAdvanceCount) return 0;
+	for (i = 0, p = raslot + 1 + nargs; i < 12 && (DWORD)(p + 1) <= top; i++, p++) {
+		for (k = 0; k < NoAdvanceCount; k++) if (*p == NoAdvance[k]) return 1;
+	}
+	return 0;
+}
+
+/* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real); a no-advance wait
+   (above) only passes the barrier */
+static void Main_Wait_Ex(DWORD ms, int advance)
 {
 	DWORD err;
 	if (Mode != 2 || ms == 0 || ms == INFINITE || GetCurrentThreadId() != MainTid) return;
 	err = GetLastError();
 	Barrier();
+	if (!advance) {
+		EnterCriticalSection(&Lock);
+		NoAdvanceHits++;
+		LeaveCriticalSection(&Lock);
+		Clog("no-advance wait %lu ms at frame %lu\n", ms, Presents + 1);
+		SetLastError(err);
+		return;
+	}
 	EnterCriticalSection(&Lock);
 	Now += (unsigned __int64)ms * U_PER_MS;
 	SleepAdvance += (unsigned __int64)ms * U_PER_MS;
@@ -624,6 +660,11 @@ static void Main_Wait(DWORD ms)
 	SpinReads = 0;
 	LeaveCriticalSection(&Lock);
 	SetLastError(err);
+}
+
+static void Main_Wait(DWORD ms)
+{
+	Main_Wait_Ex(ms, 1);
 }
 
 static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
@@ -656,7 +697,7 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 		return r;
 	}
 	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;
-	Main_Wait(ms);
+	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2));
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
 
@@ -1109,6 +1150,35 @@ void Detclock_Init(HMODULE self)
 	if (FrameFile) {
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
 		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits\n");
+	}
+	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_REBASE", v, sizeof(v))) {
+		/* Get_Milliseconds (client.exe 0x4A3B40) returns timeGetTime() minus its first reading; that first call
+		   comes before d3d8.dll loads, so its origin is the host's real tick and every later value (WW3D::Sync,
+		   the texture mappers, the login backdrop) is virtual minus a random number. Its origin is set to the
+		   virtual clock's start (START_MS: Get_Milliseconds is then the virtual ms since install) when the first
+		   call has happened (its flag byte 0); docs/determinism-census.md, the login page */
+		char *q = v;
+		DWORD flag = (DWORD)strtoul(q, &q, 16), origin = 0;
+		if (*q == ',') origin = (DWORD)strtoul(q + 1, NULL, 16);
+		if (flag && origin && Readable((void *)flag, 1) && Readable((void *)origin, 4)) {
+			DWORD old, was = *(DWORD *)origin;
+			if (*(unsigned char *)flag == 0 && VirtualProtect((void *)origin, 4, PAGE_READWRITE, &old)) {
+				*(DWORD *)origin = START_MS;
+				VirtualProtect((void *)origin, 4, old, &old);
+				Clog("rebase (D3D8SHOT_CLOCK_REBASE): Get_Milliseconds' origin %08lX was %08lX (the real tick), now %08lX\n",
+					origin, was, START_MS);
+			} else Clog("rebase: the first call has not happened (flag %u): nothing to do\n", *(unsigned char *)flag);
+		} else Clog("rebase: %s not readable\n", v);
+	}
+	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_NOADVANCE", v, sizeof(v))) {
+		char *q = v;
+		while (*q && NoAdvanceCount < NOADVANCES) {
+			DWORD a = (DWORD)strtoul(q, &q, 16);
+			if (a) NoAdvance[NoAdvanceCount++] = a;
+			while (*q == ',' || *q == ' ') q++;
+			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
+		}
+		Clog("no-advance waits (D3D8SHOT_CLOCK_NOADVANCE): %d return addresses\n", NoAdvanceCount);
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_TRACE", v, sizeof(v)) && strchr(v, '-')) {
 		TraceFrom = (DWORD)atol(v);
