@@ -190,6 +190,103 @@ with the barrier on, so it is not the loader thread. Every virtual run creates 1
 census run 1824: one more 64x64 one-level DXT2 texture (5 created against 4, 3 released in both; not checked
 which).
 
+## The world's residues (builder clock2, 2026-12-16)
+
+Runs r1, r2 (retail, virtual, barriers on), rc1 (retail, census), t1, t2, ot1 (below) under `.work/runs/` of
+`det/clock2`; scripts in its `.work/` (`timesync.py`, `blinkphase.py`). New diagnostics: `D3D8SHOT_TEXLOG=1`
+(d3d8shot: every CreateTexture to `texlog.txt` with the Present count, the thread and the client's return addresses)
+and the virtual ms as a sixth column of `detclock_calls.txt` (`D3D8SHOT_CLOCK_TRACE`).
+
+### 1. The planet: `ServerTimeOffset` (the spec for the test server and the gate)
+
+How the client computes it (client.exe; the EnB tree's `app/packets/pktime.cpp`, `app/client/cpacket.cpp`):
+
+- The client's clock is `Get_Milliseconds()` (0x4A3B40): `timeGetTime()` minus its first reading (the first call
+  returns 0). Under the virtual clock its origin is the same virtual ms in every run (the screens before the server
+  repeat exactly).
+- LOGIN carries `TimeSent` = `Get_Milliseconds()` at its Encode. REQUEST_TIME (0x0044, 4 bytes) carries `TimeSent` =
+  `Get_Milliseconds()` at Encode (0x8AAEDD); the client sends it from START's handler (`StartPacketClass::Process_Packet`
+  0x733440, before START_ACK) and again every 33rd own ADVANCED or FORMATION positional update.
+- CLIENT_SET_TIME (0x0034, 12 bytes: `ClientSent`, `ServerReceived`, `ServerSent`, u32 little-endian): the decode
+  stamps `ClientReceived` = `Get_Milliseconds()` (0x8AB0CE). The client reads datagrams only when CORD is pumped:
+  `CordMgrTask::Get_Interval` is 100 (virtual) ms.
+- `SetClientTimePacketClass::Process_Packet` (0x737960): `rtt = (CR - CS) - (SS - SR)` (into `State_Blend_Time`);
+  **`ServerTimeOffset = ((SS + SR) - (CS + CR)) / 2`** (`__int64`, truncated); the lag average and its count reset.
+  Each CLIENT_SET_TIME replaces the offset; SERVER_HANDOFF sets it to 0.
+- Drift (`SimplePositionalUpdatePacketClass` 0x733DC0, `AdvancedPositionalUpdatePacketClass` 0x734130): each update's
+  `TimeStamp - ServerTimeOffset` against `CurrentTime` goes into a running average (window 32); once more than 64
+  samples and `|average / 32| > 50` ms, the offset moves by `-average / 32` (`ClientClass` 0x728180).
+- Use: `MainViewClass::Update` (0x50F1B0) draws the sky (the planet, the sun) at `hours = (CurrentTime +
+  ServerTimeOffset) * 2.777778e-07`, `CurrentTime` = `Get_Milliseconds()` at the top of `Do_Frame`; every packet's
+  server stamp becomes client time by subtracting the offset.
+
+What antreplay (the /REPLAY server) does today: `ServerReceived = ServerSent = ServerClock.Now` =
+`RecordedServerTime` + **real** ms since antreplay started (`Antares.Replay/HomeEntry.cs`, `SectorServer.cs`), for the
+entry's CLIENT_SET_TIME (answering LOGIN) and for each REQUEST_TIME; the entry's ship stamps use the same clock. So the
+offset is `S - (CS + CR) / 2` with S from the server's real clock and CS, CR from the client's virtual one.
+
+Measured (r1, r2; `timesync.py`: CS and CR from the call trace, S from antreplay's log line 'server time N' plus its
+ms to the REQUEST_TIME line): START's REQUEST_TIME went out at frames 964 / 942 and its answer was read 12 frames,
+200.0 virtual ms, later in both (two CORD pumps); yet `S - (CS + CR) / 2` was 751798439.0 against 751798406.7: **the
+offsets differ by 32 ms with the same arrival**. The difference is antreplay's real clock against the client's
+virtual one (the server's ms between its start and the request: +399 ms between the runs, the client's virtual ms
++367). So the offset does not differ only by the arrival frame.
+
+**The spec** (what the test server and the gate must do for the offset, so the sky, to repeat):
+1. Stamp every CLIENT_SET_TIME with `ServerReceived = ServerSent = ClientSent + K`, K one constant per scenario (e.g.
+   the recording's server time minus its CS). Then `ServerTimeOffset = K - (CR - CS) / 2`: no server clock in it.
+2. The gate delivers the CLIENT_SET_TIME a fixed number of client pumps (100 virtual ms each; frames) after the
+   REQUEST_TIME it answers left the client, so `CR - CS` is fixed (today 200 ms). The offset is then `K - 100` in
+   every run, and the sky's time `CurrentTime + offset` a function of the virtual clock alone. The LOGIN answer the
+   same (its `ClientSent` is LOGIN's `TimeSent`).
+3. Every other server stamp (positional updates' `TimeStamp`, the aux data's ramps, the entry's ship stamps) on the
+   same clock: the server's time for a message = the client virtual ms it answers or is delivered at, + K; never the
+   server's real clock. The drift correction then stays at zero (it fires only on a mean error over 50 ms).
+4. Equivalent alternative: the server's clock is the shared virtual clock + K (the stamps of 1 then follow from the
+   frame the request is handled at, which 2 fixes).
+
+### 2. The blinking quad: the chat panel's lag light
+
+Draw 167 (a 64x64 one-level DXT2 at 2D -260.75, 180.5) is the chat panel's lag light (a red broken-cable icon left
+of the chat window). `SpaceClientClass::Do_Frame` (0x742B60) reads `Connection->Get_Stats`; its last value is
+`CordCon::getStats`' `idle = time(0) - LastReceive_` (seconds); `idle > 15` calls `ChatPanelInterface::Set_Lag_Flag`
+(0x56BA40: the light hidden, its timer 0), and while the flag is on the panel's update adds
+`WW3D::Get_Frame_Time() * 0.001` and toggles the light every 0.5 s (30 frames): ON when `(frame - flag frame) mod 60`
+is in 30..59.
+
+Phase: in all 11 barrier runs (b1, b2, b3, fw1, fw2, bo1, bo2, ov1, v10, r1, r2; `blinkphase.py`) the light is ON
+at a fixed frame exactly when `(frame - load frame) mod 60` is in 30..59: the flag goes on at the sector load (or a
+multiple of 60 frames from it) and the blink follows the virtual clock. Its residue is the load's frame, that is
+input (phase 4). (v9, barrier off, is a frame or two late: the skipped frame after the load.)
+
+Why the flag is on at all: see 5.
+
+### 3. Texture kinds 17 / 18
+
+The draw log's kinds 17 and 18 (index from 0) are a 64x64 two-level DXT5 and a 32x32 one-level DXT2 (not
+A8R8G8B8 as written before). `texlog.txt`: **every** texture of the session is created on the main thread (1824-1826
+of 1824-1826 in r1, r2, rc1), these two through the texture loader's finish path (`TextureLoader::Update` ...
+0x94A87D, 0x94A340), so no thread races for them. They are created in the movie / login stretch (frames 191-272
+virtual), and the order follows the frame e2e's movie-skip click lands on: r2 and rc1 (the click early) create the
+DXT5 first, r1 (the click 25 frames later: its first loader texture at 216 against 191, and one more 64x64 A4R4G4B4
+at 207) the DXT2 first, both at frame 272. Input (phase 4).
+
+### 4. The load's 601 / 602 cycles
+
+`detclock_calls.txt` of r1's load frame (964, 601 one-ms waits): the clock reads fall in steps at 100 virtual ms
+(20050 the frame's start, LOGIN sent at 20151, the 22 entry messages read at 20350, 20451, 20550, START read and its
+REQUEST_TIME sent at 20650): the CORD pump task (`CordMgrTask`, interval 100) moves the session one exchange per
+pump, and the load ends 600 cycles after it starts, on the pump that delivers START, plus the frame's own cycle.
+602 then means the server's answer missed a pump by a cycle in real time (antreplay answers in real time: about
+2.4 real ms per virtual ms here). Network arrival: the gate (phase 3); not reproduced in r1 or r2 (both 601),
+so the extra cycle's place is not seen.
+
+### 5. The extra 64x64 DXT2 texture of virtual runs
+
+It is the lag light's: created 29 frames after the load in every virtual run (r1 993 = 964 + 29, r2 971 = 942 + 29:
+the frame before the light first shows), never in census runs (rc1 ran 2700 frames past its load with 4; c1, c2 and
+rc1's world shots draw no lag light). The light is on only under the virtual clock.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |

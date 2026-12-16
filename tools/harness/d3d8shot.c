@@ -1099,6 +1099,53 @@ static ULONG STDMETHODCALLTYPE Hook_Tex_Release(void *tex)
 	return n;
 }
 
+/* D3D8SHOT_TEXLOG=1: every CreateTexture to texlog.txt (determinism census, builder clock2): the Present count, the
+   thread (main: the device's creator), the size, levels, format, the kind's index and the client's return addresses
+   (the call's and the first five words on the stack that look like returns into the program's image: a scan) */
+static FILE *			TexLog = NULL;
+static DWORD			TexMainTid = 0;
+static DWORD			ImageLo = 0, ImageHi = 0;
+
+static int Looks_Like_Image_Return(DWORD a)
+{
+	unsigned char *b = (unsigned char *)a;
+	if (a < ImageLo + 6 || a >= ImageHi) return 0;
+	if (b[-5] == 0xE8) return 1;									/* call rel32 */
+	if (b[-6] == 0xFF && (b[-5] & 0x38) == 0x10) return 1;		/* call [disp32] / [reg+disp32] */
+	if (b[-3] == 0xFF && (b[-2] & 0x38) == 0x10) return 1;		/* call [reg+disp8] */
+	if (b[-2] == 0xFF && (b[-1] & 0x38) == 0x10) return 1;		/* call reg / [reg] */
+	return 0;
+}
+
+static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, UINT pool, int kind)
+{
+	DWORD found[6];
+	int n = 0, i;
+	DWORD *p = frame_ra;
+	DWORD top;
+	__asm {
+		mov eax, fs:[4]
+		mov top, eax
+	}
+	if (!ImageLo) {
+		IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)GetModuleHandleA(NULL);
+		IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)dos + dos->e_lfanew);
+		ImageLo = (DWORD)dos;
+		ImageHi = ImageLo + nt->OptionalHeader.SizeOfImage;
+	}
+	found[n++] = *p;
+	for (p = p + 1; n < 6 && (DWORD)(p + 1) <= top && p < frame_ra + 400; p++) {
+		if (*p != found[n - 1] && Looks_Like_Image_Return(*p)) found[n++] = *p;
+	}
+	EnterCriticalSection(&LogLock);
+	fprintf(TexLog, "%d %s %ux%u L%u fmt %u pool %u kind %d", Presented, GetCurrentThreadId() == TexMainTid ? "main" : "other",
+		w, h, levels, format, pool, kind + 1);
+	for (i = 0; i < n; i++) fprintf(TexLog, " %08lX", found[i]);
+	fprintf(TexLog, "\n");
+	fflush(TexLog);
+	LeaveCriticalSection(&LogLock);
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, UINT levels, DWORD usage, UINT format,
 	UINT pool, void **tex)
 {
@@ -1119,6 +1166,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, 
 		else TexUntracked++;
 		if (kind >= 0) TexKinds[kind].Created++;
 		TexCreated++;
+		if (TexLog) Tex_Log((DWORD *)&dev - 1, w, h, levels, format, pool, kind);
 	}
 	return hr;
 }
@@ -1417,6 +1465,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 {
 	HRESULT hr = RealCreateDevice(d3d, adapter, type, wnd, flags, params, device);
 	Log("CreateDevice(adapter %u, type %u, flags %08lX) = %08lX\n", adapter, type, flags, hr);
+	TexMainTid = GetCurrentThreadId();
 	if (SUCCEEDED(hr) && device && *device) {
 		void **slot = &VT(*device, SLOT_PRESENT);
 		if (*slot != (void *)Hook_Present) {
@@ -1695,6 +1744,10 @@ static void Init(void)
 		if (StableFrames > 0) Log("draws-stable event on (D3D8SHOT_STABLE): %d frames, %d ms, kind %d\n", StableFrames, StableMs, StableKind);
 	}
 	if (StableFrames > 0 && GetEnvironmentVariableA("D3D8SHOT_STABLE_TRACE", path, sizeof(path))) StableTrace = fopen(path, "w");
+	if (GetEnvironmentVariableA("D3D8SHOT_TEXLOG", frames, sizeof(frames)) && frames[0] == '1') {
+		_snprintf(path, sizeof(path) - 1, "%s\\texlog.txt", Dir); path[sizeof(path) - 1] = 0;
+		TexLog = fopen(path, "w");
+	}
 	GetSystemDirectoryA(path, sizeof(path));
 	strcat(path, "\\d3d8.dll");
 	Real = LoadLibraryA(path);

@@ -12,7 +12,7 @@
 **                   census60: census, and Present paced to 60 a real second from the first (the real clock's control
 **                   for fixed-frame shots: the same frames cover the same real time as a virtual run's).
 **   D3D8SHOT_CLOCK_TRACE A-B: every hooked call of the main thread in frames A..B (1 = the frame before the first
-**                   Present) to detclock_calls.txt: frame, function, caller, argument (to attribute a frame two runs
+**                   Present) to detclock_calls.txt: frame, function, caller, argument, the virtual ms before the call (to attribute a frame two runs
 **                   disagree on: tools/harness/detcensus.py calls)
 **   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
@@ -371,7 +371,8 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 		k[4] = (unsigned char)fn; k[5] = (unsigned char)(arg & 0xFF); k[6] = (unsigned char)((arg >> 8) & 0xFF); k[7] = 0;
 		for (i = 0; i < 8; i++) { FrameHash ^= k[i]; FrameHash *= 16777619UL; }
 		if (CallFile && Presents + 1 >= TraceFrom && Presents + 1 <= TraceTo) {
-			fprintf(CallFile, "%lu %s %08lX %08lX %lu\n", Presents + 1, Funcs[fn].name, ra, ra2, arg);
+			fprintf(CallFile, "%lu %s %08lX %08lX %lu %.3f\n", Presents + 1, Funcs[fn].name, ra, ra2, arg,
+				(double)(__int64)Now / U_PER_MS);
 		}
 		if (Mode == 2 && Funcs[fn].clock && ++SpinReads >= SPIN) {
 			Now += U_PER_MS;
