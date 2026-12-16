@@ -79,10 +79,15 @@ form, C-DRW-1), audio and pixels. It does not declare state, because no retail s
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.0", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`. `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
+| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.0", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
 | C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.0 profiles core,network,...`. | proposed |
 | C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-HLD-8 for the frame record and C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | proposed (harness) |
+| C-DCL-5 | A client that differs from retail on purpose in bytes it sends declares each such deviation in `contract.json`, under `"deviations": [...]` (optional; absent or empty: none). An entry has exactly these keys: `message` (the message's name), `opcode` (`"0x0002"`), `size` (the payload's wire size), `field` (its name), `bytes` (`[offset, length]` in the payload), `rule` (what the build sends: `zeroed_after_nul`, zeros after a string field's first NUL; or `zeroed`, the named bytes are zero), `against` (some of `retail`, `client-exact`) and `reference` (the client's own record of the deviation: its migration ledger row and the commit). The harness refuses an entry that is not of this form, says so, and leaves its difference a DIFF. A new rule is a minor version (section 15). Applied and reported as O-0.6 says. | a native client's; the shim writes none (appendix A has the interim table). The harness reads it: `deviations.py:run_build` |
+
+A declaration is not a mask. A mask (O-NET-2) says neither client wrote the bytes. A deviation says one client writes
+something else there on purpose, so it is declared by that client, applies only against the clients it names, and is
+still reported.
 
 **Why it is never silent.** A comparison that skipped a layer must say so. Otherwise a client without a draw log
 would read SAME on draws it never wrote. This is the rule `compare-runs` already follows for its NOTHING COMPARED lines.
@@ -402,7 +407,7 @@ here and was measured on one machine; for a native client these are core obligat
 
 ## 13. The oracle layers
 
-The portable client is compared with retail layer by layer, and with itself exactly. Five rules hold throughout:
+The portable client is compared with retail layer by layer, and with itself exactly. Six rules hold throughout:
 
 - **O-0.1** No oracle is weakened to get a pass. A difference is attributed and fixed, or it stays a DIFF.
 - **O-0.2** Against its own earlier runs, and against other clients of the same build (`detrun --parallel`), every
@@ -415,13 +420,30 @@ The portable client is compared with retail layer by layer, and with itself exac
   (appendix D, 1). The alternative pairing is by scenario step: each step's anchor frame and `frame_input` on both
   sides, with the frames in between taken relative to it, as `baseline.py:audio_slices` already cuts audio by
   `frame_input`. Self-comparison (conformance) always pairs by frame.
+- **O-0.6** Declared deviations. A difference a build declares (C-DCL-5) is neither a DIFF nor a SAME:
+  1. **Declared by the build, never by the harness.** It comes from the client's `contract.json`; for the transitional
+     client, which writes none yet, from the reviewed table of appendix A. A scenario, a command line or a comparison
+     cannot declare one.
+  2. **Between clients only.** It applies to the declaring build (`next-transitional`, `next-portable`) against retail
+     or client-exact, whichever its `against` names. Never to a build against itself or between two runs of one build
+     (O-0.2 stays exact), never to client-exact (it matches retail's layout byte for byte), never to retail against
+     retail. It covers only the named bytes, only in messages the client sends, and only while the declaring run's
+     bytes are what the rule says. Under `zeroed_after_nul` the field's text and NUL must be equal in both runs, so a
+     different name is still a DIFF.
+  3. **Reported, never plain SAME.** A scenario whose only differences are declared reads `SAME (N declared
+     deviation(s))`, N the entries that covered a difference. Its line and the run's totals count the bytes and
+     messages and show each entry's reference, and `detrun` counts these verdicts apart from SAME. A DIFF line shows
+     what was declared beside what still differs.
+  4. **Reviewed like a mask row.** Adding or changing an entry goes through the same review as `pktmask.MASKS`
+     (O-NET-2), with the client's ledger evidence: what it sends, why that is right, and that nothing reads the
+     difference.
 
 ### 13.1 Network messages (network)
 
 | ID | Rule | Today |
 |---|---|---|
 | O-NET-1 | Both directions are compared byte-exact and in order, from the test server's log (`baseline.py:exact_packets_dir`, `_testserver_item`). Run to run and between clients of one build, that is every line the log holds. Between different clients (a native client against retail or client-exact) the byte-exact comparison starts at the game protocol, `GLOBAL_CONNECT` onward; the sign-in before it is compared by what the server received (account name, service id, version), not by its HTTP bytes (C-NET-9). | `compare-runs`, `verify --exact` (every line today); the cross-client start and the sign-in fields are proposed (harness) |
-| O-NET-2 | The only bytes left out are those in `pktmask.MASKS`: by message, at its wire size, by field and rule (`after_nul`, `pointer_pair`). A row needs both kinds of evidence: the retail client never wrote the bytes, and no server reads them. Masked bytes are counted on every line. A native client's bytes in a masked field are not compared either. | `pktmask.py`; test-server.md section 10 |
+| O-NET-2 | The only bytes left out are those in `pktmask.MASKS`: by message, at its wire size, by field and rule (`after_nul`, `pointer_pair`). A row needs both kinds of evidence: the retail client never wrote the bytes, and no server reads them. Masked bytes are counted on every line. A native client's bytes in a masked field are not compared either. A build's declared deviations are not masks: they are compared, and reported (O-0.6). | `pktmask.py`; test-server.md section 10 |
 | O-NET-3 | The server's `t=` per line (the virtual ms of the sync that served it) is compared by `logcmp.py --time`, not by `compare-runs`. | `tools/testserver/logcmp.py` |
 | O-NET-4 | Floats on the wire. Against retail only, O-NET MAY gain a reviewed per-field float rule, keyed by message and field like `pktmask.MASKS` (for example a position compared within a stated number of ulps), kept as reviewed reference data with its evidence. Run to run and between clients of one build, every byte stays exact. | proposed (none exists) |
 
@@ -471,7 +493,7 @@ One object for each draw, in submission order, grouped by layer:
 
 A client claims contract v1 with a set of profiles when it passes the checks of those profiles. Each run uses
 `--det` and its own instance. "Exact" means `baseline.py compare-runs` reads SAME for every scenario with no layer
-NOT DECLARED or NOTHING COMPARED, and `detrun`'s health line reads no barrier timeout, no gate byte lost, no late step
+NOT DECLARED or NOTHING COMPARED (no declared deviation can apply between runs of one build, O-0.6), and `detrun`'s health line reads no barrier timeout, no gate byte lost, no late step
 and no given-up hold. For the native client the command is
 `python tools/harness/detrun.py SCENARIOS --retail 0 --ours 3 --exe <portable exe> [--testserver SCN]`
 (three runs compared pairwise, `detrun.py:comparison_pairs`).
@@ -535,7 +557,8 @@ server); this document and the harness's readers do not need it.
   C-NET-3 shim-only), floats on the wire (O-NET-4), the shot's definition (C-CAP-1, C-CAP-6), host independence
   (C-HST, C-BGW-8), the three folder roots (C-PRC-8), the declared `MAJOR.MINOR` (C-DCL-1), W0's release ordering
   (C-HLD-8), texture identity by form (section 13.3), the game-clock origin (C-CLK-2), the present-equivalent, the
-  movie-free control (T-CORE-0), and appendix D's questions resolved.
+  movie-free control (T-CORE-0), and appendix D's questions resolved; and declared deviations (C-DCL-5, O-0.6, the
+  interim table of appendix A), agreed with the EnB-Next coordinator.
 
 ## Appendix A. The shim binding for retail and the exact image
 
@@ -566,6 +589,15 @@ mss32log handles windows and dialogs from the first instruction.
 | C-NET-2 | The account login is plain HTTP to the server's auth port, `GET /AuthLogin?username=..&password=..&serviceID=..&version=..`, answered `Valid=TRUE\r\nTicket=...`, with no TLS. The keep-alive is `http://SERVER:AUTH/misc/touchsession.jsp?lkey=%s`. The login is not gated. | shim: `Dn_InternetConnectA`, `Dn_HttpOpenRequestA`, `Dn_InternetSetOptionA` (in authlogin.dll's imports) |
 | C-NET-3 | The registration state is fixed: registered, not a trial. It is never read from or written to the host. | shim: `Dn_RegOpenKeyExA` and the other `Dn_Reg*` hooks (`Registered` reads 1, `Trial` 0, writes are dropped and logged) |
 | C-NET-1 (shim) | Retail reads its servers from two configuration files: `network.ini` (`[MasterServer]` and `[GlobalServer_Client]` Name and Port, and Name in nine other sections) and `auth.ini` (`[General]` `AAIUrl` and `LKeyUrl`). A read-only open of either is answered with the real file's bytes, those keys replaced, held in memory; nothing on disk changes. | shim: `Dn_CreateFileA`, `Dn_ReadFile` and the other four file hooks, `Dn_Rewrite` |
+
+**Declared deviations (interim).** A binary under the shim writes no `contract.json`. For the transitional client,
+whose `contract.json` does not exist yet, `tools/harness/deviations.json` stands in for it: entries of C-DCL-5's form,
+keyed by build kind (the window tag e2e logs) and exe file name, changed only by a reviewed TestBench PR (O-0.6, 4).
+A run's `contract.json`, once the client writes one, replaces the table. Retail and client-exact never have an entry.
+
+| Build | Entry | Reference |
+|---|---|---|
+| `next-transitional`, `enb_transitional_client.exe` | LOGIN (0x0002, 137 bytes), `Name`, bytes `[68, 65]`, `zeroed_after_nul`, against retail and client-exact | EnB-Next 6568256db, `docs/migration/ledger.md` row "LOGIN name bytes": without `-GM_NAME` retail sends stale stack after the empty name; nothing reads past the NUL |
 
 **Per-exe switches.** These are addresses in the exe, derived from its code (and its map, for client-exact) by
 `detcensus.py barrier`. `detswitches.py` caches them by the exe's SHA-256 and sets them in `clientrun.Inst.use_proxy`
@@ -667,7 +699,8 @@ e2e.py, detrun.py and the comparisons keep their logic. The launch code and a fe
    the three roots, `ENB_BACKBUFFER`, `ENB_GPU_ADAPTER`).
 2. `framesched.Schedule`: the file-backed control words (C-HLD-7) on every OS for a native client, and as an option
    for the shim on Windows.
-3. `baseline.py compare-runs` and `verify --exact`: read `contract.json` and report NOT DECLARED (C-DCL-4); for a
+3. `baseline.py compare-runs` and `verify --exact`: read `contract.json` and report NOT DECLARED (C-DCL-4; its
+   `"deviations"` they already read, O-0.6); for a
    cross-client pair, compare messages byte-exact from `GLOBAL_CONNECT` on and the sign-in by its fields (O-NET-1);
    the step-anchored pairing (O-0.5).
 4. Readers and comparers for `state.jsonl` and `sem_*.json`.
