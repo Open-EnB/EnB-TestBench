@@ -351,7 +351,8 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
 	if (TexLog && LogFrame && m && state >= 16 && state <= 23 && Presented + 1 == LogFrame) {
-		/* D3D8SHOT_TEXLOG with a draw-logged frame: the texture stages' matrices (the draw log has none) */
+		/* D3D8SHOT_TEXLOG with a draw-logged frame: every SetTransform of a texture stage (the draw log has each
+		** draw's state only) */
 		Log("frame %d texture matrix %lu: %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g\n", LogFrame, state - 16,
 			m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
 	}
@@ -627,7 +628,9 @@ static void Log_Lights(void *dev, int draw)
 **   draws: i, call (DIP DrawIndexedPrimitive, DP DrawPrimitive, DPUP, DIPUP), prim (D3DPRIMITIVETYPE), prims,
 **     verts (DIP / DIPUP: NumVertices; DP / DPUP: from the primitive count), stride (stream 0's, or the UP call's),
 **     fvf (the vertex shader: an FVF code), tex [stage 0, stage 1] (an index into textures, -1 none), view and proj
-**     (indices into views and projections, read back with GetTransform), world (16 floats), rs, ts.
+**     (indices into views and projections, read back with GetTransform), world (16 floats), rs, ts, and texm only
+**     when a stage (0-7) has TEXTURETRANSFORMFLAGS other than DISABLE: one {s stage, ttf those flags, tci
+**     TEXCOORDINDEX, m D3DTS_TEXTUREs matrix} for each such stage (texture_matrices 1 in the head says so).
 ** Pointers and buffer offsets (start index, base vertex, min index) are left out: they differ run to run.
 */
 #define LOG_MATS	256
@@ -806,6 +809,26 @@ static UINT Prim_Verts(UINT type, UINT prims)
 	return type == 1 ? prims : type == 2 ? prims * 2 : type == 3 ? prims + 1 : type == 4 ? prims * 3 : prims + 2;
 }
 
+/* ",\"texm\":[...]": the stages that transform their texture coordinates, nothing when none does */
+static void Log_Tex_Matrices(void *dev, Buf *b)
+{
+	int n, found = 0;
+	for (n = 0; n < 8; n++) {
+		DWORD flags = 0, index = 0;
+		float m[16];
+		((GetStageStateType)VT(dev, SLOT_GETSTAGESTATE))(dev, n, 24 /* TEXTURETRANSFORMFLAGS */, &flags);
+		if (!flags /* D3DTTFF_DISABLE */) continue;
+		((GetStageStateType)VT(dev, SLOT_GETSTAGESTATE))(dev, n, 11 /* TEXCOORDINDEX */, &index);
+		memset(m, 0, sizeof(m));
+		((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 16 + n /* D3DTS_TEXTUREn */, m);
+		Buf_Add(b, "%s{\"s\":%d,\"ttf\":%lu,\"tci\":%lu,\"m\":", found ? "," : ",\"texm\":[", n, flags, index);
+		Buf_Floats(b, m, 16);
+		Buf_Add(b, "}");
+		found = 1;
+	}
+	if (found) Buf_Add(b, "]");
+}
+
 static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
@@ -842,7 +865,9 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 		}
 		Buf_Add(&LogDraws, "]");
 	}
-	Buf_Add(&LogDraws, "]}");
+	Buf_Add(&LogDraws, "]");
+	Log_Tex_Matrices(dev, &LogDraws);
+	Buf_Add(&LogDraws, "}");
 	LogDrawCount++;
 	LogCalls[call]++;
 }
@@ -864,7 +889,8 @@ static void Write_Draw_Log(int frame)
 	FILE *fp;
 	int i;
 	memset(&b, 0, sizeof(b));
-	Buf_Add(&b, "{\"format\":\"d3d8shot-drawlog 1\",\"shot\":\"%s\",\"frame\":%d,\n", TriggerName, frame);
+	Buf_Add(&b, "{\"format\":\"d3d8shot-drawlog 1\",\"texture_matrices\":1,\"shot\":\"%s\",\"frame\":%d,\n",
+		TriggerName, frame);
 	Buf_Add(&b, "\"counts\":{\"draws\":%d,\"DIP\":%d,\"DP\":%d,\"DPUP\":%d,\"DIPUP\":%d,\"views\":%d,\"projections\":%d,"
 		"\"textures\":%d,\"lost\":%d},\n", LogDrawCount, LogCalls[0], LogCalls[1], LogCalls[2], LogCalls[3],
 		LogViewCount, LogProjCount, LogTexCount, LogLost);
