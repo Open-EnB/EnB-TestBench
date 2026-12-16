@@ -18,6 +18,9 @@
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
 **                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
 **                   points at itself). Retail 94A070,C01280; ours (client-exact) 94A080,C00FA0 (its map and code)
+**   D3D8SHOT_BARRIER_EXIT START[,START...] (hex): one-shot worker threads with this start address (the address
+**                   CreateThread is given: retail's LandClass::Lightmap_Thread is reached through its thunk 40C39C,
+**                   0x46E01E) finish at the first Present after they were created (below)
 **   D3D8SHOT_DIR    where detclock.json (the census), detclock_frames.txt (one line per Present) and detclock.log go
 **
 ** Reach. The import tables of the program and of every module loaded from the program's folder (its DLLs: binkw32,
@@ -62,6 +65,11 @@
 ** background queue is empty: every task queued until then is loaded before the virtual clock moves, so the
 ** foreground step (TextureLoader::Update, main thread) finds the same tasks done at the same frame in every run. A
 ** wait over 2 real seconds is given up (counted, logged).
+** One-shot workers (D3D8SHOT_BARRIER_EXIT): LandClass::Update_Lightmap_Threaded (0x46DDD0) creates its worker and
+** polls WaitForSingleObject(thread, 0) every frame, the first time right after CreateThread. Such a thread finishes,
+** as the main thread sees it, exactly at the first Present after its creation: a zero-timeout wait on its handle in
+** the frame it was created answers WAIT_TIMEOUT without asking; at the next Present the main thread waits until it
+** has exited (bounded, 10 s), so every later poll finds it done.
 ** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
 ** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart.
@@ -187,6 +195,17 @@ static volatile LONG	LoaderParked = 0;
 static DWORD			BarrierWaits = 0, BarrierTimeouts = 0, BarrierCalls = 0;
 static double			BarrierMs = 0;
 static DWORD			FrameBarrierWaits = 0;
+#define EXITS			8
+#define WORKERS			16
+static DWORD			ExitStarts[EXITS];
+static int				ExitStartCount = 0;
+typedef struct {
+	HANDLE handle, dup;
+	DWORD created;		/* Presents when it was created */
+} Worker;
+static Worker			Workers[WORKERS];
+static int				WorkerCount = 0;
+static DWORD			WorkerWaits = 0, WorkerTimeouts = 0, WorkerEarly = 0, WorkerCreated = 0;
 static volatile LONG	WatchPresents = 0;
 static DWORD			TraceFrom = 0, TraceTo = 0;
 
@@ -203,6 +222,8 @@ static GetModuleHandleExAType		GetModuleHandleExA_ = NULL;
 
 static void Write_Census(void);
 static void Barrier(void);
+static void Workers_Finish(void);
+static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms);
 
 /* ------------------------------------------------------------------------------------------------------------ */
 
@@ -545,6 +566,49 @@ static void Barrier(void)
 	BarrierMs += (double)((t.QuadPart - t0.QuadPart) * 1000) / (double)RealFreq.QuadPart;
 }
 
+/* the one-shot workers: at a Present, every one created before it has exited */
+static void Workers_Finish(void)
+{
+	Worker done[WORKERS];
+	int i, n = 0, count;
+	if (!WorkerCount) return;
+	EnterCriticalSection(&Lock);			/* the list taken (only the main thread adds or removes), waited on unlocked: */
+	count = WorkerCount;					/* a worker's own hooked calls take Lock */
+	memcpy(done, Workers, count * sizeof(Worker));
+	LeaveCriticalSection(&Lock);
+	for (i = 0; i < count; i++) {
+		Worker *w = &done[i];
+		if (WaitForSingleObject_Real(w->dup, 0) != WAIT_OBJECT_0) {
+			WorkerWaits++;
+			if (WaitForSingleObject_Real(w->dup, 10000) != WAIT_OBJECT_0) {
+				WorkerTimeouts++;
+				Clog("barrier: worker %p not done 10 s after Present %lu: left\n", w->handle, Presents);
+				done[n++] = *w;
+				continue;
+			}
+		}
+		CloseHandle(w->dup);
+	}
+	EnterCriticalSection(&Lock);
+	memmove(Workers + n, Workers + count, (WorkerCount - count) * sizeof(Worker));
+	memcpy(Workers, done, n * sizeof(Worker));
+	WorkerCount = n + (WorkerCount - count);
+	LeaveCriticalSection(&Lock);
+}
+
+/* a main-thread zero-timeout wait on a worker created in this frame: WAIT_TIMEOUT without asking (1), else 0 */
+static int Worker_Early(HANDLE h, DWORD ms)
+{
+	int i, early = 0;
+	if (!WorkerCount || ms != 0 || GetCurrentThreadId() != MainTid) return 0;
+	EnterCriticalSection(&Lock);
+	for (i = 0; i < WorkerCount; i++) {
+		if (Workers[i].handle == h && Workers[i].created == Presents) { early = 1; WorkerEarly++; break; }
+	}
+	LeaveCriticalSection(&Lock);
+	return early;
+}
+
 /* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real) */
 static void Main_Wait(DWORD ms)
 {
@@ -560,6 +624,11 @@ static void Main_Wait(DWORD ms)
 	SpinReads = 0;
 	LeaveCriticalSection(&Lock);
 	SetLastError(err);
+}
+
+static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
+{
+	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
 
 static void WINAPI H_Sleep(DWORD ms)
@@ -586,6 +655,7 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 		InterlockedExchange((LONG *)&LoaderParked, 0);
 		return r;
 	}
+	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;
 	Main_Wait(ms);
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
@@ -620,6 +690,17 @@ static HANDLE WINAPI H_CreateThread(LPSECURITY_ATTRIBUTES sa, DWORD stack, LPTHR
 		if (m >= 0 && param && Module_Of((DWORD)param) < 0 && Readable((char *)param + 0x48, 4)) {
 			DWORD init = *(DWORD *)((char *)param + 0x48);
 			if (Module_Of(init) == m) Threads[slot].crt_start = init;
+		}
+		for (m = 0; m < ExitStartCount; m++) {
+			if (ExitStarts[m] == (DWORD)start && WorkerCount < WORKERS && GetCurrentThreadId() == MainTid) {
+				Worker *w = &Workers[WorkerCount];
+				if (DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &w->dup, SYNCHRONIZE, FALSE, 0)) {
+					w->handle = h;
+					w->created = Presents;
+					WorkerCount++;
+					WorkerCreated++;
+				}
+			}
 		}
 		LeaveCriticalSection(&Lock);
 		Clog("thread %lu created by %08lX: start %08lX%s%08lX\n", tid, ra, (DWORD)start,
@@ -856,10 +937,10 @@ static void Write_Census(void)
 	EnterCriticalSection(&Lock);
 	fprintf(f, "{\n\"mode\": \"%s\", \"main_tid\": %lu, \"presents\": %lu, \"virtual_ms\": %.3f, \"sleep_advance_ms\": %lu,\n"
 		"\"spin_advances\": %lu, \"present_advance_ms\": %.3f, \"entries\": %d, \"entries_lost\": %d, \"threads_lost\": %d,\n"
-		"\"present_off_main\": %lu, \"barrier\": {\"loader_tid\": %lu, \"calls\": %lu, \"waits\": %lu, \"timeouts\": %lu, \"ms\": %.1f},\n",
+		"\"present_off_main\": %lu, \"barrier\": {\"loader_tid\": %lu, \"calls\": %lu, \"waits\": %lu, \"timeouts\": %lu, \"ms\": %.1f, \"workers\": %lu, \"worker_waits\": %lu, \"worker_timeouts\": %lu, \"worker_early\": %lu},\n",
 		Mode == 2 ? "virtual" : "census", MainTid, Presents, (double)(__int64)Now / U_PER_MS, SleepAdvanceMs, SpinTotal,
 		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls,
-		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs);
+		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs, WorkerCreated, WorkerWaits, WorkerTimeouts, WorkerEarly);
 	fprintf(f, "\"modules\": [");
 	for (i = 0; i < ModuleCount; i++) {
 		fprintf(f, "%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
@@ -1037,6 +1118,13 @@ void Detclock_Init(HMODULE self)
 		CallFile = fopen(p, "w");
 		if (CallFile) setvbuf(CallFile, NULL, _IOFBF, 1 << 16);
 	}
+	if (GetEnvironmentVariableA("D3D8SHOT_BARRIER_EXIT", p, sizeof(p))) {
+		char *q = p;
+		while (*q && ExitStartCount < EXITS) {
+			ExitStarts[ExitStartCount++] = strtoul(q, &q, 16);
+			while (*q == ',' || *q == ' ') q++;
+		}
+	}
 	if (GetEnvironmentVariableA("D3D8SHOT_BARRIER_LOADER", v, sizeof(v)) && strchr(v, ',')) {
 		LoaderSite = strtoul(v, NULL, 16);
 		LoaderQueue = strtoul(strchr(v, ',') + 1, NULL, 16);
@@ -1117,6 +1205,7 @@ void Detclock_Present(void)
 	unsigned __int64 before;
 	if (!Mode) return;
 	Barrier();
+	Workers_Finish();
 	EnterCriticalSection(&Lock);
 	if (!MainChecked) {
 		MainChecked = 1;

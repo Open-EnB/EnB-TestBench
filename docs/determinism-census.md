@@ -88,7 +88,11 @@ Threads (retail and ours alike; `detcensus.py show`, `all_threads`):
 | Bink I/O (two) | binkw32+0x1D940 | binkw32 | **harmless** (the movie's frames are equal in every virtual run) |
 | WWAudio delayed release | `WWAudioThreadsClass::Delayed_Release_Thread_Proc` 0x9FBA30 | `beginthread` <- `Add_Delayed_Release_Object` | **harmless** (frees sounds) |
 | system threads (ntdll thread pool, the driver, COM) | ntdll+0x54F80 etc. | Windows | not patched; read the real clock |
-| not started in world_entry | `LandClass::Update_Lightmap_Threaded` 0x46DDD0, `SettingsStoreClass::Start_Check_Thread` 0x7CB8A0, `RenderStateClass` 0x4580D0, `ThreadFactory::startThread` 0x8B52D0 / 0x8B5360, UDP 0x8C1C0C | - | not checked (space / land scenarios) |
+| never started in retail | `LandClass::Update_Lightmap_Threaded` 0x46DDD0 (its worker `Lightmap_Thread` 0x46D880, thunk 0x40C39C) and `SettingsStoreClass::Start_Check_Thread` 0x7CB8A0: no reference to either function or to its thunk (0x404958, 0x40D7E7) anywhere in client.exe | - | **harmless** (dead code; the exit barrier below would serve the lightmap worker in a build that calls it) |
+| the lkey check | `Check_Thread_Proc` (thunk 0x406E56), created by `SettingsStoreClass::Unknown_7CB6F0`'s CreateThread 0x7CB816, polled with GetExitCodeThread every frame of the login and game tasks | 0x7CB6F0 | first 90 minutes (virtual) after the settings store is made (`NextLKeyCheckTime = now + 5400000`), then every 15-115: no scenario reaches it. **gate** (an HTTP check) and the exit barrier (`D3D8SHOT_BARRIER_EXIT=406E56`) |
+| not started in world_entry or play1 | `RenderStateClass` 0x4580D0, `ThreadFactory::startThread` 0x8B52D0 / 0x8B5360, UDP 0x8C1C0C | - | not checked |
+
+play1 (a recorded session in space, census run p1) starts the same six client threads as world_entry and no other.
 
 ## Measurements
 
@@ -168,10 +172,18 @@ pixels too; frame 1150 differs only in the planet's matrix (a server time correc
 with the barrier on (bi1) is unchanged (18 / 18 against i1). The load itself took 601 one-ms cycles in b2, b3, bo1,
 bo2, v8-v10 and 602 in b1 and v7: not attributed (the sector's packets arriving during it, not checked).
 
+**One-shot workers** (`D3D8SHOT_BARRIER_EXIT=START,...`, the address CreateThread is given): such a thread finishes,
+as the main thread sees it, at the first Present after its creation; a zero-timeout `WaitForSingleObject` on its
+handle in the frame it was created answers WAIT_TIMEOUT without asking (`Update_Lightmap_Threaded` polls right
+after CreateThread), and at the next Present the main thread waits for it to exit (10 s bound). Built for the
+lightmap worker (retail 40C39C, ours 40561E: both jump to 0x46D880) and the lkey check (406E56); **not exercised**:
+no scenario starts either (a 330 s virtual-fast idle run reached 13.9 virtual minutes, not the lkey check's 90).
+
 Not settled by the barrier: the texture kinds 17 (64x64 DXT, 2 levels) and 18 (32x32 A8R8G8B8) are first created in
 either order (retail c1, c2, v7, b1-b3 and ours oc1, ov1, bo1 one way; v8-v10 and ours bo2 the other): it varies
 with the barrier on, so it is not the loader thread. Every virtual run creates 1825 textures by the world shot, every
-census run 1824 (not checked which one).
+census run 1824: one more 64x64 one-level DXT2 texture (5 created against 4, 3 released in both; not checked
+which).
 
 ## What is left (the census's verdicts)
 
