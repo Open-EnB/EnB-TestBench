@@ -18,7 +18,7 @@ Every run has:
 
 After all runs finish, compares retail run pairs (retail-i vs retail-j) and each ours run against the first retail
 run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scenario table of SAME / DIFF with the
-first differences.
+first differences. 'SAME (N declared deviation(s))' (deviations.py) is counted apart from SAME and is no DIFF.
 """
 import argparse
 import concurrent.futures
@@ -123,7 +123,16 @@ def comparison_pairs(retail_labels, ours_labels):
     return retail_pairs, ours_pairs
 
 
-_COMPARE_LINE_RE = re.compile(r'^(\S+): (SAME|DIFF)(?: (.*))?$')
+_COMPARE_LINE_RE = re.compile(r'^(\S+): (SAME \(\d+ declared deviation\(s\)\)|SAME|DIFF)(?: (.*))?$')
+
+
+def is_same(verdict):
+    """SAME, plain or by declared deviations."""
+    return verdict == 'SAME' or is_declared(verdict)
+
+
+def is_declared(verdict):
+    return verdict.startswith('SAME (')
 
 
 def parse_compare_runs(output, scenarios):
@@ -153,7 +162,7 @@ def compare_pair(dir_a, dir_b, scenarios, runner=None):
     res = parse_compare_runs(text, scenarios)
     if r.returncode not in (0, 1):
         for sc in scenarios:
-            if res[sc][0] == 'SAME':
+            if is_same(res[sc][0]):
                 continue
             if res[sc][1] == 'missing from compare-runs output':
                 res[sc] = ('DIFF', f'compare-runs exit {r.returncode}: {text.strip()}')
@@ -190,15 +199,22 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
     retail_pairs, ours_pairs = comparison_pairs(retail_labels, ours_labels)
     total = len(rows)
     same = sum(1 for r in rows if r[2] == 'SAME')
+    declared = sum(1 for r in rows if is_declared(r[2]))
+
+    def count(some):
+        by = sum(is_declared(r[2]) for r in some)
+        return f'{sum(r[2] == "SAME" for r in some)}/{len(some)} SAME' + (f', {by} declared' if by else '')
     r_rows = [r for r in rows if any(r[1] == f'{a} vs {b}' for a, b in retail_pairs)]
     o_rows = [r for r in rows if any(r[1] == f'{a} vs {b}' for a, b in ours_pairs)]
     parts = []
     if r_rows:
-        parts.append(f'retail pairs: {sum(r[2] == "SAME" for r in r_rows)}/{len(r_rows)} SAME')
+        parts.append(f'retail pairs: {count(r_rows)}')
     if o_rows:
         label = 'ours vs retail-1' if retail_labels else 'ours pairs'
-        parts.append(f'{label}: {sum(r[2] == "SAME" for r in o_rows)}/{len(o_rows)} SAME')
-    lines.append(f'detrun: {same} of {total} comparisons SAME' + (f' ({"; ".join(parts)})' if parts else ''))
+        parts.append(f'{label}: {count(o_rows)}')
+    lines.append(f'detrun: {same} of {total} comparisons SAME'
+                 + (f', {declared} more SAME only by declared deviations' if declared else '')
+                 + (f' ({"; ".join(parts)})' if parts else ''))
     return '\n'.join(lines)
 
 
@@ -438,7 +454,7 @@ def main(argv=None):
     print(format_table(args.scenarios, retail_labels, ours_labels, pair_results), flush=True)
 
     rows = build_table_rows(args.scenarios, retail_labels, ours_labels, pair_results)
-    any_diff = any(r[2] != 'SAME' for r in rows)
+    any_diff = any(not is_same(r[2]) for r in rows)
     any_bad_rc = any(rc != 0 for rc in run_rcs.values())
     return 1 if (any_diff or any_bad_rc) else 0
 

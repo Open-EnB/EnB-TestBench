@@ -514,6 +514,29 @@ reconstruction forgot:
 The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
 logs or audio (section 11 of the test plan, items 1 and 2).
 
+### Declared deviations (not masks)
+
+A mask says a byte is garbage in both clients. A **deviation** says one build sends something else on purpose, and it
+is never a mask row. `tools/harness/deviations.py` applies it, after the masks:
+
+- **Who declares.** The build: a native client's `contract.json`, `"deviations": [...]`; for a build that writes none,
+  its entry in `tools/harness/deviations.json`, keyed by build kind (`next-transitional`, `next-portable`, from the
+  window tag e2e logs) and exe file name. A `contract.json` replaces the table.
+- **Where it applies.** The declaring build against retail or client-exact, as the entry's `against` lists. Never a
+  build against itself or another run of it, never to client-exact (it must match retail's layout byte for byte), never
+  retail against retail. Only the named bytes, only in messages the client sends, and only while the declaring run's
+  bytes are what the rule says (`zeroed_after_nul`: zeros after the first NUL, the text and NUL equal in both;
+  `zeroed`: zeros).
+- **How it reads.** `SAME (N declared deviation(s))`, N the entries that covered a difference; the line and the totals
+  count the bytes and messages and show the entry's reference. `compare-runs`, `verify --exact` and detrun count these
+  apart from SAME. A DIFF line shows what was declared beside what still differs.
+- **Review.** Adding or changing an entry goes through the same review as `pktmask.MASKS`, and cites the client's own
+  record of the deviation (for EnB-Next: its migration ledger row).
+
+| Build | Message, field (payload bytes) | Rule | Against | Reference |
+|---|---|---|---|---|
+| next-transitional, `enb_transitional_client.exe` | LOGIN (received, 137 bytes) `Name[65]` (68-132) | `zeroed_after_nul` | retail, client-exact | EnB-Next 6568256db, `docs/migration/ledger.md` row "LOGIN name bytes": without `-GM_NAME` retail sends 0x40 bytes of stale stack after the empty name; nothing reads past the NUL |
+
 ## 11. Several clients at once (2026-12-16, builder par)
 
 Until 2026-12-16 every client run took the host-wide client lock alone (`C:\EnBDevelopment\EnB\.work\coord\clientlock.py`),

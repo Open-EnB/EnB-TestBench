@@ -1,0 +1,21 @@
+{
+ "note": "Declared deviations of builds that write no contract.json (deviations.py). Adding or changing an entry goes through the same review as pktmask.MASKS and cites the client's own record of the deviation.",
+ "builds": [
+  {
+   "kind": "next-transitional",
+   "exe": "enb_transitional_client.exe",
+   "deviations": [
+    {
+     "message": "LOGIN",
+     "opcode": "0x0002",
+     "size": 137,
+     "field": "Name",
+     "bytes": [68, 65],
+     "rule": "zeroed_after_nul",
+     "against": ["retail", "client-exact"],
+     "reference": "EnB-Next 6568256db, docs/migration/ledger.md row 'LOGIN name bytes'"
+    }
+   ]
+  }
+ ]
+}
