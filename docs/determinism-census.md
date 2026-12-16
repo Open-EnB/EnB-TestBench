@@ -15,6 +15,10 @@ built into the d3d8shot proxy) does with each; and what two runs under it measur
 | `D3D8SHOT_CLOCK=virtual` | counted, and answered from the virtual clock (below) |
 | `D3D8SHOT_CLOCK=virtual-fast` | virtual, without real sleeps or pacing (e2e misses its first event with it: below) |
 | `D3D8SHOT_BARRIER_LOADER=SITE,QUEUE` | the frame barrier for the texture loader (phase 2, below): retail `94A070,C01280`, ours (client-exact of 2026-12-14) `94A080,C00FA0` |
+| `D3D8SHOT_BARRIER_EXIT=START,...` | one-shot workers finished at the next Present (below): retail `40C39C`, ours `40561E` (the lightmap worker) |
+
+`python tools/harness/detcensus.py barrier [--exe EXE --map MAP]` prints both for an exe from its code (retail
+without a map; ours moves them at every link, so give its map).
 | `D3D8SHOT_CLOCK_TRACE=A-B` | every hooked main-thread call of frames A..B to `detclock_calls.txt` |
 | `D3D8SHOT_FRAMES=F,...` with e2e | fixed-frame shots, each draw-logged (`shot_frame_NNNNN.json` / `.png`) |
 

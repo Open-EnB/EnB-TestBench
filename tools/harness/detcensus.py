@@ -8,6 +8,10 @@
     python tools/harness/detcensus.py frames RUN_A RUN_B
         detclock_frames.txt of two runs: the first frame where the virtual clock, the main thread's hooked-call
         sequence (hash) or its sleeps part, and how many frames agree.
+    python tools/harness/detcensus.py barrier [--exe EXE] [--map MAP]
+        the frame barrier's environment for an exe (detclock.c): D3D8SHOT_BARRIER_LOADER=SITE,QUEUE and
+        D3D8SHOT_BARRIER_EXIT=START, found in the exe's code (retail's addresses without --map; with the exe's VC6
+        map, its own: ours moves them at every link). Prints the assignments, or says what it could not find.
     python tools/harness/detcensus.py shots RUN_A RUN_B
         every shot_*.json / *.png / frame_*.bmp pair of the two runs by name: draw logs byte for byte, pixels exactly
         (the PNG's decoded rows), and the frame numbers.
@@ -278,6 +282,77 @@ def shots(a):
     print(f'{same} of {total} equal')
 
 
+RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
+          'Update_Lightmap_Threaded@LandClass': 0x46DDD0}
+
+
+def image_reader(path):
+    """VA -> bytes of a PE image (sections as on disk)."""
+    import struct
+    d = open(path, 'rb').read()
+    pe = struct.unpack_from('<I', d, 0x3c)[0]
+    ns = struct.unpack_from('<H', d, pe + 6)[0]
+    osz = struct.unpack_from('<H', d, pe + 20)[0]
+    base = struct.unpack_from('<I', d, pe + 24 + 28)[0]
+    secs = [struct.unpack_from('<8sIIII', d, pe + 24 + osz + i * 40) for i in range(ns)]
+
+    def rd(va, n):
+        for _, vs, v, rs, ra in secs:
+            if v <= va - base < v + max(vs, rs):
+                o = va - base - v + ra
+                return d[o:o + n]
+        return b''
+    return rd
+
+
+def barrier(a):
+    import struct
+    exe = a.exe or os.path.join(_retail_release(), 'client.exe')
+    rd = image_reader(exe)
+    addr = dict(RETAIL)
+    if a.map:
+        for line in open(a.map, encoding='latin1'):
+            for k in addr:
+                if '?' + k + '@@' in line:
+                    addr[k] = int(line.split()[2], 16)
+
+    def target(va):                 # a call's target, through an incremental-link thunk (jmp rel32)
+        b = rd(va, 5)
+        return va + 5 + struct.unpack('<i', b[1:])[0] if b[:1] == b'\xe9' else va
+    fn = addr['Thread_Function@LoaderThreadClass']
+    code = rd(fn, 0x100)
+    out = []
+    m = re.search(rb'\xbf(....)\x39\x3d\1', code, re.S)
+    site = None
+    for i in range(len(code) - 5):
+        if code[i] == 0xE8:
+            t = fn + i + 5 + struct.unpack_from('<i', code, i + 1)[0]
+            if target(t) == addr['Switch_Thread@ThreadClass'] or t == addr['Switch_Thread@ThreadClass']:
+                site = fn + i + 5
+    if m and site:
+        out.append(f'D3D8SHOT_BARRIER_LOADER={site:X},{struct.unpack("<I", m.group(1))[0]:X}')
+    else:
+        print(f'# the loader: not found at {fn:X} (queue {"found" if m else "not found"}, Switch_Thread call '
+              f'{"found" if site else "not found"})')
+    lm = addr['Update_Lightmap_Threaded@LandClass']
+    code = rd(lm, 0x400)
+    for w in re.finditer(rb'\x68(....)\x53\x53', code, re.S):
+        v = struct.unpack('<I', w.group(1))[0]
+        if rd(v, 1) == b'\xe9':
+            out.append(f'D3D8SHOT_BARRIER_EXIT={v:X}')
+            break
+    for line in out:
+        print(line)
+
+
+def _retail_release():
+    try:
+        import machine
+        return os.path.join(machine.get('retail_install'), 'release')
+    except Exception:       # noqa: BLE001 - the usual install
+        return r'C:\Program Files (x86)\EA GAMES\Earth & Beyond\release'
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -290,11 +365,14 @@ def main():
     f = sub.add_parser('frames')
     f.add_argument('a')
     f.add_argument('b')
+    br = sub.add_parser('barrier')
+    br.add_argument('--exe')
+    br.add_argument('--map')
     h = sub.add_parser('shots')
     h.add_argument('a')
     h.add_argument('b')
     a = ap.parse_args()
-    {'show': show, 'frames': frames, 'shots': shots}[a.cmd](a)
+    {'show': show, 'frames': frames, 'shots': shots, 'barrier': barrier}[a.cmd](a)
 
 
 if __name__ == '__main__':
