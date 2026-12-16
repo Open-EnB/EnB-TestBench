@@ -1343,7 +1343,7 @@ class ExactMode(unittest.TestCase):
         ])
         rc, out = self._run_cli('compare-runs', a, b)
         self.assertEqual(rc, 1, out)
-        self.assertIn('audio: item 2: start s click.wav vs stop s click.wav', out)
+        self.assertIn('audio: item 2: start s click.wav at frame 2 vs stop s click.wav at frame 2', out)
         # AUDIO_RANDOM_SETS variant (323Se vs 324Se) is NOT tolerated in exact mode
         c = self._run_dir(self.tmp.name, 'c', audio_items=[
             {'ev': 'open', 'h': 'm1', 'file': '1492_00_324Se.mp3', 'tick': 100, 'f': 1, 't': 10},

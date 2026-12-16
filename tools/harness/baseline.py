@@ -1759,9 +1759,16 @@ def audio_exact_items(a):
 def audio_exact_diff(a, b):
     """First differing item between two audio summaries (same items, same order), or None when equal."""
     sa, sb = audio_exact_items(a), audio_exact_items(b)
+    # the client frame of each item too, when both runs carry one on every item (virtual-clock runs repeat it)
+    fa = [x[4] if len(x) > 4 else None for x in a.get('sequence', [])]
+    fb = [x[4] if len(x) > 4 else None for x in b.get('sequence', [])]
+    if fa and fb and None not in fa and None not in fb:
+        sa = [x + (f,) for x, f in zip(sa, fa)]
+        sb = [x + (f,) for x, f in zip(sb, fb)]
 
     def item(x, src):
-        return f'{x[0]} {x[1]} {_snd(src, x[2])}' + (f' loop {x[3]}' if x[3] is not None else '')
+        return (f'{x[0]} {x[1]} {_snd(src, x[2])}' + (f' loop {x[3]}' if x[3] is not None else '')
+                + (f' at frame {x[4]}' if len(x) > 4 else ''))
     for k, (x, y) in enumerate(zip(sa, sb)):
         if x != y:
             return f'item {k}: {item(x, a)} vs {item(y, b)}'
