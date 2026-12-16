@@ -382,7 +382,8 @@ included, `quit_menu`: 193 draws), 1 of 732 server lines (LOGIN's client bytes; 
 also byte 128), the same anchors and input lines. ts_account tonight, 14 runs (11 retail, 3 ours): 5 one path, 9 the
 other.
 
-What still differs, each attributed:
+What still differs, each attributed (section 10: what the exact comparison has since left out, and LOGIN byte
+128 and bytes 528-538 explained):
 - **Client bytes, not time**: GLOBAL_CREATE_CHARACTER bytes 87-103 (after the first and last names' NULs: what the
   client's buffers held; the server echoes them in GLOBAL_AVATAR_LIST 891-907), LOGIN bytes 96-103 (two heap
   pointers, the same value twice) and, ours only, LOGIN byte 128 (0x60 against retail's 0xB8 in every run) and
@@ -405,7 +406,14 @@ What still differs, each attributed:
   5400, the file opens are equal frame for frame, both paths start the same six threads (the loader, two Bink I/O
   threads binkw32+0x1D940, WWAudio, two BrowserEngine), barrier waits 23 / 24 with no timeout; at frame 5108 the
   proxy knows 13 textures in one path and 16 in the other. Not attributed (candidates: Bink's I/O threads, texture
-  loading outside the barrier's points).
+  loading outside the barrier's points). **Attributed 2026-12-16 (builder jitter; determinism-census.md, "The
+  one-frame jitter and the slot click"):** the proxy's draws-stable signature, not the client. The "13 / 16 known"
+  were the signatures seen since the click, not textures. At frame 5017 the client releases two 2D text textures
+  and creates their successors (TextureBaseClass 0x94B020, on the main thread, the same frame in every run); the
+  128x128 successor lands at the freed one's address or not as the heap (shared with real-time threads) has it, and
+  the signature hashed the texture's pointer: same address, 'no change', stable at 5031; another, a new signature
+  and stable only at 5108. The signature now uses the texture's creation serial: ts_account retail x5, one path in
+  all five.
 - **OS-chosen values**: the client's port numbers in detnet_gate.txt, the window handle in the input lines.
 
 The recorded playback (§8) under the gate: `world_entry` against `--testserver replay`, retail twice (`.work/runs/W`):
@@ -420,12 +428,78 @@ five stored retail runs on antreplay and one on this server's playback on the re
 448 bright pixels) have 3.59k / 3.58k and the line. So the client flies differently under the virtual clock: not
 attributed. Not run: ours on replay.
 
+**Attributed (builder flight, 2026-12-16; determinism-census.md, the world's residue 7).** Not the gate, not the
+time sync: the client entered the recording late. The loading screen presents once per packet
+(`SpaceClientClass::Process_Packets`), and under the virtual clock each such Present cost a whole 60 Hz frame, so
+session 2's 753 packets before START took the client to START_ACK 14.1 virtual s after LOGIN (the real clock: 6.8 s,
+the recorded START at 6.66 s); the playback, paced from LOGIN, had flown most of the player's warp (8.2-15.0 s) by
+then. (The final-gate shots do have 'Warp target reached' in the chat: the server's PrivateWarpState 8, not a line
+of the client's own; the ship is elsewhere, Dist 1.73-1.85k.) Fixed in the clock layer
+(`D3D8SHOT_CLOCK_LOADPRESENT`: the packet loop's loading Presents leave the clock) and in e2e (`wait-since` on a
+server line counts virtual ms from its `t=`, recomputed until 60 frames before the target). With both, START_ACK
+comes 6.9 virtual s after LOGIN and play1 passes (below, §11 of the test plan).
+
 The earlier runs of the night, before the merge of clock2's layer (same gate): ts_charselect 6 retail runs, all
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
 (1.1-1.2 M pixels, equal draw logs), LOGIN's TimeSent carried the host's uptime, and a model's turn on character
 select (draws 164 / 169) its phase.
 
-## 10. Several clients at once (2026-12-16, builder par)
+## 10. The client's garbage bytes: what the exact comparison does not compare
+
+`baseline.py verify --exact` and `compare-runs` leave out the message bytes the retail client never wrote and no
+server reads. The table is `tools/harness/pktmask.py` (`MASKS`), by message, field and rule, applied to retail and
+ours alike; a byte belongs there only with both kinds of evidence below. Each scenario's line says what was masked
+(`masked: LOGIN 24 bytes of 3 messages (22 differed)`; on a DIFF line in parentheses), and `compare-runs` ends with
+the total; "differed" counts the masked bytes that were unequal between the two runs. A masked byte reads `--` in
+the payload. `logcmp.py` masks none of them.
+
+| Message | Field (payload bytes) | Rule | Why the client's bytes are garbage | Test server | Net-7 (r2935 and local changes) |
+|---|---|---|---|---|---|
+| LOGIN (received, 137 bytes) | `Name[28..35]` (96-103) | `pointer_pair`: only while `Name[0]` is NUL and the two halves are equal | `ClientTaskClass::Redirect_To` builds the packet on the stack with no `-GM_NAME`; `LoginPacketClass` then writes `Name[0]` and `Name[64]` only (`app/packets/pklogin.cpp`). The 8 bytes are one heap pointer twice, left on the stack | reads the ticket, TimeSent and the name up to its NUL (`main.cpp`; `playback.cpp` `on_login` bytes 64-67) | `Connection::HandleLogin` and `Player::HandleLogin` read `join_data` and `TimeSent`; nothing reads `login_data` (bytes 68-132) |
+| GLOBAL_CREATE_CHARACTER (received, 539) | `first_name[20]` (77-96), `last_name[20]` (97-116) | `after_nul` | the creation screen writes the names with `Safe_Strncpy` / a NUL (`AvatarDescriptionClass`), which leaves what the buffer held; `Encode` sends all 20 bytes | keeps the 20 bytes and echoes them in the avatar list; reads up to the NUL (its log) | `AccountManager::CreateCharacter` reads them as C strings (`strlen`, the name checks, the SQL `AddData`); the avatar list is built from the database over a zeroed struct |
+| GLOBAL_AVATAR_LIST (sent, 1958) | the same two fields of each of the 5 slots (133 + 374 i, 153 + 374 i) | `after_nul` | the test server's echo of the row above | (writes it) | (builds the list from its database: `strcpy_s` into a zeroed struct) |
+
+The `after_nul` rule compares the text and its NUL; a field with no NUL is compared whole. A message of another size is
+not masked at all.
+
+**Differences left compared** (every other payload byte that differed between two retail runs of 2026-12-16, in
+`.work/detrun/final-gate` and in the det/gate, det/seed, det/tsrv and det/defset runs):
+
+| Bytes | What they are | When they differed |
+|---|---|---|
+| LOGIN 64-67, REQUEST_TIME 0-3, CLIENT_SET_TIME | the client's clock (read by the server and echoed) | a run that took another path, or one from before the virtual clock and its rebase |
+| LOGIN 104-107 and 108-125 | stale stack, but not random: a `time_t` of the client's wall clock and its date string (`03/16/04 12:00:20`); no server reads them (Net-7 names 108-125 `timestamp`) | with the wall clock (det/tsrv), a local time zone (det/gate before the UTC fix) or another virtual second |
+| ADVANCED_POSITIONAL_UPDATE, AUX_DATA (sent) | the playback's times, rebased on the client's clock | with the LOGIN times |
+| CLIENT_CHAT_REQUEST 0-3 (type 0x1E) | `PlayerID`, which is `rand()` after `srand(timeGetTime())` until the server's ID arrives (`client.h`) | another path or clock |
+| VERB_REQUEST 4-7, STARBASE_AVATAR_CHANGE 12-23 | the object acted on, the avatar's position: behaviour | playback timing, wall-clock runs |
+| MASTER_JOIN, GLOBAL_TICKET, SERVER_HANDOFF 16-23, GLOBAL_AVATAR_LIST sector (slot 2) | the server's own ticket and scenario | two builds of the test server |
+
+**Ours' two differences stay DIFFs** (`test_pktmask.py` holds both), and neither looks like a field the
+reconstruction forgot:
+
+- **LOGIN 128** (0x60, retail 0xB8, every run). Bytes 128-131 are a pointer left on the stack, to the client's UDP message
+  buffer (`udpconn.cpp`'s `Buffer`): 0x00BE96B8 in retail and 0x00BE9660 in client-exact, where the same five
+  instructions (0x82D5E5, 0x82D9B2, 0x82DA79, 0x82DC06, 0x82DC34) refer to it. The difference is where client-exact's
+  data lands.
+- **GLOBAL_CREATE_CHARACTER 528-538** (ours nonzero in one run of three, retail zero in every run): the padding
+  behind the ship, sized for a 27-byte skeleton name, which `Encode` never writes (EnB-Next's
+  `GlobalCreateCharacterPacket` says the same of the retail sender): the packet buffer's old contents in both
+  clients.
+
+**Measured** (2026-12-16's runs compared again, no new client runs):
+
+| Compared | Before | After |
+|---|---|---|
+| final-gate, retail-1 / retail-2 (26 scenarios) | 11 SAME; 3 with a LOGIN difference | 11 SAME; no payload byte differs in the 8,872 messages |
+| final-gate, retail-1 / ours-1 (26) | 22 SAME; 3 with LOGIN differences | 22 SAME; LOGIN byte 128 only (10 messages) |
+| `ts_charcreate`, retail / retail (det/seed S1 against S2, T1, T2; det/gate R c1 against c2, c3) | 0 of 5 SAME | 5 of 5 SAME |
+| `ts_charcreate`, retail / ours (det/gate R c1 against O c1, c2, c3) | 0 of 3 | 0 of 3: 528-538 (c1), LOGIN 128 (c2, c3) |
+| `ts_account`, retail / retail, one path of the slot click (det/gate R a1 / a3) | DIFF (LOGIN) | SAME |
+
+The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
+logs or audio (section 11 of the test plan, items 1 and 2).
+
+## 11. Several clients at once (2026-12-16, builder par)
 
 Until 2026-12-16 every client run took the host-wide client lock alone (`C:\EnBDevelopment\EnB\.work\coord\clientlock.py`),
 so a battery's runs went one after another and the builders' batteries queued behind each other on the one lock.
@@ -485,11 +559,4 @@ for after the client had already run past the frame of the step that follows it 
 went in at a later frame, a different one in every run. Serially the client was never that far ahead, so the gap
 never showed; any load spike could have shown it.
 
-The hold closes it: framesched's frame map has a second word, the last frame the client may present, and the proxy
-waits at a Present while it has reached it (`Schedule_Hold`, real time; the virtual clock does not move; gadget
-queries and marks are answered meanwhile). e2e raises the limit after each poll of its sources to the frame the
-client had presented when the poll before began, plus the step offset (60): every line of the frames up to it was
-read by then, so a line seen for the first time is of a later frame and the step scheduled from it lies past the
-limit until it is queued. A hold that runs 30 s without a raise lets the client go on and says so (`schedule: HOLD
-TIMEOUT` in d3d8shot.log); detrun's health line counts those and e2e's late steps with the barrier timeouts and lost
-gate bytes. `ENB_E2E_HOLD=0` turns the hold off.
+The hold closes it. This branch first had its own (the client held at the frame e2e had read up to, plus the offset); main's hold (builder jitter, merged 2026-12-16: `framesched.py`, d3d8shot.c `Hold_Wait`, the limit `due() - 1` outside a wait and the client's frame + 30 inside one) solves the same lateness for the serial runs' one-frame jitter and is the one kept: the parallel proofs below ran on it. detrun's health line counts e2e's late steps and the holds given up (`schedule: hold after frame N given up` in d3d8shot.log) with the barrier timeouts and lost gate bytes; each is 0 in a sound run.

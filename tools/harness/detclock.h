@@ -26,6 +26,9 @@ void Detclock_Exit(void);
 int Detclock_Mode(void);
 /* The virtual clock in whole ms since Init (0 unless Detclock_Mode() is 2) */
 unsigned long Detclock_Now_Ms(void);
+/* The harness holds the program at a Present (d3d8shot.c Hold_Wait): 1 at its start, 0 at its end. The watchdog
+   does not count a held stretch as the program hung */
+void Detclock_Hold(int on);
 
 #ifdef __cplusplus
 }

@@ -33,7 +33,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `pldcheck.py`, `test_pldcheck.py` | the land's horizon tables as the client writes them (.pld, Save_PLD 0x46ECF0; test-plan SP-12, B-29): `run` deletes an instance's .pld files and runs `sp_land_pld` / `sp_land_pld_all` live, `compare` retail run to run, then ours, table by table outside retail's spread (`--table normal_index_1E4`: B-29's verdict) (below, "The land's horizon tables") | the local Net-7 server, the live lock |
 | `antprox_frames_patch.py` | **retired 2026-12-14 (D322)**: antprox-rs RS25 places every build's inputs from the wire and RS27's `/DUMP:` logs payloads, so the patch's three switches have no use; kept as the record of B-31's runs. It was a diagnostic antprox-rs for live runs (SP-13, B-31; local build only, never committed to AntaresProxy-Rust): patches a clone at the store's antprox-rs commit. `ANTPROX_DUMP_OPCODES=0012,003e,...` appends each listed opcode's payload hex to the verbose send and receive lines; `ANTPROX_NO_CLIENT_FRAMES=1` places retail's inputs by the wire's estimate as for an unknown build; `ANTPROX_OURS_FRAMES=1` reads our one client build's frame tick and MovementID (RS21) at the addresses `--map` gives, so its inputs are placed as retail's (good for that client.exe only). The docstring says how to build and run it | a clone of AntaresProxy-Rust, cargo, our `client.map` |
 | `run_reference.py`, `d3d8shot.c`, `d3d8shot_ui.c`, `drawdump.py`, `dumpcmp.py`, `symbolize.py`, `bmp2png.py` | the d3d8 proxy (`run_reference.py build`: VC6 through the EnB tree's tools/vc6), an original D3D8 program run through it, its draw dumps, crash-log naming and BMP to PNG; EnB's vidtest runners use them (EnB `tools/tests/README.md`, "vidtest") | VC6 (the EnB tree) |
-| `detrun.py`, `clientlock.py`, `deskguard.py`, `hostload.py` | the deterministic battery (test-plan §11): retail and ours runs of e2e scenarios under `--det`, then `baseline.py compare-runs` pairs in a SAME / DIFF table. `--parallel N` runs up to N clients at once (docs/test-server.md §10): each in a slot of the client lock, an instance of its own (`NAME-LABEL`, its copy of the exe with its own mutex name, retail's too when the test server starts it) and a test server of its own (its own loopback address); per run it prints the loader barrier's timeouts and the gate's lost bytes (each 0 in a sound run), and the host's load (`hostload.py`: available memory, CPU, the clients' share; `hostload.csv`). `clientlock.py` is the host-wide client lock (`C:\EnBDevelopment\EnB\.work\coord`, installed there from this file): `ID -- CMD` alone on the machine, `ID --slot -- CMD` one of `ENB_CLIENT_SLOTS` (4) slots for runs that need no screen (virtual input, own instance, own test server); an exclusive waiter stops new slots; holders keep their time fresh. `deskguard.py` watches the user's desktop during every e2e session (`desktop:` lines in e2e.log, a summary at its end: the foreground, focus, mouse capture, cursor clip and whether a client window is on a monitor); with replayed input the proxy's `D3D8SHOT_DESKTOP=off` keeps the client from activating a window or capturing the mouse and puts its windows past the right edge of the virtual screen, the test server's launch passes SW_SHOWNOACTIVATE, and the retail terms box is moved off-screen before its click (`D3D8SHOT_DESKTOP=on` keeps the window on screen) | the proxy, the test server |
+| `detrun.py`, `clientlock.py`, `deskguard.py`, `hostload.py` | the deterministic battery (test-plan §11): retail and ours runs of e2e scenarios under `--det`, then `baseline.py compare-runs` pairs in a SAME / DIFF table. `--parallel N` runs up to N clients at once (docs/test-server.md §11): each in a slot of the client lock, an instance of its own (`NAME-LABEL`, its copy of the exe with its own mutex name, retail's too when the test server starts it) and a test server of its own (its own loopback address); per run it prints the loader barrier's timeouts and the gate's lost bytes (each 0 in a sound run), and the host's load (`hostload.py`: available memory, CPU, the clients' share; `hostload.csv`). `clientlock.py` is the host-wide client lock (`C:\EnBDevelopment\EnB\.work\coord`, installed there from this file): `ID -- CMD` alone on the machine, `ID --slot -- CMD` one of `ENB_CLIENT_SLOTS` (4) slots for runs that need no screen (virtual input, own instance, own test server); an exclusive waiter stops new slots; holders keep their time fresh. `deskguard.py` watches the user's desktop during every e2e session (`desktop:` lines in e2e.log, a summary at its end: the foreground, focus, mouse capture, cursor clip and whether a client window is on a monitor); with replayed input the proxy's `D3D8SHOT_DESKTOP=off` keeps the client from activating a window or capturing the mouse and puts its windows past the right edge of the virtual screen, the test server's launch passes SW_SHOWNOACTIVATE, and the retail terms box is moved off-screen before its click (`D3D8SHOT_DESKTOP=on` keeps the window on screen) | the proxy, the test server |
 | `detnet.c` (in the proxy), `../testserver/run.py` | the client pointed at the test server in-process (`DETNET_SERVER`: its ini reads served from memory, authlogin.dll on plain HTTP); `e2e.py --testserver SCENARIO` runs a session against the server in place of antprox (`docs/test-server.md`) | VC6 (the proxy), MSVC + CMake (the server) |
 
 ## End-to-end scenarios (`e2e.py`, D237)
@@ -252,6 +252,18 @@ stride, FVF, the textures of stages 0 and 1, the world matrix, 34 render states,
 1), the frame's distinct view and projection matrices with the order they were set in, and each texture drawn
 (creation parameters and an FNV-1a 64 hash of level 0's contents at that frame). The schema is above
 d3d8shot.c's `Log_Draw`. Without the variable nothing changes (the shot in the trigger's own frame, no JSON).
+**Draw trace over a range of frames:** `D3D8SHOT_DRAWTRACE=FIRST-LAST` in the environment (frames numbered as the
+shots are) writes one line per draw call of those frames to `drawtrace.txt` in the run folder
+(`D3D8SHOT_DRAWTRACE_FILE=PATH` another file): call, primitive type and counts, FVF, the textures of stages 0 and 1
+(content hashes), world and view matrix hashes, the world translation, and each stage's texture-transform offsets
+(`m[8]`, `m[9]` as bits and decimals) when its transform is on. The line format is above d3d8shot.c's `Trace_Draw`.
+It is buffered and closed at frame LAST (about 200 MB for play1's frames 1800-5584 at 400 draws a frame); off, the
+proxy does nothing for it. `python tools/harness/drawtrace.py diff A B [--at FRAME]` (A, B: run folders or files)
+compares two runs under the same virtual clock (`e2e.py --det`, retail against ours): the first frame whose draws
+differ in presence, order, camera or texture offset, and, for each object whose offsets differ at FRAME, the frames
+it was drawn in, the frames its mesh was drawn a different number of times at any place (instances of a mesh share
+its material, so its offset depends on all of them) and the first frame its offsets differ (unit tests:
+`tools/harness/test_drawtrace.py`).
 **Textures created against released (2026-11-26, CS8; test-plan SP-05, B-12):** with the draw log the proxy also
 hooks IDirect3DDevice8::CreateTexture (slot 20) and the texture vtable's Release (patched once per vtable), and each
 draw log carries `texture_life`: every texture created since the device's creation and every one whose last Release
@@ -620,6 +632,17 @@ frame count in shared memory (`D3D8SHOT_FRAMEMAP`). `framesched.py`'s header say
 `at N` / `after N` in a scenario give one (e2e.py's header). A step queued after its frame is noted `LATE` in
 `e2e.log` and `schedule: LATE` in the proxy's log: that run's frames differ from the others.
 
+**The hold** (2026-12-16; `ENB_E2E_HOLD=0` turns it off): e2e also writes into the frame map the last frame the
+client may draw, and the proxy holds the client at the Present before a frame past it (real time only: the virtual
+clock stands) until e2e raises it. Outside a wait the limit is the frame before the earliest the next step can
+target, so a step is queued before its frame whatever e2e's own pace (the default set's 1-frame jitter of
+2026-12-16 was such LATE steps: a key 3 frames after a shot, a move after an expect-ink); inside a wait it runs 30
+frames past what e2e has seen. Held, the proxy answers gadget lookups (and only then: the probe's frame is the
+schedule's). `hold.txt` in the run folder lists each hold (frame, the limit that released it, real ms);
+`D3D8SHOT_HOLD_MAX` (ms, default 300000) bounds one. The draws-stable line under the virtual clock counts virtual ms
+and names textures by their creation serial, not their pointer (the slot-click split of `ts_account`:
+docs/determinism-census.md, "The one-frame jitter").
+
 Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
 `input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
 account pages). The first login page's backdrop picture differs run to run with equal draw logs (frames 4650 / 4700,
@@ -884,6 +907,30 @@ events in two 28 s runs. play1 twice differs in content: the station greeting vo
 compares world_entry-like stretches by `--kinds mt` sequence and longer ones by `--counts` with a tolerance.
 Retail against ours (world_entry): `--kinds mt` and `--counts` identical, `--all` identical for the first 157
 events (to the first hover difference).
+
+## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
+
+For one-off questions about a running client (an object's contents at a frame, who writes an address, a watchpoint,
+stepping), use a debugger before adding a hook to the proxy; add a proxy hook (`D3D8SHOT_DRAWTRACE`, the LOD trace)
+only for a trace that is rerun to check fixes. Installed on this machine:
+
+- **cdb / WinDbg** (winget `Microsoft.WinDbg`): the 32-bit cdb is `C:\Program Files\WindowsApps\Microsoft.WinDbg_<version>_x64__8wekyb3d8bbwe\x86\cdb.exe`
+  (the folder name carries the version: find it with `Get-AppxPackage Microsoft.WinDbg`). Scriptable: `cdb -p PID -c "bp ...; g"`,
+  with stdin closed or a `q` at the end, or it waits for input.
+- **Frida** 17 (`pip install frida-tools`; `frida`, `frida-ps`, Python `import frida`): attaches from the 64-bit Python
+  to the 32-bit client (`Process.arch` ia32). rea's Frida tools use it.
+
+Rules, because the client's open differences can depend on addresses (heap layout, stale pointers) and the test bed
+on the virtual clock:
+
+1. Attach to a client the harness started (`clientrun` prints `client pid N`); do not start the client under the
+   debugger. A process started under a debugger gets Windows' debug heap, which moves every allocation; if you
+   must start it under one, set `_NO_DEBUG_HEAP=1`.
+2. Prefer logging breakpoints and Frida hooks that do not stop the main thread for long. A stopped main thread
+   stalls in real time: the loader barrier gives up after 2 s, and Miles' and other threads keep running.
+3. Frida injects its own runtime and threads, which can move the address space. Before trusting a result about
+   addresses or a run's frames, compare the traced run against an untraced one (`compare-runs`).
+4. Keep scripts with the run (in its `.work` folder), so the trace can be repeated.
 
 ## Quirks
 

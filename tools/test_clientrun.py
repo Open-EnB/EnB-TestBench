@@ -156,5 +156,85 @@ class InstPristineTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.data, 'client', 'art', 'shared.mix')))
 
 
+class WindowTagTest(unittest.TestCase):
+    """The build tag in the client's title bar (clientrun.window_tag, D3D8SHOT_TITLE_TAG)."""
+
+    def setUp(self):
+        try:
+            import clientrun
+        except (ImportError, AttributeError, OSError):
+            self.skipTest('clientrun needs Windows')
+        self.cp = clientrun
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.retail = os.path.join(self.tmp.name, 'install', 'release', 'client.exe')
+        _touch(self.retail, b'MZ_RETAIL')
+        for p in (mock.patch.object(clientrun, 'RETAIL', self.retail),
+                  mock.patch.object(clientrun, 'RETAIL_SHA', clientrun._sha256_file(self.retail)[:8])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def path(self, *parts):
+        return os.path.join(self.tmp.name, *parts)
+
+    def test_retail_by_data_set(self):
+        self.assertEqual(self.cp.window_tag(self.retail), 'retail-net7')
+        self.assertEqual(self.cp.window_tag(self.retail, ea=True), 'retail-ea')
+        # a copy of it anywhere is the retail client too: the hash says so, not the path
+        copy = self.path('elsewhere', 'client.exe')
+        _touch(copy, b'MZ_RETAIL')
+        self.assertEqual(self.cp.window_tag(copy), 'retail-net7')
+
+    def test_exact_image(self):
+        for ea in (False, True):
+            self.assertEqual(self.cp.window_tag(self.path('build', 'programs', 'client-exact', 'client-exact.exe'), ea),
+                             'client-exact')
+
+    def test_enb_next_builds_by_path(self):
+        tag = self.cp.window_tag
+        self.assertEqual(tag(self.path('EnB-Next', 'build', 'transitional-x86', 'transitional', 'Release',
+                                       'enb_transitional_client.exe')), 'next-transitional')
+        self.assertEqual(tag(self.path('EnB-Next', 'build', 'e2e-tnext-bin', 'client.exe')), 'next-transitional')
+        self.assertEqual(tag(self.path('copied', 'enb_transitional_client.exe')), 'next-transitional')
+        self.assertEqual(tag(self.path('worktrees', 'EnB-Next', 't3-1', 'build', 'portable', 'Release',
+                                       'client.exe')), 'next-portable')
+
+    def test_unknown_or_ambiguous_gets_none(self):
+        tag = self.cp.window_tag
+        self.assertIsNone(tag(None))
+        self.assertIsNone(tag(self.path('EnB', 'build', 'programs', 'client', 'client.exe')))
+        self.assertIsNone(tag(self.path('portable', 'client.exe')))             # not an EnB-Next tree
+        self.assertIsNone(tag(self.path('transitional', 'client.exe')))
+        self.assertIsNone(tag(self.path('EnB-Next', 'build', 'client.exe')))
+        self.assertIsNone(tag(self.path('EnB-Next', 'build', 'portable', 'transitional', 'client.exe')))
+
+    def test_inst_tag_and_override(self):
+        self.assertEqual(self.cp.Inst('w1', retail=True).window_tag, 'retail-net7')
+        self.assertEqual(self.cp.Inst('w1', retail=True, tag='my build').window_tag, 'my build')
+        self.assertIsNone(self.cp.Inst('w1', retail=True, tag='').window_tag)
+
+    def test_use_proxy_sets_the_environment(self):
+        proxy = self.path('proxy', 'd3d8.dll')
+        _touch(proxy, b'PROXY')
+        exact = self.path('x', 'client-exact.exe')
+        other = self.path('y', 'other.exe')
+
+        def env_of(exe, tag=None, env=None):
+            inst = self.cp.Inst('w2', exe=exe, tag=tag)
+            inst.dir = self.path('run')
+            os.makedirs(inst.dir, exist_ok=True)
+            env = dict(env or {})
+            with mock.patch.object(self.cp, 'PROXY', proxy):
+                inst.use_proxy(env, self.tmp.name)
+            return env.get('D3D8SHOT_TITLE_TAG')
+
+        self.assertEqual(env_of(exact), 'client-exact')
+        self.assertEqual(env_of(exact, env={'D3D8SHOT_TITLE_TAG': 'stale'}), 'client-exact')
+        self.assertEqual(env_of(exact, tag='x'), 'x')
+        self.assertIsNone(env_of(exact, tag='', env={'D3D8SHOT_TITLE_TAG': 'stale'}))
+        self.assertIsNone(env_of(other))
+        self.assertEqual(env_of(other, env={'D3D8SHOT_TITLE_TAG': 'by hand'}), 'by hand')
+
+
 if __name__ == '__main__':
     unittest.main()

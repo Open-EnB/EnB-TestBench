@@ -1,6 +1,8 @@
 """framesched.py and e2e's 'at' / 'after' steps, without a client."""
 import os
+import struct
 import tempfile
+import unittest
 
 import clientrun
 import e2e
@@ -17,6 +19,13 @@ def main():
     check('wanted census', framesched.wanted({'D3D8SHOT_CLOCK': 'census'}), False)
     check('wanted virtual', framesched.wanted({'D3D8SHOT_CLOCK': 'virtual'}), True)
     check('forced off', framesched.wanted({'D3D8SHOT_CLOCK': 'virtual', 'ENB_E2E_FRAMES': '0'}), False)
+
+    # wait-since by the virtual clock (a detnet_gate.txt row: frame 19660 presented, the clock at 332566 ms, its
+    # Present at 332566.667; play1, 2026-12-16): 52 s after t=332566 is frame 22780 (384566.667 ms)
+    check('since: 52 s', framesched.frame_at_ms(19660, 332566, 332566 + 52000), 22780)
+    check('since: a row mid-frame', framesched.frame_at_ms(20532, 347100, 332566 + 52000), 22780)
+    check('since: on a boundary', framesched.frame_at_ms(10, 1000, 2000), 70)
+    check('since: already past', framesched.frame_at_ms(500, 9000, 100), 501)
 
     with tempfile.TemporaryDirectory() as out:
         s = framesched.Schedule(out, {})
@@ -42,27 +51,7 @@ def main():
         s.anchor = 500
         check('quiet: never before the anchor', s.quiet_frame([101], 30), 500)
         check('quiet: a line just before the anchor', s.quiet_frame([490], 30), 520)
-
-        import struct
-        word = lambda m, i: struct.unpack('<i', m[4 * i:4 * i + 4])[0]       # noqa: E731
-        check('the hold starts at OFFSET', (s.holding, word(s.map, 1)), (True, 60))
-        s.polled(100)
-        check('a poll raises it', word(s.map, 1), 160)
-        s.polled(50)
-        check('never lowered', word(s.map, 1), 160)
-        s.release()
-        check('released at the end', word(s.map, 1), 0)
-        # Events calls polled one poll behind, with the frame read when the poll before began
-        frames, seen = iter([10, 40, 90]), []
-        ev = e2e.Events({}, frame=lambda: next(frames), polled=seen.append)
-        ev.poll()
-        ev.poll()
-        ev.poll()
-        check('one poll behind', seen, [10, 40])
         del s.map
-        q = framesched.Schedule(out, {'ENB_E2E_HOLD': '0'})
-        check('hold off', (q.holding, word(q.map, 1)), (False, 0))
-        del q.map
 
     sc = e2e.parse('at 500 click 1,2\nafter 30 shot x\nafter 5 proxy "a b" key tab\nwait-quiet proxy 1\n')
     check('at', sc['steps'][0]['frame'], {'kind': 'at', 'n': 500})
@@ -76,6 +65,91 @@ def main():
             continue
         raise SystemExit(f'FAIL: {bad!r} parsed')
     print('framesched: ok')
+
+
+class HoldTest(unittest.TestCase):
+    """The hold (framesched.py): the limit the client may draw up to, as e2e's steps move it."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.s = framesched.Schedule(self.dir.name, {})
+
+    def tearDown(self):
+        del self.s.map
+        self.dir.cleanup()
+
+    def client_at(self, frame):
+        self.s.map[0:4] = struct.pack('<i', frame)
+
+    def limit(self):
+        return struct.unpack('<i', self.s.map[4:8])[0]
+
+    def test_no_limit_before_the_first_step(self):
+        self.assertEqual(self.limit(), 0)
+
+    def test_outside_a_wait_the_frame_before_the_next_target(self):
+        self.s.waited(100)
+        self.assertEqual(self.limit(), 159)                 # due() 160
+        self.s.input(0x1234, clientrun.plan_step('click', '10 20', True), self.s.due())
+        self.assertEqual(self.limit(), 168)                 # the click ends at 166, the next step at 169
+        self.s.shot('a', self.s.due())
+        self.assertEqual(self.limit(), 171)
+
+    def test_a_shot_then_a_key_is_never_late(self):
+        """pda_pages 2026-12-16: shot at 2422, key at 2425 queued with the client at 2424 (LATE, one frame on)."""
+        self.s.waited(2362)
+        self.s.shot('pda_character', 2422)
+        self.client_at(2424)                                # held there: the limit is 2424
+        self.assertEqual(self.limit(), 2424)
+        self.assertFalse(self.s.late(self.s.due()))         # 2425 > the limit: posted at the held Present
+        self.assertTrue(self.s.late(2424))                  # within the limit and passed: late
+
+    def test_inside_a_wait_the_client_runs_a_lease_past_what_e2e_saw(self):
+        self.s.waited(100)
+        with self.s.waiting():
+            self.client_at(150)
+            self.s.release()
+            self.assertEqual(self.limit(), 180)
+            self.client_at(175)
+            self.s.release()
+            self.assertEqual(self.limit(), 205)
+            self.s.waited(190)                              # seen at 190: the client is at most at 205
+        self.assertGreater(self.s.due(), self.limit())       # the next target (250) ahead of the client
+        self.assertEqual(self.limit(), 249)
+
+    def test_the_limit_never_falls(self):
+        with self.s.waiting():
+            self.client_at(500)
+            self.s.release()
+        self.assertEqual(self.limit(), 530)
+        self.s.waited(10)
+        self.assertEqual(self.limit(), 530)
+
+    def test_wait_since_targets_the_anchor_itself(self):
+        self.s.end = 50
+        self.s.waited(300, exact=True)
+        self.assertEqual(self.s.due(), 300)
+        self.assertEqual(self.limit(), 299)
+
+    def test_allow(self):
+        self.s.waited(100)
+        self.s.allow(162)
+        self.assertEqual(self.limit(), 162)
+
+    def test_off(self):
+        s = framesched.Schedule(self.dir.name, {'ENB_E2E_HOLD': '0'})
+        s.waited(100)
+        with s.waiting():
+            s.release()
+        self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 0)
+        s.map[0:4] = struct.pack('<i', 159)
+        self.assertTrue(s.late(160))
+        del s.map
+
+
+class SchedTest(unittest.TestCase):
+    def test_main(self):
+        main()
 
 
 if __name__ == '__main__':

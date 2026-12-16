@@ -946,12 +946,8 @@ def audio_event_line(line):
 
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
-    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None, polled=None):
+    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None):
         self.files = dict(files)                # source -> path
-        # polled(frame): called at the end of each poll with the client's frame at the start of the poll before;
-        # every line of a frame up to it has been read (framesched.Schedule.polled: the client's hold)
-        self.polled = polled
-        self._prev_frame = None
         # frame-scheduled runs (framesched.py): frame() the client's frame now; each line's frame (the proxy's from its
         # '@N' stamp, another source's the frame it was read at), per source for wait-quiet, and the stable lines'
         self.frame_fn = frame
@@ -1034,15 +1030,6 @@ class Events:
             fn(now, src, text)
 
     def poll(self):
-        start_frame = self.frame_fn() if self.frame_fn and self.polled else None
-        got = self._poll()
-        if start_frame is not None:
-            if self._prev_frame is not None:
-                self.polled(self._prev_frame)
-            self._prev_frame = start_frame
-        return got
-
-    def _poll(self):
         for src, path in self.files.items():
             try:
                 with open(path, 'rb') as f:
@@ -1149,6 +1136,7 @@ class Events:
 
 STABLE = '30,300,1'     # D3D8SHOT_STABLE: 30 frames and 300 ms of the same 2D-layer draws, no input since
 SINCE_LATE = 1.0        # wait-since: a step that starts more than this past its moment fails (the shot would be late)
+SINCE_LEAD = 60         # wait-since by the virtual clock: frames before its target at which the target is final
 
 
 def since_time(ev, matched, source, pattern, start_line):
@@ -1215,7 +1203,7 @@ class Session:
                 self.out = f'{base}-{n}'
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
-        self.inst = clientrun.Inst(args.instance, args.exe, self.retail)
+        self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None))
         restore_info = self.inst.prepare(restore=not getattr(args, 'no_restore', False))
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
@@ -1246,6 +1234,8 @@ class Session:
         self.record = bool(getattr(args, 'record', False))
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
+        self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
+        self.window_tag = env.get('D3D8SHOT_TITLE_TAG') or None      # the title bar's build tag (clientrun.window_tag)
         if self.inst.det_switches:
             self.note(f'D3D8SHOT_CLOCK={env["D3D8SHOT_CLOCK"]}; {self.inst.det_switches}')
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
@@ -1292,12 +1282,12 @@ class Session:
             self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
                                                           extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
-                         frame=self.sched.frame if self.sched else None,
-                         polled=self.sched.polled if self.sched and self.sched.holding else None)
+                         frame=self.sched.frame if self.sched else None)
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
-                  + (' (the retail client)' if self.retail else ''))
+                  + (' (the retail client)' if self.retail else '')
+                  + f', window tag {self.window_tag or "none"}')
         # the user's desktop (deskguard.py): does the client take the foreground, the focus or the capture, clip the
         # cursor, or show a window on a monitor? one 'desktop:' line a change in e2e.log, the summary at close
         self.desk = None
@@ -1523,6 +1513,8 @@ class Session:
 
             def tick():
                 ev.poll()
+                if sched:
+                    sched.release()     # the hold's limit (framesched.py): inside a wait, the client's frame + lease
                 for s in standing:
                     hit = s['watch'].hit
                     if hit is not None:
@@ -1565,8 +1557,30 @@ class Session:
                         return None
                     time.sleep(0.05)
 
+            def since_frame(hit, seconds):
+                """wait-since on a test-server line under the network gate: the first frame whose virtual time is
+                SECONDS after the line's t= (the virtual ms of the sync that served it), from the newest sync in
+                detnet_gate.txt ('FRAMES T ...'): frame FRAMES + k is at the k-th 60 Hz boundary after T. Frames are
+                not 1/60 s each everywhere: the loading screen's renders in the packet loop leave the clock
+                (detclock.c D3D8SHOT_CLOCK_LOADPRESENT), so counting 60 frames a second from the line would land early
+                after a sector entry. None without the file, a t= or the virtual clock (frames counted as before)."""
+                m = re.match(r't=(\d+) ', hit[2])
+                path = os.path.join(self.out, 'detnet_gate.txt')
+                if hit[1] != 'antprox' or not m or not os.path.isfile(path) or not self.clock_virtual:
+                    return None
+                last = None
+                with open(path, encoding='ascii', errors='replace') as f:
+                    for line in f:
+                        w = line.split()
+                        if len(w) > 2 and w[0].isdigit() and w[1].isdigit():
+                            last = (int(w[0]), int(w[1]))
+                if last is None:
+                    return None
+                return framesched.frame_at_ms(last[0], last[1], int(m.group(1)) + seconds * 1000.0)
+
             def reach(frame, within=600.0):
                 """Waits until the client has presented frame FRAME."""
+                sched.allow(frame)
                 end = time.time() + within
                 while sched.frame() < frame:
                     f = tick()
@@ -1597,21 +1611,24 @@ class Session:
                 if 'source' not in spec:
                     return None, max(sched.anchor, sched.end) + spec['n']
                 end = time.time() + 60
-                while True:
-                    f = tick()
-                    if f:
-                        return f, None
-                    hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
-                                and spec['pattern'].search(l[2])), None)
-                    if hit:
-                        return None, ev.frame_of(hit) + spec['n']
-                    if time.time() > end:
-                        return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
-                    time.sleep(0.02)
+                with sched.waiting():
+                    while True:
+                        f = tick()
+                        if f:
+                            return f, None
+                        hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
+                                    and spec['pattern'].search(l[2])), None)
+                        if hit:
+                            return None, ev.frame_of(hit) + spec['n']
+                        if time.time() > end:
+                            return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
+                        time.sleep(0.02)
 
             def wait_for(source, pattern, within, what, watch=None, anchor=True):
                 end = time.time() + within
                 w = watch or ev.watch(source, pattern, self.mark)
+                if sched:
+                    sched.enter_wait()
                 try:
                     while True:
                         f = tick()
@@ -1629,6 +1646,8 @@ class Session:
                             return what, False
                         time.sleep(0.02)
                 finally:
+                    if sched:
+                        sched.leave_wait()
                     if watch is None:
                         ev.unwatch(w)
 
@@ -1692,6 +1711,7 @@ class Session:
                 elif op == 'wait-quiet' and sched:
                     end = time.time() + st['within']
                     src, n = st['source'], framesched.frames_of(st['quiet'])
+                    sched.enter_wait()
                     while True:
                         now = sched.frame()             # before the poll: every line up to it is then read
                         fail = tick()
@@ -1712,6 +1732,7 @@ class Session:
                                     f'{st["within"]:.0f} s' + ('' if drawn else ' (no draws-stable line since the input)'))
                             break
                         time.sleep(0.01)
+                    sched.leave_wait()
                 elif op == 'wait-quiet':
                     end = time.time() + st['within']
                     while True:
@@ -1747,15 +1768,20 @@ class Session:
                     ev.mark_epoch()
                     standins.append(dict(st, watch=ev.watch('stubs', st['pattern'], self.mark)))
                 elif op in ACTIONS:
+                    if sched and (self.hwnd is None or not _has_tag_hook(ev)):
+                        sched.enter_wait()      # the client's window and the proxy's input hook: the session's start
+                        waits = True
+                    else:
+                        waits = False
                     while self.hwnd is None and not fail:
                         fail = tick()
                         time.sleep(0.02)
-                    if fail:
-                        break
                     end = time.time() + 15
-                    while not _has_tag_hook(ev) and time.time() < end and not fail:
+                    while not fail and not _has_tag_hook(ev) and time.time() < end:
                         fail = tick()
                         time.sleep(0.02)
+                    if waits:
+                        sched.leave_wait()
                     if fail:
                         break
                     if not _has_tag_hook(ev):
@@ -1795,6 +1821,11 @@ class Session:
                         try:
                             while True:
                                 due = last_click + step
+                                if sched.hold:      # held at the frame before the next click: the line seen or not by then
+                                    sched.allow(due - 1)
+                                    while w_until.hit is None and sched.frame() < due - 1 and not fail:
+                                        fail = tick()
+                                        time.sleep(0.01)
                                 while w_until.hit is None and sched.frame() < due - framesched.LEAD and not fail:
                                     fail = tick()
                                     time.sleep(0.01)
@@ -1849,7 +1880,11 @@ class Session:
                         post(op, st, at=at)
                 elif op in ('pose-mark', 'expect-pose'):
                     pilot = Pilot(self.hwnd, self.camera, tick, note, self.held)
+                    if sched:
+                        sched.enter_wait()      # the camera read live: the client runs
                     p = pilot.still(3.0)
+                    if sched:
+                        sched.leave_wait()
                     if p is None:
                         fail = f'{st["line"]}: {op}: no camera file from the proxy (run_reference.py build)'
                     elif op == 'pose-mark':
@@ -1868,6 +1903,8 @@ class Session:
                     fail = drain()              # camera feedback loops: posted live, not by frame
                     if fail:
                         break
+                    if sched:
+                        sched.enter_wait()      # the client runs while the pilot steers (left below)
                     ev.poll()
                     self.mark = ev.total
                     ev.mark_epoch()
@@ -1911,6 +1948,7 @@ class Session:
                     if sched:
                         sched.waited(sched.external())
                         sched.end = max(sched.end, sched.anchor)
+                        sched.leave_wait()
                 elif op == 'alive' and sched:
                     sched.waited(max(sched.anchor, sched.end) + framesched.frames_of(st['seconds']))
                     fail = reach(sched.anchor, st['seconds'] * 3 + 120)
@@ -1929,9 +1967,19 @@ class Session:
                             fail = (f'{st["line"]}: wait-since {st["source"]} {st["pattern"].pattern!r}: no such line '
                                     f'in this scenario')
                         else:
-                            sched.waited(ev.frame_of(hit) + framesched.frames_of(st['seconds']))
-                            sched.exact = True
-                            note(f'  anchor frame {sched.anchor} (client at {sched.frame()})')
+                            by_clock = since_frame(hit, st['seconds'])
+                            # a sector entry's free Presents after the newest sync move the target later: computed
+                            # again from newer syncs until the client is SINCE_LEAD frames from it (only a load
+                            # inside that last stretch could still move it)
+                            while by_clock is not None and not fail and sched.frame() < by_clock - SINCE_LEAD:
+                                fail = reach(by_clock - SINCE_LEAD)
+                                by_clock = since_frame(hit, st['seconds'])
+                            # (under the hold reach() lets the client draw up to the frame it waits for, so the
+                            # client is held 60 frames before the target while e2e computes it again)
+                            sched.waited(by_clock if by_clock is not None
+                                         else ev.frame_of(hit) + framesched.frames_of(st['seconds']), exact=True)
+                            note(f'  anchor frame {sched.anchor} (client at {sched.frame()})'
+                                 + (' by the virtual clock' if by_clock is not None else ''))
                     elif not fail:
                         t = since_time(ev, matched, st['source'], st['pattern'], start_line)
                         if t is None:
@@ -2013,7 +2061,7 @@ class Session:
                    'gen': gens, 'gen_own': own, 'hand_own': hand_own, 'human_dropped': seen['human'], 'crash': crash[:1],
                    'out': self.out, 'seconds': round(ev.now() - t_start, 1),
                    'tick_start': tick_start, 'tick_input': tick_input, 'tick_end': gettickcount(),
-                   'login_failed': fail is not None and first and not reached_own}
+                   'login_failed': fail is not None and first and not reached_own, 'window_tag': self.window_tag}
             if self.virtual:
                 res['clock'] = 'virtual'
                 if self.sched:
@@ -2039,8 +2087,6 @@ class Session:
             ev.flush_repeats()
 
     def close(self):
-        if self.sched:
-            self.sched.release()        # the hold: nothing more is scheduled
         if self.track:
             self.track.stop()
         if getattr(self, 'desk', None):
@@ -2687,7 +2733,7 @@ def retail_check(args):
         man = os.path.join(OUT, f'retail-{stamp}-{side}.json')
         log = os.path.join(OUT, f'retail-{stamp}-{side}.log')
         cmd = [sys.executable, me, 'run'] + list(args.names) + extra + ['--manifest', man, '--out', OUT] + \
-              (['--messages'] if args.messages else [])
+              (['--messages'] if args.messages else []) + ([] if args.tag is None else ['--tag', args.tag])
         jobs[side] = (subprocess.Popen(cmd, stdout=open(log, 'w', encoding='utf-8'), stderr=subprocess.STDOUT,
                                        cwd=ROOT), man, log)
         time.sleep(2)                   # not the same second: the two session folders get distinct names anyway
@@ -3142,6 +3188,9 @@ def main(argv=None):
                          'barrier / no-advance / rebase switches of the exe (detswitches.py; test-plan section 11)')
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
+    ap.add_argument('--tag', metavar='TEXT',
+                    help='the window title\'s build tag in place of the one told from the exe ("" for none; '
+                         'clientrun.py window_tag)')
     ap.add_argument('--keep', action='store_true', help='keep the instance (default: clientrun.py cleans it at the end)')
     ap.add_argument('--no-restore', action='store_true',
                     help='keep files written by an earlier session in the instance (default: restore from pristine snapshot)')
@@ -3251,7 +3300,8 @@ def main(argv=None):
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
-                                      'failure': r.get('failure')} for r in results]}, f, indent=1)
+                                      'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
+                                     for r in results]}, f, indent=1)
     print(f'e2e: {len(scs) - bad} of {len(scs)} as expected in {time.time() - t0:.0f} s; logs under {OUT}')
     if not args.keep:
         import clientrun

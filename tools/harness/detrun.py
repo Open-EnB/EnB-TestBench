@@ -1,7 +1,7 @@
 """Run a deterministic battery of e2e scenarios on retail and ours under the clock, barrier and audio layers.
 
     python tools/harness/detrun.py SCENARIO [SCENARIO ...] --retail N --ours M [--testserver SCN] [--out DIR]
-                                   [--exe PATH] [--instance NAME] [--parallel N] [--no-lock]
+                                   [--exe PATH] [--instance NAME] [--tag TEXT] [--parallel N] [--no-lock]
                                    [--e2e-arg ARG ...] [-- E2E_ARGS...]
 
 Each run is one e2e.py session under the client lock (tools/harness/clientlock.py, the host-wide lock of
@@ -207,7 +207,7 @@ def run_health(run_dir):
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
     (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s), e2e's steps scheduled for a
     frame the client had passed (e2e.log 'LATE: frame') and the proxy's holds that ran out (d3d8shot.log 'schedule:
-    HOLD TIMEOUT': the client went on without the harness). A run under contention (detrun --parallel) that reaches
+    hold after frame N given up': the client went on without the harness). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
      'hold_timeouts'}"""
@@ -231,7 +231,7 @@ def run_health(run_dir):
         for fn, key, pat in (('detnet.log', 'gate_lost_client', 'counted lost'),
                              ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
                              ('e2e.log', 'late_steps', 'LATE: frame'),
-                             ('d3d8shot.log', 'hold_timeouts', 'schedule: HOLD TIMEOUT')):
+                             ('d3d8shot.log', 'hold_timeouts', 'given up after')):
             try:
                 with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
                     h[key] += sum(1 for line in f if pat in line)
@@ -329,6 +329,8 @@ def parse_args(argv=None):
     ap.add_argument('--out', metavar='DIR', help='root folder for this batch (default .work/detrun/<timestamp>)')
     ap.add_argument('--exe', metavar='PATH', help='ours client exe (default enb_root client-exact.exe)')
     ap.add_argument('--instance', default='detrun', help='clientrun.py instance name (default detrun)')
+    ap.add_argument('--tag', metavar='TEXT',
+                    help='e2e.py --tag for every run: the window title\'s build tag ("" for none)')
     ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='clientlock.py wait limit in minutes (default 60)')
     ap.add_argument('--parallel', type=int, default=1, metavar='N',
                     help='at most N runs at once, each in a slot of the client lock and an instance of its own '
@@ -347,7 +349,7 @@ def parse_args(argv=None):
         ap.error('--retail and --ours must be non-negative with at least one > 0')
     if args.parallel < 1:
         ap.error('--parallel must be at least 1')
-    args.extra_e2e = list(args.e2e_arg) + passthrough
+    args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
     return args
 
 

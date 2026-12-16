@@ -2470,7 +2470,7 @@ static void Header(void)
     WriteFile(LogFile, Line, Len, &w, 0);
 }
 
-/* The dialogs before the d3d8 proxy (D3D8SHOT_DESKTOP=off, docs/test-server.md section 10). The d3d8shot proxy
+/* The dialogs before the d3d8 proxy (D3D8SHOT_DESKTOP=off, docs/test-server.md section 11). The d3d8shot proxy
    answers the program's DialogBoxParamA and MessageBoxA with IDOK and shows nothing (D69, d3d8shot.c Hook_Safety),
    but client.exe loads d3d8.dll after WinMain's first steps: the terms box (and a second client's mutex message box)
    came before it, on the screen and, when Windows let it, in the foreground with the keyboard focus. This DLL is

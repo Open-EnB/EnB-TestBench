@@ -328,7 +328,8 @@ def draws(a):
 
 RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
           'Update_Lightmap_Threaded@LandClass': 0x46DDD0, 'Thread_Safe_Set_Flag@FastCriticalSectionClass': 0x9CEFF0,
-          'Get_Milliseconds': 0x4A3B40}
+          'Get_Milliseconds': 0x4A3B40, 'Process_Packets@SpaceClientClass': 0x7427C0,
+          'Render@SpaceClientClass': 0x744690}
 
 
 def image_reader(path):
@@ -403,6 +404,19 @@ def barrier(a):
         out.append(f'D3D8SHOT_CLOCK_REBASE={struct.unpack("<I", w.group(1))[0]:X},{struct.unpack("<I", w.group(2))[0]:X}')
     else:
         print(f'# Get_Milliseconds: not found at {addr["Get_Milliseconds"]:X}')
+    # the loading view's render once per packet (SpaceClientClass::Process_Packets: mov ecx, [esi+0x1368] (LoadingView);
+    # mov al, [ecx+0x68] (IsLoading); test; je; mov edx, [ecx]; push 1; call [edx+0xC]) and the frame's own
+    # (SpaceClientClass::Render: mov ecx, [esi+0x1368]; push 1; mov edx, [ecx]; call [edx+0xC]): the return addresses
+    # after both calls (detclock.c D3D8SHOT_CLOCK_LOADPRESENT)
+    pp = addr['Process_Packets@SpaceClientClass']
+    w = re.search(rb'\x8b\x8e\x68\x13\x00\x00\x8a\x41\x68\x84\xc0\x74.\x8b\x11\x6a\x01\xff\x52\x0c', rd(pp, 0x100), re.S)
+    rr = addr['Render@SpaceClientClass']
+    w2 = re.search(rb'\x8b\x8e\x68\x13\x00\x00\x6a\x01\x8b\x11\xff\x52\x0c', rd(rr, 0x100), re.S)
+    if w and w2:
+        out.append(f'D3D8SHOT_CLOCK_LOADPRESENT={pp + w.end():X},{rr + w2.end():X}')
+    else:
+        print(f'# the loading view\'s renders: not found (Process_Packets {pp:X}: {"found" if w else "not found"}, '
+              f'Render {rr:X}: {"found" if w2 else "not found"})')
     if not any(o.startswith('D3D8SHOT_CLOCK_NOADVANCE') for o in out):
         print(f'# the lock spin: not found at {fs:X}')
     for line in out:

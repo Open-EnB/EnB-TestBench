@@ -239,6 +239,7 @@ A difference between retail and ours is never settled by widening a tolerance. T
 | B-40 | 2026-12-04 | Faithful client bug kept: CordMgr::Process_CORD_Packet 0x85A000 | 'Packet failed validation (%p : %d (key=%d))' gets the 8-byte key (two dwords pushed, 0x85A11B) for one `%d`: the value shown is its low dword and the high dword goes unused; ours does the same | udpn Neon review (run 2026-12-04-evening), confirmed against client.exe bytes by the doc filer | kept. A fork: `%I64d` | none (log text only) |
 | B-41 | (kept) | Faithful client bug kept: ParticleBufferClass::Render 0x95D8E0 / Generate_APT 0x95DA60 (EA's ww3d2 part_buf.cpp, the same lines in Renegade and Generals) | At the lowest LOD (DecimationThreshold 2, LodCount = MIN(MaxNum, 17) = 3 for a 3-particle emitter) Render skips Update_Visual_Particle_State while Generate_APT still draws the three particles (PermutationArray 11, 3, 7): their size and colour are stale heap values, now and then a quad of 1e21-1e29 that tints the whole screen | `_play3`'s play3_s2_p120, 2026-12-14 (`dumpquads.py`: retail draws it too, `.work/e2e/20261214-113252-_wip_tint` draws_83266.bin) | kept: the client's behaviour; the shot is noisy for every build (mechanism read from the code, not traced at run time). After master's #631 (ww3d2's Renegade bases, 2026-12-14): the one client build 1 of 8 tinted (was 3 of 8), the exact image 0 of 8 (was 3 of 7), retail 0 of 11 | `_play3_dump` |
 | B-42 | (kept) | Faithful client bug kept: the secret decal list (Get_Decal_Material, retail +0x165 = 0x75CC75) | A ship with decal 1000 crashes the client: the loader starts at section Decal0000, the shipped file's only section is Decal0124, so the secret list stays empty and the bounds check lets index 0 through | `ui_chardecal_secret`, 2026-12-14: retail, the exact image and ours crash alike | kept: the client's behaviour | `ui_chardecal_secret` (FAIL expected) |
+| B-43 | 2026-12-16 | wwlib JPEGWriterClass::Write 0x9E3870 | A JPEG the client writes was opened through `_TheWritingFileFactory`; retail opens it through `_TheFileFactory` (0xBC77DC), so ours could write it elsewhere or not at all | EnB behaviour audit (run/2026-12-16) | fixed, not exercised | needs a case: a client action that writes a JPEG (a screenshot key, if the client has one), the file's place and bytes against retail's |
 
 ## 6. Porting the harness itself
 
@@ -506,8 +507,8 @@ Measured (retail = 249f8524, ours = client-exact of 2026-12-14; every figure an 
 |---|---|---|
 | Movie and login page (`_det_idle`, `_det_login`, fixed frames) | equal, draw logs and pixels (18 / 18; 10 / 10 with the rebase) | equal |
 | UI-01 / character select on the test server, gate on (`ts_charselect`, `ts_charcreate`), 3 runs each | equal: every shot, draw log and pixel; server log equal to the virtual ms, the key exchanges byte-equal | equal |
-| UI-02 (`ts_account`) | 48 / 48 shots equal within one path; the character-select slot click splits runs two ways (5 / 9 of 14), not attributed | the same |
-| The default set (26 scenarios) on the test server's playback, `--det`, gate on, one session each | 11 / 26 SAME; 15 DIFF | 22 / 26 SAME; 4 DIFF |
+| UI-02 (`ts_account`) | 48 / 48 shots equal within one path; the character-select slot click splits runs two ways (5 / 9 of 14), not attributed (attributed and fixed the same day: below) | the same |
+| The default set (26 scenarios) on the test server's playback, `--det`, gate on, one session each | 11 / 26 SAME; 15 DIFF (23 / 26 with the jitter's fixes, below) | 22 / 26 SAME; 4 DIFF (23 / 26) |
 | The same set with the old checker against the store (2026-12-14 control) | 1 / 26 | 0 / 26 |
 
 What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout):
@@ -517,15 +518,55 @@ What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout
 - the sector LOGIN carries 8 bytes of client heap pointers (96-103) in every run; ours also differs in byte 128.
 - play1 and play6: whole-frame differences in the flight; under the virtual clock play1's ship never reaches its
   warp target (its `expect-ink` fails on all three runs, retail and ours alike, 208 against 250).
+  Attributed the same day (builder flight, `det/flight`; determinism-census.md, the world's residue 7): the loading
+  screen presents once per packet (`SpaceClientClass::Process_Packets`), and each such Present cost a whole 60 Hz
+  frame, so the client entered session 2 14.1 virtual s after LOGIN (the real clock 6.8 s; the recorded START at
+  6.66 s) and missed most of the recorded warp (8.2-15.0 s). Fixed by `D3D8SHOT_CLOCK_LOADPRESENT` (those Presents
+  leave the clock: START_ACK 6.9 s after LOGIN) and e2e's `wait-since` by the virtual clock (the line's `t=` + S,
+  not the frame e2e read it at + 60 S: that was play6's whole-frame difference, 1-12 frames between runs). play1
+  under `--det`: PASS on retail three times and ours once, 450 bright pixels each (the real clock: 448), Dist 3.58k;
+  retail against retail 4 of 4 shots equal, ours 3 of 4 (1 pixel, a texture matrix's last float).
+
+**The jitter, attributed and fixed (2026-12-16, builder jitter, branch `t3/trace-frame-jitter`;
+determinism-census.md, "The one-frame jitter and the slot click").** Three causes, none the client's own:
+- the default set's 1-frame shift: e2e queued a step after the client had passed its frame (every shifted session
+  has a `LATE` step at its first difference; 20 in the battery's 6 sessions, the proxy's `schedule: LATE` one to one).
+  Fixed by the hold: e2e writes the last frame the client may draw into the frame map, the proxy waits at the
+  Present before a frame past it (d3d8shot.c `Hold_Wait`, framesched.py);
+- ts_account's slot-click split: the proxy's draws-stable signature hashed texture pointers, and a 2D texture the
+  client re-creates at frame 5017 lands at its predecessor's address or not, as the heap has it. Fixed: textures by
+  creation serial, the MS condition on virtual ms;
+- one run in five 1 ulp off in a UV mapper at ts_account's last shot: Miles' `AIL_close_stream`
+  (`SoundStreamHandleClass::End_Sample` 0xA03320) Sleep(1)s on the main thread while its timer thread is busy, and
+  the layer moved the virtual clock by it. Fixed: Miles' own sleeps and waits do not move the clock.
+
+Measured with the three fixes (`.work/detrun/` of the jitter worktree): pda_pages retail x5, 10 / 10 pairs SAME;
+ts_account retail x5, one path in all five, every pair equal but the LOGIN's heap-pointer bytes 96-103; the default
+set retail x2 **23 / 26 SAME** (11 / 26 before), ours against retail 23 / 26 (22 / 26). Left in the default set:
+play1 and play6 (the flight, 2 below), play1_windows (LOGIN 96-103 only, 3 below). Merged with the flight's fixes
+and the masks (2026-12-16, `.work/detrun/merged` of the jitter worktree): the default set retail x2 **26 / 26 SAME**,
+every scenario passing; ours against retail 23 / 26 (play1, play1_windows, play6: LOGIN byte 128, 4 below, and
+UV mappers some ulps apart, 1-3 pixels); ts_account retail x2 SAME.
 
 Open, in order:
-1. The 1-frame jitter (the UI sound in pda_pages; the slot-click split in ts_account; probably one cause).
-2. The flight under the virtual clock (play1's warp target): the clock changes what the client does there.
-3. The client's own garbage bytes in messages (LOGIN 96-103, GLOBAL_CREATE_CHARACTER's name leftovers): mask them
-   by message field in the exact compare, with evidence that the server ignores them.
-4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 (garbage in one run of three, zero in retail): an
-   uninitialized field in the reconstruction? (EnB §4 F).
-5. The store captured again under `--det` (phase 6) once 1-2 are fixed; then the live scenarios moved to the test
+1. ~~The 1-frame jitter~~ (above). Left: nothing attributed to timing; ours' play1_windows UV mappers some ulps
+   from retail's (1-2 pixels, behaviour, not timing).
+2. ~~The flight under the virtual clock (play1's warp target)~~: done (above). Left from it: play6 run alone twice
+   parts at the login by 24 frames (an 899 ms main-thread sleep at frame 976 in one run), not attributed; and
+   whatever free Present a scenario makes inside the last 60 frames before a `wait-since` target would still move
+   it (none in the default set).
+3. Done (2026-12-16): the exact comparison leaves out the client's garbage bytes by message and field
+   (`tools/harness/pktmask.py`; LOGIN's stale heap pointers at 96-103, the leftovers after GLOBAL_CREATE_CHARACTER's
+   first and last names and their echo in GLOBAL_AVATAR_LIST), counted on every scenario's line; no server reads
+   them. The same runs compared again: retail against retail has no differing message byte left in the default set
+   (11 / 26 SAME as before: those scenarios also differ in pictures or audio), `ts_charcreate` 5 of 5 SAME
+   (`docs/test-server.md` section 10). With it, ts_account (retail x5) and the default set's play1_windows read SAME.
+4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 stay DIFFs. Byte 128 is part of a pointer left on the stack,
+   to the UDP message buffer, which sits at another address in client-exact; 528-538 is padding no client writes
+   (`docs/test-server.md` section 10). Byte 128 is a client-exact layout bug (the user, 2026-12-16: client-exact matches retail's memory layout too), being fixed in EnB (udpconn.obj's .bss order); 528-538 stays open at low priority.
+5. The store captured again under `--det` (phase 6) once 1-2 are fixed (rebuild `build/mss32log` and
+   `build/d3d8shot` in the tree that captures: the final battery ran with a mss32.dll older than the virtual
+   audio); then the live scenarios moved to the test
    server in the order they need it.
 
 ### Several clients at once (2026-12-16, builder par)
@@ -534,7 +575,7 @@ The client lock made every run wait for every other: this morning four builders'
 of mine waiting 24 minutes for 40 seconds of client. `detrun.py --parallel N` now runs up to N clients at once,
 each in a slot of the lock (`tools/harness/clientlock.py`, installed over the coordinator's copy: N slots beside the
 exclusive hold, waiters served in order), an instance and a test server of its own, its windows off the screen and
-never in the foreground (docs/test-server.md §10 has the details, the measurements and the traps).
+never in the foreground (docs/test-server.md §11 has the details, the measurements and the traps).
 
 Proof, against serial runs of the same build (`baseline.py compare-runs`: every shot and pixel, draw log with texture
 matrices, audio item with its frame, packet both ways):
@@ -544,7 +585,7 @@ matrices, audio item with its frame, packet both ways):
 | Serial references: `_det_login`, `ts_charselect`, `world_entry`, retail and ours | retail = ours in each; world_entry equal to last night's final-gate retail-1 (the mutex rename, the off-screen window and the answered terms box change nothing compared) |
 | 4 at once, mixed (`_det_login` retail, `ts_charselect` ours, `world_entry` retail and ours) | 4 of 4 SAME |
 | 4 at once of each scenario (retail 2, ours 2) | world_entry 4 / 4, ts_charselect 4 / 4, `_det_login` 4 / 4 SAME |
-| The default set, 26 scenarios, `--testserver replay`, retail 2 + ours 2 | see test-server.md §10 (N=1 against N=4) |
+| The default set, 26 scenarios, `--testserver replay`, retail 2 + ours 2 | see test-server.md §11 (N=1 against N=4) |
 
 Found on the way, each fixed:
 1. The harness fell behind the client under contention (the first parallel run: ts_charselect and world_entry

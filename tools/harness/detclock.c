@@ -20,6 +20,17 @@
 **   D3D8SHOT_CLOCK_NOADVANCE ADDR[,ADDR...] (hex): the main thread's timed waits whose caller's caller returns to one
 **                   of these do not move the virtual clock (a spin on a lock another thread holds: retail 9CF013, ours
 **                   9CF023, FastCriticalSectionClass::Thread_Safe_Set_Flag; below at No_Advance)
+**   D3D8SHOT_CLOCK_LOADPRESENT PACKETS,FRAME (hex): virtual only: a Present made by the loading screen's render
+**                   inside the packet loop does not move the virtual clock. SpaceClientClass::Process_Packets (retail
+**                   0x7427C0) renders the loading view once per packet while the loading screen is up; on the real
+**                   clock each such frame costs a millisecond or two, at 60 Hz a whole frame, so a sector entry of
+**                   1000 recorded packets took 14 s of virtual time and the recording ran ahead of the client
+**                   (docs/determinism-census.md, the flight). PACKETS: the return address after that call (retail
+**                   742835), FRAME: the return address after SpaceClientClass::Render's own call of it (retail
+**                   7446FD, the frame's loading render, which keeps its step). The nearer of the two on the stack
+**                   above the Present decides (below at Load_Present)
+**   (always, virtual) the main thread's sleeps and timed waits called from Miles (mss32*, *.m3d, *.asi, *.flt) do
+**                   not move the virtual clock either: Miles waiting for its own timer thread (Miles_Wait, below)
 **   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
 **                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
@@ -57,7 +68,8 @@
 **     the wait's result (the wait itself stays real). Without it the world's load never ended (2026-12-15): while
 **     the sector initializes, SpaceClientClass::Render (0x744690) returns before drawing, so no Present comes, and
 **     the main loop only cycles through ThreadClass::Switch_Thread's WaitForSingleObject(event, 1) (0x9DF050);
-**   - each Present moves it to the next frame boundary (a multiple of 1000 units: exactly 60 Hz, no 16 ms steps);
+**   - each Present moves it to the next frame boundary (a multiple of 1000 units: exactly 60 Hz, no 16 ms steps),
+**     except the loading screen's Presents from the packet loop (D3D8SHOT_CLOCK_LOADPRESENT), which leave it;
 **   - a spin guard: the main thread's 10000th clock read since the last advance adds 1 ms (a loop that polls the
 **     clock without sleeping or presenting would otherwise never end). It is deterministic when the main thread's
 **     path is; detclock_frames.txt counts its advances per frame.
@@ -80,7 +92,8 @@
 ** has exited (bounded, 10 s), so every later poll finds it done.
 ** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
-** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart.
+** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart. Not while the harness
+** holds the program at a Present (Detclock_Hold, d3d8shot.c's hold).
 ** The main thread: the thread of DLL_PROCESS_ATTACH (WinMain's, which loads D3D8.DLL), checked at the first
 ** Present: when Present comes from another thread, that thread becomes the main thread (logged).
 ** The clocks read from it: timeGetTime and GetTickCount 0x60000000 ms + elapsed (above any real uptime under 18 days,
@@ -215,7 +228,11 @@ static Worker			Workers[WORKERS];
 static int				WorkerCount = 0;
 static DWORD			WorkerWaits = 0, WorkerTimeouts = 0, WorkerEarly = 0, WorkerCreated = 0;
 static volatile LONG	WatchPresents = 0;
+static volatile LONG	WatchHeld = 0;			/* Detclock_Hold: the harness holds the program at a Present */
 static DWORD			TraceFrom = 0, TraceTo = 0;
+static DWORD			LoadPacketsRa = 0, LoadFrameRa = 0;	/* D3D8SHOT_CLOCK_LOADPRESENT */
+static DWORD			LoadPresents = 0, FramePresents = 0;	/* Presents decided by each of the two */
+static DWORD			LoadDepthMin = 0xFFFFFFFF, LoadDepthMax = 0, FrameDepthMin = 0xFFFFFFFF, FrameDepthMax = 0;
 
 typedef LONG (WINAPI *NtQueryInformationThreadType)(HANDLE, int, void *, ULONG, ULONG *);
 typedef HANDLE (WINAPI *OpenThreadType)(DWORD, BOOL, DWORD);
@@ -638,6 +655,23 @@ static int No_Advance(DWORD *raslot, int nargs)
 	return 0;
 }
 
+/* Miles' own waits on the main thread (2026-12-16, builder jitter): AIL_close_stream, from
+   SoundStreamHandleClass::End_Sample (retail 0xA03320), sometimes Sleep(1)s inside Miles (mss32r.dll+0x219ED) until
+   Miles' timer thread (real time) has left the stream's service; one ts_account run of five did, at frame 13192, and
+   its in-frame clock reads were 1 ms on from there (a UV mapper 1 ulp apart at the next shot). The count is Miles'
+   thread's timing, not the program's pacing: like a no-advance wait, such a sleep or timed wait whose caller is in a
+   Miles module only passes the barrier */
+static int Miles_Wait(DWORD ra)
+{
+	int m = Module_Of(ra), n;
+	const char *name;
+	if (m < 0) return 0;
+	name = Modules[m].name;
+	n = (int)strlen(name);
+	if (!_strnicmp(name, "mss32", 5)) return 1;
+	return n > 4 && (!_stricmp(name + n - 4, ".m3d") || !_stricmp(name + n - 4, ".asi") || !_stricmp(name + n - 4, ".flt"));
+}
+
 /* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real); a no-advance wait
    (above) only passes the barrier */
 static void Main_Wait_Ex(DWORD ms, int advance)
@@ -664,9 +698,34 @@ static void Main_Wait_Ex(DWORD ms, int advance)
 	SetLastError(err);
 }
 
-static void Main_Wait(DWORD ms)
+/* D3D8SHOT_CLOCK_LOADPRESENT: whether this Present is the loading screen's render inside the packet loop
+   (SpaceClientClass::Process_Packets), which does not move the virtual clock. The stack above the Present is
+   scanned for the first word that is either return address: PACKETS (the packet loop's call of the loading view's
+   Render) or FRAME (SpaceClientClass::Render's call of it, the frame's own loading render). Both calls reach the
+   Present through the same functions (LoadingViewClass::Render, UIViewClass::Render, WW3D::End_Render ...), so the
+   live return address sits at the same depth for both; a stale copy of the other word below it would show as a
+   second depth in the census's load_present depths (one depth each is what the runs measured). */
+#define LOADSCAN		4096	/* words */
+
+static int Load_Present(void)
 {
-	Main_Wait_Ex(ms, 1);
+	DWORD *p, top = Stack_Base(), i;
+	if (!LoadPacketsRa) return 0;
+	__asm { mov p, esp }
+	for (i = 0; i < LOADSCAN && (DWORD)(p + 1) <= top; i++, p++) {
+		if (*p == LoadPacketsRa) {
+			if (i < LoadDepthMin) LoadDepthMin = i;
+			if (i > LoadDepthMax) LoadDepthMax = i;
+			return 1;
+		}
+		if (LoadFrameRa && *p == LoadFrameRa) {
+			if (i < FrameDepthMin) FrameDepthMin = i;
+			if (i > FrameDepthMax) FrameDepthMax = i;
+			FramePresents++;
+			return 0;
+		}
+	}
+	return 0;
 }
 
 static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
@@ -677,14 +736,16 @@ static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
 static void WINAPI H_Sleep(DWORD ms)
 {
 	Count(F_SLEEP, ((DWORD *)&ms) - 1, 1, ms, 1);
-	if (Main_Sleep(ms)) return;
+	if (Miles_Wait(((DWORD *)&ms)[-1])) Main_Wait_Ex(ms, 0);
+	else if (Main_Sleep(ms)) return;
 	REAL(F_SLEEP, void (WINAPI *)(DWORD))(ms);
 }
 
 static DWORD WINAPI H_SleepEx(DWORD ms, BOOL alertable)
 {
 	Count(F_SLEEPEX, ((DWORD *)&ms) - 1, 2, ms, 1);
-	if (!alertable && Main_Sleep(ms)) return 0;
+	if (Miles_Wait(((DWORD *)&ms)[-1])) Main_Wait_Ex(ms, 0);
+	else if (!alertable && Main_Sleep(ms)) return 0;
 	return REAL(F_SLEEPEX, DWORD (WINAPI *)(DWORD, BOOL))(ms, alertable);
 }
 
@@ -699,14 +760,14 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 		return r;
 	}
 	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;
-	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2));
+	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2) && !Miles_Wait(((DWORD *)&h)[-1]));
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
 
 static DWORD WINAPI H_WaitForMultipleObjects(DWORD n, const HANDLE *hs, BOOL all, DWORD ms)
 {
 	Count(F_WAITFORMULTIPLEOBJECTS, ((DWORD *)&n) - 1, 4, ms, 1);
-	Main_Wait(ms);
+	Main_Wait_Ex(ms, !Miles_Wait(((DWORD *)&n)[-1]));
 	return REAL(F_WAITFORMULTIPLEOBJECTS, DWORD (WINAPI *)(DWORD, const HANDLE *, BOOL, DWORD))(n, hs, all, ms);
 }
 
@@ -1069,6 +1130,10 @@ static void Write_Census(void)
 		Mode == 2 ? "virtual" : "census", MainTid, Presents, (double)(__int64)Now / U_PER_MS, SleepAdvanceMs, SpinTotal,
 		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls,
 		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs, WorkerCreated, WorkerWaits, WorkerTimeouts, WorkerEarly);
+	fprintf(f, "\"load_present\": {\"packets\": \"0x%08lX\", \"frame\": \"0x%08lX\", \"no_advance\": %lu, \"depths\": [%ld, %ld], "
+		"\"frame_presents\": %lu, \"frame_depths\": [%ld, %ld]},\n",
+		LoadPacketsRa, LoadFrameRa, LoadPresents, LoadPresents ? (long)LoadDepthMin : -1L, LoadPresents ? (long)LoadDepthMax : -1L,
+		FramePresents, FramePresents ? (long)FrameDepthMin : -1L, FramePresents ? (long)FrameDepthMax : -1L);
 	fprintf(f, "\"modules\": [");
 	for (i = 0; i < ModuleCount; i++) {
 		fprintf(f, "%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
@@ -1193,7 +1258,7 @@ static DWORD WINAPI Watchdog(void *unused)
 	int quiet = 0, dumps = 0;
 	for (;;) {
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(1000);
-		if (WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
+		if (WatchHeld || WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
 		if (++quiet == 10 && dumps < 3) { Dump_Threads(); dumps++; }
 		if (quiet >= 40) quiet = 0;
 	}
@@ -1242,7 +1307,7 @@ void Detclock_Init(HMODULE self)
 	FrameFile = fopen(p, "w");
 	if (FrameFile) {
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
-		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits\n");
+		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits load\n");
 	}
 	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_REBASE", v, sizeof(v))) {
 		/* Get_Milliseconds (client.exe 0x4A3B40) returns timeGetTime() minus its first reading; that first call
@@ -1272,6 +1337,13 @@ void Detclock_Init(HMODULE self)
 			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
 		}
 		Clog("no-advance waits (D3D8SHOT_CLOCK_NOADVANCE): %d return addresses\n", NoAdvanceCount);
+	}
+	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_LOADPRESENT", v, sizeof(v))) {
+		char *q = v;
+		LoadPacketsRa = (DWORD)strtoul(q, &q, 16);
+		if (*q == ',') LoadFrameRa = (DWORD)strtoul(q + 1, NULL, 16);
+		Clog("load presents (D3D8SHOT_CLOCK_LOADPRESENT): the packet loop's %08lX leaves the clock, the frame's %08lX moves it\n",
+			LoadPacketsRa, LoadFrameRa);
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_TRACE", v, sizeof(v)) && strchr(v, '-')) {
 		TraceFrom = (DWORD)atol(v);
@@ -1362,11 +1434,18 @@ void Detclock_Init(HMODULE self)
 	}
 }
 
+void Detclock_Hold(int on)
+{
+	InterlockedExchange((LONG *)&WatchHeld, on ? 1 : 0);
+}
+
 void Detclock_Present(void)
 {
 	DWORD tid = GetCurrentThreadId();
 	unsigned __int64 before;
+	int load;
 	if (!Mode) return;
+	load = Mode == 2 && tid == MainTid && Load_Present();
 	Barrier();
 	Workers_Finish();
 	EnterCriticalSection(&Lock);
@@ -1381,14 +1460,16 @@ void Detclock_Present(void)
 	if (tid != MainTid) OffPresentCalls++;
 	Presents++;
 	before = Now;
-	if (Mode == 2) {
+	if (load) {
+		LoadPresents++;
+	} else if (Mode == 2) {
 		Now = (Now / U_PER_FRAME + 1) * U_PER_FRAME;
 		PresentAdvance += Now - before;
 		SpinReads = 0;
 	}
 	if (FrameFile) {
-		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
-			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits);
+		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu %d\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
+			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits, load);
 	}
 	FrameCalls = 0;
 	FrameBarrierWaits = 0;

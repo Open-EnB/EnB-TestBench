@@ -1471,6 +1471,31 @@ class ExactMode(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('packets 4 vs 3: message 2: received KEEP_ALIVE 4 vs sent START 4', out)
 
+    def test_compare_runs_masks_the_clients_garbage_and_says_so(self):
+        def payload(pointers, after):
+            p = bytearray(137)
+            p[96:104] = bytes.fromhex(pointers * 2)
+            p[128] = after
+            return p.hex()
+
+        def run(name, hexes):
+            d = self._run_dir(self.tmp.name, name)
+            with open(os.path.join(d, 'events.log'), 'w') as f:      # a test server run's: no date before t=
+                f.write('  0.01 e2e     scenario scn\n'
+                        '  0.10 antprox t=1 #1 Sector connection #1: received LOGIN 0x0002, 137 bytes on channel 1\n')
+            with open(os.path.join(d, 'testserver.log'), 'w') as f:
+                f.write(f't=1 #1 Sector connection #1: received LOGIN 0x0002, 137 bytes on channel 1 | {hexes}\n')
+            return d
+
+        a = run('a', payload('28827515', 0xB8))
+        rc, out = self._run_cli('compare-runs', a, run('b', payload('00877509', 0xB8)))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('fixed frames, masked: LOGIN 8 bytes of 1 message (6 differed)', out)
+        self.assertIn('client garbage, all scenarios: masked: LOGIN 8 bytes of 1 message (6 differed)', out)
+        rc, out = self._run_cli('compare-runs', a, run('c', payload('60f76215', 0x60)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('on channel 1: bytes 128 (masked: LOGIN 8 bytes of 1 message', out)
+
     def test_verify_exact_run_against_store_and_set(self):
         store = os.path.join(self.tmp.name, 'store')
         scen_dir = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
