@@ -5,9 +5,11 @@ name: phase 4's control: clicks and keys on the login screen and its account pag
 timeout: 300
 messages: on
 wait-event msg 'Server initialized & ready to go' within 60
-# The movie plays to its end: skipped by a click (_login's way), the first login screen's backdrop picture differs in
-# every run though its draw log, input and file opens are equal (measured 2026-12-16; not the input's doing: the
-# same frames, not attributed further)
+# The movie plays to its end (the case the census measured), and the login page's file open anchors the first frame.
+# Skipping it as _login does (click ... until) gave the same input frames in three runs of four; the fourth was a frame
+# later after one draws-stable line (not attributed).
+# Pixels: the first login page's backdrop picture differs run to run with equal draw logs, with the frame schedule on
+# or off (measured 2026-12-16), so det_login to det_register_page2 are compared by draw log until that is found.
 wait-event proxy 'fa_fe01a\.ini' within 120
 wait-quiet proxy 0.5 within 20
 shot det_login

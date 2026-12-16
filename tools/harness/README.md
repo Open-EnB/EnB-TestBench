@@ -620,7 +620,8 @@ frame count in shared memory (`D3D8SHOT_FRAMEMAP`). `framesched.py`'s header say
 
 Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
 `input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
-account pages):
+account pages). The first login page's backdrop picture differs run to run with equal draw logs (frames 4650 / 4700,
+schedule on or off; 2026-12-16, not attributed), so its pixels do not compare there yet:
 
     D3D8SHOT_CLOCK=virtual D3D8SHOT_BARRIER_LOADER=94A070,C01280 python tools/harness/e2e.py run _det_input --retail --instance X
 
