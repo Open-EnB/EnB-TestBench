@@ -163,6 +163,11 @@ class CliAndCommandBuildersTest(unittest.TestCase):
         self.assertEqual(a.testserver, 'charselect_two')
         self.assertEqual(a.extra_e2e, ['--gate', '--frame-input', 'foo'])
 
+    def test_tag_goes_to_e2e(self):
+        a = detrun.parse_args(['_det_login', '--tag', 'x', '--retail', '1'])
+        self.assertEqual(a.extra_e2e, ['--tag', 'x'])
+        self.assertEqual(detrun.parse_args(['_det_login', '--tag', '']).extra_e2e, ['--tag', ''])
+
     def test_parse_args_defaults(self):
         a = detrun.parse_args(['_det_idle'])
         self.assertEqual((a.retail, a.ours), (2, 1))

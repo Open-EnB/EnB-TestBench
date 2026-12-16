@@ -1,7 +1,7 @@
 """Run a deterministic battery of e2e scenarios on retail and ours under the clock, barrier and audio layers.
 
     python tools/harness/detrun.py SCENARIO [SCENARIO ...] --retail N --ours M [--testserver SCN] [--out DIR]
-                                   [--exe PATH] [--instance NAME] [--e2e-arg ARG ...] [-- E2E_ARGS...]
+                                   [--exe PATH] [--instance NAME] [--tag TEXT] [--e2e-arg ARG ...] [-- E2E_ARGS...]
 
 Each run runs one client at a time under C:/EnBDevelopment/EnB/.work/coord/clientlock.py (one hold per run) with:
     D3D8SHOT_CLOCK=virtual
@@ -229,6 +229,8 @@ def parse_args(argv=None):
     ap.add_argument('--out', metavar='DIR', help='root folder for this batch (default .work/detrun/<timestamp>)')
     ap.add_argument('--exe', metavar='PATH', help='ours client exe (default enb_root client-exact.exe)')
     ap.add_argument('--instance', default='detrun', help='clientrun.py instance name (default detrun)')
+    ap.add_argument('--tag', metavar='TEXT',
+                    help='e2e.py --tag for every run: the window title\'s build tag ("" for none)')
     ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='clientlock.py wait limit in minutes (default 60)')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
@@ -240,7 +242,7 @@ def parse_args(argv=None):
         args.ours = 0 if args.ours is None else args.ours
     if args.retail < 0 or args.ours < 0 or (args.retail == 0 and args.ours == 0):
         ap.error('--retail and --ours must be non-negative with at least one > 0')
-    args.extra_e2e = list(args.e2e_arg) + passthrough
+    args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
     return args
 
 
