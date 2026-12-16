@@ -1,0 +1,34 @@
+// The log of every message in and out: one line per event, the virtual time, a running number, the connection,
+// the direction, the message's name and size, its decoded fields when known and its bytes in hex. No wall-clock
+// time and no host-chosen value (an ephemeral port) is written, so two runs of one scenario give the same file.
+#pragma once
+
+#include "clock.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace testserver {
+class MessageLog {
+public:
+    MessageLog(const TestClock &clock, const std::string &path);
+    ~MessageLog();
+    MessageLog(const MessageLog &) = delete;
+    MessageLog &operator=(const MessageLog &) = delete;
+
+    // dir: "<-" received from the client, "->" sent to it, "--" an event.
+    void message(std::string_view connection, std::string_view dir, std::string_view what,
+                 std::span<const std::uint8_t> bytes = {});
+    void event(std::string_view connection, std::string_view text) { message(connection, "--", text); }
+
+private:
+    const TestClock &clock_;
+    std::FILE *file_ = nullptr;
+    std::uint64_t count_ = 0;
+};
+
+[[nodiscard]] std::string hex(std::span<const std::uint8_t> bytes);
+} // namespace testserver

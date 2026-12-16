@@ -1,0 +1,173 @@
+#include "scenario.h"
+
+#include "assets/ini.h"
+
+#include <fstream>
+#include <sstream>
+
+namespace testserver {
+namespace {
+template <std::size_t N>
+bool text(const enb::Ini &ini, std::string_view section, std::string_view entry, enb::FixedText<N> &out,
+          std::string &error) {
+    const auto value = ini.get_string(section, entry);
+    if (!out.assign(value)) {
+        error = std::string(section) + "." + std::string(entry) + ": longer than " + std::to_string(N - 1) +
+                " characters";
+        return false;
+    }
+    return true;
+}
+
+std::uint8_t byte(const enb::Ini &ini, std::string_view section, std::string_view entry, int fallback = 0) {
+    return static_cast<std::uint8_t>(ini.get_int(section, entry, fallback));
+}
+
+// "a,b,c,d,e": five floats; missing ones stay as they were.
+void floats(const enb::Ini &ini, std::string_view section, std::string_view entry, std::array<float, 5> &out) {
+    std::string value = ini.get_string(section, entry);
+    std::stringstream in(value);
+    std::string item;
+    for (std::size_t i = 0; i < out.size() && std::getline(in, item, ','); ++i) {
+        out[i] = std::stof(item);
+    }
+}
+
+bool character(const enb::Ini &ini, const std::string &section, std::int32_t slot, enb::AvatarSlot &out,
+               enb::CharacterTicket &ticket, std::string &error) {
+    auto &c = out.character;
+    c.slot = slot;
+    c.id = ini.get_int(section, "Id", 0);
+    if (c.id == 0) {
+        error = section + ".Id: missing or 0 (a slot with id 0 is an empty slot: leave the section out)";
+        return false;
+    }
+    c.sector = ini.get_int(section, "Sector", 0);
+    c.galaxy_id = ini.get_int(section, "GalaxyId", 1);
+    c.save_count = ini.get_int(section, "SaveCount", 1);
+    c.account_id = ini.get_int(section, "AccountId", 1);
+    c.admin_level = ini.get_int(section, "AdminLevel", 0);
+    c.gm_flag = ini.get_int(section, "GMFlag", 0);
+    c.level_combat = ini.get_int(section, "LevelCombat", 1);
+    c.level_explore = ini.get_int(section, "LevelExplore", 1);
+    c.level_trade = ini.get_int(section, "LevelTrade", 1);
+    if (!text(ini, section, "SectorName", c.sector_name, error)) {
+        return false;
+    }
+    auto &a = out.avatar;
+    if (!text(ini, section, "FirstName", a.first_name, error) ||
+        !text(ini, section, "LastName", a.last_name, error)) {
+        return false;
+    }
+    a.avatar_type = ini.get_int(section, "AvatarType", 0);
+    a.unknown_0c = byte(ini, section, "Unknown0C");
+    a.avatar_version = byte(ini, section, "AvatarVersion", 2);
+    a.race = ini.get_int(section, "Race", 0);
+    a.profession = ini.get_int(section, "Profession", 0);
+    a.gender = ini.get_int(section, "Gender", 0);
+    a.mood_type = ini.get_int(section, "MoodType", 0);
+    a.personality = byte(ini, section, "Personality");
+    a.nlp = byte(ini, section, "NLP");
+    a.body_type = byte(ini, section, "BodyType");
+    a.pants_type = byte(ini, section, "PantsType");
+    a.head_type = byte(ini, section, "HeadType");
+    a.hair_num = byte(ini, section, "HairNum");
+    a.ear_num = byte(ini, section, "EarNum");
+    a.goggle_num = byte(ini, section, "GoggleNum");
+    a.beard_num = byte(ini, section, "BeardNum");
+    a.weapon_hip_num = byte(ini, section, "WeaponHipNum");
+    a.weapon_unique_num = byte(ini, section, "WeaponUniqueNum");
+    a.weapon_back_num = byte(ini, section, "WeaponBackNum");
+    a.head_texture_num = byte(ini, section, "HeadTextureNum");
+    a.tattoo_texture_num = byte(ini, section, "TattooTextureNum");
+    a.tattoo_offset = ini.get_vec3(section, "TattooOffset");
+    a.hair_color = ini.get_vec3(section, "HairColor");
+    a.beard_color = ini.get_vec3(section, "BeardColor");
+    a.eye_color = ini.get_vec3(section, "EyeColor");
+    a.skin_color = ini.get_vec3(section, "SkinColor");
+    a.shirt_primary_color = ini.get_vec3(section, "ShirtPrimaryColor");
+    a.shirt_secondary_color = ini.get_vec3(section, "ShirtSecondaryColor");
+    a.pants_primary_color = ini.get_vec3(section, "PantsPrimaryColor");
+    a.pants_secondary_color = ini.get_vec3(section, "PantsSecondaryColor");
+    a.shirt_primary_metal = ini.get_int(section, "ShirtPrimaryMetal", -1);
+    a.shirt_secondary_metal = ini.get_int(section, "ShirtSecondaryMetal", -1);
+    a.pants_primary_metal = ini.get_int(section, "PantsPrimaryMetal", -1);
+    a.pants_secondary_metal = ini.get_int(section, "PantsSecondaryMetal", -1);
+    a.skeleton = ini.get_string(section, "Skeleton");
+    floats(ini, section, "BodyWeight", a.body_weight);
+    floats(ini, section, "HeadWeight", a.head_weight);
+
+    // Net-7's ticket (antreplay's HomeCharacter): the id with 0x40000000 set, the rest from the scenario
+    ticket.character_id = ini.get_int(section, "TicketCharacterId", static_cast<std::int32_t>(0x40000000 | c.id));
+    ticket.unknown_04 = ini.get_int(section, "TicketUnknown04", 0);
+    ticket.unknown_08 = ini.get_int(section, "TicketUnknown08", 0);
+    ticket.unknown_0c = ini.get_int(section, "TicketUnknown0C", 0);
+    ticket.unknown_18[0] = ini.get_int(section, "TicketToSector", c.sector);
+    const auto digest = ini.get_string(section, "TicketDigest", "MY_Avatar_Ticket");
+    for (std::size_t i = 0; i < digest.size() && i < ticket.digest.size(); ++i) {
+        ticket.digest[i] = static_cast<std::uint8_t>(digest[i]);
+    }
+    return true;
+}
+} // namespace
+
+std::optional<Scenario> load_scenario(const std::string &path, std::string &error) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        error = path + ": cannot be read";
+        return std::nullopt;
+    }
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    enb::Ini ini(enb::IniNames::ascii_case_insensitive);
+    if (!ini.load(buffer.str())) {
+        error = path + ": no section";
+        return std::nullopt;
+    }
+    Scenario s;
+    s.name = ini.get_string("Scenario", "Name", path);
+    s.account = ini.get_string("Account", "Name");
+    s.password = ini.get_string("Account", "Password");
+    s.ticket = ini.get_string("Account", "Ticket", s.ticket);
+    s.version_status = ini.get_int("Global", "VersionStatus", 0);
+
+    auto &l = s.login;
+    l.ea_customer = ini.get_string("GlobalLogin", "EACustomer");
+    l.ea_ticket = ini.get_string("GlobalLogin", "EATicket", "testbench");
+    l.metrics_id = ini.get_string("GlobalLogin", "MetricsId");
+    l.login_key = ini.get_string("GlobalLogin", "LoginKey");
+    l.email = ini.get_string("GlobalLogin", "Email");
+    l.alias = ini.get_string("GlobalLogin", "Alias");
+    l.entitlement_expiry = ini.get_string("GlobalLogin", "EntitlementExpiry");
+    l.approval_code = ini.get_string("GlobalLogin", "ApprovalCode");
+    l.approval_message = ini.get_string("GlobalLogin", "ApprovalMessage");
+    // 24 Sep 2002 00:00 UTC, the game's release (antreplay's stand-in): a negative or unset time crashes the
+    // login screen's trial check (0x5AEBCE)
+    l.create_time = ini.get_int("GlobalLogin", "CreateTime", 1032825600);
+    l.referral_available = static_cast<std::int16_t>(ini.get_int("GlobalLogin", "ReferralAvailable", 0));
+    l.total_referral_points = ini.get_int("GlobalLogin", "TotalReferralPoints", 0);
+    l.spent_referral_points = ini.get_int("GlobalLogin", "SpentReferralPoints", 0);
+
+    auto &g = s.galaxy;
+    if (!text(ini, "Galaxy", "Name", g.name, error)) {
+        return std::nullopt;
+    }
+    g.id = ini.get_int("Galaxy", "Id", 1);
+    g.unknown_50 = static_cast<std::int16_t>(ini.get_int("Galaxy", "Port", 3801));
+    g.unknown_54 = ini.get_int("Galaxy", "Players", 0);
+    g.unknown_58 = ini.get_int("Galaxy", "MaxPlayers", 600);
+    g.unknown_5c = static_cast<std::int16_t>(ini.get_int("Galaxy", "Unknown5C", 1));
+
+    for (std::int32_t slot = 0; slot < static_cast<std::int32_t>(enb::avatar_list_slots); ++slot) {
+        const auto section = "Slot" + std::to_string(slot);
+        if (!ini.has_section(section)) {
+            continue; // an empty slot is all zeros, as antreplay and Net-7 send it
+        }
+        if (!character(ini, section, slot, s.slots[slot], s.tickets[slot], error)) {
+            return std::nullopt;
+        }
+        s.used[slot] = true;
+    }
+    return s;
+}
+} // namespace testserver
