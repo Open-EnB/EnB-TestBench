@@ -119,7 +119,17 @@ ini opened 4 times through that import (`..\data\client\ini\network.ini`, `auth.
    `HttpOpenRequestA` on that connection loses `INTERNET_FLAG_SECURE`, and a failing `InternetSetOptionA` on that
    request (its certificate flags) answers TRUE. This is antreplay's authlogin byte patch done at the import table
    (no certificate to install: an untrusted root is refused by authlogin's flags, §2).
-3. `<D3D8SHOT_DIR>\detnet.log` lists what it served and every redirected WinINet call.
+3. The registration state antprox writes to the registry (`Registered=1`): a `RegCreateKeyExA` / `RegOpenKeyExA` of
+   `HKLM\...\Earth and Beyond\Registration` gets a handle of detnet's own that never reaches the registry
+   (`Registered` reads 1, `Trial` 0, other values are missing, writes are dropped and logged), so a run no longer
+   depends on what a past antprox run left there.
+4. `<D3D8SHOT_DIR>\detnet.log` lists what it served and every redirected call.
+
+**When detnet starts**: client.exe does not import d3d8.dll (its import table has no d3d8); the renderer loads it,
+so the proxy's `DLL_PROCESS_ATTACH` runs after WinMain's first steps: `CreateMutexA("enb_mutex_lock")` (0x526E3D)
+and the first `Trial` read (0x526E68) come before it. Everything the server needs is read later (the ini files at
+the first connection, the registration state again at login). The mutex therefore cannot be renamed from the proxy
+(antprox renames it in memory, clientrun on an instance's copy of ours): one retail client at a time.
 
 **Addresses**: the server picks its loopback address as antprox does (the first of 127.0.0.2 .. 254 where all its
 listeners bind, exclusively: `SO_EXCLUSIVEADDRUSE`), writes it to its ready file, and run.py gives it to the client
@@ -208,6 +218,8 @@ Commands:
 - The login screen's name field is disabled for a returning user: typing into it changes nothing; the account
   comes from the instance's login.ini (`admin`). The server accepts any account unless `[Account] Name` is set.
 - Space never goes draws-stable (the planet turns): `wait-quiet proxy` there times out; use `alive N`.
+- d3d8shot.c's note "the program imports d3d8.dll, so before its WinMain" holds for VIDTEST, not for client.exe:
+  the proxy arrives with the renderer, after WinMain's mutex, its first registry reads and the terms dialog.
 - clientlock.py runs `bash` as WSL's (System32), not Git Bash: hold the lock over a Python batch (`.work/batch.py`).
 - EnB-Next names opcode 152 `galaxy_map_init` (n7trace: GALAXY_MAP_REQUEST).
 - An EA-UDP reply goes to the address the client's datagram came from: the game binds its socket to any address,

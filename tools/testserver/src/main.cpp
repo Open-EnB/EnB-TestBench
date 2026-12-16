@@ -1,8 +1,8 @@
 // The test server (test-plan §11, phase 3S): the account login (plain HTTP, the client's authlogin.dll pointed
 // at it by tools/harness/detnet.c), the global server (Westwood TCP: RSA key exchange, RC4, the login messages
 // to character select and creation), the master over EA-UDP (MASTER_JOIN answered with CLIENT_REDIRECT) and a
-// sector that takes the client's LOGIN (the world is not served yet), for one client, on one thread. Time is
-// TestClock's only.
+// sector that answers the client's LOGIN with a recorded entry when the scenario has a world (--world FILE,
+// run.py passes the scenario's), for one client, on one thread. Time is TestClock's only.
 //
 //   testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE] [--pace wall|manual]
 //              [--auth-port N] [--global-port N] [--master-port N] [--sector-port N] [--control-port N]
@@ -104,34 +104,6 @@ std::string dotted(std::uint32_t address) {
            std::to_string((address >> 8) & 255) + "." + std::to_string(address & 255);
 }
 
-std::string opcode_name(std::uint16_t op) {
-    switch (op) {
-    case 0: return "VERSION_REQUEST";
-    case 1: return "VERSION_RESPONSE";
-    case 109: return "GLOBAL_CONNECT";
-    case 110: return "GLOBAL_TICKET_REQUEST";
-    case 111: return "GLOBAL_TICKET";
-    case 112: return "GLOBAL_AVATAR_LIST";
-    case 113: return "GLOBAL_DELETE_CHARACTER";
-    case 114: return "GLOBAL_CREATE_CHARACTER";
-    case 115: return "GLOBAL_HELLO";
-    case 116: return "GLOBAL_PLAYER_STATUS";
-    case 117: return "GLOBAL_ERROR";
-    case 118: return "GLOBAL_LOGIN";
-    default: {
-        char text[16];
-        std::snprintf(text, sizeof(text), "OPCODE_%u", op);
-        return text;
-    }
-    }
-}
-
-std::string frame_label(std::uint16_t op, std::size_t size) {
-    char text[64];
-    std::snprintf(text, sizeof(text), "%s (0x%04x) %zu bytes", opcode_name(op).c_str(), op, size);
-    return text;
-}
-
 // %XX and '+' of a query value
 std::string url_decode(std::string_view text) {
     std::string out;
@@ -193,7 +165,8 @@ public:
     bool opened_ = false;
 };
 
-struct HttpConnection {
+// A TCP connection that trades text: an account login's HTTP request and reply, or the control port's lines
+struct TextConnection {
     SOCKET socket = INVALID_SOCKET;
     std::string name;
     std::string head;
@@ -297,7 +270,7 @@ public:
                 serve_http(h);
             }
         }
-        std::erase_if(http_, [](const HttpConnection &h) { return h.done; });
+        std::erase_if(http_, [](const TextConnection &h) { return h.done; });
         for (auto &g : globals_) {
             if (FD_ISSET(g->socket_, &reads)) {
                 read_global(*g);
@@ -312,7 +285,7 @@ public:
                 read_control(c);
             }
         }
-        std::erase_if(controls_, [](const HttpConnection &c) { return c.done; });
+        std::erase_if(controls_, [](const TextConnection &c) { return c.done; });
     }
 
 private:
@@ -330,14 +303,14 @@ private:
         if (s == INVALID_SOCKET) {
             return;
         }
-        HttpConnection h;
+        TextConnection h;
         h.socket = s;
         h.name = "auth#" + std::to_string(++auth_count_);
         log_.event(h.name, "connected");
         http_.push_back(std::move(h));
     }
 
-    void serve_http(HttpConnection &h) {
+    void serve_http(TextConnection &h) {
         if (h.reply.empty()) {
             char buffer[4096];
             const int got = recv(h.socket, buffer, sizeof(buffer), 0);
@@ -373,7 +346,7 @@ private:
         }
     }
 
-    std::string respond_http(HttpConnection &h, const std::string &head) {
+    std::string respond_http(TextConnection &h, const std::string &head) {
         const auto line_end = head.find("\r\n");
         const std::string line = head.substr(0, line_end);
         std::istringstream words(line);
@@ -674,13 +647,13 @@ private:
         if (s == INVALID_SOCKET) {
             return;
         }
-        HttpConnection c;
+        TextConnection c;
         c.socket = s;
         c.name = "control";
         controls_.push_back(std::move(c));
     }
 
-    void read_control(HttpConnection &c) {
+    void read_control(TextConnection &c) {
         char buffer[512];
         const int got = recv(c.socket, buffer, sizeof(buffer), 0);
         if (got <= 0) {
@@ -724,8 +697,8 @@ private:
     CordService master_;
     CordService sector_;
     SOCKET control_ = INVALID_SOCKET;
-    std::vector<HttpConnection> http_;
-    std::vector<HttpConnection> controls_;
+    std::vector<TextConnection> http_;
+    std::vector<TextConnection> controls_;
     std::vector<std::unique_ptr<GlobalConnection>> globals_;
 
     std::uint32_t world_server_time_ = 0;

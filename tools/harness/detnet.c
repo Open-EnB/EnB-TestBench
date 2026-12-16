@@ -26,6 +26,14 @@
 **    loses INTERNET_FLAG_SECURE (antreplay's byte patch of authlogin.dll, 0x8328 / 0x82AD, done at the import
 **    table instead). InternetSetOptionA on such a request (its certificate flags) answers TRUE unasked.
 **
+** 3. What antprox sets up at launch, done here instead: the registration state (client.exe reads
+**    HKLM\Software\Westwood Studios\Earth and Beyond\Registration's "Registered" and "Trial" through RegistryClass,
+**    0x5FAD50 / 0x5FADE0; antprox writes Registered=1 to the registry). A RegCreateKeyExA / RegOpenKeyExA of that
+**    key gets a handle of ours that never reaches the registry: "Registered" reads 1, "Trial" 0, any other value is
+**    missing, a write is dropped (and logged). client.exe does not import d3d8.dll: the renderer loads it, after
+**    WinMain's first reads (its Trial read 0x526E68 and CreateMutexA("enb_mutex_lock") 0x526E3D come before this
+**    proxy is in the process), so the mutex name stays as antprox and clientrun handle it (not here).
+**
 ** A log of what it did: <D3D8SHOT_DIR>\detnet.log.
 */
 #include <stdarg.h>
@@ -320,6 +328,98 @@ static BOOL WINAPI Dn_CloseHandle(HANDLE h)
 	return Dn_Real_CloseHandle(h);
 }
 
+/* ---- 3. the registration key ---- */
+
+typedef LONG (WINAPI *DnRegCreateKeyExAType)(HKEY, LPCSTR, DWORD, LPSTR, DWORD, REGSAM, LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD);
+typedef LONG (WINAPI *DnRegOpenKeyExAType)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
+typedef LONG (WINAPI *DnRegQueryValueExAType)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+typedef LONG (WINAPI *DnRegSetValueExAType)(HKEY, LPCSTR, DWORD, DWORD, CONST BYTE *, DWORD);
+typedef LONG (WINAPI *DnRegCloseKeyType)(HKEY);
+static DnRegCreateKeyExAType Dn_Real_RegCreateKeyExA;
+static DnRegOpenKeyExAType Dn_Real_RegOpenKeyExA;
+static DnRegQueryValueExAType Dn_Real_RegQueryValueExA;
+static DnRegSetValueExAType Dn_Real_RegSetValueExA;
+static DnRegCloseKeyType Dn_Real_RegCloseKey;
+
+#define DN_KEYS 8
+static HANDLE Dn_Keys[DN_KEYS];		/* events of ours standing for the registration key */
+
+static int Dn_Is_Key(HKEY key)
+{
+	int i;
+	for (i = 0; i < DN_KEYS; i++) if (key && Dn_Keys[i] == (HANDLE)key) return 1;
+	return 0;
+}
+
+/* The registration key: a handle of ours, or 0 for any other key */
+static int Dn_Registration(HKEY root, LPCSTR sub, PHKEY out)
+{
+	static const char tail[] = "earth and beyond\\registration";
+	size_t n = sub ? strlen(sub) : 0, t = sizeof(tail) - 1;
+	int i;
+	if (root != HKEY_LOCAL_MACHINE || n < t || stricmp(sub + n - t, tail) != 0) return 0;
+	EnterCriticalSection(&Dn_Lock);
+	for (i = 0; i < DN_KEYS && Dn_Keys[i]; i++) {}
+	if (i < DN_KEYS) Dn_Keys[i] = CreateEventA(NULL, TRUE, FALSE, NULL);
+	LeaveCriticalSection(&Dn_Lock);
+	if (i == DN_KEYS) return 0;
+	*out = (HKEY)Dn_Keys[i];
+	return 1;
+}
+
+static LONG WINAPI Dn_RegCreateKeyExA(HKEY root, LPCSTR sub, DWORD reserved, LPSTR cls, DWORD options, REGSAM sam,
+	LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disposition)
+{
+	if (out && Dn_Registration(root, sub, out)) {
+		if (disposition) *disposition = REG_OPENED_EXISTING_KEY;
+		return ERROR_SUCCESS;
+	}
+	return Dn_Real_RegCreateKeyExA(root, sub, reserved, cls, options, sam, sa, out, disposition);
+}
+
+static LONG WINAPI Dn_RegOpenKeyExA(HKEY root, LPCSTR sub, DWORD options, REGSAM sam, PHKEY out)
+{
+	if (out && Dn_Registration(root, sub, out)) return ERROR_SUCCESS;
+	return Dn_Real_RegOpenKeyExA(root, sub, options, sam, out);
+}
+
+static LONG WINAPI Dn_RegQueryValueExA(HKEY key, LPCSTR name, LPDWORD reserved, LPDWORD type, LPBYTE data, LPDWORD size)
+{
+	DWORD value;
+	if (!Dn_Is_Key(key)) return Dn_Real_RegQueryValueExA(key, name, reserved, type, data, size);
+	if (!name || (stricmp(name, "Registered") != 0 && stricmp(name, "Trial") != 0)) return ERROR_FILE_NOT_FOUND;
+	value = stricmp(name, "Registered") == 0 ? 1 : 0;
+	if (type) *type = REG_DWORD;
+	if (data) {
+		if (!size || *size < sizeof(DWORD)) {
+			if (size) *size = sizeof(DWORD);
+			return ERROR_MORE_DATA;
+		}
+		memcpy(data, &value, sizeof(DWORD));
+	}
+	if (size) *size = sizeof(DWORD);
+	Dn_Print("registration: %s read as %lu\n", name, value);
+	return ERROR_SUCCESS;
+}
+
+static LONG WINAPI Dn_RegSetValueExA(HKEY key, LPCSTR name, DWORD reserved, DWORD type, CONST BYTE *data, DWORD size)
+{
+	if (!Dn_Is_Key(key)) return Dn_Real_RegSetValueExA(key, name, reserved, type, data, size);
+	Dn_Print("registration: a write of %s dropped (the registry is not changed)\n", name ? name : "(default)");
+	return ERROR_SUCCESS;
+}
+
+static LONG WINAPI Dn_RegCloseKey(HKEY key)
+{
+	int i;
+	if (!Dn_Is_Key(key)) return Dn_Real_RegCloseKey(key);
+	EnterCriticalSection(&Dn_Lock);
+	for (i = 0; i < DN_KEYS; i++) if (Dn_Keys[i] == (HANDLE)key) Dn_Keys[i] = NULL;
+	LeaveCriticalSection(&Dn_Lock);
+	CloseHandle((HANDLE)key);
+	return ERROR_SUCCESS;
+}
+
 /* ---- 2. authlogin.dll's account login over plain HTTP ---- */
 
 typedef HINTERNET (WINAPI *DnInternetConnectAType)(HINTERNET, LPCSTR, INTERNET_PORT, LPCSTR, LPCSTR, DWORD, DWORD, DWORD);
@@ -409,6 +509,18 @@ static void Detnet_Init(void)
 		Dn_Hook(exe, "client", "kernel32.dll", "CreateFileA", (void **)&Dn_Real_CreateFileA, (void *)Dn_CreateFileA);
 	} else {
 		Dn_Print("detnet: the program lacks one of the six file imports: the ini files are read as they are\n");
+	}
+	/* the registration key: all five or none, so a handle of ours never reaches the real registry */
+	if (Dn_Slot(exe, "advapi32.dll", "RegCreateKeyExA") && Dn_Slot(exe, "advapi32.dll", "RegOpenKeyExA")
+		&& Dn_Slot(exe, "advapi32.dll", "RegQueryValueExA") && Dn_Slot(exe, "advapi32.dll", "RegSetValueExA")
+		&& Dn_Slot(exe, "advapi32.dll", "RegCloseKey")) {
+		Dn_Hook(exe, "client", "advapi32.dll", "RegQueryValueExA", (void **)&Dn_Real_RegQueryValueExA, (void *)Dn_RegQueryValueExA);
+		Dn_Hook(exe, "client", "advapi32.dll", "RegSetValueExA", (void **)&Dn_Real_RegSetValueExA, (void *)Dn_RegSetValueExA);
+		Dn_Hook(exe, "client", "advapi32.dll", "RegCloseKey", (void **)&Dn_Real_RegCloseKey, (void *)Dn_RegCloseKey);
+		Dn_Hook(exe, "client", "advapi32.dll", "RegCreateKeyExA", (void **)&Dn_Real_RegCreateKeyExA, (void *)Dn_RegCreateKeyExA);
+		Dn_Hook(exe, "client", "advapi32.dll", "RegOpenKeyExA", (void **)&Dn_Real_RegOpenKeyExA, (void *)Dn_RegOpenKeyExA);
+	} else {
+		Dn_Print("detnet: the program lacks one of the five registry imports: the registration state is the registry's\n");
 	}
 	auth = GetModuleHandleA("authlogin.dll");
 	if (!auth) {

@@ -29,31 +29,6 @@ SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
     return s;
 }
 
-std::string frame_name(std::uint16_t op) {
-    switch (op) {
-    case 2: return "LOGIN";
-    case 5: return "START";
-    case 6: return "START_ACK";
-    case 26: return "DEBUG";
-    case 52: return "CLIENT_SET_TIME";
-    case 68: return "REQUEST_TIME";
-    case 152: return "GALAXY_MAP_INIT";
-    case 163: return "CLIENT_CHAT_REQUEST";
-    case 185: return "LOGOFF_REQUEST";
-    case 186: return "LOGOFF_CONFIRMATION";
-    case 53: return "MASTER_JOIN";
-    case 54: return "CLIENT_REDIRECT";
-    case 58: return "SERVER_HANDOFF";
-    case 59: return "SERVER_READY";
-    default: return "OPCODE_" + std::to_string(op);
-    }
-}
-
-std::string label(std::uint16_t op, std::size_t size) {
-    char text[80];
-    std::snprintf(text, sizeof(text), "%s (0x%04x) %zu bytes", frame_name(op).c_str(), op, size);
-    return text;
-}
 } // namespace
 
 void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) {
@@ -170,7 +145,7 @@ void CordService::read_messages(CordPeer &peer) {
                 break;
             }
             const auto payload = rest.subspan(enb::packet_header_size, header->size - enb::packet_header_size);
-            log_.message(peer.name_, "<-", label(header->opcode, payload.size()) + " on channel " +
+            log_.message(peer.name_, "<-", frame_label(header->opcode, payload.size()) + " on channel " +
                                                std::to_string(message->channel), payload);
             if (on_packet) {
                 on_packet(peer, header->opcode, payload);
@@ -207,7 +182,7 @@ void CordService::send_frame(CordPeer &peer, std::uint16_t opcode, std::span<con
     frame.insert(frame.end(), header.begin(), header.end());
     frame.insert(frame.end(), payload.begin(), payload.end());
     const bool queued = peer.channel && peer.conn->write(*peer.channel, frame);
-    log_.message(peer.name_, "->", label(opcode, payload.size()) + " " + what + (queued ? "" : " NOT SENT"), payload);
+    log_.message(peer.name_, "->", frame_label(opcode, payload.size()) + " " + what + (queued ? "" : " NOT SENT"), payload);
     peer.conn->pump();
 }
 } // namespace testserver

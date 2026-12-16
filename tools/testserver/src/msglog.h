@@ -31,4 +31,8 @@ private:
 };
 
 [[nodiscard]] std::string hex(std::span<const std::uint8_t> bytes);
+// A message's name in the log (the names the server's own messages and the client's answers use; OPCODE_N else)
+[[nodiscard]] std::string opcode_name(std::uint16_t opcode);
+// "NAME (0xOPCODE) N bytes"
+[[nodiscard]] std::string frame_label(std::uint16_t opcode, std::size_t size);
 } // namespace testserver
