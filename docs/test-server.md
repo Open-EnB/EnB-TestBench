@@ -419,6 +419,17 @@ five stored retail runs on antreplay and one on this server's playback on the re
 448 bright pixels) have 3.59k / 3.58k and the line. So the client flies differently under the virtual clock: not
 attributed. Not run: ours on replay.
 
+**Attributed (builder flight, 2026-12-16; determinism-census.md, the world's residue 7).** Not the gate, not the
+time sync: the client entered the recording late. The loading screen presents once per packet
+(`SpaceClientClass::Process_Packets`), and under the virtual clock each such Present cost a whole 60 Hz frame, so
+session 2's 753 packets before START took the client to START_ACK 14.1 virtual s after LOGIN (the real clock: 6.8 s,
+the recorded START at 6.66 s); the playback, paced from LOGIN, had flown most of the player's warp (8.2-15.0 s) by
+then. (The final-gate shots do have 'Warp target reached' in the chat: the server's PrivateWarpState 8, not a line
+of the client's own; the ship is elsewhere, Dist 1.73-1.85k.) Fixed in the clock layer
+(`D3D8SHOT_CLOCK_LOADPRESENT`: the packet loop's loading Presents leave the clock) and in e2e (`wait-since` on a
+server line counts virtual ms from its `t=`, recomputed until 60 frames before the target). With both, START_ACK
+comes 6.9 virtual s after LOGIN and play1 passes (below, §11 of the test plan).
+
 The earlier runs of the night, before the merge of clock2's layer (same gate): ts_charselect 6 retail runs, all
 equal; ts_charcreate and ts_account without `D3D8SHOT_CLOCK_REBASE`: the creation and account pages' pixels differed
 (1.1-1.2 M pixels, equal draw logs), LOGIN's TimeSent carried the host's uptime, and a model's turn on character
