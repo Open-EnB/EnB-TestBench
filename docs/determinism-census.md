@@ -1,4 +1,4 @@
-# Determinism census and the virtual clock (test-plan section 11, phases 0-1)
+# Determinism census, the virtual clock and the frame barrier (test-plan section 11, phases 0-2)
 
 Where the client reads time, sleeps, waits and starts threads; what the clock layer (`tools/harness/detclock.c`,
 built into the d3d8shot proxy) does with each; and what two runs under it measure. Retail is the Net-7-era
@@ -111,6 +111,7 @@ typed; the only outside input is the version check). 18 fixed frames 30..3000, e
 | ip1 / ip2 | census60 (real clock, 60 Hz) | 9 / 18 (frames 200-1200, 2400 differ) | 9 / 18 |
 | o1 / o2 (ours) | virtual | 18 / 18 | 18 / 18 |
 | i1 / o1 (retail / ours) | virtual | 18 / 18 | 18 / 18 |
+| f1 / f2, i1 / f1, f1 / f3 (ours), i1 / bi1 | virtual with the barriers on (the final build, commit c33b1e2's DLL) | 18 / 18 each | 18 / 18 each |
 
 (An unpaced census control, ic1 / ic2, also matched 18 / 18: unthrottled at ~2200 frames a second its frames
 30-3000 cover only the first 1.4 s, the splash. census60 is the fair control.) Frame counts: every virtual run has
