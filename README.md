@@ -52,6 +52,17 @@ python tools/harness/baseline.py compare-runs A B
 
 Every scenario is reported as `SAME` or `DIFF` with the first differing pixel count/box, draw/field, audio item, and packet message.
 
+## Deterministic battery (`detrun.py`)
+
+`tools/harness/detrun.py` runs one or more scenarios N times on retail and M times on ours under the full deterministic layer (`D3D8SHOT_CLOCK=virtual`, loader/exit barrier addresses derived per exe via `detcensus.py barrier` and cached by exe hash, `D3D8SHOT_DRAWLOG=1`, `--audio`), one client at a time through the client lock, and prints a `SAME` / `DIFF` comparison table (retail pairs and each ours run against `retail-1`) using `baseline.py compare-runs`:
+
+```powershell
+python tools/harness/detrun.py _det_idle --retail 2 --ours 1
+python tools/harness/detrun.py ts_charselect --retail 2 --ours 1 --testserver charselect_two [--out DIR] [-- E2E_ARGS...]
+```
+
+Extra `e2e.py` flags (such as frame-scheduled input or gate switches) pass through via `--e2e-arg ARG` or after `--`.
+
 ## Licence
 
 GPL-3.0-only (`LICENSE`), as `Open-EnB/EnB`, with its commit attribution.
