@@ -135,5 +135,31 @@ class Releases(unittest.TestCase):
         self.assertEqual([r[2] for r in rows], [None, None, 1, 1])
 
 
+class DrawKeys(unittest.TestCase):
+    """`draws`: floats compare as bits when both draw logs have them (d3d8shot-drawlog 2), else as before."""
+
+    def log(self, world_bits=None, x=1.0):
+        d = {'call': 'DIP', 'prim': 4, 'prims': 1, 'verts': 3, 'stride': 32, 'fvf': 0x152, 'tex': [0, -1], 'rs': [1],
+             'ts': [], 'world': [x] * 16}
+        j = {'textures': [{'hash': 'aa'}], 'views': [[x] * 16], 'draws': [d]}
+        if world_bits:
+            d['world_bits'] = [world_bits] * 16
+            j['views_bits'] = [[world_bits] * 16]
+        return j
+
+    def test_bits(self):
+        a, b, views = detcensus.draw_keys(self.log('3f800000'), self.log('3f800001'))
+        self.assertEqual((a[0] == b[0], a[1] == b[1], views), (True, False, False))
+        a, b, views = detcensus.draw_keys(self.log('3f800000'), self.log('3f800000'))
+        self.assertEqual((a, views), (b, True))
+
+    def test_without_bits_on_one_side(self):
+        for a, b in ((self.log(), self.log('3f800001')), (self.log('3f800001'), self.log())):
+            x, y, views = detcensus.draw_keys(a, b)
+            self.assertEqual((x, views), (y, True))
+        x, y, views = detcensus.draw_keys(self.log(), self.log(x=1.0001))
+        self.assertEqual((x[1] == y[1], views), (True, False))       # the world rounds to 3 places, as before
+
+
 if __name__ == '__main__':
     unittest.main()

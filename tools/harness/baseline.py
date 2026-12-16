@@ -62,6 +62,7 @@ import difflib
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -656,11 +657,21 @@ def capture(args):
 # tolerance: per draw, the stored run's own spread for it times DRAW_MATRIX_SLACK plus DRAW_MATRIX_FLOOR.
 # The texture-stage matrices (texm: the stages that transform their texture coordinates) are compared by the exact
 # comparison only (drawlog_exact_diff).
+#
+# Floats (client contract C-DRW-3, O-DRW-3: compared as bits). A "d3d8shot-drawlog 2" log writes every float twice,
+# its "%.7g" decimal and its binary32 bits (d3d8shot.c above Log_Draw: views_bits, projections_bits, world_bits,
+# m_bits, rs_bits); format 1 (the stored runs before it) has the decimals only. Two logs that both have bits compare
+# the bits: the exact comparison bit for bit, the tolerant ones with their values decoded from the bits and a float
+# render state equal only when its bits are. Else the decimals, as before (their text is the same in both formats).
+
+DRAWLOG_FORMATS = {'d3d8shot-drawlog 1': False, 'd3d8shot-drawlog 2': True}   # format: it has the floats' bits
+FLOAT_STATES = ('FOGSTART', 'FOGEND')    # the render states that are floats (d3d8shot.c Log_Draw)
+_HEX32 = re.compile(r'[0-9a-f]{8}\Z')
 
 DRAW_FIELDS = ('call', 'prim', 'prims', 'verts', 'stride', 'fvf')
 TEX_FIELDS = ('type', 'w', 'h', 'format', 'levels', 'usage', 'pool', 'hash')
 DRAW_MATRICES = ('view', 'proj', 'world')
-DRAW_MATRIX_FLOOR = 1e-4        # "%.7g" of values up to the thousands: below this two prints are the same matrix
+DRAW_MATRIX_FLOOR = 1e-4        # the tolerant compares: "%.7g" of values up to the thousands differs no less than this
 DRAW_MATRIX_SLACK = 1.5
 
 
@@ -747,34 +758,104 @@ def drawlog_path(shot_path):
     return p if os.path.isfile(p) else None
 
 
+def float_of_bits(h):
+    """The binary32 float of its bits as 8 hex digits (a draw log's *_bits)."""
+    return struct.unpack('>f', bytes.fromhex(h))[0]
+
+
 def load_drawlog(path):
     """A draw log -> {'draws': [(flat fields, {view, proj, world[, texm: {stage: (flags, coordinate index,
-    matrix)}]})], 'sets': [(kind, matrix)], 'count': n, 'texm_logged': whether the writer records texm}."""
+    matrix)}][, bits]})], 'sets': [(kind, matrix)], 'count': n, 'texm_logged': whether the writer records texm,
+    'has_bits': whether it records the floats' bits}. A matrix is its decimals; with has_bits each draw's 'bits'
+    holds {view, proj, world: 16 hex strings or None, texm: {stage: 16}, 'rs.FOGSTART', 'rs.FOGEND': hex} and
+    'set_bits' is beside 'sets'. An unknown format, or a format 2 log that lacks a float's bits, is an error: a
+    compare would otherwise fall back to the decimals in silence."""
     d = read_json(path)
+    fmt = d.get('format', 'd3d8shot-drawlog 1')
+    if fmt not in DRAWLOG_FORMATS:
+        raise SystemExit(f'{path}: unknown draw log format {fmt!r} (read: {", ".join(DRAWLOG_FORMATS)})')
+    has_bits = DRAWLOG_FORMATS[fmt]
+
+    def bad(what):
+        raise SystemExit(f'{path}: {fmt}: {what}')
+
+    def check_bits(v, what):
+        if not (isinstance(v, list) and len(v) == 16 and all(isinstance(h, str) and _HEX32.match(h) for h in v)):
+            bad(f'{what}: not 16 floats\' bits')
+        return tuple(v)
+
     texs, views, projs = d.get('textures', []), d.get('views', []), d.get('projections', [])
     rsn, tsn = d.get('render_states', []), d.get('stage_states', [])
+    view_bits = proj_bits = []
+    if has_bits:
+        view_bits = [check_bits(v, f'views_bits[{i}]') for i, v in enumerate(d.get('views_bits', []))]
+        proj_bits = [check_bits(v, f'projections_bits[{i}]') for i, v in enumerate(d.get('projections_bits', []))]
+        if len(view_bits) != len(views) or len(proj_bits) != len(projs):
+            bad(f'{len(views)} views with {len(view_bits)} views_bits, {len(projs)} projections with '
+                f'{len(proj_bits)} projections_bits')
 
     def at(lst, i):
         return lst[i] if isinstance(i, int) and 0 <= i < len(lst) else None
     draws = []
-    for dr in d.get('draws', []):
+    for n, dr in enumerate(d.get('draws', [])):
         flat = {f: dr.get(f) for f in DRAW_FIELDS}
         for s, i in enumerate((dr.get('tex') or [-1, -1])[:2]):
             t = at(texs, i) or {}
             for k in TEX_FIELDS:
                 flat[f'tex{s}.{k}'] = t.get(k)
-        for n, v in zip(rsn, dr.get('rs', [])):
-            flat[f'rs.{n}'] = v
+        for name, v in zip(rsn, dr.get('rs', [])):
+            flat[f'rs.{name}'] = v
         for s, vals in enumerate(dr.get('ts', [])):
-            for n, v in zip(tsn, vals):
-                flat[f'ts{s}.{n}'] = v
+            for name, v in zip(tsn, vals):
+                flat[f'ts{s}.{name}'] = v
         mats = {'view': at(views, dr.get('view')), 'proj': at(projs, dr.get('proj')), 'world': dr.get('world')}
         if dr.get('texm'):
             mats['texm'] = {t['s']: (t.get('ttf'), t.get('tci'), t.get('m')) for t in dr['texm']}
+        if has_bits:
+            bits = {'view': at(view_bits, dr.get('view')), 'proj': at(proj_bits, dr.get('proj')),
+                    'world': check_bits(dr.get('world_bits'), f'draw {n} world_bits'),
+                    'texm': {t['s']: check_bits(t.get('m_bits'), f'draw {n} texm stage {t["s"]} m_bits')
+                             for t in dr.get('texm') or []}}
+            for name in FLOAT_STATES:
+                if name in rsn:
+                    h = (dr.get('rs_bits') or {}).get(name)
+                    if not (isinstance(h, str) and _HEX32.match(h)):
+                        bad(f'draw {n} rs_bits {name}: not a float\'s bits')
+                    bits[f'rs.{name}'] = h
+            mats['bits'] = bits
         draws.append((flat, mats))
     sets = [('view', at(views, s['view'])) if 'view' in s else ('proj', at(projs, s.get('proj')))
             for s in d.get('sets', [])]
-    return {'draws': draws, 'sets': sets, 'count': len(draws), 'texm_logged': bool(d.get('texture_matrices'))}
+    log = {'draws': draws, 'sets': sets, 'count': len(draws), 'texm_logged': bool(d.get('texture_matrices')),
+           'has_bits': has_bits}
+    if has_bits:
+        log['set_bits'] = [at(view_bits, s['view']) if 'view' in s else at(proj_bits, s.get('proj'))
+                           for s in d.get('sets', [])]
+    return log
+
+
+def _exact_view(log):
+    """A log with bits as the tolerant compares read it when the other side has them too: the matrices are the bits'
+    values (NaN and infinity None, as the decimals write them), a float render state is its bits. Kept in log."""
+    if '_exact' in log:
+        return log['_exact']
+
+    def values(bits):
+        if bits is None:
+            return None
+        v = [float_of_bits(h) for h in bits]
+        return [x if math.isfinite(x) else None for x in v]
+    draws = []
+    for flat, m in log['draws']:
+        b = m['bits']
+        flat = dict(flat, **{k: v for k, v in b.items() if k.startswith('rs.')})
+        out = dict(m, view=values(b['view']), proj=values(b['proj']), world=values(b['world']))
+        if 'texm' in m:
+            out['texm'] = {s: (t[0], t[1], values(b['texm'][s])) for s, t in m['texm'].items()}
+        draws.append((flat, out))
+    sets = [(k, values(b)) for (k, _), b in zip(log['sets'], log['set_bits'])]
+    log['_exact'] = dict({k: v for k, v in log.items() if not k.startswith('_')}, draws=draws, sets=sets)
+    return log['_exact']
 
 
 def _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=()):
@@ -835,8 +916,25 @@ def _fmt_draw_val(field, val):
     return repr(val)
 
 
-def _texm_diff(ta, tb, both_logged):
-    """First difference between two draws' texture-stage matrices ({stage: (flags, index, matrix)}), or None."""
+def _matrix_diff(va, vb, ba, bb):
+    """Two matrices (their decimals, and their bits or None) -> None when equal, else the difference's text, to
+    follow the matrix's name. With both sides' bits only the bits are compared (-0 and 0 differ, a NaN equals
+    itself); else the decimals."""
+    both = ba is not None and bb is not None
+    ka, kb = (ba, bb) if both else (va, vb)
+    if ka == kb:
+        return None
+    if ka is None or kb is None or len(ka) != len(kb):
+        return f': {va} vs {vb}'
+    i = next(x for x, (p, q) in enumerate(zip(ka, kb)) if p != q)
+    if both:
+        return f'[{i}]: {va[i]} ({ba[i]}) vs {vb[i]} ({bb[i]})'
+    return f'[{i}]: {va[i]} vs {vb[i]}'
+
+
+def _texm_diff(ta, tb, both_logged, ba=None, bb=None):
+    """First difference between two draws' texture-stage matrices ({stage: (flags, index, matrix)}, and their bits
+    {stage: bits} when the logs have them), or None."""
     for s in sorted(set(ta) | set(tb)):
         if s not in ta or s not in tb:
             why = 'the other stage has it off' if both_logged else 'the other log was written without texture matrices'
@@ -844,49 +942,46 @@ def _texm_diff(ta, tb, both_logged):
         for name, va, vb in zip(('ttf', 'tci'), ta[s], tb[s]):
             if va != vb:
                 return f'texm stage {s} {name}: {va} vs {vb}'
-        va, vb = ta[s][2], tb[s][2]
-        if va != vb:
-            if va is None or vb is None or len(va) != len(vb):
-                return f'texm stage {s}: {va} vs {vb}'
-            idx = next(x for x, (p, q) in enumerate(zip(va, vb)) if p != q)
-            return f'texm stage {s} m[{idx}]: {va[idx]} vs {vb[idx]}'
+        d = _matrix_diff(ta[s][2], tb[s][2], (ba or {}).get(s), (bb or {}).get(s))
+        if d:
+            return f'texm stage {s} m{d}' if d.startswith('[') else f'texm stage {s}{d}'
     return None
 
 
 def drawlog_exact_diff(a, b):
     """First difference between two loaded draw logs (load_drawlog), or None when equal.
     No tolerance, no multiset fallback: draw order, flat fields, textures, matrices (the texture stages' too) and
-    sets must match."""
+    sets must match. Floats compare as bits when both logs have them (_matrix_diff)."""
     tex_keys = [f'tex{s}.{f}' for s in (0, 1) for f in TEX_FIELDS]
     head_set = set(DRAW_FIELDS) | set(tex_keys)
     for i, ((fa, ma), (fb, mb)) in enumerate(zip(a['draws'], b['draws'])):
         rest = sorted(k for k in (set(fa) | set(fb)) if k not in head_set)
+        xa, xb = ma.get('bits', {}), mb.get('bits', {})
         for k in list(DRAW_FIELDS) + tex_keys + rest:
             va, vb = fa.get(k), fb.get(k)
-            if va != vb:
+            if k in xa and k in xb:         # a float render state with both sides' bits
+                if xa[k] != xb[k]:
+                    return f'draw {i} {k}: {va} ({xa[k]}) vs {vb} ({xb[k]})'
+            elif va != vb:
                 return f'draw {i} {k}: {_fmt_draw_val(k, va)} vs {_fmt_draw_val(k, vb)}'
         for k in DRAW_MATRICES:
-            va, vb = ma[k], mb[k]
-            if va != vb:
-                if va is None or vb is None or len(va) != len(vb):
-                    return f'draw {i} {k}: {va} vs {vb}'
-                idx = next(x for x, (p, q) in enumerate(zip(va, vb)) if p != q)
-                return f'draw {i} {k}[{idx}]: {va[idx]} vs {vb[idx]}'
+            d = _matrix_diff(ma[k], mb[k], xa.get(k), xb.get(k))
+            if d:
+                return f'draw {i} {k}{d}'
         d = _texm_diff(ma.get('texm', {}), mb.get('texm', {}),
-                       a.get('texm_logged', False) and b.get('texm_logged', False))
+                       a.get('texm_logged', False) and b.get('texm_logged', False), xa.get('texm'), xb.get('texm'))
         if d:
             return f'draw {i} {d}'
     na, nb = len(a['draws']), len(b['draws'])
     if na != nb:
         return f'{na} draws vs {nb} (first extra at draw {min(na, nb)})'
+    sa, sb = a.get('set_bits'), b.get('set_bits')
     for k, ((ka, ma), (kb, mb)) in enumerate(zip(a['sets'], b['sets'])):
         if ka != kb:
             return f'sets[{k}]: {ka} vs {kb}'
-        if ma != mb:
-            if ma is None or mb is None or len(ma) != len(mb):
-                return f'sets[{k}] {ka}: {ma} vs {mb}'
-            idx = next(x for x, (p, q) in enumerate(zip(ma, mb)) if p != q)
-            return f'sets[{k}] {ka}[{idx}]: {ma[idx]} vs {mb[idx]}'
+        d = _matrix_diff(ma, mb, sa[k] if sa else None, sb[k] if sb else None)
+        if d:
+            return f'sets[{k}] {ka}{d}'
     if len(a['sets']) != len(b['sets']):
         return f'sets count {len(a["sets"])} vs {len(b["sets"])}'
     return None
@@ -911,7 +1006,10 @@ def compare_drawlogs(a, b, tol=None):
     in a, 'fields': {field: first draw of a where it differs}, 'first': [draw, [fields]] or None, 'matrix':
     {view, proj, world, sets: the largest difference}, 'deltas': [[i, j, {kind: difference}]] of the paired draws
     whose matrices differ above DRAW_MATRIX_FLOOR, 'bad': {kind: [count, first draw of a, worst]} of the matrices
-    over tol(j, kind) (default DRAW_MATRIX_FLOOR), 'sets': whether the SetTransform kinds are the same}."""
+    over tol(j, kind) (default DRAW_MATRIX_FLOOR), 'sets': whether the SetTransform kinds are the same}.
+    When both logs have bits they are read from the bits (_exact_view)."""
+    if a.get('has_bits') and b.get('has_bits'):
+        a, b = _exact_view(a), _exact_view(b)
     tol = tol or (lambda j, k: DRAW_MATRIX_FLOOR)
 
     def sig(dr):
@@ -1170,7 +1268,10 @@ def multiset_verdict(mine, stored, reasons=None):
     stored run's own against the other stored runs (leave one out: a playback's objects move by the shot's timing,
     so retail has draws out of the spread two runs measure too); with one stored run all must be zero. REASONS (a
     set) gets what failed: 'states:FIELD' for each field an odd state differs in from its nearest stored one
-    ('states:new STATE' when none has its fields), 'textures', 'draws', 'cams', 'worlds'."""
+    ('states:new STATE' when none has its fields), 'textures', 'draws', 'cams', 'worlds'. When every log has bits
+    they are read from the bits (_exact_view)."""
+    if all(lg.get('has_bits') for lg in [mine] + stored):
+        mine, stored = _exact_view(mine), [_exact_view(lg) for lg in stored]
     score = _ms_score(mine, stored)
     why = set()
     nz = score['nz']
@@ -1214,8 +1315,10 @@ def multiset_verdict(mine, stored, reasons=None):
                   f'{allowed["worlds"]})')
 
 
-def _canon(log):
-    return json.dumps([log['draws'], log['sets']], sort_keys=True)
+def _canon(log, bits):
+    """A loaded log as text, for noise.json's 'identical': with the floats' bits when BITS (every log has them)."""
+    draws = [(f, {k: v for k, v in m.items() if bits or k != 'bits'}) for f, m in log['draws']]
+    return json.dumps([draws, log['sets'], log.get('set_bits') if bits else None], sort_keys=True)
 
 
 def _rnd(v):
@@ -1248,7 +1351,7 @@ def drawlog_noise(paths, runs):
                 for k, v in dd.items():
                     e[k] = max(e.get(k, 0.0), v)
     return {'runs': sorted(logs), 'runs_without': [r for r in runs if r not in logs],
-            'identical': len({_canon(lg) for lg in logs.values()}) <= 1,
+            'identical': len({_canon(lg, all(x['has_bits'] for x in logs.values())) for lg in logs.values()}) <= 1,
             'draws': [min(counts), max(counts)], 'varying': sorted(varying), 'unmatched_max': unmatched,
             'sets_same': sets_same,
             'matrix_spread': {k: _rnd(v) for k, v in spread.items()},

@@ -308,25 +308,40 @@ def align(a):
         print(f'  against the first: {n - len(diff)} of {n} aligned frames equal; differing offsets {diff[:12]}')
 
 
-def draws(a):
-    def load_log(p):
-        j = json.load(open(p))
+def draw_keys(a, b):
+    """Two draw logs (their JSON) -> ((each draw's key without the world matrix, with it) of A and of B, whether the
+    views are equal). Floats compare as bits when both logs have them (d3d8shot-drawlog 2: *_bits); else the world
+    matrices rounded to 3 places and the other floats' decimals."""
+    bits = all('views_bits' in j and all('world_bits' in d for d in j['draws']) for j in (a, b))
+
+    def keys(j):
         tex = j['textures']
 
         def key(d, world):
             t = tuple(tex[i]['hash'] if i is not None and 0 <= i < len(tex) else None for i in (d.get('tex') or []))
             k = (d['call'], d['prim'], d['prims'], d['verts'], d['stride'], d['fvf'], t, tuple(d['rs']), json.dumps(d['ts']))
-            return repr(k + ((tuple(round(x, 3) for x in d['world']),) if world else ()))
-        return j, [key(d, False) for d in j['draws']], [key(d, True) for d in j['draws']]
-    ja, a0, a1 = load_log(a.a)
-    jb, b0, b1 = load_log(a.b)
+            if bits:
+                k += (json.dumps(d.get('rs_bits')),)
+            w = (tuple(d['world_bits']) if bits else tuple(round(x, 3) for x in d['world'])) if world else None
+            return repr(k + ((w,) if world else ()))
+        return [key(d, False) for d in j['draws']], [key(d, True) for d in j['draws']]
+    views = 'views_bits' if bits else 'views'
+    return keys(a), keys(b), a[views] == b[views]
+
+
+def draws(a):
+    with open(a.a) as f:
+        ja = json.load(f)
+    with open(a.b) as f:
+        jb = json.load(f)
+    (a0, a1), (b0, b1), views_equal = draw_keys(ja, jb)
     n = min(len(a0), len(b0))
     print(f"frames {ja['frame']} / {jb['frame']}, draws {len(a0)} / {len(b0)}")
     print(f'  equal in place without the world matrix: {sum(1 for i in range(n) if a0[i] == b0[i])} of {n}; '
           f'the same multiset: {sorted(a0) == sorted(b0)}')
     print(f'  equal in place with it: {sum(1 for i in range(n) if a1[i] == b1[i])}; differing only in the world matrix: '
           f'{[i for i in range(n) if a0[i] == b0[i] and a1[i] != b1[i]][:20]}')
-    print(f"  views equal: {ja['views'] == jb['views']}; texture_life equal: {ja.get('texture_life') == jb.get('texture_life')}")
+    print(f"  views equal: {views_equal}; texture_life equal: {ja.get('texture_life') == jb.get('texture_life')}")
 
 
 RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadClass': 0x9DF050,
