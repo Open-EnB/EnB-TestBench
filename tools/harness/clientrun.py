@@ -342,9 +342,18 @@ class Inst:
                 pass
         return {'restored': sorted(restored), 'deleted': sorted(deleted), 'snapshot': False}
 
-    def _own_mutex(self):
+    def own_mutex(self):
+        """A client started without antprox (the test server, tools/testserver/run.py start) gets its own mutex name
+        however it runs: retail's copy and the exact image's too (prepare() leaves those alone, as antprox renames
+        the mutex in memory for the retail build it knows, and knows it by its bytes). Their renamed copy is stamped
+        a second older than the source, so the next prepare() copies the original back."""
+        if self.name:
+            self._own_mutex(keep_time=not self.retail)
+
+    def _own_mutex(self, keep_time=True):
         """The instance's copy of the exe gets a mutex name of its own (same length), so several clients run side by
-        side: WinMain refuses to start while another process holds "enb_mutex_lock". Only the copy is changed."""
+        side: WinMain refuses to start while another process holds "enb_mutex_lock". Only the copy is changed: the
+        string is read by WinMain's CreateMutexA (0x526E3D) alone, and nothing a test compares holds it."""
         import hashlib
         old = b'enb_mutex_lock\x00'
         new = b'enb_mutex_' + hashlib.sha1(self.name.encode()).hexdigest()[:4].encode() + b'\x00'
@@ -354,7 +363,9 @@ class Inst:
             st = os.stat(self.exe)
             with open(self.exe, 'wb') as f:
                 f.write(data.replace(old, new))
-            os.utime(self.exe, (st.st_atime, st.st_mtime))      # _copy compares size and time: no recopy next run
+            # _copy compares size and time: kept, no recopy next run; else one second off, so prepare recopies
+            mtime = st.st_mtime if keep_time else st.st_mtime - 1
+            os.utime(self.exe, (st.st_atime, mtime))
         elif new not in data:
             print(f'{self.exe}: "enb_mutex_lock" found {data.count(old)} times: the mutex name is left alone '
                   f'(a second client will refuse to start)', flush=True)
@@ -386,6 +397,9 @@ class Inst:
             env['D3D8SHOT_INPUT'] = '1'
             if tag:
                 env['D3D8SHOT_INPUT_TAG'] = '1'
+                # only replayed input reaches the client: it never activates a window, captures the mouse or shows
+                # a window on a monitor (d3d8shot.c Hook_Desktop; deskguard.py). D3D8SHOT_DESKTOP=on keeps it there.
+                env.setdefault('D3D8SHOT_DESKTOP', 'off')
         elif self.name:
             env['D3D8SHOT_CURSOR'] = 'off'
         return proxy
@@ -746,8 +760,10 @@ def post_step(hwnd, op, rest, tag=False, held=None, send=None, pause=None):
         raise SystemExit(f'--input: unknown step {op!r}')
 
 
-def click_agree(pid, seconds):
-    """The retail client's terms box: BM_CLICK to its "I Agree" button (the dialog's own input, no screen access)."""
+def click_agree(pid, seconds, offscreen=False):
+    """The retail client's terms box: BM_CLICK to its "I Agree" button (the dialog's own input, no screen access).
+    offscreen: the box is first moved past the right edge of the virtual screen, not activated (it comes before the
+    d3d8shot proxy is loaded, whose D3D8SHOT_DESKTOP=off keeps the later windows there)."""
     user32 = ctypes.windll.user32
     proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     end = time.time() + seconds
@@ -766,11 +782,15 @@ def click_agree(pid, seconds):
         for h in hits:
             b = user32.FindWindowExW(h, None, 'Button', 'I Agree')
             if b:
+                if offscreen:
+                    right = user32.GetSystemMetrics(76) + user32.GetSystemMetrics(78)
+                    # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+                    user32.SetWindowPos(wintypes.HWND(h), None, right + 64, 0, 0, 0, 0x1 | 0x4 | 0x10 | 0x4000)
                 time.sleep(0.5)
                 user32.PostMessageW(b, 0x00F5, 0, 0)       # BM_CLICK
                 print(f'clicked I Agree (dialog 0x{h:X})', flush=True)
                 return
-        time.sleep(0.3)
+        time.sleep(0.05 if offscreen else 0.3)
     print('terms box not seen: no "I Agree" click', flush=True)
 
 

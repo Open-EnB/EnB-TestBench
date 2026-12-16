@@ -1,0 +1,129 @@
+"""Unit tests for clientlock.py (the client lock's exclusive and slot halves) and deskguard.py's pure parts, on a
+temporary lock root (never the machine's).
+
+    python -m unittest discover -s tools/harness -p "test_clientlock.py"
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import clientlock  # noqa: E402
+import deskguard  # noqa: E402
+
+
+def dead_pid():
+    """A pid that is not running: a finished child's."""
+    p = subprocess.Popen([sys.executable, '-c', 'pass'])
+    p.wait()
+    return p.pid
+
+
+class LockTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = clientlock.paths(self.tmp.name)
+        self.env = mock.patch.dict(os.environ, {'ENB_CLIENT_SLOTS': '3'})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_exclusive_excludes_everything(self):
+        self.assertTrue(clientlock.try_exclusive('a', self.p))
+        self.assertFalse(clientlock.try_exclusive('b', self.p))
+        self.assertIsNone(clientlock.try_slot('s', self.p, 3))
+        self.assertIn("'id': 'a'", clientlock.status(self.p))
+        clientlock.release(('exclusive', None), self.p)
+        self.assertEqual(clientlock.status(self.p), 'free')
+
+    def test_slots_share_and_bound(self):
+        ks = [clientlock.try_slot(f's{i}', self.p, 3) for i in range(3)]
+        self.assertEqual(ks, [0, 1, 2])
+        self.assertIsNone(clientlock.try_slot('s3', self.p, 3))         # all three held (one process: all live)
+        self.assertFalse(clientlock.try_exclusive('x', self.p))         # the group holds client.lockdir
+        o = clientlock.read_json(self.p['owner'])
+        self.assertEqual((o['mode'], o['pid']), ('slots', os.getpid()))
+        self.assertTrue(clientlock.status(self.p).startswith('slots: 3 of 3 held'))
+        clientlock.leave_slot(1, self.p)
+        self.assertEqual(clientlock.try_slot('s4', self.p, 3), 1)
+        for k in (0, 1, 2):
+            clientlock.leave_slot(k, self.p)
+        self.assertFalse(os.path.isdir(self.p['lock']))                 # the last one out frees it
+        self.assertTrue(clientlock.try_exclusive('x', self.p))
+
+    def test_old_script_sees_a_held_lock(self):
+        """The older clientlock.py's rule: client.lockdir exists, owner.json fresh with a live pid -> it waits."""
+        clientlock.try_slot('s', self.p, 3)
+        o = clientlock.read_json(self.p['owner'])
+        self.assertLess(time.time() - o['t'], clientlock.STALE)
+        self.assertTrue(clientlock.pid_alive(o['pid']))
+
+    def test_dead_slot_holder_is_reaped(self):
+        os.makedirs(os.path.join(self.p['slots'], '0.lockdir'))
+        os.makedirs(self.p['lock'])
+        clientlock.write_json(os.path.join(self.p['slots'], '0.lockdir', 'owner.json'),
+                              {'id': 'gone', 'pid': dead_pid(), 't': time.time()})
+        clientlock.write_json(self.p['owner'], {'id': 'slots', 'mode': 'slots', 'pid': dead_pid(), 't': time.time()})
+        self.assertEqual(clientlock.live_slots(self.p), {})
+        self.assertTrue(clientlock.try_exclusive('x', self.p))         # a group with no live slot is free
+
+    def test_stale_exclusive_is_taken_over(self):
+        os.makedirs(self.p['lock'])
+        clientlock.write_json(self.p['owner'], {'id': 'old', 'pid': dead_pid(), 't': time.time()})
+        self.assertEqual(clientlock.try_slot('s', self.p, 3), 0)
+
+    def test_waiting_exclusive_stops_new_slots(self):
+        clientlock.write_json(self.p['xwait'], {'id': 'x', 'pid': os.getppid(), 't': time.time()})
+        self.assertIsNone(clientlock.try_slot('s', self.p, 3))
+        clientlock.write_json(self.p['xwait'], {'id': 'x', 'pid': os.getppid(), 't': time.time() - 600})
+        self.assertEqual(clientlock.try_slot('s', self.p, 3), 0)
+
+    def test_main_runs_the_command_in_a_slot(self):
+        code = ('import sys, json, os; sys.path.insert(0, %r); import clientlock as c; '
+                'print(c.status(c.paths(%r)))' % (HERE, self.tmp.name))
+        env = dict(os.environ, ENB_CLIENTLOCK_ROOT=self.tmp.name, ENB_CLIENT_SLOTS='2')
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'clientlock.py'), 'me', '--slot', '--wait', '1', '--',
+                            sys.executable, '-c', code], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('slot 0 of 2 taken by me', r.stdout)
+        self.assertIn('slots: 1 of 2 held: 0 me', r.stdout)
+        self.assertEqual(clientlock.status(self.p), 'free')
+
+
+class DeskguardTest(unittest.TestCase):
+    def test_launch_flags(self):
+        f = deskguard.launch_flags()
+        if sys.platform == 'win32':
+            si = f['startupinfo']
+            self.assertTrue(si.dwFlags & deskguard.STARTF_USESHOWWINDOW)
+            self.assertEqual(si.wShowWindow, deskguard.SW_SHOWNOACTIVATE)
+        else:
+            self.assertEqual(f, {})
+
+    def test_summary(self):
+        w = deskguard.Watch({1})
+        w.samples = 10
+        self.assertEqual(w.summary(), 'desktop: untouched in 10 samples')
+        self.assertFalse(w.touched())
+        w.counts['foreground'] = 2
+        w.counts['on_screen'] = 10
+        self.assertEqual(w.summary(), 'desktop: TOUCHED (foreground 2, on_screen 10 of 10 samples)')
+        self.assertTrue(w.touched())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+    def test_sample_of_no_pid_is_untouched(self):
+        s = deskguard.sample(deskguard._user32(), {-1})
+        self.assertFalse(s['foreground'] or s['focus'] or s['capture'] or s['on_screen'])
+        self.assertEqual(s['windows'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

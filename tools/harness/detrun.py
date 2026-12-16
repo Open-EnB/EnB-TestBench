@@ -1,9 +1,15 @@
 """Run a deterministic battery of e2e scenarios on retail and ours under the clock, barrier and audio layers.
 
     python tools/harness/detrun.py SCENARIO [SCENARIO ...] --retail N --ours M [--testserver SCN] [--out DIR]
-                                   [--exe PATH] [--instance NAME] [--e2e-arg ARG ...] [-- E2E_ARGS...]
+                                   [--exe PATH] [--instance NAME] [--parallel N] [--no-lock]
+                                   [--e2e-arg ARG ...] [-- E2E_ARGS...]
 
-Each run runs one client at a time under C:/EnBDevelopment/EnB/.work/coord/clientlock.py (one hold per run) with:
+Each run is one e2e.py session under the client lock (tools/harness/clientlock.py, the host-wide lock of
+C:/EnBDevelopment/EnB/.work/coord): serially (--parallel 1, the default) each run holds it alone; with --parallel N
+up to N runs go at once, each in one of the lock's slots, an instance of its own (NAME-LABEL) and a test server of its
+own (each server takes a loopback address of its own), so other builders' slot runs may share the machine while an
+exclusive run waits for all of them. --no-lock: the caller holds the lock already (clientlock.py ID -- detrun.py ...).
+Every run has:
     D3D8SHOT_CLOCK=virtual
     D3D8SHOT_BARRIER_LOADER, _EXIT, D3D8SHOT_CLOCK_NOADVANCE, _REBASE (the exe's own: detswitches.py, cached by hash;
                                                                       one already set in the environment wins)
@@ -15,10 +21,12 @@ run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scena
 first differences.
 """
 import argparse
+import concurrent.futures
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,9 +39,12 @@ E2E = os.path.join(HERE, 'e2e.py')
 BASELINE = os.path.join(HERE, 'baseline.py')
 DEFAULT_OUT_BASE = os.path.join(REPO, '.work', 'detrun')
 COORD_LOCK = r'C:\EnBDevelopment\EnB\.work\coord\clientlock.py'
+LOCK = os.path.join(HERE, 'clientlock.py')      # the slot-aware lock; the same lock directory as COORD_LOCK's
 
 
 def default_clientlock():
+    if os.path.isfile(LOCK):
+        return LOCK
     cand = machine.enb('.work', 'coord', 'clientlock.py')
     return cand if os.path.isfile(cand) else COORD_LOCK
 
@@ -83,11 +94,17 @@ def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=
     return cmd
 
 
-def wrap_with_lock(cmd, lock_id, lock_path, wait_min=60):
-    """Wrap cmd with clientlock.py when the lock script exists."""
+def wrap_with_lock(cmd, lock_id, lock_path, wait_min=60, slot=False):
+    """Wrap cmd with clientlock.py when the lock script exists; slot: one of its slots, not the whole lock."""
     if lock_path and os.path.isfile(lock_path):
-        return [sys.executable, lock_path, lock_id, '--wait', str(wait_min), '--'] + list(cmd)
+        return ([sys.executable, lock_path, lock_id] + (['--slot'] if slot else []) + ['--wait', str(wait_min), '--']
+                + list(cmd))
     return list(cmd)
+
+
+def run_instance(instance, label, parallel):
+    """The e2e instance of one run: the shared NAME serially (one client at a time), NAME-LABEL in parallel."""
+    return instance if parallel <= 1 else f'{instance}-{label}'
 
 
 def comparison_pairs(retail_labels, ours_labels):
@@ -195,8 +212,11 @@ def _unique_out_dir(base=DEFAULT_OUT_BASE):
     return cand
 
 
-def _run_one(cmd, env, log_path):
-    """Run one client invocation, teeing output to stdout and log_path."""
+_OUT_LOCK = threading.Lock()
+
+
+def _run_one(cmd, env, log_path, prefix='  '):
+    """Run one client invocation, teeing output to stdout (each line after prefix) and log_path."""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     t0 = time.time()
     proc = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -205,10 +225,25 @@ def _run_one(cmd, env, log_path):
         for line in proc.stdout:
             logf.write(line)
             logf.flush()
-            sys.stdout.write('  ' + line)
-            sys.stdout.flush()
+            with _OUT_LOCK:
+                sys.stdout.write(prefix + line)
+                sys.stdout.flush()
     rc = proc.wait()
     return rc, time.time() - t0
+
+
+def run_all(jobs, parallel, run_fn):
+    """Run jobs [(label, cmd, env, log_path)] with at most parallel at once (in list order); {label: (rc, secs)}."""
+    results = {}
+    if parallel <= 1:
+        for label, cmd, env, log_path in jobs:
+            results[label] = run_fn(label, cmd, env, log_path)
+        return results
+    with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool:
+        futs = {pool.submit(run_fn, label, cmd, env, log_path): label for label, cmd, env, log_path in jobs}
+        for f in concurrent.futures.as_completed(futs):
+            results[futs[f]] = f.result()
+    return results
 
 
 def parse_args(argv=None):
@@ -230,6 +265,11 @@ def parse_args(argv=None):
     ap.add_argument('--exe', metavar='PATH', help='ours client exe (default enb_root client-exact.exe)')
     ap.add_argument('--instance', default='detrun', help='clientrun.py instance name (default detrun)')
     ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='clientlock.py wait limit in minutes (default 60)')
+    ap.add_argument('--parallel', type=int, default=1, metavar='N',
+                    help='at most N runs at once, each in a slot of the client lock and an instance of its own '
+                         '(default 1: one after the other, each holding the whole lock)')
+    ap.add_argument('--no-lock', action='store_true',
+                    help='take no client lock (the caller holds it: clientlock.py ID -- detrun.py ...)')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
     args = ap.parse_args(raw)
@@ -240,6 +280,8 @@ def parse_args(argv=None):
         args.ours = 0 if args.ours is None else args.ours
     if args.retail < 0 or args.ours < 0 or (args.retail == 0 and args.ours == 0):
         ap.error('--retail and --ours must be non-negative with at least one > 0')
+    if args.parallel < 1:
+        ap.error('--parallel must be at least 1')
     args.extra_e2e = list(args.e2e_arg) + passthrough
     return args
 
@@ -270,24 +312,38 @@ def main(argv=None):
           + (f', extra_e2e={args.extra_e2e}' if args.extra_e2e else ''), flush=True)
 
     run_dirs = {}
-    run_rcs = {}
-    for idx, (label, kind) in enumerate(runs, 1):
+    jobs = []
+    use_lock = not args.no_lock and os.path.isfile(lock_path)
+    for label, kind in runs:
         exe_path = barriers[kind][0]
         run_out = os.path.join(out_dir, label)
         os.makedirs(run_out, exist_ok=True)
         run_dirs[label] = run_out
         env = build_run_env(os.environ)
         e2e_cmd = build_e2e_cmd(
-            args.scenarios, kind, run_out, args.instance,
+            args.scenarios, kind, run_out, run_instance(args.instance, label, args.parallel),
             exe_path=exe_path if kind == 'ours' else None,
             testserver=args.testserver, extra_args=args.extra_e2e,
         )
-        cmd = wrap_with_lock(e2e_cmd, f'detrun-{label}', lock_path, wait_min=args.wait)
-        print(f'detrun: [{idx}/{len(runs)}] {label}: starting (lock={"yes" if os.path.isfile(lock_path) else "no"})',
-              flush=True)
-        rc, secs = _run_one(cmd, env, os.path.join(out_dir, f'{label}.out'))
-        run_rcs[label] = rc
+        cmd = wrap_with_lock(e2e_cmd, f'detrun-{label}', lock_path if use_lock else None, wait_min=args.wait,
+                             slot=args.parallel > 1)
+        jobs.append((label, cmd, env, os.path.join(out_dir, f'{label}.out')))
+    order = {label: i for i, (label, _) in enumerate(runs, 1)}
+    lock_desc = ('no (--no-lock)' if args.no_lock else 'no lock script' if not use_lock
+                 else 'a slot each' if args.parallel > 1 else 'yes')
+
+    def one(label, cmd, env, log_path):
+        idx = order[label]
+        print(f'detrun: [{idx}/{len(runs)}] {label}: starting (lock={lock_desc})', flush=True)
+        rc, secs = _run_one(cmd, env, log_path, prefix=f'  [{label}] ' if args.parallel > 1 else '  ')
         print(f'detrun: [{idx}/{len(runs)}] {label}: finished exit={rc} in {secs:.1f}s', flush=True)
+        return rc, secs
+
+    t_all = time.time()
+    results = run_all(jobs, args.parallel, one)
+    run_rcs = {label: rc for label, (rc, _) in results.items()}
+    print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time'
+          f' (the runs\' own times add up to {sum(s for _, s in results.values()):.1f}s)', flush=True)
 
     retail_labels = [label for label, kind in runs if kind == 'retail']
     ours_labels = [label for label, kind in runs if kind == 'ours']

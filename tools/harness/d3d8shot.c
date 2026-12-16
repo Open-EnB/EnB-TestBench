@@ -47,6 +47,8 @@
 **                   untagged mouse and key messages, a person's, are dropped and logged 'NOT REPLAYED'
 **   D3D8SHOT_CURSOR off (without D3D8SHOT_INPUT): SetCursorPos and ClipCursor do nothing, so several clients
 **                   side by side leave the real cursor alone
+**   D3D8SHOT_DESKTOP off: the program never activates a window, captures the mouse or shows a window on a
+**                   monitor (Hook_Desktop): several clients run while a person works at the machine
 **   D3D8SHOT_NOREGISTER 1: the program's GetProcAddress(module, "DllRegisterServer") gets a function that does
 **                   nothing and returns S_OK. The client registers BrowserEngine.dll's COM class at every start
 **                   (ww3d2 dx8webbrowser.cpp, DX8WebBrowser::Initialize); the keys are that DLL's own
@@ -1848,6 +1850,112 @@ static void Hook_Input(void)
 		In_Tag_Only ? ", untagged dropped" : "");
 }
 
+/* D3D8SHOT_DESKTOP=off: the user's desktop is left alone while clients run (several side by side, a person working
+   at the machine; tools/harness/deskguard.py watches it from outside). The program's own user32 imports:
+   ShowWindow's activating commands become their non-activating twins (SW_SHOWNORMAL, SW_RESTORE, SW_SHOWDEFAULT ->
+   SW_SHOWNOACTIVATE; SW_SHOW -> SW_SHOWNA; SW_MINIMIZE, SW_SHOWMINIMIZED -> SW_SHOWMINNOACTIVE), SetWindowPos gets
+   SWP_NOACTIVATE, SetCapture and ReleaseCapture do nothing (the real mouse is never captured: the input is the
+   posted, tagged one), and every top-level window is placed past the right edge of the virtual screen (its
+   requested position plus Dk_X: CreateWindowExA, SetWindowPos, MoveWindow; the windows that exist when the proxy
+   starts are moved there at once). The client's own coordinates (the posted messages, its client area) do not
+   change; screen coordinates are moved by Dk_X. The launch's STARTUPINFO (SW_SHOWNOACTIVATE, deskguard.py) covers
+   the program's first window, which comes before this proxy is loaded. */
+typedef BOOL (WINAPI *ShowWindowType)(HWND, int);
+typedef BOOL (WINAPI *SetWindowPosType)(HWND, HWND, int, int, int, int, UINT);
+typedef BOOL (WINAPI *MoveWindowType)(HWND, int, int, int, int, BOOL);
+typedef HWND (WINAPI *CreateWindowExAType)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE,
+	LPVOID);
+static ShowWindowType Dk_Real_ShowWindow = NULL;
+static SetWindowPosType Dk_Real_SetWindowPos = NULL;
+static MoveWindowType Dk_Real_MoveWindow = NULL;
+static CreateWindowExAType Dk_Real_CreateWindowExA = NULL;
+static int Dk_X = 0;
+static int Dk_Right = 0;	/* the virtual screen's right edge: a position already past it is the program's own copy of a moved one */
+static unsigned Dk_Logged = 0;		/* one log line per kind of change */
+static int Dk_Top(HWND h) { return h && !(GetWindowLongA(h, GWL_STYLE) & WS_CHILD); }
+static void Dk_Once(unsigned bit, const char *what, int a, int b)
+{
+	if (Dk_Logged & bit) return;
+	Dk_Logged |= bit;
+	Log("desktop: %s %d -> %d\n", what, a, b);
+}
+static BOOL WINAPI Dk_ShowWindow(HWND h, int cmd)
+{
+	int to = cmd;
+	switch (cmd) {
+	case SW_SHOWNORMAL: case SW_RESTORE: case SW_SHOWDEFAULT: to = SW_SHOWNOACTIVATE; break;
+	case SW_SHOW: to = SW_SHOWNA; break;
+	case SW_MINIMIZE: case SW_SHOWMINIMIZED: to = SW_SHOWMINNOACTIVE; break;
+	}
+	if (to != cmd) Dk_Once(1u << (cmd & 15), "ShowWindow", cmd, to);
+	return Dk_Real_ShowWindow(h, to);
+}
+static BOOL WINAPI Dk_SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy, UINT flags)
+{
+	if (Dk_Top(h) && !(flags & SWP_NOMOVE) && x < Dk_Right) { Dk_Once(1u << 16, "SetWindowPos x", x, x + Dk_X); x += Dk_X; }
+	return Dk_Real_SetWindowPos(h, after, x, y, cx, cy, flags | SWP_NOACTIVATE);
+}
+static BOOL WINAPI Dk_MoveWindow(HWND h, int x, int y, int cx, int cy, BOOL repaint)
+{
+	if (Dk_Top(h) && x < Dk_Right) { Dk_Once(1u << 17, "MoveWindow x", x, x + Dk_X); x += Dk_X; }
+	return Dk_Real_MoveWindow(h, x, y, cx, cy, repaint);
+}
+static HWND WINAPI Dk_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int cx, int cy,
+	HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+	if (!(style & WS_CHILD) && x != CW_USEDEFAULT && x < Dk_Right) { Dk_Once(1u << 18, "CreateWindowExA x", x, x + Dk_X); x += Dk_X; }
+	return Dk_Real_CreateWindowExA(ex, cls, name, style, x, y, cx, cy, parent, menu, inst, param);
+}
+static HWND WINAPI Dk_SetCapture(HWND h) { Dk_Once(1u << 19, "SetCapture (not taken)", 0, 0); return NULL; }
+static BOOL WINAPI Dk_ReleaseCapture(void) { return TRUE; }
+static BOOL CALLBACK Dk_Move_Existing(HWND h, LPARAM self)
+{
+	DWORD pid = 0, tid = GetWindowThreadProcessId(h, &pid);
+	RECT r;
+	if (pid != (DWORD)self || !IsWindowVisible(h) || !GetWindowRect(h, &r) || r.left >= Dk_Right) return TRUE;
+	/* another thread's window is moved without waiting for that thread (it may be waiting on this one) */
+	SetWindowPos(h, NULL, r.left + Dk_X, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+		| (tid == GetCurrentThreadId() ? 0 : SWP_ASYNCWINDOWPOS));
+	Log("desktop: window %p moved from %ld, %ld to %ld, %ld\n", h, r.left, r.top, r.left + Dk_X, r.top);
+	return TRUE;
+}
+static void Hook_Desktop(void)
+{
+	char v[8];
+	unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	IMAGE_IMPORT_DESCRIPTOR *imp;
+	int hooked = 0;
+	if (!GetEnvironmentVariableA("D3D8SHOT_DESKTOP", v, sizeof(v)) || stricmp(v, "off") != 0) return;
+	/* past the right edge of every monitor: SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN, and a margin */
+	Dk_Right = GetSystemMetrics(76) + GetSystemMetrics(78);
+	Dk_X = Dk_Right + 64;
+	if (!dir->VirtualAddress) return;
+	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
+		IMAGE_THUNK_DATA *names, *funcs;
+		if (stricmp((const char *)(base + imp->Name), "user32.dll") != 0) continue;
+		if (!imp->OriginalFirstThunk) continue;
+		names = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+		funcs = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+		for (; names->u1.AddressOfData; names++, funcs++) {
+			const char *n;
+			void *to = NULL;
+			if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
+			n = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)names->u1.AddressOfData))->Name;
+			if (!strcmp(n, "ShowWindow")) { Dk_Real_ShowWindow = (ShowWindowType)funcs->u1.Function; to = (void *)Dk_ShowWindow; }
+			else if (!strcmp(n, "SetWindowPos")) { Dk_Real_SetWindowPos = (SetWindowPosType)funcs->u1.Function; to = (void *)Dk_SetWindowPos; }
+			else if (!strcmp(n, "MoveWindow")) { Dk_Real_MoveWindow = (MoveWindowType)funcs->u1.Function; to = (void *)Dk_MoveWindow; }
+			else if (!strcmp(n, "CreateWindowExA")) { Dk_Real_CreateWindowExA = (CreateWindowExAType)funcs->u1.Function; to = (void *)Dk_CreateWindowExA; }
+			else if (!strcmp(n, "SetCapture")) to = (void *)Dk_SetCapture;
+			else if (!strcmp(n, "ReleaseCapture")) to = (void *)Dk_ReleaseCapture;
+			if (to) { Patch((void **)&funcs->u1.Function, to); hooked++; }
+		}
+	}
+	Log("desktop: off (no activation, no capture, windows at x + %d), %d user32 imports redirected\n", Dk_X, hooked);
+	EnumWindows(Dk_Move_Existing, (LPARAM)GetCurrentProcessId());
+}
+
 static void Init(void)
 {
 	char path[MAX_PATH], log[MAX_PATH], frames[512];
@@ -1906,6 +2014,7 @@ static void Init(void)
 		RealCreate, Every, FrameCount, Max);
 	Hook_Imports();
 	Hook_Input();
+	Hook_Desktop();
 }
 
 /* Safety (D69), installed at DLL_PROCESS_ATTACH (the program imports d3d8.dll, so before its WinMain): the

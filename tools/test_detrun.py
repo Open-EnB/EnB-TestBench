@@ -212,7 +212,7 @@ class MainOrchestrationTest(unittest.TestCase):
             out_dir = os.path.join(tmp, 'out')
             runs_seen = []
 
-            def fake_run_one(cmd, env, log_path):
+            def fake_run_one(cmd, env, log_path, prefix='  '):
                 runs_seen.append((cmd, dict(env), log_path))
                 return 0, 1.0
 
@@ -278,6 +278,88 @@ class ComparePairIntegrationTest(unittest.TestCase):
             res = detrun.compare_pair(os.path.join(tmp, 'retail-1'), os.path.join(tmp, 'retail-2'), ['_det_idle'])
             self.assertEqual(res['_det_idle'][0], 'SAME', res)
             self.assertIn('audio equal', res['_det_idle'][1])
+
+
+class ParallelTest(unittest.TestCase):
+    def test_instance_and_slot_lock(self):
+        self.assertEqual(detrun.run_instance('detrun', 'retail-1', 1), 'detrun')
+        self.assertEqual(detrun.run_instance('detrun', 'retail-1', 3), 'detrun-retail-1')
+        with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False) as tf:
+            lock_file = tf.name
+        try:
+            locked = detrun.wrap_with_lock(['x'], 'detrun-ours-1', lock_file, wait_min=5, slot=True)
+            self.assertEqual(locked[1:], [lock_file, 'detrun-ours-1', '--slot', '--wait', '5', '--', 'x'])
+            self.assertEqual(detrun.wrap_with_lock(['x'], 'i', None), ['x'])
+        finally:
+            os.remove(lock_file)
+
+    def test_run_all_bounds_concurrency(self):
+        import threading
+        import time as _t
+        live, peak, lock = [0], [0], threading.Lock()
+
+        def fn(label, cmd, env, log):
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            _t.sleep(0.05)
+            with lock:
+                live[0] -= 1
+            return (0 if label != 'c' else 2), 0.05
+        jobs = [(l, [], {}, '') for l in 'abcde']
+        res = detrun.run_all(jobs, 2, fn)
+        self.assertEqual(sorted(res), list('abcde'))
+        self.assertEqual(res['c'][0], 2)
+        self.assertEqual(peak[0], 2)
+        live[0] = peak[0] = 0
+        detrun.run_all(jobs, 1, fn)
+        self.assertEqual(peak[0], 1)
+
+    def test_main_parallel_uses_slots_and_own_instances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_file = os.path.join(tmp, 'clientlock.py')
+            with open(lock_file, 'w', encoding='utf-8') as f:
+                f.write('# dummy\n')
+            seen = []
+
+            def fake_run_one(cmd, env, log_path, prefix='  '):
+                seen.append((cmd, prefix))
+                return 0, 1.0
+            same = lambda a, b, scs, runner=None: {sc: ('SAME', 'x') for sc in scs}   # noqa: E731
+            with mock.patch.object(detrun, 'default_clientlock', return_value=lock_file), \
+                 mock.patch.object(detrun, 'resolve_target', side_effect=lambda k, exe=None: (f'/{k}.exe', None)), \
+                 mock.patch.object(detrun, 'get_barrier_env', return_value=(
+                     {'D3D8SHOT_BARRIER_LOADER': '1,2', 'D3D8SHOT_BARRIER_EXIT': '3'}, False)), \
+                 mock.patch.object(detrun, '_run_one', side_effect=fake_run_one), \
+                 mock.patch.object(detrun, 'compare_pair', side_effect=same):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = detrun.main(['s', '--retail', '2', '--ours', '1', '--parallel', '3',
+                                      '--out', os.path.join(tmp, 'out')])
+            self.assertEqual(rc, 0, buf.getvalue())
+            self.assertEqual(len(seen), 3)
+            for cmd, prefix in seen:
+                self.assertIn('--slot', cmd)
+                inst = cmd[cmd.index('--instance') + 1]
+                self.assertTrue(inst.startswith('detrun-'), inst)
+                self.assertTrue(prefix.startswith('  [') and inst.endswith(prefix.strip()[1:-1]), (inst, prefix))
+            self.assertIn('at most 3 at once', buf.getvalue())
+
+    def test_main_no_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_file = os.path.join(tmp, 'clientlock.py')
+            with open(lock_file, 'w', encoding='utf-8') as f:
+                f.write('# dummy\n')
+            seen = []
+            with mock.patch.object(detrun, 'default_clientlock', return_value=lock_file), \
+                 mock.patch.object(detrun, 'resolve_target', side_effect=lambda k, exe=None: (f'/{k}.exe', None)), \
+                 mock.patch.object(detrun, 'get_barrier_env', return_value=(
+                     {'D3D8SHOT_BARRIER_LOADER': '1,2', 'D3D8SHOT_BARRIER_EXIT': '3'}, False)), \
+                 mock.patch.object(detrun, '_run_one', side_effect=lambda c, e, l, prefix='  ': seen.append(c) or (0, 1)), \
+                 mock.patch.object(detrun, 'compare_pair', side_effect=lambda a, b, scs, runner=None: {}):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    detrun.main(['s', '--retail', '1', '--no-lock', '--out', os.path.join(tmp, 'out')])
+            self.assertNotIn(lock_file, seen[0])
 
 
 if __name__ == '__main__':

@@ -1284,9 +1284,17 @@ class Session:
                       if getattr(args, 'camera_track', False) else None)
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
                   + (' (the retail client)' if self.retail else ''))
+        # the user's desktop (deskguard.py): does the client take the foreground, the focus or the capture, clip the
+        # cursor, or show a window on a monitor? one 'desktop:' line a change in e2e.log, the summary at close
+        self.desk = None
+        if self.pid:
+            import deskguard
+            self.desk = deskguard.Watch({self.pid}, self.note).start()
         if self.retail and self.pid:
             import threading
-            threading.Thread(target=clientrun.click_agree, args=(self.pid, 60), daemon=True).start()
+            threading.Thread(target=clientrun.click_agree,
+                             args=(self.pid, 60, env.get('D3D8SHOT_DESKTOP', '').lower() == 'off'),
+                             daemon=True).start()
         self.listener = None
         if self.messages and self.pid:
             self.listener = clientrun.start_listener(self.pid, self.out, sum(sc['timeout'] for sc in scs) + 10)
@@ -2014,6 +2022,10 @@ class Session:
     def close(self):
         if self.track:
             self.track.stop()
+        if getattr(self, 'desk', None):
+            line = self.desk.stop()
+            self.note(line)
+            print(line, flush=True)
         if self.pid:
             subprocess.run(['taskkill', '/F', '/PID', str(self.pid)], capture_output=True)
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.a.pid)], capture_output=True)
