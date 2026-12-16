@@ -626,8 +626,10 @@ schedule on or off; 2026-12-16, not attributed), so its pixels do not compare th
 
     D3D8SHOT_CLOCK=virtual D3D8SHOT_BARRIER_LOADER=94A070,C01280 python tools/harness/e2e.py run _det_input --retail --instance X
 
-Exact only for waits on the proxy's own lines. A wait on antprox.out or messages.log is rounded up to a multiple of
-`ENB_E2E_FRAME_Q` (60) frames: the server's answers are not held to a frame yet (phase 3).
+Exact for waits on the proxy's own lines and, with `--testserver` (the network gate, docs/test-server.md section 9),
+on the test server's log: such a wait is anchored at the last frame the client presented before its reads saw the
+line (detnet_gate.txt). A wait on antprox.out or messages.log is rounded up to a multiple of `ENB_E2E_FRAME_Q` (60)
+frames: antprox's answers are not held to a frame.
 
 ## Machine config and the baseline store (`machine.py`, `baseline.py`; test-plan C1)
 
