@@ -28,17 +28,23 @@ class CordService;
 
 class CordPeer : public enb::DatagramSink {
 public:
-    CordPeer(CordService &service, std::string name, std::uint32_t address, std::uint16_t port)
-        : service_(service), name_(std::move(name)), address_(address), port_(port) {}
+    CordPeer(CordService &service, std::string name, std::uint32_t address, std::uint16_t port,
+             std::uint16_t session)
+        : service_(service), name_(std::move(name)), address_(address), port_(port), session_(session) {}
     void send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) override;
+    [[nodiscard]] std::uint64_t key() const {
+        return (static_cast<std::uint64_t>(address_) << 32) | (static_cast<std::uint64_t>(port_) << 16) | session_;
+    }
 
     CordService &service_;
     std::string name_;
     std::uint32_t address_; // the client's, host order: replies go where its datagrams came from
     std::uint16_t port_;
+    std::uint16_t session_;
     std::optional<enb::CordConnection> conn;
     std::optional<std::uint16_t> channel; // the server's reliable ordered channel, opened on the first send
     bool opened = false;
+    bool close_logged = false;
 };
 
 class CordService {
@@ -68,6 +74,9 @@ public:
     }
 
     Handler on_packet;
+    std::function<void(CordPeer &)> on_closed;
+    void set_prefix(std::string prefix) { prefix_ = std::move(prefix); }
+    [[nodiscard]] CordPeer *find_peer(std::uint64_t key);
     [[nodiscard]] std::uint32_t address() const { return address_; }
     [[nodiscard]] std::uint16_t handshake_port() const { return handshake_port_; }
 
@@ -77,6 +86,7 @@ private:
     void read_messages(CordPeer &peer);
 
     std::string name_;
+    std::string prefix_;
     const TestClock &clock_;
     MessageLog &log_;
     const enb::RsaPrivateKey &key_;
@@ -86,7 +96,7 @@ private:
     std::uint16_t data_port_ = 0;
     SOCKET handshake_ = INVALID_SOCKET;
     SOCKET data_ = INVALID_SOCKET;
-    std::map<std::uint64_t, std::unique_ptr<CordPeer>> peers_; // by the client's address << 16 | port
+    std::map<std::uint64_t, std::unique_ptr<CordPeer>> peers_; // by client address << 32 | port << 16 | session
     int count_ = 0;
     std::uint64_t last_pump_ = 0;
 };

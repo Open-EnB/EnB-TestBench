@@ -67,17 +67,48 @@ def world_file(scenario):
     return path
 
 
+def replay_files(scenario):
+    """Generates any missing [RecordingN] File under .work/ from its Capture via replay_from_trace.py."""
+    import configparser
+    ini = configparser.ConfigParser(strict=False, comment_prefixes=(';', '#'), interpolation=None)
+    ini.optionxform = str
+    ini.read(scenario_path(scenario))
+    recs = None
+    for sec in ini.sections():
+        if not sec.lower().startswith('recording') or not sec[9:].isdigit():
+            continue
+        if not ini.has_option(sec, 'File'):
+            continue
+        path = os.path.join(REPO, ini.get(sec, 'File'))
+        if os.path.isfile(path) or not ini.has_option(sec, 'Capture'):
+            continue
+        if recs is None:
+            import machine
+            recs = machine.get('recordings')
+        cap = ini.get(sec, 'Capture')
+        capture = os.path.join(recs, cap)
+        name = ini.get(sec, 'Name', fallback=os.path.splitext(cap)[0].replace('\\', '/'))
+        argv = [sys.executable, os.path.join(HERE, 'replay_from_trace.py'), capture, '--out', path, '--name', name]
+        if ini.has_option(sec, 'AvatarIndex'):
+            argv += ['--avatar-index', ini.get(sec, 'AvatarIndex')]
+        r = subprocess.run(argv, capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f'the replay file {path} could not be made: {r.stdout}{r.stderr}')
+
+
 def start_server(out, scenario, pace='wall'):
     """The server for one run, its files in out; (Popen, ready dict). Exits if it does not come up in 10 s."""
     if not os.path.isfile(EXE):
         raise SystemExit(f'{EXE}: missing (python tools/testserver/run.py build)')
+    out = os.path.abspath(out)
     world = world_file(scenario)
+    replay_files(scenario)
     os.makedirs(out, exist_ok=True)
     ready = os.path.join(out, 'testserver.ready')
     if os.path.exists(ready):
         os.remove(ready)
     server = subprocess.Popen([EXE, '--scenario', scenario_path(scenario), '--key', KEY, '--pace', pace,
-                               '--log', os.path.join(out, 'testserver.log'), '--ready', ready]
+                               '--root', REPO, '--log', os.path.join(out, 'testserver.log'), '--ready', ready]
                               + (['--world', world] if world else []),
                               cwd=out, stdout=open(os.path.join(out, 'testserver.out'), 'w'), stderr=subprocess.STDOUT)
     end = time.time() + 10
@@ -130,7 +161,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False):
+def selftest_once(scenario, python=False, playback=False):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -147,7 +178,8 @@ def selftest_once(scenario, python=False):
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
-            r = subprocess.run([exe, '--ready', os.path.join(out, 'testserver.ready')], timeout=120)
+            argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else [])
+            r = subprocess.run(argv, timeout=120)
         if r.returncode == 0:
             server.wait(10)         # the self-test's 'quit'; a failed one leaves the server to the kill below
     finally:
@@ -156,14 +188,47 @@ def selftest_once(scenario, python=False):
     return r.returncode, out
 
 
+def make_synthetic_playback_scenario():
+    """Creates a self-contained synthetic replay scenario and .replay file under .work/testserver/."""
+    import shutil
+    d = os.path.join(REPO, '.work', 'testserver', 'selftest-playback')
+    os.makedirs(d, exist_ok=True)
+    replay_path = os.path.join(d, 'synthetic.replay')
+    scn_path = os.path.join(d, 'synthetic.ini')
+    # CLIENT_SET_TIME: (client_sent=1, server_received=5000, server_sent=5000) and (1, 9000, 9000)
+    cst_5000 = '010000008813000088130000'
+    cst_9000 = '010000002823000028230000'
+    # MESSAGE_STRING(color=5, text="b1"): len=3 (0300), color=05, "b1\0" (623100)
+    msg_b1 = '030005623100'
+    # SERVER_HANDOFF to 45051: 64B ticket (to_sector=45051 BE = 0000affb at offset 20) + 4 empty counted strings
+    ho_45051 = ('00' * 20) + '0000affb' + ('00' * 40) + ('0000' * 4)
+    with open(replay_path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('avatar 0x40000070 Zanor\ndate date unknown\nkind Net7\nfile synthetic\n')
+        f.write('session proxy:1#1 4505 50\n')
+        f.write(f'0 s>c 0x0034 CLIENT_SET_TIME {cst_5000}\n')
+        f.write(f'40 s>c 0x003a SERVER_HANDOFF {ho_45051}\n')
+        f.write('50 s>c 0x001d MESSAGE_STRING 030005613100\n')
+        f.write('session proxy:1#2 45051 30000\n')
+        f.write(f'0 s>c 0x0034 CLIENT_SET_TIME {cst_9000}\n')
+        f.write(f'20 s>c 0x001d MESSAGE_STRING {msg_b1}\n')
+        f.write('5000 s>c 0x001d MESSAGE_STRING 030005623200\n')
+    replay_src = open(scenario_path('replay'), encoding='utf-8').read()
+    base_head = replay_src.split('[Recording1]')[0]
+    with open(scn_path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(base_head)
+        f.write(f'[Recording1]\nFile={replay_path.replace(chr(92), "/")}\n')
+    return scn_path
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
         print('log:', os.path.join(out, 'testserver.log'))
         return rc
+    scenario = make_synthetic_playback_scenario() if a.playback else a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
-    rc1, out1 = selftest_once(a.scenario)
-    rc2, out2 = selftest_once(a.scenario)
+    rc1, out1 = selftest_once(scenario, playback=a.playback)
+    rc2, out2 = selftest_once(scenario, playback=a.playback)
     print('logs:', out1, out2)
     if rc1 or rc2:
         return rc1 or rc2
@@ -206,6 +271,7 @@ def main():
     sub.add_parser('build')
     s = sub.add_parser('selftest')
     s.add_argument('--scenario', default='jupiter_karen')
+    s.add_argument('--playback', action='store_true', help='run the synthetic playback self-test')
     s.add_argument('--python', action='store_true', help='the Python self-test (login and global server only)')
     r = sub.add_parser('run')
     r.add_argument('--scenario', required=True)

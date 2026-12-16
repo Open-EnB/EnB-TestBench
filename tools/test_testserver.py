@@ -92,5 +92,46 @@ class WorldFromTraceTest(unittest.TestCase):
             self.assertEqual(lines, ['c>s 0x0002 LOGIN aa', 's>c 0x0034 CLIENT_SET_TIME 0102', 's>c 0x0005 START 03'])
 
 
+class ReplayFromTraceTest(unittest.TestCase):
+    def test_net7_sessions_and_empty_skipped(self):
+        """Groups Net-7 sector sessions by avatar, skips empty sessions, and records ms offsets from LOGIN."""
+        import struct
+        login_4520 = b'\x00' * 16 + struct.pack('>ii', 0x40000070, 4520) + b'\x00' * 113
+        login_4510 = b'\x00' * 16 + struct.pack('>ii', 0x40000070, 4510) + b'\x00' * 113
+        login_1910 = b'\x00' * 16 + struct.pack('>ii', 0x40000070, 1910) + b'\x00' * 113
+        ship = struct.pack('<i', 0x40000070)
+        av_desc = ship + b'Zanor\x00' + b'\x00' * 14 + b'\x00' * 20
+        trace = [
+            {'t': 10.0, 'channel': 'proxy:1#3', 'dir': 'ClientToProxy', 'op': '0x0002', 'name': 'LOGIN', 'data': login_4520.hex()},
+            {'t': 10.25, 'channel': 'proxy:1#3', 'dir': 'ProxyToClient', 'op': '0x0047', 'name': 'CLIENT_SHIP', 'data': ship.hex()},
+            {'t': 10.30, 'channel': 'proxy:1#3', 'dir': 'ProxyToClient', 'op': '0x0061', 'name': 'AVATAR_DESCRIPTION', 'data': av_desc.hex()},
+            {'t': 20.0, 'channel': 'proxy:1#4', 'dir': 'ClientToProxy', 'op': '0x0002', 'name': 'LOGIN', 'data': login_4510.hex()},
+            {'t': 21.5, 'channel': 'proxy:1#4', 'dir': 'ProxyToClient', 'op': '0x0005', 'name': 'START', 'data': ship.hex()},
+            {'t': 25.0, 'channel': 'proxy:1#5', 'dir': 'ClientToProxy', 'op': '0x0002', 'name': 'LOGIN', 'data': login_1910.hex()},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'cap.trace.jsonl')
+            with open(src, 'w', encoding='utf-8') as f:
+                f.writelines(json.dumps(m) + '\n' for m in trace)
+            with open(os.path.join(d, 'cap.json'), 'w', encoding='utf-8') as f:
+                json.dump({'Started': '2026-10-19T02:31:39.2408037-07:00', 'ServerAddress': '216.219.87.147'}, f)
+            out = os.path.join(d, 'out.replay')
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'testserver', 'replay_from_trace.py'), src,
+                                '--name', 'cap', '--out', out], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = [ln for ln in open(out).read().splitlines() if not ln.startswith('#')]
+            self.assertEqual(lines, [
+                'avatar 0x40000070 Zanor',
+                'date 2026-10-19 02:31',
+                'kind Net7',
+                'file cap',
+                'session proxy:1#3 4520 300',
+                f'250 s>c 0x0047 CLIENT_SHIP {ship.hex()}',
+                f'300 s>c 0x0061 AVATAR_DESCRIPTION {av_desc.hex()}',
+                'session proxy:1#4 4510 1500',
+                f'1500 s>c 0x0005 START {ship.hex()}',
+            ])
+
+
 if __name__ == '__main__':
     unittest.main()

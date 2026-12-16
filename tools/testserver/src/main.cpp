@@ -17,6 +17,7 @@
 #include "clock.h"
 #include "cord_service.h"
 #include "msglog.h"
+#include "playback.h"
 #include "scenario.h"
 
 #include "assets/ini.h"
@@ -59,6 +60,7 @@ struct Options {
     std::uint16_t sector_data_port = 3102;
     std::uint16_t control_port = 3899;
     std::string world;
+    std::string root;
 };
 
 // One recorded message of a world file (world_from_trace.py): direction, opcode, name, payload
@@ -183,14 +185,27 @@ public:
     Server(const Options &options, TestClock &clock, MessageLog &log, Scenario &scenario,
            const enb::RsaPrivateKey &key)
         : options_(options), clock_(clock), log_(log), scenario_(scenario), key_(key),
-          master_("master", clock, log, key, 0), sector_("sector", clock, log, key, 100) {
+          master_("master", clock, log, key, 0), sector_("sector", clock, log, key, 100),
+          replay_(clock, log, scenario, sector_) {
+        if (scenario_.replay_log_format) {
+            log_.set_antreplay_format(true);
+            master_.set_prefix("Master connection #");
+            sector_.set_prefix("Sector connection #");
+        }
         master_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
             handle_master(peer, op, payload);
         };
         sector_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
             handle_sector(peer, op, payload);
         };
+        sector_.on_closed = [this](CordPeer &peer) {
+            if (use_replay()) {
+                replay_.on_peer_closed(peer);
+            }
+        };
     }
+
+    bool load_replay(std::string &error) { return !use_replay() || replay_.load_catalog(error); }
 
     ~Server() {
         close_socket(auth_);
@@ -253,6 +268,9 @@ public:
         }
         timeval tv{0, wait_ms * 1000};
         const int ready = select(0, &reads, &writes, nullptr, &tv);
+        if (use_replay()) {
+            replay_.tick();
+        }
         master_.pump();
         sector_.pump();
         if (ready <= 0) {
@@ -266,6 +284,9 @@ public:
         }
         master_.serve(reads);
         sector_.serve(reads);
+        if (use_replay()) {
+            replay_.tick();
+        }
         if (FD_ISSET(control_, &reads)) {
             accept_control();
         }
@@ -300,6 +321,9 @@ public:
     // A sync's end: everything received is served (the caller polled until no socket was ready), the EA-UDP
     // services pumped at the new time, then the answer, so the test knows the server's replies are on the wire
     void finish_sync() {
+        if (use_replay()) {
+            replay_.tick();
+        }
         master_.pump();
         sector_.pump();
         for (auto &c : controls_) {
@@ -416,7 +440,8 @@ private:
         if (s == INVALID_SOCKET) {
             return;
         }
-        auto g = std::make_unique<GlobalConnection>(s, "global#" + std::to_string(++global_count_));
+        const std::string prefix = scenario_.replay_log_format ? "Global connection #" : "global#";
+        auto g = std::make_unique<GlobalConnection>(s, prefix + std::to_string(++global_count_));
         log_.event(g->name_, "connected");
         const auto key = enb::encode_tcp_public_key(key_.public_key());
         log_.message(g->name_, "->", "RSA public key, " + std::to_string(key.size()) + " bytes", key);
@@ -451,7 +476,7 @@ private:
             return;
         }
         while (auto frame = g.tcp->read_frame()) {
-            log_.message(g.name_, "<-", frame_label(frame->opcode, frame->payload.size()), frame->payload);
+            log_.message(g.name_, "<-", log_.label(frame->opcode, frame->payload.size()), frame->payload);
             handle_global(g, *frame);
         }
     }
@@ -464,7 +489,7 @@ private:
         }
         const auto op = static_cast<std::uint16_t>(P::opcode);
         const bool queued = g.tcp->send_frame(op, *payload.value);
-        log_.message(g.name_, "->", frame_label(op, payload.value->size()) + " " + what + (queued ? "" : " NOT SENT"),
+        log_.message(g.name_, "->", log_.label(op, payload.value->size()) + " " + what + (queued ? "" : " NOT SENT"),
                      *payload.value);
     }
 
@@ -586,7 +611,43 @@ private:
                                          std::to_string(redirect.port) + ")");
     }
 
+    [[nodiscard]] bool use_replay() const { return scenario_.home_world || !scenario_.recordings.empty(); }
+
     void handle_sector(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        if (use_replay()) {
+            switch (static_cast<enb::PacketOpcode>(op)) {
+            case enb::PacketOpcode::login:
+                replay_.on_login(peer, payload);
+                return;
+            case enb::PacketOpcode::request_time:
+                replay_.on_request_time(peer, payload);
+                return;
+            case enb::PacketOpcode::logoff_request:
+                replay_.on_logoff_request(peer);
+                return;
+            case enb::PacketOpcode::client_chat:
+                replay_.on_client_chat(peer, payload);
+                return;
+            case enb::PacketOpcode::chatstream:
+                replay_.on_avatar_emote(peer, payload);
+                return;
+            case enb::PacketOpcode::start_ack:
+            case enb::PacketOpcode::debug:
+            case enb::PacketOpcode::client_chat_request:
+            case enb::PacketOpcode::galaxy_map_init: {
+                char hexbuf[12];
+                std::snprintf(hexbuf, sizeof(hexbuf), "0x%04x", op);
+                log_.event(peer.name_, opcode_name(op) + " " + hexbuf + " needs no answer");
+                return;
+            }
+            default: {
+                char hexbuf[12];
+                std::snprintf(hexbuf, sizeof(hexbuf), "0x%04x", op);
+                log_.event(peer.name_, opcode_name(op) + " " + hexbuf + " ignored");
+                return;
+            }
+            }
+        }
         if (op == static_cast<std::uint16_t>(enb::PacketOpcode::login)) {
             const auto login = enb::decode_payload<enb::LoginPacket>(payload);
             log_.event(peer.name_, login.value ? "LOGIN of \"" + std::string(login.value->name.view()) +
@@ -729,6 +790,7 @@ private:
     SOCKET global_ = INVALID_SOCKET;
     CordService master_;
     CordService sector_;
+    ReplayController replay_;
     SOCKET control_ = INVALID_SOCKET;
     std::vector<TextConnection> http_;
     std::vector<TextConnection> controls_;
@@ -799,6 +861,7 @@ int run(int argc, char **argv) {
         else if (a == "--master-port") o.master_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--sector-port") o.sector_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--world") o.world = v;
+        else if (a == "--root") o.root = v;
         else if (a == "--control-port") o.control_port = static_cast<std::uint16_t>(std::stoi(v));
         else return usage();
     }
@@ -806,7 +869,7 @@ int run(int argc, char **argv) {
         return usage();
     }
     std::string error;
-    auto scenario = load_scenario(o.scenario, error);
+    auto scenario = load_scenario(o.scenario, error, o.root);
     if (!scenario) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
@@ -821,6 +884,10 @@ int run(int argc, char **argv) {
     TestClock clock;
     MessageLog log(clock, o.log);
     Server server(o, clock, log, *scenario, *key);
+    if (!server.load_replay(error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
     if (!o.world.empty()) {
         std::ifstream world(o.world, std::ios::binary);
         if (!world) {

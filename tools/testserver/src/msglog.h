@@ -24,10 +24,15 @@ public:
                  std::span<const std::uint8_t> bytes = {});
     void event(std::string_view connection, std::string_view text) { message(connection, "--", text); }
 
+    void set_antreplay_format(bool on) { antreplay_format_ = on; }
+    [[nodiscard]] bool antreplay_format() const { return antreplay_format_; }
+    [[nodiscard]] std::string label(std::uint16_t opcode, std::size_t size) const;
+
 private:
     const TestClock &clock_;
     std::FILE *file_ = nullptr;
     std::uint64_t count_ = 0;
+    bool antreplay_format_ = false;
 };
 
 [[nodiscard]] std::string hex(std::span<const std::uint8_t> bytes);

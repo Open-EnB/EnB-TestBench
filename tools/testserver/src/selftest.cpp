@@ -16,6 +16,7 @@
 #include "net/tcp_stream.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
+#include "packets/social_packets.h"
 #include "packets/world_packets.h"
 #include "protocol/message_time.h"
 
@@ -209,6 +210,16 @@ struct CordClient {
         return false;
     }
 
+    std::size_t count(enb::PacketOpcode op) const {
+        std::size_t n = 0;
+        for (const auto &[o, p] : packets) {
+            if (o == static_cast<std::uint16_t>(op)) {
+                ++n;
+            }
+        }
+        return n;
+    }
+
     std::vector<std::uint8_t> payload_of(enb::PacketOpcode op) const {
         for (const auto &[o, p] : packets) {
             if (o == static_cast<std::uint16_t>(op)) {
@@ -217,14 +228,25 @@ struct CordClient {
         }
         return {};
     }
+
+    std::vector<std::uint8_t> last_payload_of(enb::PacketOpcode op) const {
+        for (auto it = packets.rbegin(); it != packets.rend(); ++it) {
+            if (it->first == static_cast<std::uint16_t>(op)) {
+                return it->second;
+            }
+        }
+        return {};
+    }
 };
 
 int run(int argc, char **argv) {
     std::string ready_path;
-    for (int i = 1; i + 1 < argc; i += 2) {
+    bool playback = false;
+    for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--ready") ready_path = argv[i + 1];
-        else if (a == "--step") g_step = std::stoi(argv[i + 1]);
+        if (a == "--ready" && i + 1 < argc) ready_path = argv[++i];
+        else if (a == "--step" && i + 1 < argc) g_step = std::stoi(argv[++i]);
+        else if (a == "--playback") playback = true;
     }
     std::ifstream ready(ready_path);
     std::string line;
@@ -334,27 +356,149 @@ int run(int argc, char **argv) {
     }
     ok("master: CLIENT_REDIRECT to sector " + std::to_string(redirect.value->sector) + " port " +
        std::to_string(redirect.value->port));
-    master.conn->close();
-    run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close");
-
     // the sector
-    CordClient sector(redirect.value->port, 0x5678, 0x5555666677778888ull);
-    run_until([&] { sector.step(); }, [&] { return sector.conn->state() == enb::CordState::open; }, "the sector's handshake");
-    ok("sector: EA-UDP handshake");
-    enb::LoginPacket login;
-    login.ticket = character;
-    login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
-    sector.send(login);
-    const bool world = g_ready.count("world") ? g_ready["world"] != "0" : false;
-    if (world) {
-        run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::start); }, "START");
-        ok("sector: the recorded entry to START, " + std::to_string(sector.packets.size()) + " packets");
+    if (playback) {
+        auto enter_sector = [&](const enb::CharacterTicket &ticket, std::uint16_t sess, std::uint64_t key,
+                                std::uint32_t &login_sent_out) {
+            const std::size_t redir_before = master.count(enb::PacketOpcode::client_redirect);
+            master.send(enb::MasterJoinPacket{ticket});
+            run_until([&] { master.step(); },
+                      [&] { return master.count(enb::PacketOpcode::client_redirect) > redir_before; },
+                      "CLIENT_REDIRECT");
+            const auto redir = enb::decode_payload<enb::ClientRedirectPacket>(
+                master.last_payload_of(enb::PacketOpcode::client_redirect));
+            if (!redir.value) {
+                fail("CLIENT_REDIRECT not decoded");
+            }
+            auto sec = std::make_unique<CordClient>(redir.value->port, sess, key);
+            run_until([&] { sec->step(); }, [&] { return sec->conn->state() == enb::CordState::open; },
+                      "sector handshake");
+            enb::LoginPacket login;
+            login.ticket = ticket;
+            login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+            login_sent_out = login.time_sent;
+            sec->send(login);
+            return sec;
+        };
+
+        std::uint32_t login_t = 0;
+        auto sec0 = std::make_unique<CordClient>(redirect.value->port, 0x5678, 0x5555666677778888ull);
+        run_until([&] { sec0->step(); }, [&] { return sec0->conn->state() == enb::CordState::open; },
+                  "home sector handshake");
+        enb::LoginPacket home_login;
+        home_login.ticket = character;
+        home_login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+        sec0->send(home_login);
+        run_until([&] { sec0->step(); }, [&] { return sec0->has(enb::PacketOpcode::start); }, "home START");
+        if (sec0->count(enb::PacketOpcode::message_string) < 6) {
+            fail("home help lines");
+        }
+        ok("playback: home entry and help lines");
+
+        const auto send_chat = [&](CordClient &c, const std::string &text) {
+            enb::ClientChatPacket chat;
+            chat.game_id = static_cast<std::int32_t>(character.character_id);
+            chat.text = text;
+            c.send(chat);
+        };
+        send_chat(*sec0, "/list");
+        run_until([&] { sec0->step(); },
+                  [&] { return sec0->count(enb::PacketOpcode::message_string) >= 8; }, "/list answer");
+        send_chat(*sec0, "/play 1");
+        run_until([&] { sec0->step(); }, [&] { return sec0->has(enb::PacketOpcode::server_handoff); },
+                  "/play 1 handoff");
+        const auto ho0 = enb::decode_payload<enb::ServerHandoffPacket>(
+            sec0->last_payload_of(enb::PacketOpcode::server_handoff));
+        if (!ho0.value || ho0.value->ticket.unknown_18[0] != 4505) {
+            fail("/play 1 handoff sector");
+        }
+        ok("playback: /list and /play 1 -> SERVER_HANDOFF 4505");
+        sec0->conn->close();
+        run_until([&] { sec0->step(); }, [&] { return sec0->conn->is_closed(); }, "sec0 close");
+
+        auto sec1 = enter_sector(ho0.value->ticket, 0x5778, 0x5555666677778889ull, login_t);
+        run_until([&] { sec1->step(); }, [&] { return sec1->has(enb::PacketOpcode::server_handoff); },
+                  "session 1 handoff");
+        const auto st1 = enb::decode_payload<enb::SetClientTimePacket>(
+            sec1->payload_of(enb::PacketOpcode::set_client_time));
+        if (!st1.value || st1.value->client_sent < login_t || st1.value->server_sent != 5000) {
+            fail("session 1 CLIENT_SET_TIME rebase");
+        }
+        const auto ho1 = enb::decode_payload<enb::ServerHandoffPacket>(
+            sec1->last_payload_of(enb::PacketOpcode::server_handoff));
+        if (!ho1.value || ho1.value->ticket.unknown_18[0] != 45051) {
+            fail("session 1 handoff sector");
+        }
+        ok("playback: session 1 rebased CLIENT_SET_TIME and handed off to 45051");
+        sec1->conn->close();
+        run_until([&] { sec1->step(); }, [&] { return sec1->conn->is_closed(); }, "sec1 close");
+
+        auto sec2 = enter_sector(ho1.value->ticket, 0x5878, 0x555566667777888aull, login_t);
+        run_until([&] { sec2->step(); },
+                  [&] { return sec2->count(enb::PacketOpcode::message_string) >= 1; }, "session 2 first message");
+        send_chat(*sec2, "/pause");
+        run_until([&] { sec2->step(); },
+                  [&] { return sec2->count(enb::PacketOpcode::message_string) >= 2; }, "/pause answer");
+        const std::size_t st_before = sec2->count(enb::PacketOpcode::set_client_time);
+        sec2->send(enb::RequestTimePacket{200000});
+        run_until([&] { sec2->step(); },
+                  [&] { return sec2->count(enb::PacketOpcode::set_client_time) > st_before; },
+                  "paused REQUEST_TIME");
+        const auto st_paused = enb::decode_payload<enb::SetClientTimePacket>(
+            sec2->last_payload_of(enb::PacketOpcode::set_client_time));
+        if (!st_paused.value || st_paused.value->client_sent != 200000 || st_paused.value->server_sent < 9000) {
+            fail("paused REQUEST_TIME recording clock");
+        }
+        send_chat(*sec2, "/resume");
+        run_until([&] { sec2->step(); },
+                  [&] { return sec2->count(enb::PacketOpcode::set_client_time) > st_before + 1; },
+                  "/resume CLIENT_SET_TIME");
+        send_chat(*sec2, "/stop");
+        run_until([&] { sec2->step(); }, [&] { return sec2->has(enb::PacketOpcode::server_handoff); },
+                  "/stop handoff");
+        const auto ho_home = enb::decode_payload<enb::ServerHandoffPacket>(
+            sec2->last_payload_of(enb::PacketOpcode::server_handoff));
+        if (!ho_home.value || ho_home.value->ticket.unknown_18[0] != 1070) {
+            fail("/stop handoff home");
+        }
+        ok("playback: session 2 /pause, recording clock REQUEST_TIME, /resume, /stop -> 1070");
+        sec2->conn->close();
+        run_until([&] { sec2->step(); }, [&] { return sec2->conn->is_closed(); }, "sec2 close");
+
+        auto sec3 = enter_sector(ho_home.value->ticket, 0x5978, 0x555566667777888bull, login_t);
+        run_until([&] { sec3->step(); }, [&] { return sec3->has(enb::PacketOpcode::start); }, "back home START");
+        sec3->send(enb::LogoffRequestPacket{});
+        run_until([&] { sec3->step(); }, [&] { return sec3->has(enb::PacketOpcode::logoff_confirmation); },
+                  "LOGOFF_CONFIRMATION");
+        ok("playback: back home START and LOGOFF_CONFIRMATION");
+        sec3->conn->close();
+        run_until([&] { sec3->step(); }, [&] { return sec3->conn->is_closed(); }, "sec3 close");
+    } else {
+        master.conn->close();
+        run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close");
+
+        CordClient sector(redirect.value->port, 0x5678, 0x5555666677778888ull);
+        run_until([&] { sector.step(); }, [&] { return sector.conn->state() == enb::CordState::open; }, "the sector's handshake");
+        ok("sector: EA-UDP handshake");
+        enb::LoginPacket login;
+        login.ticket = character;
+        login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+        sector.send(login);
+        const bool world = g_ready.count("world") ? g_ready["world"] != "0" : false;
+        if (world) {
+            run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::start); }, "START");
+            ok("sector: the recorded entry to START, " + std::to_string(sector.packets.size()) + " packets");
+        }
+        sector.send(enb::LogoffRequestPacket{});
+        run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::logoff_confirmation); }, "LOGOFF_CONFIRMATION");
+        ok("sector: LOGOFF_CONFIRMATION");
+        sector.conn->close();
+        run_until([&] { sector.step(); }, [&] { return sector.conn->is_closed(); }, "the sector's close");
     }
-    sector.send(enb::LogoffRequestPacket{});
-    run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::logoff_confirmation); }, "LOGOFF_CONFIRMATION");
-    ok("sector: LOGOFF_CONFIRMATION");
-    sector.conn->close();
-    run_until([&] { sector.step(); }, [&] { return sector.conn->is_closed(); }, "the sector's close");
+    if (master.conn->state() != enb::CordState::closed) {
+        master.conn->close();
+        run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close");
+    }
     ok("done at " + std::to_string(g_clock.now_ms()) + " ms of the shared clock");
     const std::string quit = "quit\n";
     send(g_control, quit.data(), static_cast<int>(quit.size()), 0);
