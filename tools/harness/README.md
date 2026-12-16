@@ -907,6 +907,30 @@ compares world_entry-like stretches by `--kinds mt` sequence and longer ones by 
 Retail against ours (world_entry): `--kinds mt` and `--counts` identical, `--all` identical for the first 157
 events (to the first hover difference).
 
+## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
+
+For one-off questions about a running client (an object's contents at a frame, who writes an address, a watchpoint,
+stepping), use a debugger before adding a hook to the proxy; add a proxy hook (`D3D8SHOT_DRAWTRACE`, the LOD trace)
+only for a trace that is rerun to check fixes. Installed on this machine:
+
+- **cdb / WinDbg** (winget `Microsoft.WinDbg`): the 32-bit cdb is `C:\Program Files\WindowsApps\Microsoft.WinDbg_<version>_x64__8wekyb3d8bbwe\x86\cdb.exe`
+  (the folder name carries the version: find it with `Get-AppxPackage Microsoft.WinDbg`). Scriptable: `cdb -p PID -c "bp ...; g"`,
+  with stdin closed or a `q` at the end, or it waits for input.
+- **Frida** 17 (`pip install frida-tools`; `frida`, `frida-ps`, Python `import frida`): attaches from the 64-bit Python
+  to the 32-bit client (`Process.arch` ia32). rea's Frida tools use it.
+
+Rules, because the client's open differences can depend on addresses (heap layout, stale pointers) and the test bed
+on the virtual clock:
+
+1. Attach to a client the harness started (`clientrun` prints `client pid N`); do not start the client under the
+   debugger. A process started under a debugger gets Windows' debug heap, which moves every allocation; if you
+   must start it under one, set `_NO_DEBUG_HEAP=1`.
+2. Prefer logging breakpoints and Frida hooks that do not stop the main thread for long. A stopped main thread
+   stalls in real time: the loader barrier gives up after 2 s, and Miles' and other threads keep running.
+3. Frida injects its own runtime and threads, which can move the address space. Before trusting a result about
+   addresses or a run's frames, compare the traced run against an untraced one (`compare-runs`).
+4. Keep scripts with the run (in its `.work` folder), so the trace can be repeated.
+
 ## Quirks
 
 * **Capturing an original program.** A d3d8.dll proxy in a copy of its folder (d3d8.dll is not a
