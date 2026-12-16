@@ -5,7 +5,8 @@
 
 Each run runs one client at a time under C:/EnBDevelopment/EnB/.work/coord/clientlock.py (one hold per run) with:
     D3D8SHOT_CLOCK=virtual
-    D3D8SHOT_BARRIER_LOADER / D3D8SHOT_BARRIER_EXIT (derived per exe via detcensus.py barrier, cached by exe hash)
+    D3D8SHOT_BARRIER_LOADER, _EXIT, D3D8SHOT_CLOCK_NOADVANCE, _REBASE (the exe's own: detswitches.py, cached by hash;
+                                                                      one already set in the environment wins)
     D3D8SHOT_DRAWLOG=1
     e2e.py --audio (mss32log)
 
@@ -14,8 +15,6 @@ run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scena
 first differences.
 """
 import argparse
-import hashlib
-import json
 import os
 import re
 import subprocess
@@ -25,27 +24,18 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+import detswitches  # noqa: E402
 import machine  # noqa: E402
 
 E2E = os.path.join(HERE, 'e2e.py')
 BASELINE = os.path.join(HERE, 'baseline.py')
-DETCENSUS = os.path.join(HERE, 'detcensus.py')
 DEFAULT_OUT_BASE = os.path.join(REPO, '.work', 'detrun')
-DEFAULT_CACHE = os.path.join(REPO, '.work', 'detrun-barrier-cache.json')
 COORD_LOCK = r'C:\EnBDevelopment\EnB\.work\coord\clientlock.py'
 
 
 def default_clientlock():
     cand = machine.enb('.work', 'coord', 'clientlock.py')
     return cand if os.path.isfile(cand) else COORD_LOCK
-
-
-def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for chunk in iter(lambda: f.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def resolve_target(kind, exe=None):
@@ -57,80 +47,30 @@ def resolve_target(kind, exe=None):
     return exe_path, (cand_map if os.path.isfile(cand_map) else None)
 
 
-def parse_barrier_output(text):
-    """Parse KEY=VALUE lines from `detcensus.py barrier` output."""
-    env = {}
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        k, v = line.split('=', 1)
-        env[k.strip()] = v.strip()
-    return env
-
-
-def load_barrier_cache(cache_path):
-    if not cache_path or not os.path.isfile(cache_path):
-        return {}
-    try:
-        with open(cache_path, encoding='utf-8') as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def save_barrier_cache(cache_path, data):
-    if not cache_path:
-        return
-    os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
-    tmp = cache_path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(data, f, indent=2, sort_keys=True)
-    os.replace(tmp, cache_path)
-
-
-def get_barrier_env(exe_path, map_path=None, cache_path=DEFAULT_CACHE, runner=None):
-    """Derive D3D8SHOT_BARRIER_* for exe_path using `detcensus.py barrier`, cached by exe (and map) SHA-256."""
+def get_barrier_env(exe_path, map_path=None, cache_path=None, runner=None):
+    """The per-exe switches (detswitches.derive) and whether they came from the cache; a battery needs at least the
+    barriers, so a run without them is not started."""
     if not os.path.isfile(exe_path):
         raise SystemExit(f'detrun: exe not found: {exe_path}')
-    exe_hash = sha256_file(exe_path)
-    map_hash = sha256_file(map_path) if map_path and os.path.isfile(map_path) else ''
-    cache_key = f'{exe_hash}:{map_hash}' if map_hash else exe_hash
-    cache = load_barrier_cache(cache_path)
-    entry = cache.get(cache_key)
-    if isinstance(entry, dict):
-        env = entry.get('env', {})
-        if env.get('D3D8SHOT_BARRIER_LOADER') and env.get('D3D8SHOT_BARRIER_EXIT'):
-            return dict(env), True
-
-    cmd = [sys.executable, DETCENSUS, 'barrier', '--exe', exe_path]
-    if map_path:
-        cmd.extend(['--map', map_path])
-    run_fn = runner or subprocess.run
-    r = run_fn(cmd, capture_output=True, text=True, cwd=REPO)
-    env = parse_barrier_output(r.stdout or '')
-    if r.returncode != 0 or not env.get('D3D8SHOT_BARRIER_LOADER') or not env.get('D3D8SHOT_BARRIER_EXIT'):
-        detail = (r.stdout or '') + (r.stderr or '')
-        raise RuntimeError(f'detcensus.py barrier failed for {exe_path} (exit {r.returncode}): {detail.strip()}')
-    cache[cache_key] = {'exe': exe_path, 'map': map_path, 'env': env}
-    save_barrier_cache(cache_path, cache)
-    return dict(env), False
+    env, cached = detswitches.derive(exe_path, map_path, cache_path or detswitches.CACHE, runner)
+    if not env.get('D3D8SHOT_BARRIER_LOADER') or not env.get('D3D8SHOT_BARRIER_EXIT'):
+        raise RuntimeError(f'detcensus.py barrier failed for {exe_path}: no barrier addresses in {env}')
+    return env, cached
 
 
-def build_run_env(base_env, barrier_vars):
-    """Build the environment for one deterministic e2e run."""
+def build_run_env(base_env):
+    """The environment of one deterministic e2e run. The exe's own switches are not set here: clientrun.Inst.use_proxy
+    adds them in the e2e child (detswitches.py), and one set by hand in base_env passes through and wins."""
     env = dict(base_env)
     env['D3D8SHOT_CLOCK'] = 'virtual'
     env['D3D8SHOT_DRAWLOG'] = '1'
     env['ENB_E2E_AUDIO'] = '1'
-    env.update(barrier_vars)
     return env
 
 
 def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=()):
     """Build the e2e.py command list for one run."""
-    cmd = [sys.executable, E2E, '--instance', instance, '--audio', '--out', run_out]
+    cmd = [sys.executable, E2E, '--instance', instance, '--det', '--audio', '--out', run_out]
     if kind == 'retail':
         cmd.append('--retail')
     elif exe_path:
@@ -281,6 +221,8 @@ def parse_args(argv=None):
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('scenarios', nargs='+', metavar='SCENARIO', help='e2e scenario name(s)')
+    ap.add_argument('--det', action='store_true',
+                    help='the whole deterministic layer: what every detrun run has (the same flag as e2e.py --det)')
     ap.add_argument('--retail', type=int, default=None, help='number of retail runs (default 2 if neither flag given)')
     ap.add_argument('--ours', type=int, default=None, help='number of ours runs (default 1 if neither flag given)')
     ap.add_argument('--testserver', metavar='SCN', help='passed through to e2e.py --testserver')
@@ -330,11 +272,11 @@ def main(argv=None):
     run_dirs = {}
     run_rcs = {}
     for idx, (label, kind) in enumerate(runs, 1):
-        exe_path, b_env, _ = barriers[kind]
+        exe_path = barriers[kind][0]
         run_out = os.path.join(out_dir, label)
         os.makedirs(run_out, exist_ok=True)
         run_dirs[label] = run_out
-        env = build_run_env(os.environ, b_env)
+        env = build_run_env(os.environ)
         e2e_cmd = build_e2e_cmd(
             args.scenarios, kind, run_out, args.instance,
             exe_path=exe_path if kind == 'ours' else None,

@@ -147,6 +147,7 @@ def stop_listener(listener, inst=None, out=None):
 # The client's runtime data (release\ with the DLLs, Data\, inst\ instances): outside git, the user's folder (its
 # name is kept); EA_DATA_ROOT the same over EA's final data set (--ea). The paths come from machine.py (env, the
 # machine config file, else the defaults beside the main checkout: C:\EnBDevelopment\... on the user's machine).
+import detswitches                              # noqa: E402
 import machine                                  # noqa: E402
 CLIENT_DATA_ROOT = machine.get('client_data')
 EA_DATA_ROOT = machine.get('ea_data')
@@ -196,6 +197,7 @@ class Inst:
         self.dir = RELEASE if not name else os.path.join(self.base, 'release')
         self.pristine = None if not self.base else os.path.join(self.base, '.pristine')
         self.last_restore = None
+        self.det_switches = None    # use_proxy under the virtual clock: what it set (one log line)
         # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log); the exact
         # image, ours by default (D326), always runs so
         self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
@@ -360,7 +362,8 @@ class Inst:
     def use_proxy(self, env, out, input=False, tag=False):
         """Copies the d3d8shot proxy beside the exe and sets its environment (the log and shots go to out): the
         virtual input when input, else the cursor guard for an instance. Returns the proxy's path (remove it after
-        the run)."""
+        the run). Under D3D8SHOT_CLOCK=virtual* the env also gets the clock layer's per-exe switches
+        (detswitches.py) for the exe about to start; det_switches is the line that says what."""
         if not os.path.exists(PROXY):
             raise SystemExit(f'{PROXY} missing: python tools/harness/run_reference.py build')
         proxy = os.path.join(self.dir, 'd3d8.dll')
@@ -369,12 +372,16 @@ class Inst:
         shutil.copyfile(PROXY, proxy)
         env['D3D8SHOT_DIR'] = out
         env['D3D8SHOT_NOREGISTER'] = '1'     # D249: the client's DllRegisterServer call for BrowserEngine.dll does nothing
-        if env.get('D3D8SHOT_CLOCK', '').startswith('virtual'):
+        self.det_switches = None
+        if detswitches.virtual(env):
             # the virtual clock's wall time is UTC, but the client's CRT reads its time zone (__tzset) before
             # d3d8.dll and the layer load: without TZ, time() would run the host's bias ahead of ftime() and CORD's
             # idle count (time(0) - LastReceive_) start past 15 s, the chat panel's lag light on
             # (docs/determinism-census.md, the world's residues 2 and 5)
             env.setdefault('TZ', 'UTC0')
+            # the addresses of the barriers, the lock spin and Get_Milliseconds' origin, of this exe
+            self.det_switches = detswitches.apply(env, self.src_exe)
+            print(self.det_switches, flush=True)
         if input:
             env['D3D8SHOT_INPUT'] = '1'
             if tag:

@@ -174,11 +174,11 @@ class CliAndCommandBuildersTest(unittest.TestCase):
 
     def test_env_and_cmd_builders(self):
         base = {'PATH': 'X'}
-        env = detrun.build_run_env(base, {'D3D8SHOT_BARRIER_LOADER': 'A,B', 'D3D8SHOT_BARRIER_EXIT': 'C'})
+        env = detrun.build_run_env(dict(base, D3D8SHOT_BARRIER_EXIT='C'))
         self.assertEqual(env['D3D8SHOT_CLOCK'], 'virtual')
         self.assertEqual(env['D3D8SHOT_DRAWLOG'], '1')
         self.assertEqual(env['ENB_E2E_AUDIO'], '1')
-        self.assertEqual(env['D3D8SHOT_BARRIER_LOADER'], 'A,B')
+        self.assertNotIn('D3D8SHOT_BARRIER_LOADER', env)      # use_proxy's, in the e2e child
         self.assertEqual(env['D3D8SHOT_BARRIER_EXIT'], 'C')
         self.assertNotIn('D3D8SHOT_CLOCK', base)
 
@@ -188,7 +188,7 @@ class CliAndCommandBuildersTest(unittest.TestCase):
         )
         self.assertEqual(
             cmd[1:],
-            [detrun.E2E, '--instance', 'detrun', '--audio', '--out', r'X:\out\retail-1',
+            [detrun.E2E, '--instance', 'detrun', '--det', '--audio', '--out', r'X:\out\retail-1',
              '--retail', '--testserver', 'charselect_two', '--gate', 'run', '_det_idle'],
         )
 
@@ -247,8 +247,8 @@ class MainOrchestrationTest(unittest.TestCase):
             for cmd, env, _ in runs_seen:
                 self.assertEqual(env['D3D8SHOT_CLOCK'], 'virtual')
                 self.assertEqual(env['D3D8SHOT_DRAWLOG'], '1')
-                self.assertEqual(env['D3D8SHOT_BARRIER_LOADER'], '1,2')
-                self.assertEqual(env['D3D8SHOT_BARRIER_EXIT'], '3')
+                self.assertNotIn('D3D8SHOT_BARRIER_LOADER', env)
+                self.assertIn('--det', cmd)
                 self.assertIn('--testserver', cmd)
                 self.assertIn('jupiter_karen', cmd)
                 self.assertIn('--gate', cmd)
