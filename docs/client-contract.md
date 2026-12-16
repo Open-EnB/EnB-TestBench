@@ -81,7 +81,7 @@ form, C-DRW-1), audio and pixels. It does not declare state, because no retail s
 |---|---|---|
 | C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.0", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`. `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
 | C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.0 profiles core,network,...`. | proposed |
-| C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. | - |
+| C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-HLD-8 for the frame record and C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | proposed (harness) |
 
 **Why it is never silent.** A comparison that skipped a layer must say so. Otherwise a client without a draw log
