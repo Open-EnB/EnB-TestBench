@@ -1735,12 +1735,21 @@ class Session:
         if self.pid:
             subprocess.run(['taskkill', '/F', '/PID', str(self.pid)], capture_output=True)
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.a.pid)], capture_output=True)
+        # wait for the client to be gone (it can still map d3d8.dll a second after taskkill), at most 15 s
+        end = time.time() + 15
         time.sleep(1)
+        while self.pid and _alive(self.pid) and time.time() < end:
+            time.sleep(0.25)
         for slot in getattr(self, 'creator_slots', []):
             import avatarfile
             avatarfile.restore(slot)
-        if os.path.exists(self.proxy):
-            os.remove(self.proxy)
+        while os.path.exists(self.proxy):
+            try:
+                os.remove(self.proxy)
+            except PermissionError:
+                if time.time() >= end:
+                    raise
+                time.sleep(0.25)
         if self.audio:
             self.inst.unuse_audio_log()
         self.cp.stop_listener(self.listener, self.inst, self.out if self.messages else None)
