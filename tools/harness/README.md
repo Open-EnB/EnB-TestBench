@@ -608,6 +608,25 @@ build\programs\client\client.exe> --instance <name>` and lands only with every l
 (ctypes `CreateProcessA`, the working directory trick, the results.ini reader) and one drives
 many cases by posting window messages; they share no code worth extracting.
 
+### Input and shots by frame (`framesched.py`; test-plan section 11, phase 4)
+
+On under `D3D8SHOT_CLOCK=virtual` / `virtual-fast` or `ENB_E2E_FRAMES=1` (`ENB_E2E_FRAMES=0`: off under the layer too;
+`record` never). e2e then appends its input and shots to `input.queue` in the run folder, one entry a line with its
+frame, and the proxy posts each at the Present before that frame, in file order (`d3d8shot.c` `D3D8SHOT_QUEUE`).
+The proxy also writes `d3d8shot_stamps.log` (the log's lines with `@FRAME`: e2e's `proxy` source then) and keeps the
+frame count in shared memory (`D3D8SHOT_FRAMEMAP`). `framesched.py`'s header says how a step's frame is derived;
+`at N` / `after N` in a scenario give one (e2e.py's header). A step queued after its frame is noted `LATE` in
+`e2e.log` and `schedule: LATE` in the proxy's log: that run's frames differ from the others.
+
+Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
+`input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
+account pages):
+
+    D3D8SHOT_CLOCK=virtual D3D8SHOT_BARRIER_LOADER=94A070,C01280 python tools/harness/e2e.py run _det_input --retail --instance X
+
+Exact only for waits on the proxy's own lines. A wait on antprox.out or messages.log is rounded up to a multiple of
+`ENB_E2E_FRAME_Q` (60) frames: the server's answers are not held to a frame yet (phase 3).
+
 ## Machine config and the baseline store (`machine.py`, `baseline.py`; test-plan C1)
 
 **`machine.py`** holds every path the harness reads outside the tree: `client_data` (ClientPOC), `ea_data`

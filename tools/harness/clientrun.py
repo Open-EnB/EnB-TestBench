@@ -549,58 +549,77 @@ def key_messages(edges, held):
 HELD = set()            # the keys clientrun's own --input steps hold down (keydown / keyup)
 
 
-def post_keys(hwnd, edges, held, tag=False, gap=0.05):
+def post_keys(hwnd, edges, held, tag=False, gap=0.05, send=None, pause=None):
     """Posts a chord's or a held key's edges [(vk, up)], gap seconds apart, the way a keyboard sends them; held
-    (the caller's set of the keys down) is updated."""
+    (the caller's set of the keys down) is updated. send / pause: see post_step."""
     user32 = ctypes.windll.user32
+    send = send or (lambda m, w, l: user32.PostMessageW(hwnd, m, w, l))
+    pause = pause or time.sleep
     t = TAG if tag else 0
     for k, (msg, vk, lp) in enumerate(key_messages(edges, held)):
         if k:
-            time.sleep(gap)
-        user32.PostMessageW(hwnd, msg, vk | t, lp)
+            pause(gap)
+        send(msg, vk | t, lp)
 
 
 TAG = 0x5043 << 16      # tools/harness/d3d8shot.c's IN_TAG: the high word of a replayed message's wParam
 
 
-def post_step(hwnd, op, rest, tag=False, held=None):
+def plan_step(op, rest, tag=False, held=None):
+    """post_step without posting: [(seconds after the message before, message, wParam, lParam)] (framesched.py)."""
+    out, gap = [], [0.0]
+
+    def send(m, w, l):
+        out.append((gap[0], m, w, l))
+        gap[0] = 0.0
+
+    def pause(secs):
+        gap[0] += secs
+
+    post_step(None, op, rest, tag, held, send, pause)
+    return out
+
+
+def post_step(hwnd, op, rest, tag=False, held=None, send=None, pause=None):
     """Posts one input step. tag: wParam's high word carries TAG (the d3d8shot proxy strips it and logs the message
     as 'replayed'; with D3D8SHOT_INPUT_TAG=1 it drops untagged input, a person's)."""
     user32 = ctypes.windll.user32
     t = TAG if tag else 0
-    post = lambda m, w, l: user32.PostMessageW(hwnd, m, w | t, l)
+    send = send or (lambda m, w, l: user32.PostMessageW(hwnd, m, w, l))
+    pause = pause or time.sleep
+    post = lambda m, w, l: send(m, w | t, l)
     if op in ('move', 'click', 'rclick'):
         x, y = (int(v) for v in rest.split()[:2])
         lp = (y << 16) | (x & 0xFFFF)
         post(WM['move'], 0, lp)
         if op != 'move':
             down, up, mk = (('ldown', 'lup', 1) if op == 'click' else ('rdown', 'rup', 2))
-            time.sleep(0.05)
+            pause(0.05)
             post(WM[down], mk, lp)
-            time.sleep(0.05)
+            pause(0.05)
             post(WM[up], 0, lp)
     elif op in ('down', 'up'):
         x, y = (int(v) for v in rest.split()[:2])
         lp = (y << 16) | (x & 0xFFFF)
         post(WM['move'], 0 if op == 'down' else 1, lp)
-        time.sleep(0.05)
+        pause(0.05)
         post(WM['ldown'] if op == 'down' else WM['lup'], 1 if op == 'down' else 0, lp)
     elif op in ('key', 'keydown', 'keyup'):
         # key SPEC: a key or a chord (shift+i), each key down in order, up in reverse; keydown / keyup SPEC: those
         # keys only pressed / only let go, in the order written (held across steps in `held`)
         vks = parse_keys(rest.split()[0])
         edges = (chord_edges(vks) if op == 'key' else [(vk, op == 'keyup') for vk in vks])
-        post_keys(hwnd, edges, HELD if held is None else held, tag)
+        post_keys(hwnd, edges, HELD if held is None else held, tag, send=send, pause=pause)
     elif op == 'text':
         for ch in rest:
             vs = user32.VkKeyScanW(ord(ch))
             vk, shift = vs & 0xFF, bool(vs & 0x100)
             if shift:
                 post(WM['keydown'], 0x10, 1 | (user32.MapVirtualKeyW(0x10, 0) << 16))
-            post_step(hwnd, 'key', str(vk), tag)
+            post_step(hwnd, 'key', str(vk), tag, held, send, pause)
             if shift:
                 post(WM['keyup'], 0x10, 1 | (user32.MapVirtualKeyW(0x10, 0) << 16) | (3 << 30))
-            time.sleep(0.03)
+            pause(0.03)
     else:
         raise SystemExit(f'--input: unknown step {op!r}')
 

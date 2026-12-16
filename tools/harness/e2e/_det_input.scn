@@ -1,0 +1,40 @@
+name: phase 4's control: clicks and keys on the login screen and its account pages, delivered and shot by frame (framesched.py)
+# Named only. Run under the clock layer (D3D8SHOT_CLOCK=virtual): two runs must give the same draw logs and pixels at
+# every shot and the same '@frame input:' lines in d3d8shot_stamps.log (test-plan section 11). Nothing is logged in:
+# the only outside input is antprox's version check.
+timeout: 300
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+# The movie plays to its end: skipped by a click (_login's way), the first login screen's backdrop picture differs in
+# every run though its draw log, input and file opens are equal (measured 2026-12-16; not the input's doing: the
+# same frames, not attributed further)
+wait-event proxy 'fa_fe01a\.ini' within 120
+wait-quiet proxy 0.5 within 20
+shot det_login
+click gadget login.username
+text tester
+wait-quiet proxy 0.5 within 20
+shot det_user
+click gadget login.password
+text secret
+key backspace
+wait-quiet proxy 0.5 within 20
+shot det_password
+key tab
+after 90 shot det_tabbed
+# the account menu: the button takes a click only after the pointer rested on it
+move gadget login.account
+alive 1
+click gadget login.account
+wait-quiet proxy 1.0 within 20
+shot det_account_menu
+click gadget acct.register
+wait-quiet proxy 1.5 within 30
+shot det_register
+click gadget reg.continue
+wait-quiet proxy 1.5 within 30
+shot det_register_page2
+click gadget reg.cancel
+after 120 proxy '^input: replayed mouse 0x202 at 566, 802' shot det_register_cancel
+wait-quiet proxy 1.5 within 30
+shot det_back
