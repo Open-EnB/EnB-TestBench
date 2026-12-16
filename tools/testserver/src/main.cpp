@@ -11,7 +11,9 @@
 // does, so each server (and the client pointed at it) has a loopback address of its own. --ready names a file
 // written once everything listens ("address=..." and the ports, one per line). --pace wall advances the clock
 // by the host's elapsed time (the driver below, standing in until the client's virtual clock drives it);
-// --pace manual advances it only on the control port's "advance N" (lines: "advance N", "time", "quit").
+// --pace manual advances it only on the control port's lines: "advance N" (by N ms), "sync T" (to T, then serve
+// everything already received before answering: the network gate's server half), "time", "quit"; each is
+// answered "t=NOW".
 #include "clock.h"
 #include "cord_service.h"
 #include "msglog.h"
@@ -173,6 +175,7 @@ struct TextConnection {
     std::string reply;
     std::size_t sent = 0;
     bool done = false;
+    bool waiting = false; // control: a "sync" not answered yet
 };
 
 class Server {
@@ -225,7 +228,8 @@ public:
     [[nodiscard]] bool quit() const { return quit_; }
 
     // One pass: waits up to wait_ms (host time, only a bound on blocking) for any socket, then serves them all.
-    void poll(int wait_ms) {
+    // Returns how many sockets were ready (0: none within wait_ms).
+    int poll(int wait_ms) {
         fd_set reads;
         fd_set writes;
         FD_ZERO(&reads);
@@ -252,7 +256,7 @@ public:
         master_.pump();
         sector_.pump();
         if (ready <= 0) {
-            return;
+            return 0;
         }
         if (FD_ISSET(auth_, &reads)) {
             accept_http();
@@ -286,6 +290,25 @@ public:
             }
         }
         std::erase_if(controls_, [](const TextConnection &c) { return c.done; });
+        return ready;
+    }
+
+    [[nodiscard]] bool sync_waiting() const {
+        return std::any_of(controls_.begin(), controls_.end(), [](const TextConnection &c) { return c.waiting; });
+    }
+
+    // A sync's end: everything received is served (the caller polled until no socket was ready), the EA-UDP
+    // services pumped at the new time, then the answer, so the test knows the server's replies are on the wire
+    void finish_sync() {
+        master_.pump();
+        sector_.pump();
+        for (auto &c : controls_) {
+            if (c.waiting) {
+                c.waiting = false;
+                const std::string reply = "t=" + std::to_string(clock_.now_ms()) + "\n";
+                send(c.socket, reply.data(), static_cast<int>(reply.size()), 0);
+            }
+        }
     }
 
 private:
@@ -678,6 +701,16 @@ private:
                 std::uint64_t ms = 0;
                 words >> ms;
                 clock_.advance(ms);
+            } else if (verb == "sync") {
+                // the network gate's server half (test-plan section 11, point 4): the clock to T (it never goes
+                // back), then everything already received is served before the answer (finish_sync)
+                std::uint64_t t = 0;
+                words >> t;
+                if (t > clock_.now_ms()) {
+                    clock_.advance(t - clock_.now_ms());
+                }
+                c.waiting = true;
+                continue;
             } else if (verb == "quit") {
                 quit_ = true;
             }
@@ -843,6 +876,11 @@ int run(int argc, char **argv) {
     auto last = std::chrono::steady_clock::now();
     while (!server.quit()) {
         server.poll(10);
+        while (server.sync_waiting()) { // a sync: serve until nothing is left to read, then answer
+            if (server.poll(0) == 0) {
+                server.finish_sync();
+            }
+        }
         if (o.pace == "wall") {
             const auto now = std::chrono::steady_clock::now();
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count();

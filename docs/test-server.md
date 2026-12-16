@@ -145,8 +145,10 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
   driver moves it by the host's elapsed time with `--pace wall`, or only on the control port's `advance N` with
   `--pace manual` (the hook for the network gate of §11's design, point 4).
 - Listeners on its address: the account login (HTTP, 3800), the global server (TCP 3805), the master (EA-UDP:
-  handshake port 3801, data port 3101), a sector (EA-UDP: 3500, data 3102), the control port (TCP 3899:
-  `advance N`, `time`, `quit`). The two EA-UDP services (`src/cord_service.*`) run EnB-Next's `CordConnection`
+  handshake port 3801, data port 3101), a sector (EA-UDP: 3500, data 3102), the control port (TCP 3899, lines
+  answered `t=NOW`: `advance N` by N ms; `sync T` to time T, then everything already received is served and the
+  EA-UDP services pumped before the answer, so the caller knows the server's replies are on the wire: the network
+  gate's server half, §11 point 4, for the layer to call at each frame once the clocks are coupled; `time`; `quit`). The two EA-UDP services (`src/cord_service.*`) run EnB-Next's `CordConnection`
   server side per client port: ACK1 / ACK2 leave from the handshake port, everything else from the data port; the
   cookies come from a counter, so every run sends the same. Each CORD message holds game packets (the TCP frame
   layout); every packet is logged, the datagrams and acks under them are not. The master answers MASTER_JOIN (0x35)
@@ -164,7 +166,7 @@ as `DETNET_SERVER`. No start lock is needed: binding is the claim.
   side of both transports: the account login, the global server's key exchange, RC4 and messages to the ticket, the
   master's EA-UDP handshake and MASTER_JOIN, the sector's handshake, LOGIN, the recorded entry to START,
   LOGOFF_REQUEST) in lock-step with the server under `--pace manual` (each step of its clock is sent to the control
-  port as `advance N`), twice, and compares the two server logs with their time column: SAME (jupiter_karen 682
+  port as `sync T`), twice, and compares the two server logs with their time column: SAME (jupiter_karen 682
   lines, station_karen 366 lines, 2026-12-16; logcmp masks the server's own loopback address, which a run picks).
   Its random input is fixed. `--python` runs the older `selftest.py` (the login and the global server only).
 

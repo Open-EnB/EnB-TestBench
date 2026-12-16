@@ -1,6 +1,6 @@
 // The test server's self-test in C++: the client's whole path without the game, on EnB-Next's client side of
 // the transports, in lock-step with a server started with --pace manual (every step of this program's clock is
-// also sent to the server's control port as "advance N", so the two clocks never part):
+// also sent to the server's control port as "sync T", so the two clocks never part):
 //   GET /AuthLogin -> the global server (TcpStreamConnection::client: RSA, RC4): VERSION, GLOBAL_CONNECT (expects
 //   GLOBAL_LOGIN and GLOBAL_AVATAR_LIST), GLOBAL_TICKET_REQUEST for slot 0 -> the master over EA-UDP
 //   (CordConnection::client): MASTER_JOIN, expects CLIENT_REDIRECT -> the sector: LOGIN, then reads until START
@@ -67,10 +67,11 @@ SOCKET tcp_connect(std::uint16_t port) {
     return s;
 }
 
-// One step of the shared clock: this program's and, through the control port, the server's
+// One step of the shared clock: this program's and, through the control port's "sync", the server's (which
+// answers once it has served everything this program sent before the step)
 void tick() {
     g_clock.advance(static_cast<std::uint64_t>(g_step));
-    const std::string line = "advance " + std::to_string(g_step) + "\n";
+    const std::string line = "sync " + std::to_string(g_clock.now_ms()) + "\n";
     send(g_control, line.data(), static_cast<int>(line.size()), 0);
     char reply[64];
     if (recv(g_control, reply, sizeof(reply), 0) <= 0) {
