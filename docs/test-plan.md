@@ -486,3 +486,44 @@ The server grows after 3S in the order of the scenarios (station entry and the t
 **Abandon** if after phases 1-3S retail against retail still differs in ways the census cannot attribute (driver
 timing, heap-ordered draws out of reach), or the barrier deadlocks the client where a hook cannot help; the store
 and the checker on the main branch stay as they are throughout.
+
+### Status (2026-12-16 morning, the first night's run)
+
+Built and merged on `det/lockstep` (not pushed): the clock layer (`detclock.c`: the census, the virtual clock, the
+loader barrier, the Get_Milliseconds rebase, lock-spin waits out of the clock, the key seed's inputs fixed;
+`docs/determinism-census.md`), input and shots at scheduled frames (e2e `at N` / `after N`), Miles' position queries
+on the virtual clock (mss32log), every session from the instance's pristine files (fixstart), the exact checker
+(`baseline.py verify --exact`, `compare-runs`: every shot, draw log with texture matrices, audio item with its
+frame, both packet directions from the test server's log; never a SAME over nothing), `detswitches.py` and
+`e2e.py --det` / `detrun.py` (one flag for the whole layer), and the test server (`tools/testserver/`, C++,
+EnB-Next as a submodule; `docs/test-server.md`): login, character select and create, master and sector over
+EA-UDP, recorded playback with handoffs, in-process redirect (detnet: the client's ini reads served from memory, no
+disk or registry change), and the network gate (the server on the client's virtual clock).
+
+Measured (retail = 249f8524, ours = client-exact of 2026-12-14; every figure an exact comparison):
+
+| What | Retail against retail | Ours against retail |
+|---|---|---|
+| Movie and login page (`_det_idle`, `_det_login`, fixed frames) | equal, draw logs and pixels (18 / 18; 10 / 10 with the rebase) | equal |
+| UI-01 / character select on the test server, gate on (`ts_charselect`, `ts_charcreate`), 3 runs each | equal: every shot, draw log and pixel; server log equal to the virtual ms, the key exchanges byte-equal | equal |
+| UI-02 (`ts_account`) | 48 / 48 shots equal within one path; the character-select slot click splits runs two ways (5 / 9 of 14), not attributed | the same |
+| The default set (26 scenarios) on the test server's playback, `--det`, gate on, one session each | 11 / 26 SAME; 15 DIFF | 22 / 26 SAME; 4 DIFF |
+| The same set with the old checker against the store (2026-12-14 control) | 1 / 26 | 0 / 26 |
+
+What the default set's DIFFs are (`.work/detrun/final-gate` in the main checkout):
+- retail-2 took one UI sound one frame later than retail-1 (`SR_scifielectronic42.wav`, pda_pages); from there on
+  its frames are one step apart, and the planet (draws 7-9, server time) and that sound differ in 12 scenarios.
+  Ours matched retail-1 there and differs in pda_pages only by that sound's frame. One 1-frame jitter source is left.
+- the sector LOGIN carries 8 bytes of client heap pointers (96-103) in every run; ours also differs in byte 128.
+- play1 and play6: whole-frame differences in the flight; under the virtual clock play1's ship never reaches its
+  warp target (its `expect-ink` fails on all three runs, retail and ours alike, 208 against 250).
+
+Open, in order:
+1. The 1-frame jitter (the UI sound in pda_pages; the slot-click split in ts_account; probably one cause).
+2. The flight under the virtual clock (play1's warp target): the clock changes what the client does there.
+3. The client's own garbage bytes in messages (LOGIN 96-103, GLOBAL_CREATE_CHARACTER's name leftovers): mask them
+   by message field in the exact compare, with evidence that the server ignores them.
+4. Ours' LOGIN byte 128 and GLOBAL_CREATE_CHARACTER 528-538 (garbage in one run of three, zero in retail): an
+   uninitialized field in the reconstruction? (EnB §4 F).
+5. The store captured again under `--det` (phase 6) once 1-2 are fixed; then the live scenarios moved to the test
+   server in the order they need it.
