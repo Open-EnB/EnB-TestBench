@@ -655,6 +655,25 @@ textures' batch draws 266 against 211 every frame; at 4433 a stage-1 texture off
 play1_p52's 1 pixel (draw 44, stage 0 m[8] 0.8072486 against 0.8072481). A particle count client-exact gets wrong
 (or reads from memory laid out differently): for the EnB client.
 
+## EnB-Next's transitional build (builder tnext, 2026-12-16)
+
+The port's client is built with the current MSVC and links the UCRT statically, so the switches `detcensus.py barrier`
+derives by byte patterns needed their own patterns, and two hooks in the layer needed the UCRT's shapes:
+
+- **Its `_ftime` read the wall clock.** The UCRT takes `GetSystemTimePreciseAsFileTime` through `GetProcAddress`,
+  which the layer did not hook. `Xtime` (CordMgr's handshake resends) then ran on real time under `--det`: SYN1 went
+  again once a real second, `world_entry` took 140 s against retail's 33 s and the sector LOGIN came 98 virtual ms
+  late. Hooked now; the same run takes 38 s with retail's server timeline to the ms.
+- **The release thread** is recognised from the UCRT's thread block (its start first, not at `_tiddata` +0x48).
+- **No one-shot lightmap worker** (`Update_Lightmap_ManualThreaded`): `D3D8SHOT_BARRIER_EXIT=0`.
+- **No LOD trace** for it yet (`Optimize_LODs` has no `mov eax, [ObjectArray]` to patch).
+- `uilookup.py`'s struct offsets are retail's: it finds no gadget in this build, so compare with
+  `ENB_E2E_LOOKUP=0` on both sides.
+
+The default set, retail x2 and transitional x2 (`detrun --parallel 3`): retail 26 / 26 SAME; transitional against
+itself 23 / 26 (play1, play1_windows and play6: heap pointers in the LOGIN's unset `Name`); against retail 0 / 26,
+from view and world matrices some ulps apart (all 26), particles (play1, play1_windows, play6) and textures.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
