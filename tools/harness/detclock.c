@@ -29,6 +29,8 @@
 **                   742835), FRAME: the return address after SpaceClientClass::Render's own call of it (retail
 **                   7446FD, the frame's loading render, which keeps its step). The nearer of the two on the stack
 **                   above the Present decides (below at Load_Present)
+**   (always, virtual) the main thread's sleeps and timed waits called from Miles (mss32*, *.m3d, *.asi, *.flt) do
+**                   not move the virtual clock either: Miles waiting for its own timer thread (Miles_Wait, below)
 **   D3D8SHOT_BARRIER_LOADER SITE,QUEUE (hex): the frame barrier for the texture loader (phase 2, below). SITE: the
 **                   return address in LoaderThreadClass::Thread_Function after its Switch_Thread call (the loader's
 **                   wait, the census's ra2), QUEUE: the address of _BackgroundQueue's root node (empty when its Next
@@ -653,6 +655,23 @@ static int No_Advance(DWORD *raslot, int nargs)
 	return 0;
 }
 
+/* Miles' own waits on the main thread (2026-12-16, builder jitter): AIL_close_stream, from
+   SoundStreamHandleClass::End_Sample (retail 0xA03320), sometimes Sleep(1)s inside Miles (mss32r.dll+0x219ED) until
+   Miles' timer thread (real time) has left the stream's service; one ts_account run of five did, at frame 13192, and
+   its in-frame clock reads were 1 ms on from there (a UV mapper 1 ulp apart at the next shot). The count is Miles'
+   thread's timing, not the program's pacing: like a no-advance wait, such a sleep or timed wait whose caller is in a
+   Miles module only passes the barrier */
+static int Miles_Wait(DWORD ra)
+{
+	int m = Module_Of(ra), n;
+	const char *name;
+	if (m < 0) return 0;
+	name = Modules[m].name;
+	n = (int)strlen(name);
+	if (!_strnicmp(name, "mss32", 5)) return 1;
+	return n > 4 && (!_stricmp(name + n - 4, ".m3d") || !_stricmp(name + n - 4, ".asi") || !_stricmp(name + n - 4, ".flt"));
+}
+
 /* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real); a no-advance wait
    (above) only passes the barrier */
 static void Main_Wait_Ex(DWORD ms, int advance)
@@ -677,11 +696,6 @@ static void Main_Wait_Ex(DWORD ms, int advance)
 	SpinReads = 0;
 	LeaveCriticalSection(&Lock);
 	SetLastError(err);
-}
-
-static void Main_Wait(DWORD ms)
-{
-	Main_Wait_Ex(ms, 1);
 }
 
 /* D3D8SHOT_CLOCK_LOADPRESENT: whether this Present is the loading screen's render inside the packet loop
@@ -722,14 +736,16 @@ static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms)
 static void WINAPI H_Sleep(DWORD ms)
 {
 	Count(F_SLEEP, ((DWORD *)&ms) - 1, 1, ms, 1);
-	if (Main_Sleep(ms)) return;
+	if (Miles_Wait(((DWORD *)&ms)[-1])) Main_Wait_Ex(ms, 0);
+	else if (Main_Sleep(ms)) return;
 	REAL(F_SLEEP, void (WINAPI *)(DWORD))(ms);
 }
 
 static DWORD WINAPI H_SleepEx(DWORD ms, BOOL alertable)
 {
 	Count(F_SLEEPEX, ((DWORD *)&ms) - 1, 2, ms, 1);
-	if (!alertable && Main_Sleep(ms)) return 0;
+	if (Miles_Wait(((DWORD *)&ms)[-1])) Main_Wait_Ex(ms, 0);
+	else if (!alertable && Main_Sleep(ms)) return 0;
 	return REAL(F_SLEEPEX, DWORD (WINAPI *)(DWORD, BOOL))(ms, alertable);
 }
 
@@ -744,14 +760,14 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 		return r;
 	}
 	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;
-	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2));
+	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2) && !Miles_Wait(((DWORD *)&h)[-1]));
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
 
 static DWORD WINAPI H_WaitForMultipleObjects(DWORD n, const HANDLE *hs, BOOL all, DWORD ms)
 {
 	Count(F_WAITFORMULTIPLEOBJECTS, ((DWORD *)&n) - 1, 4, ms, 1);
-	Main_Wait(ms);
+	Main_Wait_Ex(ms, !Miles_Wait(((DWORD *)&n)[-1]));
 	return REAL(F_WAITFORMULTIPLEOBJECTS, DWORD (WINAPI *)(DWORD, const HANDLE *, BOOL, DWORD))(n, hs, all, ms);
 }
 
