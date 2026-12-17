@@ -631,9 +631,10 @@ static int Main_Sleep(DWORD ms)
 /* How long a barrier waits in real time for a thread before it gives up (counted, logged with every thread's place:
    real time let in). 2 s until 2026-12-16: under a loaded host (16 CPU burners beside 10 clients, #36) one loader
    task took longer, and the give-up let that run's main thread on before the task was done. Not every give-up is a
-   slow host: EnB-Next's transitional build gives up at Present 26408 of the default set in every run (2 s and 30 s
-   alike: the loader not parked, its queue not empty), and retail runs elsewhere (975, 2866, 28338): a loader that
-   cannot go on until the main thread does. The thread dump at a give-up (detclock.log) is there to say which */
+   slow host: EnB-Next's transitional build gave up at Present 26408 of the default set in every run, and retail runs
+   elsewhere (975, 2866, 28338): a main thread waiting at the barrier inside a lock spin while it held the lock the
+   loader needed (resolved: a no-advance wait no longer waits at the barrier, Main_Wait_Ex). The thread dump at a
+   give-up (detclock.log) is there to say which thread holds what */
 #define GIVEUP_MS	10000
 
 /* the loader parked at SITE with nothing queued. Parked is read between two reads of the wake count: a loader that
@@ -739,8 +740,8 @@ static int No_Advance(DWORD *raslot, int nargs)
    SoundStreamHandleClass::End_Sample (retail 0xA03320), sometimes Sleep(1)s inside Miles (mss32r.dll+0x219ED) until
    Miles' timer thread (real time) has left the stream's service; one ts_account run of five did, at frame 13192, and
    its in-frame clock reads were 1 ms on from there (a UV mapper 1 ulp apart at the next shot). The count is Miles'
-   thread's timing, not the program's pacing: like a no-advance wait, such a sleep or timed wait whose caller is in a
-   Miles module only passes the barrier */
+   thread's timing, not the program's pacing: such a sleep or timed wait whose caller is in a Miles module waits at the
+   barrier but does not move the clock (a no-advance wait does neither, Main_Wait_Ex) */
 static int Miles_Wait(DWORD ra)
 {
 	int m = Module_Of(ra), n;
@@ -964,8 +965,10 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 		if (!LoaderAtSite) return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 		InterlockedExchange((LONG *)&LoaderParked, 1);
 		r = REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
-		InterlockedIncrement((LONG *)&LoaderWakes);
+		/* Parked cleared before the wake is counted: a barrier that read Parked 1 and then the queue empty passes only if
+		   the count it read before is still the count after, and the loader cannot dequeue before the count moves */
 		InterlockedExchange((LONG *)&LoaderParked, 0);
+		InterlockedIncrement((LONG *)&LoaderWakes);
 		return r;
 	}
 	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;

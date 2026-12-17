@@ -189,7 +189,7 @@ while the loader was mid-task (a lookup's probes stamped in two frames: EnB-Next
 (`Thread_Safe_Set_Flag`'s Switch_Thread, the no-advance return address above the wait) parked the loader with its
 task already off the queue: 1-5 such waits a run in every build (`loader_spins` in detclock.json's barrier, each
 logged `barrier: the loader waits mid-task at frame F`); (b) a loader leaving its wait between the two reads and
-taking the last task looked idle. Now only the wait whose caller is SITE parks, and the barrier reads the loader's
+taking the last task looked idle. Now only the wait whose caller's caller is SITE (the return address after `Switch_Thread` in `LoaderThreadClass::Thread_Function`) parks, and the barrier reads the loader's
 wake count before and after Parked and the queue. A main-thread no-advance wait (a lock spin) no longer waits at
 the barrier either (below, the world's residue 4): its clock does not move, and holding SimpleFileFactoryClass's
 CriticalSection in Get_File it waited 10 s for a loader blocked on that CriticalSection (the give-ups at 976 and
