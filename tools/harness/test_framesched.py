@@ -42,6 +42,7 @@ def main():
             lines = f.read().split('\n')
         check('queue', [l.split()[:2] for l in lines if l], [['m', '160'], ['m', '163'], ['m', '166'], ['s', '360']])
         check('the tag and point', lines[1].split()[4:], ['50430001', '14000a'])
+        s.close()
 
         s.end, s.anchor = 100, 0
         check('quiet: no lines', s.quiet_frame([], 30), 130)
@@ -75,6 +76,7 @@ class HoldTest(unittest.TestCase):
         self.s = framesched.Schedule(self.dir.name, {})
 
     def tearDown(self):
+        self.s.close()
         del self.s.map
         self.dir.cleanup()
 
@@ -284,6 +286,7 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 0)
         s.map[0:4] = struct.pack('<i', 159)
         self.assertTrue(s.late(160))
+        s.close()
         del s.map
 
 

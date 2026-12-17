@@ -122,7 +122,7 @@ version (section 15).
 | `D3D8SHOT_INPUT`, `D3D8SHOT_INPUT_TAG` | `1` | `use_proxy` | core | Virtual input only, tagged input only (C-INP). |
 | `D3D8SHOT_DESKTOP` | `off` | `use_proxy` | core | The desktop rules (C-PRC-1 to C-PRC-3). |
 | `D3D8SHOT_TITLE_TAG` | text | `use_proxy` (`clientrun.window_tag`) | core | The title tag (C-PRC-7). |
-| `D3D8SHOT_CAMERA` | file | e2e's pilot steps | core, pilot scenarios only | View matrices (section 10.5). |
+| `D3D8SHOT_CAMERAMAP` | v1 on Windows: a mapping name | e2e `Session` | core, pilot scenarios only | View matrices (section 10.5). |
 | `MSS32LOG_FILE` | file | `Inst.use_audio_log` (`--audio`) | audio | The audio log (C-AUD). |
 | `ENB_DATA_ROOT` | folder | the launcher | core | The game data root, read-only (C-PRC-8). Proposed (native). |
 | `ENB_USER_ROOT` | folder | the launcher | core | The user and output root: settings, logs, chat (C-PRC-8). Proposed (native). |
@@ -353,9 +353,11 @@ These are shim-only or optional, and no comparison relies on them:
 - the draw dump (`D3D8SHOT_DUMP`);
 - the draws-stable trace (`D3D8SHOT_STABLE_TRACE`).
 
-The camera file (`D3D8SHOT_CAMERA`: `frame N view K of M: 16 floats`, rewritten every 2nd frame point) serves e2e's
-pilot steps (`walk-to`, `face`, `pose`). Those steps run live rather than by frame (`e2e.py`'s header), so they are
-outside the deterministic runs. A native client that runs pilot scenarios writes the same file.
+The camera channel (`D3D8SHOT_CAMERAMAP`; the block's layout is `tools/harness/camchan.py`'s, its text
+`frame N view K of M: 16 floats` lines, published every 2nd frame point before the hold) serves e2e's pilot steps
+(`walk-to`, `face`, `pose`): live, or by frame in lock-step (`framepilot.py`). No file is written at a frame point
+(a file rewritten every other frame was scanned by the host's on-access scanner each time); e2e writes `camera.txt`,
+the last publication, when the session closes. A native client that runs pilot scenarios publishes the same block.
 
 ## 11. Network (network)
 

@@ -1,9 +1,9 @@
 """The pilot steps by frame (docs/test-server.md section 12, phase 8): e2e.py's walk-to, face, hold, rdrag, pose,
 pose-mark and expect-pose under the frame schedule (framesched.py), so a run that steers by the camera repeats.
 
-e2e.py's Pilot steers on real time: it reads the proxy's camera file while the client runs and posts its input at
+e2e.py's Pilot steers on real time: it reads the proxy's camera channel while the client runs and posts its input at
 once, so where a decision lands depends on the host's pace. FramePilot runs the same loops in lock-step with the
-client: the client is held at an even frame F (the hold: framesched.Schedule.manual), the camera file then holds F's
+client: the client is held at an even frame F (the hold: framesched.Schedule.manual), the channel then holds F's
 view (d3d8shot.c writes it at every even Present, before the hold), the loop decides from that pose, its input is
 queued for frame F + 1 and the client let go to the next even frame it must see. Every duration is a count of
 frames (60 a second, the virtual clock's), so the decisions are a function of the frames the client drew: two runs of
@@ -32,7 +32,7 @@ def wrap(deg):
 
 
 def parse_camera(text):
-    """(frame, the first view's 16 floats) of a camera file's text, or None."""
+    """(frame, the first view's 16 floats) of a camera publication's text, or None."""
     m = re.match(r'frame (\d+) view 0 of \d+:(.*)', text.split('\n', 1)[0])
     if not m:
         return None
@@ -57,7 +57,7 @@ def pose_of(frame, v, trail):
 
 
 class Client:
-    """What FramePilot needs from a run: the schedule, the window, the camera file, a liveness check and the keys
+    """What FramePilot needs from a run: the schedule, the window, the camera channel, a liveness check and the keys
     held. Tests give a fake."""
 
     def __init__(self, sched, hwnd, camera, tick, held, key_message):
@@ -65,11 +65,7 @@ class Client:
         self.key_message = key_message
 
     def read_camera(self):
-        try:
-            with open(self.camera) as f:
-                return f.read()
-        except OSError:
-            return ''
+        return self.camera.read()
 
 
 class FramePilot:
@@ -78,7 +74,7 @@ class FramePilot:
     REACH = 560
     COAST = 4.5
     CX, CY = 640, 512
-    STEP = 2                # frames between two looks (the camera file is written at every 2nd Present)
+    STEP = 2                # frames between two looks (the camera is published at every 2nd Present)
     STILL = 36              # frames without a move that make the avatar still (0.6 s)
     MIN_PULSE = 4           # frames: face's shortest turn pulse
 
@@ -95,7 +91,7 @@ class FramePilot:
         return self._to(f + (f & 1), within)
 
     def _to(self, frame, within=60.0):
-        """Lets the client draw up to FRAME (even) and waits for the camera file to show it there."""
+        """Lets the client draw up to FRAME (even) and waits for the camera channel to show it there."""
         s = self.c.sched
         s.allow(frame)
         end = time.time() + within

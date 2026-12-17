@@ -90,7 +90,8 @@ class Schedule:
         self.stamps = os.path.join(out, 'd3d8shot_stamps.log')
         self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}'
         self.map = mmap.mmap(-1, 8, tagname=self.name)    # the frames presented; the hold's limit (0: none)
-        open(self.queue, 'w').close()
+        # one handle for the session: an open and close per write made Defender scan the queue each time
+        self.queue_file = open(self.queue, 'wb', buffering=0)
         self.hold = env.get('ENB_E2E_HOLD') != '0'
         self.lease = int(env.get('ENB_E2E_LEASE') or LEASE)
         self.limit = 0              # the last frame the client may draw (written to the map); 0 until the first step
@@ -217,8 +218,11 @@ class Schedule:
         return target <= self.frame() + 1
 
     def _write(self, lines):
-        with open(self.queue, 'ab') as f:           # one write: the proxy reads complete lines only
-            f.write(''.join(l + '\n' for l in lines).encode('ascii'))
+        # one write (unbuffered): the proxy reads complete lines only
+        self.queue_file.write(''.join(l + '\n' for l in lines).encode('ascii'))
+
+    def close(self):
+        self.queue_file.close()
 
     def input(self, hwnd, messages, target):
         """messages: [(seconds after the one before, message, wParam, lParam)] as clientrun.post_step sends them;
