@@ -1,10 +1,10 @@
 """camchan.py: the camera channel's reader (the publisher is its model of d3d8shot.c Camera_Publish)."""
 import os
-import struct
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import camchan  # noqa: E402
@@ -51,6 +51,24 @@ class CameraChannelTest(unittest.TestCase):
         other.publish(text(2))
         self.assertEqual(self.c.raw(), text(2))
         self.assertEqual(self.c.env(), {'D3D8SHOT_CAMERAMAP': self.c.name})
+
+    def test_two_channels_made_at_once_are_apart(self):
+        with mock.patch('time.monotonic_ns', return_value=1):       # both within one timer tick
+            a, b = camchan.CameraChannel(), camchan.CameraChannel()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        self.assertNotEqual(a.name, b.name)
+        a.publish(text(2))
+        self.assertEqual(b.raw(), b'')
+        b.publish(text(4))
+        self.assertEqual((a.raw(), b.raw()), (text(2), text(4)))
+
+    def test_the_publication_outlives_the_writer(self):
+        writer = camchan.CameraChannel(self.c.name)
+        writer.publish(text(2))
+        writer.publish(text(4))
+        writer.close()                                  # the client is gone: its handle on the block with it
+        self.assertEqual(self.c.raw(), text(4))
 
     def test_a_writer_killed_midway_leaves_the_last_publication(self):
         self.c.publish(text(2))

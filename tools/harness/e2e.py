@@ -97,7 +97,7 @@ The format (one step a line, '#' comments, shell-style quoting):
                                   took; fails when the step starts more than SINCE_LATE past that point
     walk-to X,Y [tol T] [within S]  a starbase: the avatar walks to X,Y (the room's floor plane, units of the
                                   client's camera) in a closed loop on the camera the proxy reports each frame
-                                  (D3D8SHOT_CAMERA): turn towards the point (right button drag), hold the walk key,
+                                  (D3D8SHOT_CAMERAMAP): turn towards the point (right button drag), hold the walk key,
                                   correct on the way, stop within T (default 2); fails when the avatar does not
                                   move for 2 s (a wall: give a waypoint) or after S (default 30 s)
     face YAW [tol D] [within S]   turn until the camera looks along YAW degrees (default tolerance 2): what a
@@ -1076,9 +1076,13 @@ class Events:
         if log is None or log.path != path:
             if log is not None:
                 log.close()
-            log = self.tails[src] = tail.Tail(path)
+            log = self.tails[src] = tail.Tail(path, restarted=lambda src=src: self._restart(src))
             log.pos = self.pos[src]
         return contextlib.nullcontext(log)
+
+    def _restart(self, src):
+        """The source's log is read from its start again (truncated): the partial line was the old text's."""
+        self.pos[src], self.part[src] = 0, ''
 
     def poll(self):
         for src, path in self.files.items():
@@ -2287,6 +2291,7 @@ class Session:
             time.sleep(0.25)
         # the client's last camera publication, as the camera.txt the runs keep (baseline.py LOGS)
         self.camera.save(os.path.join(self.out, 'camera.txt'))
+        self.camera.close()
         while os.path.exists(self.proxy):
             try:
                 os.remove(self.proxy)

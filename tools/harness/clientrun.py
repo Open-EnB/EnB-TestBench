@@ -1092,6 +1092,7 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
     listener = None
     last_input, killed, self_exit = None, None, False
     a, pid, start = start_antprox(inst, out, env, args)
+    antprox_log, said = tail.Tail(os.path.join(out, 'antprox.out')), b''    # opened at the first read
     try:
         print(f'antprox pid {a.pid}, client pid {pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
         if messages and pid:
@@ -1101,7 +1102,6 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
         hwnd, t0, pending = None, None, list(steps)
         end = time.time() + seconds
         seen = 0
-        antprox_log, said = tail.Tail(os.path.join(out, 'antprox.out')), b''
         while time.time() < end:
             if time.time() - seen > 1:
                 seen = time.time()
@@ -1122,8 +1122,8 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
             time.sleep(0.05)
         if pending:
             print(f'input: {len(pending)} steps not sent')
-        antprox_log.close()
     finally:
+        antprox_log.close()
         # D207: a client (or antprox) that exited by itself was not killed; exit_report reads killed=None as that
         killed = None if self_exit else datetime.datetime.now()
         if pid:

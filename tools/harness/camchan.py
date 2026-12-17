@@ -10,6 +10,7 @@ pad, char text[2][TEXT]. The proxy fills the other slot and raises count after i
 after copying a slot has a whole one (read() retries otherwise), and a client killed while writing leaves the last
 publication intact.
 """
+import itertools
 import mmap
 import os
 import struct
@@ -18,11 +19,12 @@ import time
 TEXT = 4096                     # d3d8shot.c CAMERA_TEXT
 HEADER = 16
 SIZE = HEADER + 2 * TEXT
+_serial = itertools.count()     # in the block's name: monotonic_ns() alone repeats within a timer tick (15.6 ms)
 
 
 class CameraChannel:
     def __init__(self, name=None):
-        self.name = name or f'enb-camera-{os.getpid()}-{time.monotonic_ns()}'
+        self.name = name or f'enb-camera-{os.getpid()}-{time.monotonic_ns()}-{next(_serial)}'
         self.map = mmap.mmap(-1, SIZE, tagname=self.name)     # the proxy opens the same block by this name
 
     def env(self):

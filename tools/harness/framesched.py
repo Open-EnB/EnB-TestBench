@@ -40,6 +40,7 @@ key `, play1_windows' tabs). So e2e also writes the last frame the client may dr
 The limit only rises. Held, the client's virtual clock stands (nothing the client reads moves); only real time passes.
 """
 import contextlib
+import itertools
 import math
 import mmap
 import os
@@ -52,6 +53,7 @@ LEAD = 15           # a click-until queues its next click this many frames befor
 LEASE = 30          # the hold: frames the client may run past the frame e2e last saw, while e2e waits
 SETTLE = 0.25       # seconds e2e reads on with the client held at a click-until's cap (until_cap) before going on
 EXCLUDED = ('gadgets', 'mark', 'trigger')   # 'frame N: <word>' lines e2e's own requests cause at any frame
+_serial = itertools.count()     # in the frame map's name: monotonic_ns() alone repeats within a timer tick
 
 
 def wanted(env):
@@ -88,7 +90,7 @@ class Schedule:
         self.quantum = int(env.get('ENB_E2E_FRAME_Q') or 60)
         self.queue = os.path.join(out, 'input.queue')
         self.stamps = os.path.join(out, 'd3d8shot_stamps.log')
-        self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}'
+        self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}-{next(_serial)}'
         self.map = mmap.mmap(-1, 8, tagname=self.name)    # the frames presented; the hold's limit (0: none)
         # one handle for the session: an open and close per write made Defender scan the queue each time
         self.queue_file = open(self.queue, 'wb', buffering=0)

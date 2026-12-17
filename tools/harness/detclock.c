@@ -1467,10 +1467,14 @@ static void Write_Census(void)
 	}
 	Census_Add("]\n}\n");
 	if (LdrUnlockLoaderLock_) LdrUnlockLoaderLock_(0, cookie);
-	/* one write over the old text (a program killed by PID cannot stop inside it), then what is left of a longer
-	   old text cut off */
+	/* one write over the old text, then what is left of a longer old text cut off, only after a whole write. A
+	   program killed by PID finishes a write it is in, but may be killed between the write and the cut: then, when the
+	   new text is shorter than the old (threads or modules gone: seldom), the file is left with the old one's tail and
+	   does not parse (detrun's health line counts nothing from it) */
 	SetFilePointer(CensusFile, 0, NULL, FILE_BEGIN);
-	if (CensusLen && WriteFile(CensusFile, CensusText, CensusLen, &written, NULL)) SetEndOfFile(CensusFile);
+	if (CensusLen && WriteFile(CensusFile, CensusText, CensusLen, &written, NULL) && written == CensusLen) {
+		SetEndOfFile(CensusFile);
+	}
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -1842,6 +1846,7 @@ void Detclock_Exit(void)
 	if (FrameFile) { fflush(FrameFile); fclose(FrameFile); FrameFile = NULL; }
 	if (CallFile) { fflush(CallFile); fclose(CallFile); CallFile = NULL; }
 	Write_Census();
+	if (CensusFile != INVALID_HANDLE_VALUE) { CloseHandle(CensusFile); CensusFile = INVALID_HANDLE_VALUE; }
 	Clog("detclock: exit after %lu Presents, virtual %.3f ms\n", Presents, (double)(__int64)Now / U_PER_MS);
 	if (LogFile) { fclose(LogFile); LogFile = NULL; }
 }

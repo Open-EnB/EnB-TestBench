@@ -3,6 +3,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import clientrun
 import e2e
@@ -277,6 +278,18 @@ class HoldTest(unittest.TestCase):
         self.s.waited(100)
         self.s.allow(162)
         self.assertEqual(self.limit(), 162)
+
+    def test_two_schedules_made_at_once_are_apart(self):
+        with mock.patch('time.monotonic_ns', return_value=1):       # both within one timer tick
+            with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+                one, two = framesched.Schedule(a, {}), framesched.Schedule(b, {})
+                self.addCleanup(one.map.close)
+                self.addCleanup(two.map.close)
+                self.assertNotEqual(one.name, two.name)
+                one.map[0:4] = struct.pack('<i', 7)
+                self.assertEqual((one.frame(), two.frame()), (7, 0))
+                one.close()
+                two.close()
 
     def test_off(self):
         s = framesched.Schedule(self.dir.name, {'ENB_E2E_HOLD': '0'})

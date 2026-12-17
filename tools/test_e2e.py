@@ -798,6 +798,23 @@ class CameraTrackTest(unittest.TestCase):
         cam.close()
 
 
+class EventsTruncationTest(unittest.TestCase):
+    def test_a_truncated_log_is_read_from_its_start(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'stubs.log')
+            ev = e2e.Events({'stubs': path})
+            try:
+                with open(path, 'wb') as f:
+                    f.write(b'first life, a long line\nhalf')
+                ev.poll()
+                with open(path, 'wb') as f:
+                    f.write(b'second\n')
+                ev.poll()
+                self.assertEqual([x[2] for x in ev.lines], ['first life, a long line', 'second'])
+            finally:
+                ev.close()
+
+
 class GateRowsTest(unittest.TestCase):
     def test_rows_as_they_are_appended(self):
         with tempfile.TemporaryDirectory() as d:
