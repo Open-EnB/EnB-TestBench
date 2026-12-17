@@ -48,6 +48,18 @@ class LogcmpTest(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertIn('SAME (3 lines)', out)
 
+    def test_address_only_in_its_messages(self):
+        """The address's bytes are masked in the galaxy entry and CLIENT_REDIRECT only, byte-aligned: a recorded
+        payload that holds the same bytes by chance (sb_vendor's ITEM_BASE) stays as it is."""
+        log = ['t=0 #1 server -- scenario "s", listening on 127.0.0.4: auth 3800\n',
+               't=1 #2 master#1 -> CLIENT_REDIRECT (0x0036) 10 bytes | 2e040400007f0d0c\n',
+               't=2 #3 Sector connection #1: sent ITEM_BASE 0x0025, 8 bytes | 000400007f410000\n',
+               't=3 #4 master#1 -> CLIENT_REDIRECT (0x0036) 10 bytes | 0040400007f0\n']
+        out = logcmp.mask(log, False)
+        self.assertTrue(out[1].endswith('| 2e04xxxxxxxx0d0c'))
+        self.assertTrue(out[2].endswith('| 000400007f410000'))
+        self.assertTrue(out[3].endswith('| 0040400007f0'))       # not byte-aligned
+
     def test_time_column(self):
         """The time column counts only with --time."""
         with tempfile.TemporaryDirectory() as d:

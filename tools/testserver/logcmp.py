@@ -22,6 +22,24 @@ def lines(path, keep_time):
         return mask(f, keep_time)
 
 
+# the messages whose payload holds the server's address: only there are its bytes masked (a recorded payload, a
+# vendor's ITEM_BASE in sb_vendor, can hold the same four bytes by chance: 04 00 00 7f in an item's data)
+ADDRESS_CARRIERS = re.compile(r'\b(GLOBAL_AVATAR_LIST|CLIENT_REDIRECT)\b')
+
+
+def _mask_bytes(payload, packed):
+    """PAYLOAD (hex) with every byte-aligned PACKED (hex) written xxxxxxxx."""
+    out, i = [], 0
+    while True:
+        j = payload.find(packed, i)
+        while j >= 0 and j % 2:
+            j = payload.find(packed, j + 1)
+        if j < 0:
+            return ''.join(out) + payload[i:]
+        out.append(payload[i:j] + 'x' * len(packed))
+        i = j + len(packed)
+
+
 def mask(log, keep_time):
     """A server log's lines; the server's own loopback address (its first line names it: each run picks the first free
     one) is written ADDR, and its little-endian bytes in a payload (the galaxy entry, CLIENT_REDIRECT) xxxxxxxx."""
@@ -35,7 +53,9 @@ def mask(log, keep_time):
                 packed = bytes(int(x) for x in reversed(m.groups())).hex()
         if address:
             head, bar, payload = line.partition(' | ')
-            line = head.replace(address, 'ADDR') + bar + payload.replace(packed, 'x' * 8)
+            if ADDRESS_CARRIERS.search(head):
+                payload = _mask_bytes(payload, packed)
+            line = head.replace(address, 'ADDR') + bar + payload
         if not keep_time:
             line = re.sub(r'^t=\d+ ', '', line)
         out.append(line)
