@@ -819,6 +819,15 @@ main thread interleave: the default set's two stored retail runs order 80,318 op
 | p37b (sb_buysell x4) | equal |
 | builder live's rep (client-exact against retail): sb_talk, sp_flight, sp_warp | equal |
 
+**On load events (contract 1.2 section 13.5, 2026-12-17).** G2a now compares the load events first: `disccmp.py`
+and `baseline.py compare-runs` / `verify --exact` (each scenario's frames). A binding (a) session's events are derived
+from its probe lines (`loadevents.py`); a binding (b) session (one that logs `load:` / `write:` lines) contributes its
+own, and its probe layer reads NOT COMPARED (O-EVT-3). For two binding (a) sessions the probe lines above are still
+compared, and reported apart. On the store (baselines-det 431e898), `compare-runs` of every stored pair (44 retail
+units: run 1 against run 2; transitional default: run 1 against runs 2 and 3) is SAME in every scenario, with both
+layers equal. EnB-Next's round 7 (binding (b)) has its load layer equal in all 26 default scenarios: with SRC against
+`next-transitional-7658cc59` (`verify --exact`, 26/26 SAME), and by the cross-client key against retail.
+
 ## The station's skin draws: ordered by heap addresses (#37, builder leaks, 2026-12-17)
 
 sb_buysell, sb_jobs_accept and sb_vendor draw the station avatars' skins (`DX8SkinFVFCategoryContainer::Render`:

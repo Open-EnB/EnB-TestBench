@@ -349,12 +349,18 @@ inside a function called thousands of times. `probelog.py` reads both
 sessions differ, so `compare-runs` stops at the first matrix. `python tools/harness/disccmp.py OURS RETAIL` compares
 only the discrete layers: packets per scenario (the test server's log), each shot's draw log as draw signatures
 (call, primitive type and counts, stride, FVF, texture content hashes, integer render and stage states) and
-audio.jsonl's events per frame without their float fields (volume/pan/rate apart), and the file opens per frame as
-a multiset (gate G2a, 2026-12-16: `d3d8shot_stamps.log`'s `CreateFileA("...", ...) = ok|failed` lines, the stub
-log's own left out; the order inside a frame is the texture loader's interleaving with the main thread and is not
-compared, which opens a frame has is; lines of a thread on real time, `@N/t`, are counted apart and not compared;
-a session without `d3d8shot_stamps.log` reads NOTHING COMPARED, naming the side, never "equal"; `--against` fails
-on new frames, a missing stamps file and new real-time-thread opens).
+audio.jsonl's events per frame without their float fields (volume/pan/rate apart). Gate G2a compares the file
+layers per frame as multisets (contract 1.2 section 13.5; the order inside a frame is the texture loader's
+interleaving with the main thread and is not compared, which events a frame has is):
+- **Load events**: derived by `loadevents.py` for a binding (a) session (retail, client-exact), the session's own
+  `load:` / `write:` lines for binding (b). The default is the cross-client key; `--src` adds SRC (O-EVT-2: within
+  one client).
+- **Probe lines** (two binding (a) sessions only): `d3d8shot_stamps.log`'s `CreateFileA("...", ...) = ok|failed`
+  lines, the stub log's own left out. Lines of a thread on real time, `@N/t`, are counted apart and not compared. A
+  binding (b) session's probe layer reads `NOT COMPARED` (O-EVT-3).
+
+A session without `d3d8shot_stamps.log` reads NOTHING COMPARED, naming the side, never "equal". `--against` fails on
+new load-event frames, new probe-line frames, a missing stamps file and new real-time-thread opens.
 `disccmp.py --against RETAIL OLD NEW` is the regression check of a primitive change: what NEW newly differs in that
 OLD did not (exit 1), and what it newly matches (unit tests: `tools/harness/test_disccmp.py`).
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
@@ -876,6 +882,22 @@ place each `--det` folder has `exact.json`: every stored run against every other
 line. `verify` fails when it is missing, does not cover the stored runs or holds a difference, so a retail run that
 stopped reproducing shows without the game. `verify --run` on a `--det` store compares exactly (`verify --exact`); a run
 that was not taken under `--det` reads NOT COMPARABLE.
+
+**The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
+events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from the first frame its
+steps fixed in e2e.log (an input's `frames N-`, an anchor, a quiet, a shot) to the next scenario's; the session's
+first scenario starts at frame 0 and also takes the real-time threads' frame-less loads. Two layers:
+- **Load events** (O-EVT-1): per frame, as multisets. A binding (a) run's events are derived from its CreateFileA
+  lines (`loadevents.py`, SIZE and HASH from the game data). A binding (b) run, one whose log holds a `load: ` or
+  `write: ` line, contributes its own lines. SRC is compared when both runs are one build kind (`retail`,
+  `client-exact`, `next-transitional`: O-EVT-2); otherwise the cross-client key is used.
+- **Probe lines**: for two binding (a) runs, the CreateFileA lines per frame as well. This is stricter (retail's
+  search order) and is reported apart. For a binding (b) run the line reads `probe lines NOT COMPARED (binding (b)
+  ...: O-EVT-3)`.
+
+A difference in either layer makes the scenario DIFF. The SAME line names both layers (`load events equal (929, with
+SRC; derived / derived), probe lines equal (14829)`). A run without `d3d8shot_stamps.log` reads `load events NOT
+COMPARED`, never equal.
 
 **The old method (`capture --live`).** The local Net-7 server through antprox on the real clock, judged by the runs'
 spread (`noise.json`): still the way to take a live set until it moves to the test server. It needs `--store` naming a

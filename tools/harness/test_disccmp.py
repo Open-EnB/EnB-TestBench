@@ -7,6 +7,9 @@ import tempfile
 import unittest
 
 import disccmp
+import loadevents
+
+disccmp.CONTENT = loadevents.NoContent()     # no game data read
 
 TEX = [{'id': 0, 'hash': 'aaaa'}, {'id': 1, 'hash': 'bbbb'}]
 
@@ -61,43 +64,68 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(res['draws'], {'w_entered': {'draws': {0: ['prims', 'verts'], 1: ['tex']}}})
         self.assertEqual(res['audio'], {'events': [12, 13], 'volume_pan_rate': [11]})
 
-    def test_file_opens_per_frame_multiset(self):
-        def stamps(d, lines):
-            with open(os.path.join(d, 'd3d8shot_stamps.log'), 'w') as f:
-                f.write(''.join(f'  4106800{i:02d} {x}\n' for i, x in enumerate(lines)))
-        a_ = 'CreateFileA("a.dds", R, disposition 3) = ok'
-        b_ = 'CreateFileA("b.dds", R, disposition 3) = failed'
-        c_ = 'CreateFileA("c.mix", R, disposition 3) = ok'
-        stamps(self.retail, [f'@195 {a_}', f'@195/l {b_}', f'@195 {c_}', '@195 input: replayed mouse 0x201 at 1, 2',
-                             '@196 CreateFileA(".\\\\stubs.log", W, disposition 4) = ok', f'@197/t {a_}'])
-        same = make(self.root, 'same', [draw(), draw(tex=(1,))], BASE_AUDIO)
-        # another order inside frame 195 (the loader's interleaving), the real-time thread's open elsewhere
-        stamps(same, [f'@195 {c_}', f'@195/l {b_}', f'@195 {a_}', f'@199/t {a_}'])
-        res = disccmp.compare(same, self.retail)
-        self.assertIsNone(res['files'])
-        self.assertEqual(res['files_realtime'], (1, 1))
-        moved = make(self.root, 'moved', [draw(), draw(tex=(1,))], BASE_AUDIO)
-        stamps(moved, [f'@195 {a_}', f'@196/l {b_}', f'@195 {c_}', f'@195 {c_}'])
-        res = disccmp.compare(moved, self.retail)
-        self.assertEqual(res['files']['frames'], {195: ([c_], [b_]), 196: ([b_], [])})
-        self.assertEqual(res['files']['counts'], (4, 3))
-        self.assertIn('2 frame(s) differ', disccmp.files_text(res))
-
     def _stamps(self, d, lines):
         with open(os.path.join(d, 'd3d8shot_stamps.log'), 'w') as f:
             f.write(''.join(f'  4106800{i:02d} {x}\n' for i, x in enumerate(lines)))
+
+    def test_probe_lines_per_frame_multiset(self):
+        """two binding (a) sessions: the probe lines per frame (order inside a frame not compared; the stub log's own
+        opens and a real-time thread's left out) and their load events; both reported"""
+        a_ = 'CreateFileA("a.dds", R, disposition 3) = ok'
+        b_ = 'CreateFileA("b.dds", R, disposition 3) = failed'
+        c_ = 'CreateFileA("c.dat", R, disposition 3) = ok'
+        self._stamps(self.retail, [f'@195 {a_}', f'@195/l {b_}', f'@195 {c_}', '@195 input: replayed mouse 0x201 at 1, 2',
+                                   '@196 CreateFileA(".\\\\stubs.log", W, disposition 4) = ok', f'@197/t {a_}'])
+        same = make(self.root, 'same', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        # another order inside frame 195 (the loader's interleaving), the real-time thread's open elsewhere
+        self._stamps(same, [f'@195 {c_}', f'@195/l {b_}', f'@195 {a_}', f'@199/t {a_}',
+                            '@196 CreateFileA(".\\\\stubs.log", W, disposition 4) = ok'])
+        res = disccmp.compare(same, self.retail)
+        self.assertIsNone(res['files'])
+        self.assertIsNone(res['probes'])
+        self.assertEqual(res['files_realtime'], (1, 1))
+        self.assertEqual(res['binding'], ('derived', 'derived'))
+        moved = make(self.root, 'moved', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(moved, [f'@195 {a_}', f'@196/l {b_}', f'@195 {c_}', f'@195 {c_}'])
+        res = disccmp.compare(moved, self.retail)
+        # the probe lines: c.dat twice is two opens; as load events the second is a fold of the first
+        self.assertEqual(res['probes']['frames'], {195: ([c_], [b_]), 196: ([b_], [])})
+        self.assertEqual(res['probes']['counts'], (4, 3))
+        self.assertEqual(set(res['files']['frames']), {None, 195, 196})
+        text = disccmp.files_text(res)
+        self.assertIn('probe lines: 2 frame(s) differ', text)
+        self.assertIn('load events: 3 frame(s) differ', text)
+
+    def test_binding_b_probe_layer_not_compared(self):
+        """a session that logs load events: its own lines are its load events, equal to retail's derived ones; its
+        probe lines are NOT COMPARED, and said so"""
+        probes = [f'@20 CreateFileA("{e}x.ini", R, disposition 3) = {"ok" if i == 5 else "failed"}'
+                  for i, e in enumerate(loadevents.SEARCH[:6])]
+        self._stamps(self.retail, probes)
+        ours = make(self.root, 'logged', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(ours, probes[:2] + ['@20 load: x.ini = ok data:client\\ini\\x.ini ? ?'])
+        res = disccmp.compare(ours, self.retail)
+        self.assertEqual(res['binding'], ('logged', 'derived'))
+        self.assertIsNone(res['files'])
+        self.assertIn('not_compared', res['probes'])
+        self.assertIn('probe lines: NOT COMPARED (binding (b) in the first run', disccmp.files_text(res))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(disccmp.main(['--against', self.retail, ours, ours]), 0)
+        self.assertIn('new: probe lines: NOT COMPARED', out.getvalue())
 
     def test_file_opens_missing_is_never_equal(self):
         ours = make(self.root, 'nostamps', [draw(), draw(tex=(1,))], BASE_AUDIO)
         self._stamps(self.retail, ['@195 CreateFileA("a.dds", R, disposition 3) = ok'])
         res = disccmp.compare(ours, self.retail)
         self.assertEqual(res['files'], {'missing': ['ours']})
-        self.assertEqual(disccmp.files_text(res), 'file opens: NOTHING COMPARED (no d3d8shot_stamps.log in ours)')
+        self.assertEqual(disccmp.files_text(res), 'file layers: NOTHING COMPARED (no d3d8shot_stamps.log in ours)')
         self._stamps(ours, ['@195 CreateFileA("a.dds", R, disposition 3) = ok'])
         res = disccmp.compare(ours, self.retail)
-        self.assertEqual(disccmp.files_text(res), 'file opens: every frame the same multiset (1 opens in 1 frames)')
+        self.assertEqual(disccmp.files_text(res), 'load events: every frame the same multiset (1, cross-client key)\n'
+                                                  'probe lines: every frame the same multiset (1)')
 
-    def test_regression_fails_on_file_opens(self):
+    def test_regression_fails_on_file_layers(self):
         a_ = 'CreateFileA("a.dds", R, disposition 3) = ok'
         self._stamps(self.retail, [f'@195 {a_}'])
         old = make(self.root, 'old_f', [draw(), draw(tex=(1,))], BASE_AUDIO)
@@ -107,9 +135,10 @@ class CompareTests(unittest.TestCase):
         realtime = make(self.root, 'rt_f', [draw(), draw(tex=(1,))], BASE_AUDIO)
         self._stamps(realtime, [f'@195 {a_}', f'@197/t {a_}'])
         nostamps = make(self.root, 'none_f', [draw(), draw(tex=(1,))], BASE_AUDIO)
-        for new, line in ((moved, 'new: file opens: 2 frame(s) [195, 196]'),
-                          (realtime, 'new: file opens on a thread on real time: 1 more'),
-                          (nostamps, 'new: file opens: NOTHING COMPARED (no d3d8shot_stamps.log in ours)')):
+        for new, line in ((moved, 'new: load events: 2 frame(s) [195, 196]'),
+                          (moved, 'new: probe lines: 2 frame(s) [195, 196]'),
+                          (realtime, 'new: probe lines on a thread on real time: 1 more'),
+                          (nostamps, 'new: file layers: NOTHING COMPARED (no d3d8shot_stamps.log in ours)')):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = disccmp.main(['--against', self.retail, old, new])

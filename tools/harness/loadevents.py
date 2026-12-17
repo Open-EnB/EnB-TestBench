@@ -636,6 +636,159 @@ def compare(a, b, src=False, origins=('derived', 'derived')):
     return diffs
 
 
+_PROBE_OWN = re.compile(r'^CreateFileA\("[^"]*stubs\.log"', re.I)
+_SCENARIO = re.compile(r'^\d\d:\d\d:\d\d scenario (\S+)')
+# e2e.log's notes that name a frame the schedule fixed (an input's target, a wait's anchor, a quiet, a shot's frame):
+# the same in every run of a deterministic session, unlike '(client at N)'
+_STEP_FRAME = re.compile(r'^\d\d:\d\d:\d\d   (?:frames (\d+)-|anchor frame (\d+)|quiet at frame (\d+)|shot \S+ at frame (\d+))')
+
+
+def scenario_starts(folder):
+    """[(first frame, scenario)] of a session's e2e.log: each scenario from the first frame its steps fixed (the
+    first scenario from 0: its includes come first). [] without e2e.log or such frames (a session without the
+    frame schedule)."""
+    out, cur = [], None
+    try:
+        with open(os.path.join(folder, 'e2e.log'), encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = _SCENARIO.match(line)
+                if m:
+                    cur = m.group(1)
+                    if not out:
+                        out.append((0, cur))
+                        cur = None
+                    continue
+                m = _STEP_FRAME.match(line) if cur else None
+                if m:
+                    out.append((int(next(g for g in m.groups() if g)), cur))
+                    cur = None
+    except OSError:
+        return []
+    return out
+
+
+class RunFiles:
+    """One session's file layers for the comparisons (baseline.py compare-runs and verify --exact, disccmp.py G2a):
+    its binding, its load events (events_of 'auto': logged for binding (b), derived for (a)), its probe lines per
+    frame (the CreateFileA lines but the stub log's own opens; a real-time kind's apart, not compared) and its
+    scenarios' first frames (scenario_starts: its e2e.log)."""
+
+    def __init__(self, stamps, content=None):
+        self.path = stamps_path(stamps)
+        lines = read_stamps(self.path)
+        self.report = Report()
+        self.binding = binding(lines)
+        if self.binding == 'logged':
+            self.events = logged_lines(lines, self.report)
+        else:
+            self.events = translate_lines(lines, content, self.report, 'drop', run_roots(stamps, content))
+        self.origin = self.binding
+        self.probes = collections.defaultdict(collections.Counter)
+        self.probes_realtime = collections.Counter()
+        for f, k, t in lines:
+            if t.startswith('CreateFile') and not _PROBE_OWN.match(t):
+                (self.probes_realtime if k in REALTIME else self.probes[f])[t] += 1
+        self.marks = scenario_starts(os.path.dirname(self.path))     # [(first frame, scenario)]
+        self._per = {}
+
+    def per_frame(self, src, writable_content):
+        key = (src, writable_content)
+        if key not in self._per:
+            self._per[key] = per_frame(self.events, src, writable_content)
+        return self._per[key]
+
+    def frames_of(self, scenario):
+        """(first frame, end frame or None, first in the session) of SCENARIO, from its first fixed frame to the
+        next scenario's (scenario_starts). None: the whole session (no scenario named, a session of one, or none of
+        its frames known)."""
+        names = [n for _, n in self.marks]
+        if scenario is None or scenario not in names or len(names) < 2:
+            return None
+        i = names.index(scenario)
+        end = self.marks[i + 1][0] if i + 1 < len(self.marks) else None
+        return self.marks[i][0], end, i == 0
+
+
+_RUN_FILES = {}
+
+
+def run_files(stamps, content=None):
+    """RunFiles of a stamps file or run folder, read once per process."""
+    path = os.path.abspath(stamps_path(stamps))
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key not in _RUN_FILES:
+        _RUN_FILES[key] = RunFiles(path, content)
+    return _RUN_FILES[key]
+
+
+def _in_range(per, rng):
+    """The frames of a per-frame dict inside a scenario's range; the frame-less (real-time) bucket goes with the
+    session's first scenario."""
+    if rng is None:
+        return per
+    start, end, first = rng
+    return {f: c for f, c in per.items()
+            if (f is None and first) or (f is not None and f >= start and (end is None or f < end))}
+
+
+def _diff(x, y):
+    out = []
+    for f in sorted(set(x) | set(y), key=lambda v: -1 if v is None else v):
+        a, b = x.get(f, collections.Counter()), y.get(f, collections.Counter())
+        if a != b:
+            out.append((f, a - b, b - a))
+    return out
+
+
+def compare_files(a, b, scenario=None, src=False):
+    """The file layers of two sessions (RunFiles) over SCENARIO's frames (None: the whole session), contract 1.2
+    section 13.5. 'load': the load events per frame (O-EVT-1; src: SRC too, O-EVT-2, within one client): {'diffs':
+    [(frame, only a, only b)], 'events': (n a, n b), 'src', 'origins'}. 'probes': for two binding (a) sessions, their
+    CreateFileA lines per frame (stricter: retail's search order), {'diffs', 'lines': (n a, n b), 'realtime'};
+    otherwise {'not_compared': why} (O-EVT-3: a binding (b) client's probe lines are neither compared nor derived)."""
+    wc = src and (a.origin, b.origin) == ('logged', 'logged')
+    la = _in_range(a.per_frame(src, wc), a.frames_of(scenario))
+    lb = _in_range(b.per_frame(src, wc), b.frames_of(scenario))
+    out = {'load': {'diffs': _diff(la, lb), 'events': (sum(sum(c.values()) for c in la.values()),
+                                                         sum(sum(c.values()) for c in lb.values())),
+                    'src': src, 'origins': (a.origin, b.origin)}}
+    if (a.binding, b.binding) == ('derived', 'derived'):
+        pa = _in_range({f: c for f, c in a.probes.items()}, a.frames_of(scenario))
+        pb = _in_range({f: c for f, c in b.probes.items()}, b.frames_of(scenario))
+        out['probes'] = {'diffs': _diff(pa, pb), 'lines': (sum(sum(c.values()) for c in pa.values()),
+                                                            sum(sum(c.values()) for c in pb.values())),
+                         'realtime': (sum(a.probes_realtime.values()), sum(b.probes_realtime.values()))}
+    else:
+        which = ' and '.join(s for s, r in (('first', a), ('second', b)) if r.binding == 'logged')
+        out['probes'] = {'not_compared': f'binding (b) in the {which} run: its CreateFileA lines are neither '
+                                         'compared nor derived (contract 1.2 O-EVT-3)'}
+    return out
+
+
+def files_text(res, names=('first', 'second'), show=1):
+    """(the differences as texts, the notes of what was compared) of compare_files' result."""
+    diffs, notes = [], []
+    ld = res['load']
+    key = 'with SRC' if ld['src'] else 'cross-client key'
+    if ld['diffs']:
+        f, x, y = ld['diffs'][0]
+        diffs.append(f'load events: {len(ld["diffs"])} frame(s) differ ({key}), first {f}: only {names[0]} '
+                     f'{sorted(x.elements(), key=str)[:3]}, only {names[1]} {sorted(y.elements(), key=str)[:3]}')
+    else:
+        notes.append(f'load events equal ({ld["events"][0]}, {key}; {ld["origins"][0]} / {ld["origins"][1]})')
+    pr = res['probes']
+    if 'not_compared' in pr:
+        notes.append(f'probe lines NOT COMPARED ({pr["not_compared"]})')
+    elif pr['diffs']:
+        f, x, y = pr['diffs'][0]
+        diffs.append(f'probe lines: {len(pr["diffs"])} frame(s) differ, first {f}: only {names[0]} '
+                     f'{sorted(x.elements())[:2]}, only {names[1]} {sorted(y.elements())[:2]}')
+    else:
+        notes.append(f'probe lines equal ({pr["lines"][0]})')
+    return diffs, notes
+
+
 def default_content(args):
     if args.no_content:
         return NoContent()

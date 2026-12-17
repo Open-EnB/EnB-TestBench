@@ -47,7 +47,12 @@ identical, and verify checks it covers them. verify checks every stored file aga
 LFS pointer is reported as "run git lfs pull"); it needs neither the game nor Windows.
 verify --exact and compare-runs take no tolerance: every shot, draw log, audio item and message must be equal, but
 for the message bytes the client fills with garbage (pktmask.py's table, by message and field, counted on each line;
-docs/test-server.md section 10).
+docs/test-server.md section 10). They compare the file layers too (contract 1.2 section 13.5; file_layers): per
+scenario (its frames from its first fixed frame in e2e.log to the next scenario's), the load events per frame
+(loadevents.py: derived from a binding (a) run's CreateFileA lines, a binding (b) run's own load / write lines),
+with SRC when both runs are one build kind (O-EVT-2), by the cross-client key otherwise (O-EVT-1); for two binding
+(a) runs also the CreateFileA lines per frame, reported apart; a binding (b) run's probe layer reads NOT COMPARED
+(O-EVT-3), and a run without d3d8shot_stamps.log reads 'load events NOT COMPARED', never equal.
 A build may declare that it differs from retail on purpose (deviations.py: its contract.json, or deviations.json):
 between that build and retail or client-exact, and nowhere else, such a difference reads 'SAME (N declared
 deviation(s))' with the bytes and the client's reference, counted apart from SAME.
@@ -99,6 +104,7 @@ import deviations                               # noqa: E402  (what a build decl
 import builds as buildinfo                      # noqa: E402  (the proxies' and the test server's builds, the contract)
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
 import logcmp                                   # noqa: E402  (the test server's log: masking, byte ranges)
+import loadevents                               # noqa: E402  (the file layers: load events, probe lines)
 
 SCHEMA = 1
 LOGS = ('e2e.log', 'events.log', 'antprox.out', 'd3d8shot.log', 'camera.txt', 'camera-track.txt', 'messages.log')
@@ -3619,6 +3625,7 @@ def _load_run_exact(run_arg, cut=None):
                 drawlogs.update(frame_logs)
         folders.setdefault(own_dir, []).append(name)
         has_ev = bool(own_dir and os.path.isfile(os.path.join(own_dir, 'events.log')))
+        stamp_dir = dirs[0] if man is not None and dirs else own_dir     # the session's event log
         scenarios[name] = {
             'verdict': e2e.verdict(results[name]),
             'crash': crash_record(results[name]),
@@ -3629,6 +3636,8 @@ def _load_run_exact(run_arg, cut=None):
             'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
             'db': db_dumps_in(own_dir) if own_dir else {},
             'frames': len(frames),
+            'name': name,
+            'stamps': os.path.join(stamp_dir, loadevents.STAMPS) if stamp_dir else None,
         }
     for folder, names in folders.items():
         if folder is None:
@@ -3751,6 +3760,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             diffs.append(f'database: {d_text}')
     if skin_notes:
         notes.append(skin_note(skin_notes))
+    fdiffs, fnotes = file_layers(a, b)
+    diffs.extend(fdiffs)
+    notes.extend(fnotes)
     if diffs:
         return False, diffs, ', '.join(notes)
     summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
@@ -3759,6 +3771,43 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     summary += f', of the shots {a.get("frames", 0)} fixed frames'
     summary += ''.join(f', {x}' for x in notes)
     return True, [], summary
+
+
+_CONTENT = []
+
+
+def load_content():
+    """The game data's content for derived load events' SIZE and HASH (loadevents.Content over machine.py
+    client_data, its cache in .work/loadevents), or NoContent (`? ?`) where the data is not on this machine."""
+    if not _CONTENT:
+        try:
+            root = machine.get('client_data')
+            data, exe = os.path.join(root, 'Data'), os.path.join(root, 'release')
+            if not (os.path.isdir(data) and os.path.isdir(exe)):
+                raise OSError(root)
+            _CONTENT.append(loadevents.Content(exe, data))
+        except (OSError, KeyError, SystemExit) as e:
+            print(f'baseline: no game data ({e}): derived load events have no SIZE / HASH (`? ?`)')
+            _CONTENT.append(loadevents.NoContent())
+    return _CONTENT[0]
+
+
+def file_layers(a, b):
+    """(differences, notes) of the file layers of one scenario of two runs (contract 1.2 section 13.5): the load
+    events per frame (loadevents.compare_files: derived from the probe lines for a binding (a) run, the client's own
+    for binding (b)); SRC too when both runs are one client (the same build kind, O-EVT-2), else the cross-client key
+    (O-EVT-1). For two binding (a) runs the probe lines per frame too, and reported apart; for a binding (b) run
+    the probe layer is NOT COMPARED (O-EVT-3). A run without a stamps file: NOT COMPARED, said, never 'equal'."""
+    sa, sb = a.get('stamps'), b.get('stamps')
+    missing = [side for side, x in (('first', sa), ('second', sb)) if not x or not os.path.isfile(x)]
+    if missing:
+        return [], [f'load events NOT COMPARED (no {loadevents.STAMPS} in the {" and ".join(missing)} run)']
+    ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
+    src = ka is not None and ka == kb
+    content = load_content()
+    res = loadevents.compare_files(loadevents.run_files(sa, content), loadevents.run_files(sb, content),
+                                   a.get('name'), src)
+    return loadevents.files_text(res)
 
 
 def same_line(most, outcomes):
@@ -3843,6 +3892,8 @@ def verify_exact_run(args):
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
                 'db': db_dumps_in(en['dir']),
                 'build': build_of(c, [en['dir']]),
+                'name': name,
+                'stamps': os.path.join(en['dir'], loadevents.STAMPS),
             }
             for p in other['build'].problems:
                 if (en['dir'], p) not in told:

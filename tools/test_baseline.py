@@ -2343,5 +2343,64 @@ class DetCapture(unittest.TestCase):
             self.assertIn('not built', buildinfo.copied_build(dll, [src])['stale'][0])
 
 
+class FileLayersTest(unittest.TestCase):
+    """baseline.file_layers: the load events per scenario (derived for binding (a), logged for (b)), SRC within one
+    build kind; the probe lines for two binding (a) runs, NOT COMPARED for a binding (b) run; a missing stamps file
+    said, never 'equal'."""
+
+    def setUp(self):
+        import loadevents
+        self.le = loadevents
+        self.tmp = tempfile.mkdtemp()
+        baseline._CONTENT[:] = [loadevents.NoContent()]
+        self.addCleanup(baseline._CONTENT.clear)
+
+    def run_dir(self, name, lines, log=''):
+        d = os.path.join(self.tmp, name)
+        os.makedirs(d)
+        with open(os.path.join(d, 'd3d8shot_stamps.log'), 'w') as f:
+            f.write(''.join(f'  1 {x}\n' for x in lines))
+        with open(os.path.join(d, 'e2e.log'), 'w') as f:
+            f.write(log)
+        return os.path.join(d, 'd3d8shot_stamps.log')
+
+    def walk(self, name, frame, found=5):
+        return [f'@{frame} CreateFileA("{e}{name}", R, disposition 3) = {"ok" if i == found else "failed"}'
+                for i, e in enumerate(self.le.SEARCH[:found + 1])]
+
+    def side(self, stamps, kind, name='two'):
+        return {'stamps': stamps, 'name': name, 'build': baseline.deviations.Build(kind=kind)}
+
+    LOG = ('00:00:01 scenario one\n00:00:02   frames 5-6 (client at 4)\n'
+           '00:00:03 scenario two (own steps only)\n00:00:04   frames 100-106 (client at 99)\n')
+
+    def test_per_scenario_and_bindings(self):
+        a = self.run_dir('a', self.walk('x.ini', 10) + self.walk('y.ini', 120), self.LOG)
+        b = self.run_dir('b', self.walk('x.ini', 11) + self.walk('y.ini', 120), self.LOG)
+        # scenario two (frames 100 on) is equal; one differs (x.ini at 10 / 11)
+        diffs, notes = baseline.file_layers(self.side(a, 'retail'), self.side(b, 'retail'))
+        self.assertEqual(diffs, [])
+        self.assertEqual(notes, ['load events equal (1, with SRC; derived / derived)', 'probe lines equal (6)'])
+        diffs, notes = baseline.file_layers(self.side(a, 'retail', 'one'), self.side(b, 'retail', 'one'))
+        self.assertTrue(diffs[0].startswith('load events: 2 frame(s) differ (with SRC), first 10'), diffs)
+        self.assertTrue(diffs[1].startswith('probe lines: 2 frame(s) differ'), diffs)
+        # binding (b): its own lines; the probe layer NOT COMPARED
+        c = self.run_dir('c', self.walk('y.ini', 120)[:2] + ['@120 load: y.ini = ok data:client\\ini\\y.ini ? ?'],
+                         self.LOG)
+        diffs, notes = baseline.file_layers(self.side(c, 'next-transitional'), self.side(a, 'retail'))
+        self.assertEqual(diffs, [])
+        self.assertEqual(notes[0], 'load events equal (1, cross-client key; logged / derived)')
+        self.assertTrue(notes[1].startswith('probe lines NOT COMPARED (binding (b) in the first run'), notes)
+
+    def test_missing_stamps(self):
+        a = self.run_dir('m', self.walk('x.ini', 10))
+        diffs, notes = baseline.file_layers(self.side(a, 'retail'), self.side(None, 'retail'))
+        self.assertEqual((diffs, notes), ([], ['load events NOT COMPARED (no d3d8shot_stamps.log in the second run)']))
+
+    def test_scenario_starts(self):
+        a = self.run_dir('s', [], self.LOG + '00:00:05 scenario three\n00:00:06   shot x at frame 300\n')
+        self.assertEqual(self.le.scenario_starts(os.path.dirname(a)), [(0, 'one'), (100, 'two'), (300, 'three')])
+
+
 if __name__ == '__main__':
     unittest.main()
