@@ -1247,6 +1247,29 @@ on the virtual clock:
   notes the switch once, when it happens, scheduled or not (`file events: load lines ... from frame F`). Retail and client-exact (binding (a), no load line)
   are read as before. Once the client's VFS no longer probes, its wait-quiet sees the load lines alone.
 
+* **The scenarios' file patterns match load events (contract 1.2 section 9.1, appendix C 5).** Every `proxy`
+  pattern that matched a `CreateFileA` line (33 patterns in 95 steps: `fc_jweb01.ini`'s `= ok` open, `fa_ce02a.ini`,
+  `AMDEFAULTSKEL.ABANIM00-46`, the `mixfile_sound_01.mix` open, the options file's `W` open, ...) now matches a
+  `load:` or `write:` line (`^load: .*fc_jweb01\.ini = ok `, `^load: .*AMDEFAULTSKEL\.ABANIM00-46`,
+  `^load: .* = ok mix:.*mixfile_sound_01\.mix `, `^write: .*player\d+_options\.ini = `; docs/determinism-census.md
+  "Load events from retail's probes", table e). The `proxy` source carries those lines for both bindings. For a
+  client that logs probe lines (retail, client-exact) e2e derives them as the lines are read (`loadevents.Live`, the
+  translator one line at a time): a lookup's line comes right after the line that resolves it (its `= ok` probe,
+  its first archive open, its fifteenth failed probe), at that line's frame, which is the frame the old pattern
+  matched in every stored run (`loadevents_proof.py` e, f). For a client that logs its own (binding (b)), they are its
+  lines, and from the switch to binding (b) above (its first frame-thread `load:` / `write:` line, the one decision:
+  `Events.file_events`, which `Live` follows) nothing is derived (O-EVT-3); a real-time thread's load line neither
+  switches nor stops the derivation. Derived lines are events, never wait-quiet's activity. The harness's own open
+  of stubs.log (`_OWN_OPEN`) is left out before the derivation: it neither derives a write nor ends a walk. They carry no SIZE / HASH (`? ?`: e2e reads no game data), and they go to events.log as `proxy` lines.
+  e2e.log's last lines say which binding the session had and how many lookups were derived. Any lookup the
+  derivation could not follow is listed there as ANOMALIES; absolute paths (`!abs`, O-EVT-1) are listed apart, as
+  reported only. Live, nothing is kept per line or lookup (only the Report's counts and its anomalies). The live
+  lines come in the order each became final; the batch translation's (loadevents.py) in the order of the line each
+  is put at. They differ only where a lookup never resolves (`!missing-partial`, given when the next open of its
+  kind ends it) while another thread kind's line becomes final in between: anomalies both, reported; none in the
+  store's 91 runs. Without `--det`, d3d8shot.log has no thread kinds, so
+  the loader's probes can interleave with the main thread's.
+
 * **d3d8 proxies.** d3d8 keeps a writable copy of the device vtable per device and rewrites some
   slots after CreateDevice: Set* hooks there see nothing; read state with Get* at draw time and
   re-hook at each Present. The proxy must pin itself (LoadLibrary on its own path): WW3D::Shutdown

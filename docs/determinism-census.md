@@ -1045,9 +1045,14 @@ avatar part is in no archive), the archive opens after them belong to the next l
 | written-by-run: a file the same run writes | 32 | 7 | `player73950665_options.ini`, `cam150995008.ini`, `river4.pld` |
 | unexplained | 0 | | |
 
-**e. Scenario patterns.** 33 patterns in 95 steps of `tools/harness/e2e/*.scn` match CreateFileA lines (the
+**e. Scenario patterns.** 33 patterns in 95 steps of `tools/harness/e2e/*.scn` matched CreateFileA lines (the
 `^input:` ones do not). Each rewrite matches at exactly the frames the old pattern matched, in every stored run where
-either matches (0 differ); a pattern no stored run exercises keeps the same rule:
+either matches (0 differ); a pattern no stored run exercises keeps the same rule. The scenarios now hold the
+rewrites (EnB-TestBench PR "scenarios-load-patterns"; `loadevents_proof.py` keeps the old patterns as
+`OLD_PATTERNS` and checks both the frames and that no CreateFileA pattern is left), and e2e derives the load lines
+from a probe-line client's log as it reads it (`loadevents.Live`). **f.** fed one line at a time, that live
+derivation gives the batch translation's load and write lines in the same order and at the same frames in 91 of 91
+stored runs, so each step matches at the frame it matched before:
 
 | Old pattern (steps) | Rewrite |
 |---|---|
