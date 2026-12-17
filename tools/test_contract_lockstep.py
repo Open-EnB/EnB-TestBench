@@ -4,9 +4,9 @@
    implements: CONTRACT_VERSION == X.Y and CONTRACT_TAG == 'contract-vX.Y'.
 2. docs/test-plan.md section 9's G0 row names that version (`client-contract.md` X.Y, `contract-vX.Y`).
 3. If tag contract-vX.Y exists, the document is the tagged one (builds.contract()'s document_matches_tag): an edit
-   after the tag needs a new version. If it does not exist, X.Y must be exactly one minor step above the latest
-   contract-v* tag: a PR that bumps the version (the tag is made at merge). No contract-v* tags at all (a shallow
-   clone): that part is skipped, not passed.
+   after the tag needs a new version. If it does not exist, X.Y must be exactly one minor or one major step above the
+   latest contract-v* tag (X.(Y+1) or (X+1).0): a PR that bumps the version (the tag is made at merge). No
+   contract-v* tags at all (a shallow clone): that part is skipped locally, and fails in CI (GITHUB_ACTIONS).
 """
 import os
 import re
