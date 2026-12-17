@@ -1,8 +1,7 @@
 # The harness-client contract
 
-**Version 1.1 (2026-12-17; 1.0 of 2026-12-16 revised after EnB-Next's review of PR #15; changes in section 15's
-changelog).** Owned by EnB-TestBench,
-changed only by a TestBench PR (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
+**Version 1.2 (2026-12-17; 1.1 of 2026-12-17 revised; changes in section 15's changelog).** Owned by EnB-TestBench,
+changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
 ## 0. What this is, and why
@@ -44,8 +43,9 @@ needs are listed in appendix C.
   implemented by the shim). A proposed obligation is part of v1 for a native client that declares its profile.
 
 Rationale is in prose and the obligations are in tables. The measurements behind a rule are in
-`docs/determinism-census.md`, `docs/test-server.md` and `docs/test-status-2026-12.md`; this document cites them only where they
-decide a rule.
+`docs/determinism-census.md`, `docs/test-server.md` and `docs/test-status.md`; this document cites them only where they
+decide a rule. Where EnB-Next's side holds a fact (the pin, the phase table, the rules for its `src/`, the owner and
+the reversal), that is its decision record 0003, and this document links to it instead of restating it.
 
 ## 1. Terms
 
@@ -68,7 +68,7 @@ at start-up, and the harness compares only the declared layers.
 
 | Profile | Obligations | What the harness compares when it is declared |
 |---|---|---|
-| core | C-DCL, C-ACT, C-FRM, C-CLK, C-HLD, C-BGW, C-INP, C-UI, C-EVT, C-CAP, C-PRC, C-HST | scenario verdicts; the frame record; the event log's events by frame; the health counters (late steps, given-up holds, barrier timeouts); shots taken at their frames (but not their pixels) |
+| core | C-DCL, C-ACT, C-FRM, C-CLK, C-HLD, C-BGW, C-INP, C-UI, C-EVT, C-CAP, C-PRC, C-HST | scenario verdicts; the frame record; the event log's events by frame, the load events among them (O-EVT); the health counters (late steps, given-up holds, barrier timeouts); shots taken at their frames (but not their pixels) |
 | network | C-NET | both message directions byte-exact, by the masks (O-NET) |
 | state | C-STA | the state log, per frame (O-STA) |
 | draw | C-DRW | the draw log (O-DRW) |
@@ -76,11 +76,12 @@ at start-up, and the harness compares only the declared layers.
 | pixels | C-CAP-1 images | shot pixels (O-PIX) |
 
 The portable client is expected to grow in the table's order. The shim declares core, network, draw (in its device
-form, C-DRW-1), audio and pixels. It does not declare state, because no retail state hook exists yet (C-STA-3).
+form, C-DRW-1), audio and pixels. It declares state only for a client that writes the state log through the shim's
+`D3D8Shot_State` export (C-STA-4; proposed), because no retail state hook exists yet (C-STA-3).
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.0", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
+| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.0", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
 | C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.0 profiles core,network,...`. | proposed |
 | C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-HLD-8 for the frame record and C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | proposed (harness) |
@@ -278,28 +279,46 @@ and 21 `wait-event msg`.
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-EVT-1 | The event log is two files with the same lines: `d3d8shot.log` (`%10lu TEXT`) and the stamps file (`D3D8SHOT_STAMPS`: `%10lu @F TEXT`, where F is the frame being drawn when the line was logged). The first column is real ms and is not compared. Every line is an event of e2e's `proxy` source, and `wait-quiet` counts every line as activity except the draws-stable lines, `frame N: gadgets`, `frame N: mark` and `frame N: trigger` (`framesched.EXCLUDED`), and opens of the client's own `stubs.log` (e2e.py `_OWN_OPEN`). So the client writes only the vocabulary of C-EVT-2 there; its diagnostics go to other files. Each line is flushed when written. | shim: `d3d8shot.c:Log` |
-| C-EVT-2 | The vocabulary is in appendix B.2. Above all, the file opens: one `CreateFileA("PATH", ACCESS, disposition D) = ok` or `= failed` line for every probe and open the client makes for a game file, in retail's search order and with PATH as retail names it (relative to the exe's folder, backslashes). Retail's file factory probes its search list in order (`.\`, `..\data\client\Font\`, `..\data\client\art\`, `..\data\client\avatar\`, `..\data\client\htmldocs\`, then `..\data\client\ini\` and the rest), so one ini read is several `= failed` lines then one `= ok` (`..\data\client\ini\fa_fe01a.ini`). The failed lines are required too: `wait-quiet` counts them as activity, and nine scenario steps match them (below). A native client's VFS reproduces the search list and logs the retail-form path of each probe. | shim: `Hook_CreateFileA` (the program's `CreateFileA` import) and the functions named in B.2 |
+| C-EVT-1 | The event log is two files with the same lines: `d3d8shot.log` (`%10lu TEXT`) and the stamps file (`D3D8SHOT_STAMPS`: `%10lu @F TEXT`, where F is the frame being drawn when the line was logged). The first column is real ms and is not compared. Every line is an event of e2e's `proxy` source, and `wait-quiet` counts every line as activity except the draws-stable lines, `frame N: gadgets`, `frame N: mark` and `frame N: trigger` (`framesched.EXCLUDED`), and opens of the client's own `stubs.log` (e2e.py `_OWN_OPEN`); for a client that logs load events (C-EVT-6 (b)), its `CreateFileA` lines too (proposed, harness: appendix C, 5). So the client writes only the vocabulary of appendix B.2 there, C-EVT-6's lines included; its diagnostics go to other files. Each line is flushed when written. | shim: `d3d8shot.c:Log` |
+| C-EVT-2 | **Withdrawn in 1.2; replaced by C-EVT-6.** In 1.1: every probe and open of a game file as a `CreateFileA(...)` line, in retail's search order. That behaviour is C-EVT-6's binding (a). | - |
 | C-EVT-3 | The draws-stable event. At each frame point the client takes a signature of the frame's 2D-layer draws: draws under a view with identity rotation and a non-zero z translation, which is the UI. The signature is the sum over those draws of FNV-1a 32 of (call kind, primitive type, primitive count, vertex count, stage-0 texture's creation serial), xor the number of such draws. A signature that is not among the last 16 seen since the last delivered input starts the count again. When the signature has been unchanged or known for FRAMES frames (and MS ms; under the virtual clock MS is 0), the client logs `frame N: draws stable F frames M ms (D draws, U flat, sig S, K known)` once. It logs `draws-stable event on (...)` once at start. | shim: `Stable_Draw`, `Stable_View`, `Stable_Present`; `Init` sets `StableMs = 0` under the virtual clock |
 | C-EVT-4 | The debug message channel: with `-ENABLE_MESSAGES` the client serves its messages on the first free TCP port of 9999-10009, in the protocol described in `msglisten.py`'s header. This is the client's own feature, not the shim's. The harness gives each launch a port of its own: its proxy makes the client's `bind` of 9999-10009 on it and holds the first Present until a listener is connected (test-server.md section 11). Scenarios start with `wait-event msg 'Server initialized & ready to go'`. | the client (retail's `msgserv.cpp`) |
 | C-EVT-5 | The signature values of C-EVT-3 need only be consistent within one client: a native client's signatures need not equal retail's, but its 2D layer and its texture creation serials MUST be deterministic, so the line falls on the same frame in every run. Which frame it falls on, compared with retail, is a frame-equivalence matter (appendix D, 1). | - |
+| C-EVT-6 | File events. The client logs its file layer to the event log in one of two bindings, and declares which (C-DCL-1's `"file_events"`; under the shim, appendix A): (a) **probe lines**, one `CreateFileA("PATH", ACCESS, disposition D) = ok` or `= failed` line for every probe and open it makes for a game file, in retail's search order (section 9.1), PATH as retail names it (relative to the exe's folder, backslashes); or (b) **load events**, the `load:` and `write:` lines of section 9.1. The harness derives (b) from (a), so both bindings are compared on one layer, the load events (section 13.5). | shim: (a) `Hook_CreateFileA` (the program's `CreateFileA` and `CreateFileW` imports, one line format). (b) a client's lines through the proxy's `D3D8Shot_Event` export (appendix A). The derivation: `tools/harness/loadevents.py translate` |
 
-**The steps that match failed probes.** Checked against the run logs of 2026-12-16 (`.work/detrun/final-gate` of the
-main checkout and the other `d3d8shot.log`s under `.work`). A proxy pattern without `= ok` matches the first line
-naming the file, and for a file in the search list that is the first probe, `.\NAME = failed`:
+### 9.1 Load events
 
-| Scenario step | Pattern | What it matches |
-|---|---|---|
-| `_det_input.scn:13` | `wait-event proxy 'fa_fe01a\.ini'` | the first failed probe (an `= ok` open follows) |
-| `play1.scn:24` | `expect-event proxy 'fc_map_load00'` | the first failed probe (an `= ok` open follows) |
-| `_login_space.scn:15` | `expect-event proxy 'player117440576_options\.ini'` | a failed probe (the `= ok` open is in `Data\client\output`) |
-| `sb_buysell.scn:28`, `sb_manufacture_make.scn:85`, `sb_vendor.scn:20` | `wait-event proxy 'fa_ce02a\.ini'` | the first failed probe (an `= ok` open follows) |
-| `sb_emote.scn:16`, `sb_emote_dock.scn:26` | `expect-event proxy 'AMDEFAULTSKEL\.ABANIM00-46'` | failed probes only: the logs hold no `= ok` open of this name (the animation is not a loose file) |
-| `options_combo.scn:7` | `expect-no proxy 'fa_opt01a\.ini'` | any line, failed probes included (a negative check) |
+```
+load: NAME = ok SRC SIZE HASH
+load: NAME = missing
+write: TARGET = ok
+write: TARGET = failed
+```
 
-So "scenarios anchor only on `= ok` opens" does not hold today. Tightening the seven steps that have an `= ok` open to
-match it is a harness change (appendix C); the two `ABANIM00-46` steps have only probes to match, so the probe lines
-stay part of the contract.
+| Item | Rule |
+|---|---|
+| A lookup | One `load:` line per request the game makes of its file factory that walks the search list: every such request, repeats not merged. A hit in a cache above the file layer (the game's own asset caches) is not a lookup, and neither is a request the factory answers from a name it has already resolved (a second `Get_File`, or the writing factory's, on that name): in retail's log that shows only as re-opens of the resolved path with no `.\NAME` probe before them (`login.ini`, `player*_options.ini`, `shortcut.ini` before their `W` open), and it gets no line (EnB-Next's step-1 build b8a7c2c69 equals retail's derived events on 880 of 891 default-set frames; the other 11 differ by exactly such re-opens and a `global.th6` load, which is not an event: below). Logged at the call, on the calling thread, so its stamp is that thread's frame (C-EVT-1). An open of the path a lookup has just resolved, on the same thread and before any other open on that thread, is part of that lookup and gets no line of its own: retail's log cannot tell the factory's own re-opens from a caller's `fopen` of the resolved path (`subtitle.txt`, read by `ArgvClass::Load_File`, is five consecutive `..\data\client\ini\subtitle.txt = ok` opens after its probes, and one load line). |
+| Retail's search order | Measured in every stored run (step 0, below): `.\`, then under `..\data\`: `client\art\`, `client\avatar\`, `client\Font\`, `client\htmldocs\`, `client\ini\`, `client\movie\`, `client\sound\`, `client\sound\talktree\eng\`, `common\`, `common\heightfields\`, `client\`, then `client\output\` three times; the archives are opened after the first fourteen probes fail, and the third `client\output\` probe comes only when no archive holds the name. Binding (a) logs these probes; binding (b) is free in how it finds a file (appendix D, 6). |
+| A direct open | An open the game makes by path, not through the factory: `tutorial.dat`, the heightfields' `..\data\common\heightfields\X_256.pgm` and `..\data\client\output\X_256.pld`, files named on the command line, `ArgvClass`'s fallback `fopen(fname)` after a missing lookup, the options writer's existence check after a lookup of X found nothing (an open of `..\data\client\output\X` before it writes X), and the Creator's `Avatar<N>.dat`. A direct open of any path other than one a lookup resolved is a load of its own, NAME the path exactly as retail opens it. TODO(1.2 review): `loadevents.py` (PR #59) still derives a direct load from a re-open of an already resolved path with no probe (the row above says no line); its derivation and this row must agree before the tag. |
+| NAME | The string the game passed to the file layer, in retail's form: backslashes, case kept, relative parts kept (`..\AMTEAR00.w3d`, `#plt17a!0.w3d`, `AMDEFAULTSKEL.ABANIM00-46`). Compared case-insensitively. TODO(1.2 review): retail opens the Creator's files by an absolute host path (`<Common AppData>\Westwood Studios\Earth and Beyond\Character and Starship Creator\Avatar<N>.dat`), which differs by host; this draft compares a NAME that is an absolute path by its last path component (section 13.5), as `abs:`. |
+| SRC | Where the content came from, as a root tag and a path, normalised (`art\..\X` is `X`), backslashes: `exe:PATH` (the exe's folder); `data:PATH` (the data root, retail's `..\data` from the exe's folder); `mix:PATH` (an archive entry, PATH the archive relative to the data root, as `mix:client\mixfiles\X.mix`; the entry is NAME's last component, looked up case-insensitively); `creator:NAME` (the Character and Starship Creator's folder, NAME relative to it); `abs:PATH` only as a fallback, for content outside every known root. SRC is compared only within one client (section 13.5): another client may serve a name from another place. |
+| SIZE, HASH | SIZE is the content's length in bytes, decimal. HASH is FNV-1a 64 (offset basis 0xcbf29ce484222325, prime 0x100000001b3) of the whole content as delivered to the game, 16 lowercase hex digits. Both are computed from bytes the client already holds, or by a path that adds no probe or open line to the event log: never by opening the file again through the program's file imports. The derivation of binding (a) computes them offline from the game data. |
+| Writable roots | `data:client\output\...` and `creator:`. The run writes these files, so what a load reads there is the run's. Between clients such a load is compared by (NAME, ok or missing) only; SIZE and HASH are compared within one client. The derivation of binding (a) writes `? ?` for SIZE and HASH there (proposed: `loadevents.py` hashes the game data's copy today). Their content is the output-files diff's (test plan C4). |
+| A write | `write: TARGET = ok` or `= failed`: one line per logical request to open a file for writing or to save it, logged at the request (not when the bytes reach the disk), on the calling thread. TARGET is the file in retail's form with its root tag: `exe:enb_client.log`, `data:client\output\login.ini`, `creator:Avatar4.dat`. The derivation of binding (a) writes one per open with `W` or `RW` access. |
+| Not events | The start-up opens of `client\mixfiles\global.th6` (the texture-header cache, opened twice at frame 1 with no lookup before them). The derivation leaves them out and counts them; a client under binding (b) does not log them. |
+
+**Step 0: the evidence.** `loadevents.py` derived these events from the 91 runs of the baseline store
+(determinism-census.md, "Load events from retail's probes (step 0)"; PR #59). Every one of 2,682,024 `CreateFileA`
+lines was classified, none unexplained. Replacing the probe lines by the load lines left `wait-quiet`'s active frames
+unchanged in 91 of 91 runs. Every retail and transitional pair was equal on the load events, SRC included, and the
+transitional default set equalled retail's. A native client logging (b) need not reproduce one probe.
+
+**The scenarios' file patterns.** Under 1.1 nine scenario steps matched failed probes, two of them
+(`AMDEFAULTSKEL\.ABANIM00-46`) with no `= ok` open at all, so the probe lines had to stay part of the contract. Step
+0 rewrote every file pattern of `tools/harness/e2e/*.scn` (33 patterns in 95 steps, those nine included) onto
+`load:` and `write:` lines, each matching at exactly the frames the old one matched in every stored run (that census
+section, its table e; the two `ABANIM00-46` steps match its `= missing` load line). Moving the scenarios to
+those patterns is harness work (appendix C, 5).
 
 ## 10. Captures
 
@@ -339,9 +358,10 @@ The state log does not exist yet in either binding. v1 defines its fields; imple
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-STA-1 | `state.jsonl` gets one JSON object a frame, for every frame of `ENB_STATE_LOG=A-B` and every shot frame: `{"f": N, "ms": virtual ms, "task": "login" or "client" or "none", "view": the current view's name, "ship": {"pos": [x, y, z], "rot": [9 floats, row-major], "vel": [x, y, z]} or null, "target": the target's game object id or null, "ui": {"windows": [open window names, in order], "focus": the focused gadget's name or null, "cursor": [x, y]}, "audio": the number of audio items with this f}`. Floats are hex bits (C-DRW-3). | proposed |
+| C-STA-1 | `state.jsonl` gets one JSON object a frame, for every frame of `ENB_STATE_LOG=A-B` and every shot frame: `{"f": N, "ms": virtual ms, "task": "login" or "client" or "none", "view": the current view's name, "ship": {"pos": [x, y, z], "rot": [9 floats, row-major], "vel": [x, y, z]} or null, "target": the target's game object id or null, "ui": {"windows": [open window names, in order], "focus": the focused gadget's name or null, "cursor": [x, y]}, "audio": the number of audio items with this f}`, and optionally `"rng": {SOURCE: count, ...}`, the number of values each random source gave during the frame, SOURCE named by retail's generator (`RandomClass`, `Vector3Randomizer::Randomizer`) so that the names agree between clients. Floats are hex bits (C-DRW-3). | proposed |
 | C-STA-2 | It is sampled at frame point N, before input for N + 1 is delivered: the state that frame N drew. | proposed |
 | C-STA-3 | The retail source is a proxy hook that reads retail's objects at the frame point by per-exe symbol addresses. `D3D8SHOT_LODTRACE` already does this (`d3d8shot.c:Lod_Hook` reads `PredictiveLODOptimizerClass`'s arrays; the addresses come from `detswitches.py`). The pieces exist elsewhere: the gadget query reads the UI (`d3d8shot_ui.c`), `camtrack.py` reads the camera from draw logs, and the test server sees every message. Until the hook exists, the state layer is an oracle only between EnB-Next builds, and against client-exact wherever the hook covers it. | proposed |
+| C-STA-4 | Transport under the shim, so that a client the shim binds (EnB-Next's transitional client) writes the state log before its arithmetic first moves from retail's (test plan G5 (b)). The d3d8 proxy exports `void __cdecl D3D8Shot_State(const char *json)`. The client calls it once a frame, after the frame's game update and before its present, with one JSON object holding C-STA-1's fields other than `f` and `ms`. The proxy writes it as one line of `state.jsonl` in the run folder, with `f` (the frame being drawn, C-FRM-1) and `ms` (the virtual ms at the call, before frame point N's clock step) put first. It does so only for frames of `ENB_STATE_LOG=A-B` and shot frames; any other call returns at once, without parsing. It never writes the event log, whose every line `wait-quiet` counts as activity (C-EVT-1). Looked up as `D3D8Shot_Event` is (appendix A). | proposed |
 
 ### 10.5 Diagnostics (in no profile)
 
@@ -393,6 +413,7 @@ alternative 4.
 | C-PRC-8 | The host is left as it was. There are no registry or system writes. Output goes only into the instance's own folders (measured for the client: `enb_client.log` and `chat.log` in its folder; `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output`). The client reads its settings only from the instance, which the harness restores to its pristine state before each start (`clientrun.Inst.prepare`). A native client takes three roots from configuration and touches no other folder: `ENB_DATA_ROOT` (the game data, read-only), `ENB_USER_ROOT` (settings, logs, chat and every other file it writes) and `ENB_TEMP_ROOT` (temporary files). Retail keeps `Data\client\output` through the instance copy. | shim: `D3D8SHOT_NOREGISTER` (the program's `GetProcAddress("DllRegisterServer")` gets a no-op: `No_Register_Server`); detnet's registration key |
 | C-PRC-9 | A first-chance fault is logged in the event log as `CRASH: code C at A (address X) stack: ...` followed by `CRASH regs: ...`. Scenarios assert `expect-no CRASH`. | shim: `Safe_Crash_Log` |
 | C-PRC-10 | The harness kills the client by pid; the client is not asked to exit. Every log is usable at any moment: lines are flushed as written, and cumulative files are rewritten periodically. | shim: `Log` flushes each line; `Write_Census` runs every 300 presents; mss32log writes each line with `WriteFile` |
+| C-PRC-11 | A client that takes `network.ini` and `auth.ini`, or the Character and Starship Creator's files, off the program's `CreateFileA` (into a file layer of its own, where the shim no longer sees the opens) first takes its servers from harness configuration (C-NET-1, C-NET-9) and its user files from `ENB_USER_ROOT` (C-PRC-8). Until then those opens stay on the program's `CreateFileA`, where the shim serves them. When EnB-Next's transitional client moves them is its decision record 0003's phase table. Harness (proposed): under the network profile, a shim run whose `detnet.log` does not show both files `served from memory` is refused. | shim: detnet's rewrite (C-NET-1 (shim), appendix A) and `D3D8SHOT_CREATOR_DIR` reach only the program's imports. A Creator path the redirect cannot map fails closed (`d3d8shot.c:Creator_Path`); an open that bypasses the program's imports is not seen at all, which is why the client moves first |
 
 ### 12.2 Host independence
 
@@ -407,17 +428,18 @@ here and was measured on one machine; for a native client these are core obligat
 | C-HST-4 | Fonts come from the game's own data, never from the host's installed fonts. | shim: not checked |
 | C-HST-5 | No observable output depends on the CPU's core count or the number of worker threads (C-BGW-8). | see C-BGW-8 |
 | C-HST-6 | The GPU adapter is chosen by configuration (`ENB_GPU_ADAPTER`), never by the host's default or by load. | shim: the program's own choice; `Hook_Create_Device` logs the adapter (one adapter on the test machine) |
+| C-HST-7 | The client's arithmetic is its own and deterministic: every value that reaches a compared layer (messages, state, draws, audio, load events, the frame record) is bit-identical on every platform the client is built for (operating system and CPU architecture, and the x86 transitional build for the portable code it compiles), so one self-exact baseline serves them all. The build rules that give this are EnB-Next's (decision record 0003, "Rules for portable code"). A client built for one platform meets it trivially. | shim: retail and client-exact are each one x86 build |
 
 ## 13. The oracle layers
 
-The portable client is compared with retail layer by layer, and with itself exactly. Six rules hold throughout:
+The portable client is compared with retail layer by layer, and with itself exactly. These rules hold throughout
+(O-0.3 is withdrawn):
 
 - **O-0.1** No oracle is weakened to get a pass. A difference is attributed and fixed, or it stays a DIFF.
 - **O-0.2** Against its own earlier runs, and against other clients of the same build (`detrun --parallel`), every
   declared layer is exact.
-- **O-0.3** Against retail, a layer is exact unless a tolerance is a property of a different implementation (a
-  different renderer, x87 against SSE arithmetic). Such a tolerance lives in reviewed reference data in the store,
-  never in this contract and never in a scenario.
+- **O-0.3** Withdrawn in 1.2; replaced by O-0.7 and O-0.8. In 1.1: against retail a layer was exact unless a
+  tolerance was a property of a different implementation, kept as reviewed reference data.
 - **O-0.4** An undeclared layer reads NOT DECLARED (C-DCL-4).
 - **O-0.5** Cross-client layers pair the two runs by frame number, which assumes present-for-present frames
   (appendix D, 1). The alternative pairing is by scenario step: each step's anchor frame and `frame_input` on both
@@ -440,22 +462,35 @@ The portable client is compared with retail layer by layer, and with itself exac
   4. **Reviewed like a mask row.** Adding or changing an entry goes through the same review as `pktmask.MASKS`
      (O-NET-2), with the client's ledger evidence: what it sends, why that is right, and that nothing reads the
      difference.
+- **O-0.7** Against retail, a client whose arithmetic or renderer is its own (every client but client-exact, which
+  must equal retail in every layer) is compared exactly only on the discrete layers: message bytes, with float fields
+  by O-NET-4; discrete state (O-STA-2); load and write events (O-EVT-1); audio event names and frames (O-AUD-1); draw
+  counts, states and textures, with draw order compared only in submission order where no depth sort intervenes
+  (O-DRW-4). Floats and pixels differ by design (C-HST-7). They carry no tolerance fitted to the observed deltas:
+  where one is compared against retail at all (O-NET-4, O-PIX-3), its tolerance is derived from how the
+  implementations differ, reviewed, and kept as reference data in the store, never in this contract or a scenario.
+- **O-0.8** Every discrete difference against retail is fixed or attributed. Different arithmetic can flip a float
+  decision (a frustum, LOD or distance test, a depth sort) and so change a discrete result. Such an attribution names
+  the function, its operands and both results, and is a row of the client's ledger (EnB-Next's
+  `docs/migration/ledger.md`). A class explanation such as "float drift" is never an attribution. An attributed
+  difference is still reported, with its reference.
 
 ### 13.1 Network messages (network)
 
 | ID | Rule | Today |
 |---|---|---|
-| O-NET-1 | Both directions are compared byte-exact and in order, from the test server's log (`baseline.py:exact_packets_dir`, `_testserver_item`). Run to run and between clients of one build, that is every line the log holds. Between different clients (a native client against retail or client-exact) the byte-exact comparison starts at the game protocol, `GLOBAL_CONNECT` onward; the sign-in before it is compared by what the server received (account name, service id, version), not by its HTTP bytes (C-NET-9). | `compare-runs`, `verify --exact` (every line today); the cross-client start and the sign-in fields are proposed (harness) |
+| O-NET-1 | Both directions are compared byte-exact and in order, from the test server's log (`baseline.py:exact_packets_dir`, `_testserver_item`). Run to run and between clients of one build, that is every line the log holds. Between different clients (a native client against retail or client-exact) the byte-exact comparison starts at the game protocol, `GLOBAL_CONNECT` onward, float fields by O-NET-4; the sign-in before it is compared by what the server received (account name, service id, version), not by its HTTP bytes (C-NET-9). | `compare-runs`, `verify --exact` (every line today); the cross-client start and the sign-in fields are proposed (harness) |
 | O-NET-2 | The only bytes left out are those in `pktmask.MASKS`: by message, at its wire size, by field and rule (`after_nul`, `pointer_pair`). A row needs both kinds of evidence: the retail client never wrote the bytes, and no server reads them. Masked bytes are counted on every line. A native client's bytes in a masked field are not compared either. A build's declared deviations are not masks: they are compared, and reported (O-0.6). | `pktmask.py`; test-server.md section 10 |
 | O-NET-3 | The server's `t=` per line (the virtual ms of the sync that served it) is compared by `logcmp.py --time`, not by `compare-runs`. | `tools/testserver/logcmp.py` |
-| O-NET-4 | Floats on the wire. Against retail only, O-NET MAY gain a reviewed per-field float rule, keyed by message and field like `pktmask.MASKS` (for example a position compared within a stated number of ulps), kept as reviewed reference data with its evidence. Run to run and between clients of one build, every byte stays exact. | proposed (none exists) |
+| O-NET-4 | Floats on the wire. Against retail and client-exact, a float field is compared by its value, field by field, under a reviewed per-field rule keyed by message and field like `pktmask.MASKS` (for example within a stated number of ulps, or a bound derived from the field's arithmetic), kept as reviewed reference data with its evidence and never fitted to the observed deltas (O-0.7). Every other byte of the message stays byte-exact, and a float field with no reviewed rule is compared byte-exact, so its difference stays a DIFF until a rule is reviewed. Run to run and between clients of one build, every byte, float fields included, stays exact. | proposed (no rule exists) |
 
 ### 13.2 Game state (state, proposed)
 
 | ID | Rule |
 |---|---|
 | O-STA-1 | The fields of C-STA-1 are compared per frame. Integers and names are compared equal, floats bit-equal. |
-| O-STA-2 | Against retail: the discrete fields (task, view, windows, focus, target), integers and names are bit-exact. Float fields are bit-exact against the client's own runs and builds; against retail they are compared within reviewed reference data only (O-0.3), because retail's x87 arithmetic and a 64-bit client's SSE arithmetic can part in the last bits. During the migration EnB-Next's transitional client, built `/arch:IA32` (x87), is the better bit-level comparator for retail. |
+| O-STA-2 | Against retail: the discrete fields (task, view, windows, focus, target), integers and names are bit-exact. Float fields are bit-exact against the client's own runs and builds; against retail they are not compared exactly (O-0.7), only within reviewed reference data where the store holds it, because the client's arithmetic is its own (C-HST-7). Once a client's arithmetic parts from retail's, the state log is the main retail oracle (test plan G5 (b)). |
+| O-STA-3 | `rng` (optional in C-STA-1): each source's count is compared exactly where both runs log that source, against retail too; a source one run does not log is reported NOT COMPARED for it. |
 
 ### 13.3 The semantic draw log (draw, proposed)
 
@@ -481,16 +516,26 @@ One object for each draw, in submission order, grouped by layer:
 | ID | Rule |
 |---|---|
 | O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. |
-| O-DRW-2 | Against retail, draws are paired in order within a layer: the semantic log is emitted at the scene layer before any batching, in submission order. A multiset per layer (by identity) is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. The paired fields compare exactly, floats within reviewed reference data only (O-0.3, O-STA-2). |
+| O-DRW-2 | Withdrawn in 1.2; replaced by O-DRW-4. In 1.1: draws paired in order within a layer against retail, floats within reviewed reference data. |
 | O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form SHOULD gain hex alongside its decimals (proposed). |
+| O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching), except where the game orders them by a depth sort on float distances: those draws are compared as a multiset by identity, and their order is reported. Counts, states, layouts, materials and textures compare exactly; float fields (matrices, texture matrices, fog and material floats) are not compared exactly (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. TODO(1.2 review): the semantic log has no field yet that marks a depth-sorted run of draws; one is needed before this rule can be applied. |
 
 ### 13.4 Pixels (pixels) and audio (audio)
 
 | ID | Rule |
 |---|---|
 | O-PIX-1 | Shots are compared exact to the pixel, run to run and between clients of one build (`baseline.py:shot_exact_diff`, with `shot_mask.txt`'s rectangles only). |
-| O-PIX-2 | Against retail, the portable client is a different renderer. The tolerance is the store's reviewed spread metrics: `noise.json`'s differing 16 x 16 cells per shot (`verify --run`), and `ssim.py`'s LOW and STILL windows learned from retail's own runs. Those values are reference data, not contract. |
+| O-PIX-2 | Withdrawn in 1.2; replaced by O-PIX-3. In 1.1: against retail, the store's spread metrics (`noise.json`, `ssim.py`) learned from retail's own runs. |
+| O-PIX-3 | Against retail, a client whose renderer or arithmetic is its own differs in pixels by design (O-0.7). Its shots are judged only once its draw log's discrete fields are exact against the same reference, with per-scene tolerances that are reviewed, attributed (rasterization rules, filtering, gamma) and kept as reference data in the store, never fitted to make a scene pass (test plan G6). The old method's metrics (`noise.json`, `ssim.py`) may serve as such reference data only under that review. |
 | O-AUD-1 | The C-AUD-4 items are compared exact, with their frames, in every comparison. |
+
+### 13.5 Load events (core)
+
+| ID | Rule |
+|---|---|
+| O-EVT-1 | Load and write events are compared per frame, as multisets: (NAME casefolded, ok or missing, SIZE, HASH) for each `load:` line and (TARGET casefolded, ok or failed) for each `write:` line, run to run and between clients alike, against retail too. Between clients a load from a writable root is compared by (NAME, ok or missing) only (section 9.1). A NAME or TARGET that is an absolute host path, and an `abs:` SRC, are compared by their last path component, and every such occurrence is reported. A client logging probe lines (C-EVT-6 (a)) is compared on the events the harness derives from them (`loadevents.py`). |
+| O-EVT-2 | Within one client (run to run, and between builds of one client), SRC is compared too: the same multisets with SRC added. |
+| O-EVT-3 | A client that logs load events (C-EVT-6 (b)) has its probe layer reported NOT COMPARED: its `CreateFileA` lines, which the shim still logs, are neither compared nor derived into events. |
 
 ## 14. Conformance
 
@@ -512,7 +557,7 @@ with EnB-Next's first core run.
 
 | ID | Profile | Scenarios | Pass |
 |---|---|---|---|
-| T-CORE-0 | core | `_det_idle_nomovie` (proposed, not yet written): the login page with no input and no start-up movie: `wait-event msg 'Server initialized & ready to go'`, then `wait-event proxy` on the login page's `fa_fe01a.ini ... = ok` open, then `alive` past fixed frames (`D3D8SHOT_FRAMES`) on the login page | As T-CORE-1. The control for a client without movies (EnB-Next has no Bink before its Phase 5) |
+| T-CORE-0 | core | `_det_idle_nomovie` (proposed, not yet written): the login page with no input and no start-up movie: `wait-event msg 'Server initialized & ready to go'`, then `wait-event proxy` on the login page's `load: ... fa_fe01a.ini = ok` line, then `alive` past fixed frames (`D3D8SHOT_FRAMES`) on the login page | As T-CORE-1. The control for a client without movies (EnB-Next has no Bink before its Phase 5) |
 | T-CORE-1 | core | `_det_idle` with `D3D8SHOT_FRAMES` at its census frames (30 ... 3000) | The frame record is equal at every frame. The event logs are equal (tick column removed). The shots are taken at their frames. |
 | T-CORE-2 | core | `_det_login` (fixed frames 3000, 4606, 4650, 4700, 5000) | As T-CORE-1, through the login page. |
 | T-CORE-3 | core | `_det_input` (queued clicks, keys and shots on the login and account pages) | As T-CORE-1, and the `@F input:` lines of the stamps file are equal. |
@@ -523,32 +568,35 @@ with EnB-Next's first core run.
 | T-DRW-1 | draw | T-CORE and T-NET runs | The draw logs are exact (the semantic form for a native client). |
 | T-AUD-1 | audio | T-CORE-2, T-NET-1, T-NET-2 with `--audio` | The audio items are exact, with frames. |
 | T-PIX-1 | pixels | every run above | The shots are exact. |
+| T-HST-1 | core (C-HST-7) | T-CORE-1 to T-CORE-3 and T-NET-1, one build run on two of its platforms | Exact against each other in every declared layer. Proposed: it needs a second platform (test plan C18). |
 
 The shim's own record for retail and client-exact meets core, network, draw (device form), audio and pixels:
 
 - retail against retail is 26 / 26 SAME on the default set, serial and with four clients at once;
 - `ts_*` are exact within one path;
 - `_det_idle` and `_det_login` are equal;
-- the measurements are in determinism-census.md and test-server.md section 11 (summed up in test-status-2026-12.md).
+- the measurements are in determinism-census.md and test-server.md section 11 (the current figures: test-status.md).
 
-Comparison with retail is not part of conformance. It is the oracle layers' report (section 13). For client-exact it
-reads 23 / 26 today, with the attributed differences listed in test-status-2026-12.md.
+Comparison with retail is not part of conformance. It is the oracle layers' report (section 13); its current figures
+for each client are in test-status.md.
 
 ## 15. Versioning
 
-- **The version** is `MAJOR.MINOR`. This document is 1.1, and the declaration's `contract` field is the version as
-  a string (`"1.1"`, C-DCL-1).
-- **A change** is made by a TestBench PR that edits this document and its changelog below. EnB-Next reviews any change
-  to an obligation a native client implements. IDs are never reused. A changed meaning gets a new ID, and the old ID
+- **The version** is `MAJOR.MINOR`. This document is 1.2, and the declaration's `contract` field is the version as
+  a string (`"1.2"`, C-DCL-1).
+- **A change** is made by a TestBench PR that edits this document and its changelog below, in lockstep with EnB-Next
+  (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
   is marked withdrawn, with the version in which it was withdrawn.
 - **A minor version** (1.1) adds optional keys, obligations or profiles, or clarifies wording. A client that conforms
   to 1.0 still conforms. A **major version** (2) is any change a conforming client could fail. The harness accepts
   every minor version of a major it knows and refuses unknown majors (C-DCL-4).
 - A shim obligation moving from proposed to implemented is not a version change. It is noted in the changelog.
 
-**Pinning.** When v1.0 merges, TestBench tags the merge commit `contract-v1.0`. EnB-Next's decision record pins that
-commit and lists, per EnB-Next phase, the obligation IDs it implements; its test layer declares `"1.0"`. The pin in
-the other direction already exists: TestBench pins EnB-Next as the submodule `tools/testserver/external/EnB-Next`.
+**Lockstep and pinning.** This document, the test plan and EnB-Next's decision record 0003 change together: paired
+PRs on one branch name in both repositories, the contract's PR raising the version and its merge commit tagged
+`contract-vX.Y`, 0003 pinning that commit, both approved by the owner and merged back to back. The procedure and its
+checks are the test plan's G0 row (section 9). 0003 lists, per EnB-Next phase, the obligation IDs it implements. The
+pin in the other direction already exists: TestBench pins EnB-Next as the submodule `tools/testserver/external/EnB-Next`.
 EnB-Next is a private repository, so a public TestBench user cannot fetch that submodule (and cannot build the test
 server); this document and the harness's readers do not need it.
 
@@ -584,6 +632,43 @@ server); this document and the harness's readers do not need it.
   transitional freeze `next-transitional-7658cc59` (3 runs, harness 1d4e1d5, store 79dcffe). Their manifests record
   `"version": "1.0"`, `"tag": "contract-v1.0"` and `"document_matches_tag": false`, because `builds.CONTRACT_VERSION`
   was bumped only with this tag; read those runs as 1.1.
+- 1.2 (2026-12-17): the file layer and the arithmetic set at the player's experience, by the owner's direction
+  (EnB-Next's decision record 0003, revised in the paired PR), and the first change made in lockstep (test plan G0;
+  the CI check `tools/test_contract_lockstep.py`):
+  - **C-EVT-2 withdrawn; C-EVT-6 and section 9.1, the file events.** A client logs either retail's probe lines (1.1's
+    C-EVT-2; the shim) or `load:` and `write:` lines, and the harness derives the second from the first, so both are
+    compared on one layer (section 13.5, O-EVT-1 to O-EVT-3; a client that logs events has its probe layer NOT
+    COMPARED). Evidence: step 0, determinism-census.md "Load events from retail's probes (step 0)" and
+    `tools/harness/loadevents.py` (PR #59): every probe line of the store's 91 runs classified, `wait-quiet`'s active
+    frames unchanged in all 91, every pair self-exact on the events, and the 95 scenario steps that match file lines
+    rewritten onto them at the same frames. The rules for re-opens and for requests that do not walk the search
+    list come from EnB-Next's step-1 build (b8a7c2c69: 880 of 891 default-set frames equal, the rest exactly those
+    cases). The search order in the prose is corrected from the logs (`art` second,
+    not `Font`). The transport through the shim is the proxy's `D3D8Shot_Event` export (main 5c4e457, PR #57;
+    appendix A, B.2). C-EVT-1's vocabulary sentence and section 9's table of the steps that matched failed probes
+    follow; C-DCL-1 gains the optional `"file_events"`.
+  - **Appendix D, 6 rewritten**: EnB-Next's position is the load-event layer, the VFS free in mechanism.
+  - **C-PRC-11**: a client that takes `network.ini`, `auth.ini` or the Creator's files off the program's
+    `CreateFileA` first takes its servers from harness configuration and its user files from `ENB_USER_ROOT`; the
+    harness's refusal of a network-profile shim run without detnet's rewrite (proposed; appendix C, 1).
+  - **Floats.** C-HST-7: the client's arithmetic bit-identical across its platforms (the build rules are 0003's),
+    with T-HST-1. O-0.3 withdrawn for O-0.7 (against retail only the discrete layers exact; no tolerance fitted to
+    observed deltas) and O-0.8 (every discrete difference fixed or attributed, a float decision by its function,
+    operands and both results, with a ledger row). O-DRW-2 withdrawn for O-DRW-4 (order compared only where no depth
+    sort intervenes), O-PIX-2 for O-PIX-3 (G6's reviewed per-scene tolerances); O-NET-4 extended (float fields by
+    field under reviewed rules; byte-exact without one); O-STA-2's wording and appendix D, 11 follow.
+  - **State earlier.** C-STA-4, the proxy's `D3D8Shot_State` export writing `state.jsonl` (proposed), so the
+    transitional client writes the state log through the shim before its first arithmetic re-baseline; C-STA-1 gains
+    the optional `rng` counts (O-STA-3).
+  - test-status.md named by its current name.
+
+  **Why it is minor.** A client that conforms to 1.1 still conforms. Its probe lines are C-EVT-6's binding (a), and
+  the harness compares them as before, now through the derived events. C-PRC-11 binds only a client that moves those
+  opens off `CreateFileA`, which no 1.1 client did. C-HST-7 is met trivially by a client built for one platform, and
+  every 1.1 client (retail, client-exact, the transitional client) is one x86 build. The new oracle rules compare
+  against retail fewer things exactly, never more, and run-to-run comparison stays exact in every layer. `"file_events"`,
+  `rng` and `D3D8Shot_State` are optional or proposed. The withdrawn IDs (C-EVT-2, O-0.3, O-DRW-2, O-PIX-2) keep
+  their numbers, never reused.
 
 ## Appendix A. The shim binding for retail and the exact image
 
@@ -614,6 +699,22 @@ mss32log handles windows and dialogs from the first instruction.
 | C-NET-2 | The account login is plain HTTP to the server's auth port, `GET /AuthLogin?username=..&password=..&serviceID=..&version=..`, answered `Valid=TRUE\r\nTicket=...`, with no TLS. The keep-alive is `http://SERVER:AUTH/misc/touchsession.jsp?lkey=%s`. The login is not gated. | shim: `Dn_InternetConnectA`, `Dn_HttpOpenRequestA`, `Dn_InternetSetOptionA` (in authlogin.dll's imports) |
 | C-NET-3 | The registration state is fixed: registered, not a trial. It is never read from or written to the host. | shim: `Dn_RegOpenKeyExA` and the other `Dn_Reg*` hooks (`Registered` reads 1, `Trial` 0, writes are dropped and logged) |
 | C-NET-1 (shim) | Retail reads its servers from two configuration files: `network.ini` (`[MasterServer]` and `[GlobalServer_Client]` Name and Port, and Name in nine other sections) and `auth.ini` (`[General]` `AAIUrl` and `LKeyUrl`). A read-only open of either is answered with the real file's bytes, those keys replaced, held in memory; nothing on disk changes. | shim: `Dn_CreateFileA`, `Dn_ReadFile` and the other four file hooks, `Dn_Rewrite` |
+
+**Client exports.** The d3d8 proxy exports two functions by name, undecorated, for a client the shim binds
+(EnB-Next's transitional client). The client looks each up once at start-up,
+`GetProcAddress(GetModuleHandleA("d3d8.dll"), NAME)`, and does without it when it is absent (retail's d3d8.dll, an
+older proxy):
+
+- `void __cdecl D3D8Shot_Event(const char *line)` (main 5c4e457, PR #57): C-EVT-6 (b)'s lines into the event log
+  through the proxy's `Log()`, with the same tick, lock and stamps (`@F`, `@F/k`) as the proxy's own lines, from any
+  thread. Only lines starting `load: ` or `write: ` are logged; trailing CR and LF are stripped and one newline added,
+  an inner CR or LF becomes a space, and a line over 1024 characters is cut there and ends ` (truncated)`. NULL or any
+  other line logs `D3D8Shot_Event: refused (REASON)`. Before the proxy's Init, or with no log open, it does nothing.
+- `void __cdecl D3D8Shot_State(const char *json)`: C-STA-4. Proposed.
+
+**File events (interim declaration).** A binary under the shim writes no `contract.json`, so the harness takes a run
+whose event log holds a `load: ` or `write: ` line as logging C-EVT-6 (b), and any other run as logging (a)
+(proposed, harness).
 
 **Declared deviations (interim).** A binary under the shim writes no `contract.json`. For the transitional client,
 whose `contract.json` does not exist yet, `tools/harness/deviations.json` stands in for it: entries of C-DCL-5's form,
@@ -667,12 +768,14 @@ line, released in file order:
 - `m FRAME HWND MSG WPARAM LPARAM`: a message for frame FRAME. FRAME is decimal; the other fields are hex.
 - `s FRAME NAME`: a shot of frame FRAME.
 
-**B.2 The event-log vocabulary** (C-EVT-2). These are the lines e2e and the scenarios match, each in the form below
-after the `%10lu [@F ]` prefix:
+**B.2 The event-log vocabulary** (C-EVT-1, C-EVT-6). These are the lines e2e and the scenarios match, each in the
+form below after the `%10lu [@F ]` prefix:
 
 | Line | From |
 |---|---|
-| `CreateFileA("PATH", R, disposition D) = ok` (access `R`, `W` or `RW`; `= failed`) | `Hook_CreateFileA` |
+| `CreateFileA("PATH", R, disposition D) = ok` (access `R`, `W` or `RW`; `= failed`): C-EVT-6 (a) | `Hook_CreateFileA` |
+| `load: NAME = ok SRC SIZE HASH`, `load: NAME = missing`, `write: TARGET = ok`, `write: TARGET = failed`: C-EVT-6 (b), section 9.1 | the client: through `D3D8Shot_Event` under the shim (appendix A), natively otherwise |
+| `D3D8Shot_Event: refused (REASON)` | `D3D8Shot_Event` |
 | `input: replayed key 0xVK[ +shift][ +ctrl][ +alt][ sys][ repeat]`, `input: replayed key-up 0xVK[ sys]`, `input: replayed mouse 0xMSG at X, Y`, `input: window H`, `input: NOT REPLAYED (dropped) ...` | `In_Take` |
 | `draws-stable event on (...)`, `frame N: draws stable F frames M ms (D draws, U flat, sig S, K known)` | `Init`, `Stable_Present` |
 | `schedule: LATE input: frame A, not B`, `schedule: [LATE ]shot NAME at frame F`, `schedule: hold after frame N given up after M ms (limit L)`, `schedule: bad queue line: ...` | `Schedule_Present`, `Hold_Wait`, `Schedule_Read` |
@@ -721,22 +824,30 @@ e2e.py, detrun.py and the comparisons keep their logic. The launch code and a fe
 1. `clientrun.Inst.use_proxy` and `use_audio_log`, and `run.py` start: for a native client (window tag
    `next-portable`, or a `contract.json` with `"binding": "native"`), copy no proxy DLL, run no `detswitches.apply`
    (its addresses are a 32-bit exe's), add `-HARNESS` to the arguments, and set the native keys (`ENB_NET_PROFILE`,
-   the three roots, `ENB_BACKBUFFER`, `ENB_GPU_ADAPTER`).
+   the three roots, `ENB_BACKBUFFER`, `ENB_GPU_ADAPTER`). For a shim-bound client that takes the Creator's files off
+   the program's `CreateFileA` (C-PRC-11), set `ENB_USER_ROOT` to the run's own folder, as `D3D8SHOT_CREATOR_DIR` is
+   today; under the network profile, refuse a shim run whose `detnet.log` does not show `network.ini` and `auth.ini`
+   served from memory.
 2. `framesched.Schedule`: the file-backed control words (C-HLD-7) on every OS for a native client, and as an option
    for the shim on Windows.
 3. `baseline.py compare-runs` and `verify --exact`: read `contract.json` and report NOT DECLARED (C-DCL-4; its
    `"deviations"` they already read, O-0.6); for a
-   cross-client pair, compare messages byte-exact from `GLOBAL_CONNECT` on and the sign-in by its fields (O-NET-1);
-   the step-anchored pairing (O-0.5).
+   cross-client pair, compare messages byte-exact from `GLOBAL_CONNECT` on and the sign-in by its fields (O-NET-1),
+   float fields by O-NET-4's reviewed rules; the step-anchored pairing (O-0.5); the load events per frame (section
+   13.5), derived by `loadevents.py` for a client that logs probe lines, and the probe layer NOT COMPARED for one that
+   logs events.
 4. Readers and comparers for `state.jsonl` and `sem_*.json`.
-5. The scenarios: the seven steps of section 9's table that have an `= ok` open matched on it; `_det_idle_nomovie`
-   (T-CORE-0) with EnB-Next's first core run.
+5. The scenarios and e2e's `proxy` source: the file patterns rewritten onto `load:` and `write:` lines (section 9;
+   determinism-census.md, "Load events from retail's probes (step 0)", table e); e2e reading load events, derived as
+   the lines come for a client that logs probe lines, and, for a client that logs load events, its `CreateFileA`
+   lines left out of the waits and of `wait-quiet` (C-EVT-1); `_det_idle_nomovie` (T-CORE-0) with EnB-Next's first
+   core run.
 6. The shim:
    - write `contract.json` and the `contract:` line;
    - add hex floats to the device draw log;
    - the `rgba8` hash for the formats a native client converts (section 13.3);
    - flush the frame record line before W0 (C-HLD-8);
-   - the state hook (C-STA-3);
+   - the state hook (C-STA-3) and the `D3D8Shot_State` export (C-STA-4);
    - audio status and end-of-sound notifications from the virtual clock (C-AUD-6).
 7. Non-Windows equivalents of the job object, `deskguard.py` and the client lock (`clientlock.py`'s paths).
 
@@ -759,13 +870,15 @@ obligation, the body above already says so.
    them to the screen. So the native binding renders to an offscreen target of the configured size with no
    swapchain. Its frame point is the present-equivalent, the end of the frame's submission (section 1, C-FRM-2,
    C-CAP-1), and it meets C-PRC-3 by never showing a window. Unproven until EnB-Next's Phase 6 renderer spike.
-6. **Names.** Kept. EnB-Next's VFS reproduces retail's search list, and the test layer logs the retail-form path of
-   each probe and open (C-EVT-2). Gadget names come from the game data and carry over (C-UI-2). EnB-Next's position
-   that scenarios anchor only on `= ok` opens does not hold today: nine steps match failed probes, two of them with no
-   `= ok` open to move to (section 9's table). So the probe lines are required, and the seven steps that can be
-   tightened are harness work (appendix C, 5).
+6. **Names and file events.** EnB-Next's position is the load-event layer (C-EVT-6, section 9.1): which content the
+   game asked for, what it got, and the frame it reached the game. That is what a player can be affected by, and it
+   is compared exactly, against retail too (O-EVT-1). The VFS is free in mechanism: open counts, probe order, packing
+   and caching below the file layer. Retail's probe lines are one binding of C-EVT-6, from which the harness derives
+   the events. The scenarios match load and write lines (section 9). Gadget names come from the game data and carry
+   over (C-UI-2). In 1.1 this item kept the probe lines (C-EVT-2, withdrawn in 1.2).
 7. **Draw matching.** The semantic log is emitted at the scene layer before batching, in submission order, so it is
-   compared in order within a layer, with a per-layer multiset as a diagnostic fallback (O-DRW-2). `mesh` carries
+   compared in order within a layer, except draws the game depth-sorts, with a per-layer multiset as a diagnostic
+   fallback (O-DRW-4; O-DRW-2 in 1.1). `mesh` carries
    both the asset name and a content hash of the canonicalized attributes. Textures by form, per section 13.3.
 8. **Draws-stable.** EnB-Next emits it, with a 2D layer and creation serials in a deterministic order; the signature
    needs only to be self-consistent (C-EVT-5).
@@ -774,9 +887,11 @@ obligation, the body above already says so.
 10. **Audio.** OpenAL Soft through a loopback device. Position, status and end-of-sound come from a virtual-clock
     model and are delivered at frame points (C-AUD-5, C-AUD-6). Sounds are named by a hash of the exact MIX bytes
     before decode, matching Miles' `hash:size` (C-AUD-2).
-11. **Floats.** Bit-exact against retail: discrete state (task, view, windows, focus, target), integers, names, and
-    every non-float wire byte. Float state and draw fields: bit-exact against the client's own runs; against retail
-    only within reviewed reference data (O-0.3, O-STA-2, O-DRW-2, O-NET-4). The transitional client is built
-    `/arch:IA32` (x87) and is the better bit-level comparator for retail during the migration.
+11. **Floats.** The client's arithmetic is its own, deterministic and bit-identical across its platforms (C-HST-7);
+    the build rules are EnB-Next's decision record 0003's. Against retail only the discrete layers are compared
+    exactly (O-0.7): floats and pixels differ by design, with no tolerance fitted to observed deltas, and every
+    discrete difference is fixed or attributed to the specific float decision (O-0.8). Floats on the wire are compared
+    by field under reviewed rules (O-NET-4). Reproducing VC6's x87 arithmetic is not a goal. In 1.1 this item made the
+    transitional client, built `/arch:IA32` (x87), the bit-level comparator for retail.
 12. **Movies.** No Bink before EnB-Next's Phase 5. Core gets a movie-free control, T-CORE-0 (`_det_idle_nomovie`,
     proposed), skipped natively by `ENB_NO_MOVIE`; retail has no such switch (section 14).

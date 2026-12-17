@@ -4,8 +4,8 @@ The current state of the test plan's work (`test-plan.md`): results, the gates a
 items and the user's decisions. Kept current: each change updates this file in place, and git history holds the
 earlier states (the December 2026 snapshot was `test-status-2026-12.md`). The measurements behind each line are in
 `determinism-census.md` and `test-server.md`; this file points there instead of repeating them. Every result is
-dated. `client-contract.md` 1.1 still names this file by its old name: the contract is edited only with a new
-version, since a change after the tag would make every new manifest record `document_matches_tag: false`.
+dated. `client-contract.md` 1.1 names this file by its old name (1.2 corrects it): the contract is edited only with
+a new version, since a change after the tag would make every new manifest record `document_matches_tag: false`.
 
 ## 1. Where things stand
 
@@ -38,7 +38,7 @@ N-slot lock); the Creator's files in each run's own folder; the camera over shar
 | G0 contract pinned | met: 1.0 tagged `contract-v1.0` (2026-12-16); 1.1 tagged `contract-v1.1` (2026-12-17, the user's approval) | EnB-Next's decision record pins 1.1 |
 | G1 retail reference under `--det` | partly: the 44 units stored, two exact runs each (65eddb0); the manifests name the image, data, harness commit, every proxy's and the test server's build, contract version and probe lines | the third run the gate asks for; `ts_enter`, `ts_world`, `ts_station` (not yet stored); EA's data set |
 | G2 transitional baseline | partly: the default set stored, three runs exact (79dcffe) | `ts_*` and `_det_*` for the transitional client; every difference from retail attributed in EnB-Next's migration ledger |
-| G2a file opens compared | partly: `disccmp.py` compares the opens per frame as multisets (PR #44; determinism-census.md, "Gate G2a"), and the transitional baseline holds its 80,318 opens (`CreateFileW` hooked) | the comparison in `compare-runs` / `verify --exact`; the output-files diff (C4, advisory) |
+| G2a load events compared (file opens until 1.2) | partly: `disccmp.py` compares the opens per frame as multisets (PR #44; determinism-census.md, "Gate G2a"), and the transitional baseline holds its 80,318 opens (`CreateFileW` hooked) | the comparison in `compare-runs` / `verify --exact`; the output-files diff (C4, advisory) |
 | G3 network and authentication | not started | test-server fault and reconnect scripts |
 | G4 native core layer | EnB-Next Phase 4 design | the harness's native launch and NOT DECLARED (contract appendix C 1-3) |
 | G5 per-layer oracles | (a) partly: draw-log floats as their exact bits (format 2, PR #18); the semantic draw log and the `rgba8` hash not started. (b)-(d) not started | audio status and end-of-sound; the semantic draw log |
