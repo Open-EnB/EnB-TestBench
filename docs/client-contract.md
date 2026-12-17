@@ -1,6 +1,7 @@
 # The harness-client contract
 
-**Version 1.0, draft for review (2026-12-16; revised after EnB-Next's review of PR #15).** Owned by EnB-TestBench,
+**Version 1.1 (2026-12-17; 1.0 of 2026-12-16 revised after EnB-Next's review of PR #15; changes in section 15's
+changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -535,8 +536,8 @@ reads 23 / 26 today, with the attributed differences listed in test-status-2026-
 
 ## 15. Versioning
 
-- **The version** is `MAJOR.MINOR`. This document is 1.0, and the declaration's `contract` field is the version as
-  a string (`"1.0"`, C-DCL-1).
+- **The version** is `MAJOR.MINOR`. This document is 1.1, and the declaration's `contract` field is the version as
+  a string (`"1.1"`, C-DCL-1).
 - **A change** is made by a TestBench PR that edits this document and its changelog below. EnB-Next reviews any change
   to an obligation a native client implements. IDs are never reused. A changed meaning gets a new ID, and the old ID
   is marked withdrawn, with the version in which it was withdrawn.
@@ -561,6 +562,28 @@ server); this document and the harness's readers do not need it.
   (C-HLD-8), texture identity by form (section 13.3), the game-clock origin (C-CLK-2), the present-equivalent, the
   movie-free control (T-CORE-0), and appendix D's questions resolved; and declared deviations (C-DCL-5, O-0.6, the
   interim table of appendix A), agreed with the EnB-Next coordinator.
+- 1.1 (2026-12-17): the harness changes of the night of 2026-12-16, each a TestBench commit that edited this document
+  after the `contract-v1.0` tag:
+  - C-BGW-5: the loader and the release pass give up after 10 s, as a one-shot worker does (2 s before), and a give-up
+    dumps every thread's stack to detclock.log (bcfcd19).
+  - C-EVT-4: the harness gives each launch a debug-message port of its own through a proxy, and holds the first
+    Present until a listener is connected (f284756). The client's side (the first free port of 9999-10009) is
+    unchanged.
+  - The camera channel (section 10, among the optional outputs): `D3D8SHOT_CAMERA`'s file, rewritten every 2nd frame
+    point, is replaced by the shared-memory block named by `D3D8SHOT_CAMERAMAP` (`camchan.py`); e2e writes
+    `camera.txt` at the session's close (c14ffc7, 2e87208).
+
+  **Not a strict minor version.** The camera change does not keep the promise above that a 1.0 client still conforms:
+  a native client that writes 1.0's camera file and does not publish the block cannot run the pilot scenarios
+  (`walk-to`, `face`, `pose`). It is versioned as minor because the channel is optional, no comparison reads it, and
+  no native client implemented it when 1.1 was tagged. A change of this kind after a native client exists is a major
+  version.
+
+  **Stores captured under 1.1.** Every run in `Open-EnB/baselines-det` at its commit 65eddb0 was captured under this
+  document before it was tagged: retail `retail-249f8524` (88 runs, harness eaff00d, store 65eddb0) and EnB-Next's
+  transitional freeze `next-transitional-7658cc59` (3 runs, harness 1d4e1d5, store 79dcffe). Their manifests record
+  `"version": "1.0"`, `"tag": "contract-v1.0"` and `"document_matches_tag": false`, because `builds.CONTRACT_VERSION`
+  was bumped only with this tag; read those runs as 1.1.
 
 ## Appendix A. The shim binding for retail and the exact image
 
