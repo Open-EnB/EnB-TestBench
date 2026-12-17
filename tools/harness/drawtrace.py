@@ -2,6 +2,8 @@
 frame: two runs under the same virtual clock, retail against ours.
 
     python tools/harness/drawtrace.py diff A B [--at FRAME] [--list N]
+    python tools/harness/drawtrace.py verts A B [--fvf N] [--prims N] [--verts N] [--tex HASH] [--list N]
+    python tools/harness/drawtrace.py peek A B
 
 A and B are trace files or run folders (their drawtrace.txt). The report:
 
@@ -10,6 +12,17 @@ A and B are trace files or run folders (their drawtrace.txt). The report:
   * with --at FRAME, for every object whose offset differs at that frame: the first frame each trace draws it, the
     frames where one draws it and the other not (or draws it more often), and the first frame its stage 0 or stage 1
     offset differs.
+
+verts (traces taken with D3D8SHOT_DRAWTRACE_VERTS=1, the 'v:' field): the first frame where a draw drawn in both
+traces reads other vertex positions, other diffuse colours or other indices, with the draws that differ there, and
+per frame of the range how many do. Draws are paired by call, primitive type and counts, vertex format and textures,
+in order of occurrence (not by world matrix: a particle's quad is placed by its vertices); --fvf / --prims / --verts
+keep only those draws (e.g. --fvf 594 --prims 4 --verts 12, WW3D's point-group quads), --tex those whose stage 0 or 1
+texture's content hash starts with HASH.
+
+peek (traces taken with D3D8SHOT_DRAWTRACE_PEEK=ADDR:LEN,...; each exe its own addresses, given in the same order):
+per peek, the first frame whose bytes differ between the traces, the values of the frame before and of that frame,
+and how many frames differ in all.
 
 A draw is matched across the two traces by what it draws, not by its index (which shifts): call, primitive type and
 counts, vertex format, the textures' content hashes and the world matrix. An object is followed across frames by the
@@ -20,7 +33,8 @@ import collections
 import os
 import sys
 
-Draw = collections.namedtuple('Draw', 'i call prim prims verts stride fvf tex0 tex1 world view pos s0 s1')
+Draw = collections.namedtuple('Draw', 'i call prim prims verts stride fvf tex0 tex1 world view pos s0 s1 vx',
+                              defaults=('',))
 
 
 def trace_path(p):
@@ -41,9 +55,10 @@ def frames(path):
             p = line.split()
             if not p or not line.endswith('\n'):
                 continue
-            if p[0] == 'D' and len(p) == 18:
+            if p[0] == 'D' and len(p) in (18, 19):
                 d = Draw(int(p[2]), p[3], int(p[4]), int(p[5]), int(p[6]), int(p[7]), int(p[8]), tex.get(p[9], p[9]),
-                         tex.get(p[10], p[10]), p[11], p[12], (float(p[13]), float(p[14]), float(p[15])), p[16], p[17])
+                         tex.get(p[10], p[10]), p[11], p[12], (float(p[13]), float(p[14]), float(p[15])), p[16], p[17],
+                         p[18] if len(p) == 19 else '')
                 draws.append(d)
             elif p[0] == 'T' and len(p) == 7:
                 tex[p[1]] = f'{p[2] if p[2] != "-" else "id" + p[1]}/{p[3]}x{p[4]}'
@@ -208,6 +223,108 @@ def follow(path_a, path_b, objects):
     return out
 
 
+def vfields(d):
+    """'v:pos:col:idx:n' -> {'pos', 'col', 'idx'} ('-' unknown or none); None without the field or with 'v:-'."""
+    p = d.vx.split(':')
+    if len(p) != 5 or p[0] != 'v':
+        return None
+    return {'pos': p[1], 'col': p[2], 'idx': p[3]}
+
+
+def vkey(d):
+    return (d.call, d.prim, d.prims, d.verts, d.fvf, d.tex0, d.tex1)
+
+
+def vpairs(a, b, keep=lambda d: True):
+    """The draws of one frame paired by vkey in order of occurrence (those keep() passes)."""
+    queues = collections.defaultdict(collections.deque)
+    for d in b:
+        if keep(d):
+            queues[vkey(d)].append(d)
+    out = []
+    for d in a:
+        if keep(d):
+            q = queues.get(vkey(d))
+            if q:
+                out.append((d, q.popleft()))
+    return out
+
+
+def vertex_differences(path_a, path_b, keep=lambda d: True):
+    """({'pos'|'col'|'idx': (frame, [(a, b)])} first frames, {frame: (pairs, pos, col, idx differing)}, unhashed)."""
+    first, counts, unhashed = {}, {}, 0
+    for n, a, b in both(path_a, path_b):
+        pairs = vpairs(a, b, keep)
+        diff = {'pos': [], 'col': [], 'idx': []}
+        for x, y in pairs:
+            u, v = vfields(x), vfields(y)
+            if u is None or v is None:
+                unhashed += 1
+                continue
+            for k in diff:
+                if u[k] != v[k]:
+                    diff[k].append((x, y))
+        counts[n] = (len(pairs), len(diff['pos']), len(diff['col']), len(diff['idx']))
+        for k, lst in diff.items():
+            if lst and k not in first:
+                first[k] = (n, lst)
+    return first, counts, unhashed
+
+
+def report_verts(path_a, path_b, keep=lambda d: True, limit=12, say=print):
+    first, counts, unhashed = vertex_differences(path_a, path_b, keep)
+    if not counts:
+        say('no frame in both traces')
+        return 1
+    say(f'A {trace_path(path_a)}')
+    say(f'B {trace_path(path_b)}')
+    say(f'frames compared: {ranges(sorted(counts))}; paired draws without vertex hashes: {unhashed}')
+    for k, what in (('pos', 'vertex positions'), ('col', 'vertex colours'), ('idx', 'indices')):
+        if k not in first:
+            say(f'first difference in {what}: none')
+            continue
+        n, lst = first[k]
+        say(f'first difference in {what}: frame {n}, {len(lst)} of {counts[n][0]} paired draws')
+        for x, y in lst[:limit]:
+            say(f'    A #{x.i} B #{y.i} {x.call} prims {x.prims} verts {x.verts} fvf {x.fvf} tex {x.tex0} {x.tex1}: '
+                f'A {x.vx} B {y.vx}')
+    differing = [n for n, c in sorted(counts.items()) if c[1] or c[2]]
+    say(f'frames with a position or colour difference: {len(differing)} of {len(counts)}'
+        + (f' ({ranges(differing)[:400]})' if differing else ''))
+    return 0
+
+
+def peeks(path):
+    """{frame: [hex of each M line, in order]} of a trace."""
+    out = collections.defaultdict(list)
+    with open(trace_path(path), encoding='latin1') as f:
+        for line in f:
+            p = line.split()
+            if len(p) == 4 and p[0] == 'M':
+                out[int(p[1])].append(p[3])
+    return out
+
+
+def report_peek(path_a, path_b, say=print):
+    a, b = peeks(path_a), peeks(path_b)
+    frames_ = sorted(set(a) & set(b))
+    if not frames_:
+        say('no M lines in both traces (D3D8SHOT_DRAWTRACE_PEEK)')
+        return 1
+    n = min(len(a[frames_[0]]), len(b[frames_[0]]))
+    say(f'frames with peeks in both: {ranges(frames_)}; peeks compared: {n}')
+    for k in range(n):
+        differ = [f for f in frames_ if k < len(a[f]) and k < len(b[f]) and a[f][k] != b[f][k]]
+        if not differ:
+            say(f'peek {k}: equal in every frame')
+            continue
+        f = differ[0]
+        prev = [g for g in frames_ if g < f]
+        before = f'; frame {prev[-1]}: A {a[prev[-1]][k]} B {b[prev[-1]][k]}' if prev else ''
+        say(f'peek {k}: first differs at frame {f}: A {a[f][k]} B {b[f][k]}{before}; {len(differ)} frames differ')
+    return 0
+
+
 def report(path_a, path_b, at=None, limit=12, say=print):
     found, compared = first_differences(path_a, path_b)
     if not compared:
@@ -268,12 +385,24 @@ def report(path_a, path_b, at=None, limit=12, say=print):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=['diff'])
+    ap.add_argument('command', choices=['diff', 'verts', 'peek'])
     ap.add_argument('a')
     ap.add_argument('b')
     ap.add_argument('--at', type=int, help='follow the objects whose offsets differ at this frame')
     ap.add_argument('--list', type=int, default=12, help='draws listed under each first difference (default 12)')
+    ap.add_argument('--fvf', type=int, help='verts: only draws of this vertex format (decimal, as the trace has it)')
+    ap.add_argument('--prims', type=int, help='verts: only draws of this many primitives')
+    ap.add_argument('--verts', type=int, help='verts: only draws of this many vertices')
+    ap.add_argument('--tex', help='verts: only draws whose stage 0 or 1 texture hash starts with this')
     args = ap.parse_args(argv)
+    if args.command == 'peek':
+        return report_peek(args.a, args.b)
+    if args.command == 'verts':
+        def keep(d):
+            return ((args.fvf is None or d.fvf == args.fvf) and (args.prims is None or d.prims == args.prims)
+                    and (args.verts is None or d.verts == args.verts)
+                    and (args.tex is None or d.tex0.startswith(args.tex) or d.tex1.startswith(args.tex)))
+        return report_verts(args.a, args.b, keep, args.list)
     return report(args.a, args.b, args.at, args.list)
 
 

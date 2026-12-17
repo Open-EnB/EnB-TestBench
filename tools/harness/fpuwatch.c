@@ -24,6 +24,11 @@
 **                                            independent: they run from a copy); logged when the word, the thread, the
 **                                            first two stack arguments or [ecx+B0] (CameraClass's aspect ratio for
 **                                            Set_View_Plane) differ from that entry's last
+**   frame N at A ... s1 "TEXT" f2 H H H (D, D, D)                    D3D8SHOT_FPUWATCH_AT=ADDR=BYTES:S1:F2 (2026-12-16):
+**                                            ':Sn' logs stack argument n (1 the first) as a C string (at most 120
+**                                            characters), ':Fn' the three floats it points to as bits and %.9g (a
+**                                            const Vector3 &); a probe with either logs every hit (up to 5000 lines),
+**                                            not only the changed ones. The entry's other fields as above
 **
 ** C89 for VC6; no SDK headers beyond windows.h.
 */
@@ -77,10 +82,12 @@ static DWORD			ProjTid = 0;
 
 #define PROBES			4
 #define PROBE_LINES		200
+#define PROBE_DEREF_LINES	5000	/* a probe with ':Sn' / ':Fn' logs every hit */
 typedef struct {
 	DWORD addr, arg1, arg2, field, tid;
 	WORD cw;
 	int lines;
+	int str_arg, flt_arg;		/* ':Sn' / ':Fn': the stack argument logged as a string / as 3 floats (0: none) */
 } Probe;
 static Probe			Probes[PROBES];
 static int				ProbeCount = 0;
@@ -294,6 +301,35 @@ static void __cdecl Probe_Hit(int i, DWORD *regs)
 	WORD cw = Fpuwatch_Word();
 	char a[48], r[128];
 	if (Readable((const void *)(ecx + 0xB0), 4)) field = *(const DWORD *)(ecx + 0xB0);
+	if ((p->str_arg || p->flt_arg) && p->lines < PROBE_DEREF_LINES) {
+		char extra[256];
+		int k = 0;
+		extra[0] = 0;
+		if (p->str_arg) {
+			const char *str = (const char *)regs[9 + p->str_arg];
+			k += sprintf(extra + k, " s%d \"", p->str_arg);
+			while (k < 120 + 8 && Readable(str, 1) && *str) {
+				extra[k++] = (*str >= 32 && *str < 127 && *str != '"') ? *str : '?';
+				str++;
+			}
+			k += sprintf(extra + k, "\"");
+		}
+		if (p->flt_arg) {
+			const DWORD *f = (const DWORD *)regs[9 + p->flt_arg];
+			if (Readable(f, 12)) {
+				k += sprintf(extra + k, " f%d %08lx %08lx %08lx (%.9g, %.9g, %.9g)", p->flt_arg, f[0], f[1], f[2],
+					(double)*(const float *)&f[0], (double)*(const float *)&f[1], (double)*(const float *)&f[2]);
+			} else {
+				k += sprintf(extra + k, " f%d unreadable", p->flt_arg);
+			}
+		}
+		p->lines++;
+		Line("frame %lu at %08lX ecx %08lX args %08lx %08lx%s %s thread %lu%s ra %s\n", D3d8shot_Frame(), p->addr, ecx,
+			regs[10], regs[11], extra, Say_Word(a, cw), tid, tid == MainTid ? " (main)" : " (NOT the main thread)",
+			Say_Ra(r, regs[9]));
+		SetLastError(err);
+		return;
+	}
 	if (p->lines < PROBE_LINES && (!p->lines || p->cw != cw || p->tid != tid || p->arg1 != regs[10] || p->arg2 != regs[11]
 			|| p->field != field)) {
 		p->lines++;
@@ -358,7 +394,16 @@ void Fpuwatch_Patch(void)
 			bytes[n++] = (unsigned char)strtoul(two, NULL, 16);
 			q += 2;
 		}
-		if (at && n >= 5) Line("probe %08lX: %s\n", at, Probe_Put(at, bytes, n) ? "patched" : "not this program's code: left alone");
+		if (at && n >= 5) {
+			int ok = Probe_Put(at, bytes, n);
+			Line("probe %08lX: %s\n", at, ok ? "patched" : "not this program's code: left alone");
+			while (*q == ':' && q[1]) {
+				char kind = (char)toupper((unsigned char)q[1]);
+				int arg = (int)strtoul(q + 2, &q, 10);
+				if (ok && arg >= 1 && arg <= 8 && kind == 'S') Probes[ProbeCount - 1].str_arg = arg;
+				else if (ok && arg >= 1 && arg <= 8 && kind == 'F') Probes[ProbeCount - 1].flt_arg = arg;
+			}
+		}
 		while (*q && *q != ',') q++;
 		if (*q) q++;
 	}
