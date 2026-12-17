@@ -24,7 +24,9 @@ entry is NAME's basename looked up case-insensitively in that archive's index; t
 Folds (contract 1.2 section 9.1, the Folds row): a request, a lookup or a direct open, folds into the thread's last
 lookup, and gets no line of its own, when it re-requests the name or opens the path that lookup just resolved
 `= ok`, with no other file request or open on that thread in between. Only an `= ok` resolution starts a fold;
-names and paths match case-insensitively. Any other file request or open on the thread ends the fold, also one that
+names and paths match case-insensitively. Paths (folds and probes alike) match normalised as SRC is: relative to the
+exe folder (`.\\X` and `X` are one path), `..` and slashes resolved, case-insensitive, an absolute path under a known
+root reduced to it. Any other file request or open on the thread ends the fold, also one that
 logs no line: a `.th6` open (a mount, no event) and a write (W or RW) end it too. Under this binding (probe lines)
 the derivation applies the rule as "until any other open on the thread": the further opens of a found loose file
 (retail's ini readers open it 3 to 5 times in all), `.\\NAME` again after an exe-folder hit, and a mix lookup's
@@ -87,7 +89,6 @@ SEARCH = ('.\\', '..\\data\\client\\art\\', '..\\data\\client\\avatar\\', '..\\d
           '..\\data\\common\\heightfields\\', '..\\data\\client\\', '..\\data\\client\\output\\',
           '..\\data\\client\\output\\', '..\\data\\client\\output\\')
 MIX_PROBES = len(SEARCH) - 1                    # the probes before a lookup's archive opens
-_SEARCH_LOW = tuple(sorted({p.lower() for p in SEARCH}, key=len, reverse=True))
 DATA_ROOT = '..\\data\\'
 CREATOR = '\\character and starship creator\\'
 WRITABLE = ('data:client\\output\\', 'creator:')
@@ -355,12 +356,6 @@ def read_stamps(path):
     return out
 
 
-def _probe_of(path, name):
-    """Is path a search-list probe of NAME (some SEARCH entry + NAME, case-insensitive)?"""
-    low, n = path.lower(), name.lower()
-    return low.endswith(n) and low[:len(low) - len(n)] in _SEARCH_LOW
-
-
 def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
     """[(frame, kind, text)] with the CreateFileA lines replaced by load and write lines (module doc). logged:
     'keep' passes a client's own load / write lines through, 'drop' leaves them out (both counted)."""
@@ -369,6 +364,23 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
 
     def src_of(path):
         return globals()['src_of'](path, roots)
+
+    def path_key(path):
+        """A path compared for folds and probes: its SRC (relative to the exe folder, `..` and slashes resolved, an
+        absolute path under a known root reduced to it), casefolded: `.\\X`, `X` and `C:\\...\\release\\X` alike."""
+        return src_of(path).casefold()
+
+    probe_cache = {}
+
+    def probe_keys(s):
+        """The path keys of NAME's probes, SEARCH order; entry 0 (`.\\NAME`, which starts a lookup) never matches."""
+        k = probe_cache.get(s.name)
+        if k is None:
+            k = probe_cache[s.name] = [None] + [path_key(e + s.name) for e in SEARCH[1:]]
+            if len(probe_cache) > 4096:
+                probe_cache.clear()
+                probe_cache[s.name] = k
+        return k
 
     out = []                                    # (pos, frame, kind, text)
     cur = {}                                    # kind -> open Lookup
@@ -446,13 +458,13 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             if src.startswith('abs:'):
                 report.add('!abs', 0, out[-1][3])
             continue
-        low = path.lower()
+        key = path_key(path)
         # a fold: the path the lookup resolved `= ok`, again (before the `.\` rule: an exe-folder hit's re-open)
-        if s is not None and ok and s.loose is not None and low == s.loose.lower():
+        if s is not None and ok and s.loose is not None and key == path_key(s.loose):
             s.reopens += 1
             joined(s, frame, pos)
             continue
-        if s is not None and ok and s.archives and low == s.archives[-1].lower():
+        if s is not None and ok and s.archives and key == path_key(s.archives[-1]):
             s.archives.append(path)
             joined(s, frame, pos)
             continue
@@ -464,8 +476,8 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
                 s.loose = path
             continue
         if (s is not None and s.loose is None and not s.archives and s.probes < len(SEARCH)
-                and _probe_of(path, s.name)):
-            if low != (SEARCH[s.probes] + s.name).lower():
+                and key in probe_keys(s)):
+            if key != probe_keys(s)[s.probes]:
                 report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}')
             s.probes += 1
             joined(s, frame, pos)

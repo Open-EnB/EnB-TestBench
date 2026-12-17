@@ -101,6 +101,35 @@ class TestTranslate(unittest.TestCase):
             'load: t.dds = ok mix:client\\mixfiles\\m.mix ? ?'])
         self.assertEqual((rep.counts['mount'], rep.counts.get('!abs', 0)), (1, 0))
 
+    def test_fold_by_normalised_path(self):
+        roots = [('exe', 'C:\\Inst\\release'), ('data', 'C:\\Inst\\Data')]
+
+        def tr(lines):
+            rep = le.Report()
+            out = le.translate_lines([(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in lines)],
+                                     None, rep, roots=roots)
+            return [t for _, _, t in out], rep
+        # an exe-folder hit, re-opened as `root.ini` and by its absolute path: one lookup
+        out, rep = tr(probes('root.ini', found=0) + [opn('root.ini'), opn('C:\\inst\\RELEASE\\root.ini')])
+        self.assertEqual(out, ['load: root.ini = ok exe:root.ini ? ?'])
+        self.assertEqual(rep.lines['exe-ok'], 3)
+        # a data hit, re-opened through `..` and by its absolute path, another case
+        out, rep = tr(probes('a.ini', found=5) + [opn('..\\data\\client\\art\\..\\ini\\A.INI'),
+                                                  opn('C:/Inst/Data/client/ini/a.ini')])
+        self.assertEqual(out, ['load: a.ini = ok data:client\\ini\\a.ini ? ?'])
+        self.assertEqual(rep.lines['loose-ok'], 8)
+        # a missing lookup absorbs its last probe spelled absolutely; a mix lookup its archive re-opened absolutely
+        last = probes('m.ini')[-1].replace('..\\data', 'C:\\Inst\\Data')
+        out, rep = tr(probes('m.ini')[:-1] + [last])
+        self.assertEqual((out, rep.anomalies()), (['load: m.ini = missing'], {}))
+        arch = '..\\data\\client\\mixfiles\\t.mix'
+        out, rep = tr(probes('t.dds', n=14) + [opn(arch), opn('C:\\Inst\\Data\\client\\mixfiles\\T.MIX')])
+        self.assertEqual(out, ['load: t.dds = ok mix:client\\mixfiles\\t.mix ? ?'])
+        self.assertEqual(rep.lines['mix-ok'], 16)
+        # another path does not fold
+        out, _ = tr(probes('root.ini', found=0) + [opn('C:\\Inst\\release\\other.ini')])
+        self.assertEqual(len(out), 2)
+
     def test_loose_with_reopens(self):
         ini = le.SEARCH.index('..\\data\\client\\ini\\')
         lines = probes('DAZZLE.INI', found=ini) + [opn('..\\data\\client\\ini\\DAZZLE.INI')] * 3
