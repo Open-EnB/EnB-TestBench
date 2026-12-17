@@ -8,6 +8,12 @@ each message's payload both ways on the sector link, 'Sending [0xOPCODE] via UDP
 after antprox's own changes). Each client LOGIN begins a sector session; a message's time is its milliseconds since
 that LOGIN (antprox's clock: real time). antprox's own Net-7 messages (0x2000 and up) are left out; the names are
 Net-7's opcode table's (EnB docs/data/packet-factory.txt, e2e.opcode_names), OP_XXXX where it has none.
+
+antprox-rs from RS28 logs the login connections too ('Global #N [0xOPCODE] from the client, ...' and '... for the
+client, ...': the global server's messages as the client got them, after antprox's GLOBAL_LOGIN stand-in and its
+galaxy address rewrite). They become the file's `session global 0`, every login connection in order, a message's
+time its milliseconds since the first of them; the test server then plays the global side from it (character
+creation's name checks and results) instead of its script.
 """
 import argparse
 import datetime
@@ -21,6 +27,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'harness'))
 _LINE = re.compile(r'^(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3}) \[\s*\d+\] '
                    r'(?:(Sending) \[0x([0-9a-fA-F]{4})\] via UDP|(Received) \[0x([0-9a-fA-F]{4})\] for the client), '
                    r'(\d+) bytes: ?([0-9a-fA-F]*)\s*$')
+_GLOBAL = re.compile(r'^(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3}) \[\s*\d+\] '
+                     r'Global #(\d+) \[0x([0-9a-fA-F]{4})\] (from|for) the client, (\d+) bytes: ?([0-9a-fA-F]*)\s*$')
 _SECTOR = re.compile(r'sector (\d{3,6})\b')
 LOGIN = 0x0002
 
@@ -32,10 +40,22 @@ def stamp_ms(m):
 
 
 def parse(lines, names=None):
-    """[{'label', 'sector', 'messages': [(ms, 'c>s'|'s>c', opcode, name, hex)]}] of an antprox log's lines."""
+    """[{'label', 'sector', 'messages': [(ms, 'c>s'|'s>c', opcode, name, hex)]}] of an antprox log's lines; the login
+    connections' messages, when the log has them, are the first, labelled 'global' (sector 0)."""
     names = names or {}
     sessions, start, sector = [], None, 0
+    glob, gstart = {'label': 'global', 'sector': 0, 'messages': []}, None
     for line in lines:
+        g = _GLOBAL.match(line.rstrip('\r\n'))
+        if g:
+            op, size, data = int(g.group(9), 16), int(g.group(11)), g.group(12).lower()
+            if len(data) != 2 * size:
+                raise ValueError(f'{line.strip()[:80]}: {size} bytes said, {len(data) // 2} given')
+            t = stamp_ms(g)
+            gstart = t if gstart is None else gstart
+            glob['messages'].append((t - gstart, 'c>s' if g.group(10) == 'from' else 's>c', op,
+                                     names.get(op, 'OP_%04X' % op), data))
+            continue
         m = _LINE.match(line.rstrip('\r\n'))
         if not m:
             ms = _SECTOR.search(line) if 'sector' in line.lower() and 'redirect' in line.lower() else None
@@ -57,7 +77,7 @@ def parse(lines, names=None):
             continue                    # before the first sector LOGIN (the master's): not the sector's
         name = names.get(op, 'OP_%04X' % op)
         sessions[-1]['messages'].append((max(0, t - start), 'c>s' if client else 's>c', op, name, data))
-    return sessions
+    return ([glob] if glob['messages'] else []) + sessions
 
 
 def write(sessions, out, source):
@@ -79,7 +99,7 @@ def main(argv=None):
     import e2e
     with open(args.log, encoding='utf-8', errors='replace') as f:
         sessions = parse(f, e2e.opcode_names())
-    if not sessions:
+    if not any(s['label'] != 'global' for s in sessions):
         print(f'{args.log}: no sector LOGIN with its payload (was the run made with /DUMP of every opcode?)')
         return 1
     write(sessions, args.out, os.path.basename(args.log))

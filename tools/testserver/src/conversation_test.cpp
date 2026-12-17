@@ -101,6 +101,31 @@ int main() {
               "a payload unlike the recording's is matched and noted: " + diff.payload_note);
     }
     {
+        // the login connections' session (character creation): its own script, matched as the sector's
+        const char *text = "conv 1\nsession global 0\n0 c>s 0x0000 VERSION_REQUEST 01\n1 s>c 0x0001 VERSION_RESPONSE 00\n"
+                           "5 c>s 0x0072 GLOBAL_CREATE_CHARACTER 0a\n6 s>c 0x0075 GLOBAL_ERROR 08\n"
+                           "9 c>s 0x0072 GLOBAL_CREATE_CHARACTER 0b\n10 s>c 0x0070 GLOBAL_AVATAR_LIST 00\n"
+                           "session proxy#1 10701\n0 c>s 0x0002 LOGIN 01\n1 s>c 0x0005 START -\n";
+        ConversationScript s;
+        check(s.load_text(text, error), "a file with a global session loads: " + error);
+        check(s.has_global() && s.sessions().size() == 1, "the global session is not a sector session");
+        ConversationScript g;
+        s.make_global_script(g);
+        check(g.begin_session({}).replies.empty(), "the global session starts with nothing to send");
+        auto v = g.on_client(0x00, bytes({1}));
+        check(v.kind == Kind::matched && v.replies.size() == 1 && v.replies[0].message->opcode == 0x01,
+              "VERSION_REQUEST is the first global trigger");
+        auto refused = g.on_client(0x72, bytes({0x0a}));
+        check(refused.kind == Kind::matched && refused.replies[0].message->opcode == 0x75, "the first name: GLOBAL_ERROR");
+        auto taken = g.on_client(0x72, bytes({0x0b}));
+        check(taken.kind == Kind::matched && taken.trigger == 3 && taken.replies[0].message->opcode == 0x70,
+              "the second name: the avatar list");
+        check(!ConversationScript{}.load_text("conv 1\nsession global 0\nsession global 0\n", error),
+              "a second global session is refused");
+        ConversationScript none;
+        check(none.load_text(kText, error) && !none.has_global(), "a sector-only file has no global session");
+    }
+    {
         ConversationScript s;
         check(!s.load_text("session a 1\n0 c>s 0x0002 LOGIN -\n", error), "no 'conv 1' line is refused");
         check(!s.load_text("conv 1\n0 c>s 0x0002 LOGIN -\n", error), "a message before a session is refused");

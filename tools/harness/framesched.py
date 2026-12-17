@@ -28,7 +28,9 @@ key `, play1_windows' tabs). So e2e also writes the last frame the client may dr
   - inside a wait (waiting(): an event, a quiet spell, a click-until's line, a pilot's live input) also the client's
     frame + LEASE (30) at each poll: the client runs while e2e looks, at most LEASE frames past what e2e has seen, so
     a wait seen late still leaves the next target (anchor + OFFSET, OFFSET > 2 * LEASE) ahead of the client;
-  - allow(F): reach() lets it draw up to F (a frame the step itself waits for).
+  - allow(F): reach() lets it draw up to F (a frame the step itself waits for);
+  - lease_to(F): a click-until waiting for its line, the client's frame + LEASE but at most F, the frame before its
+    next click (EnB-TestBench #39: allow(F) at once let the client run past the steps after the match).
 The limit only rises. Held, the client's virtual clock stands (nothing the client reads moves); only real time passes.
 """
 import contextlib
@@ -118,6 +120,12 @@ class Schedule:
     def allow(self, frame):
         """Let the client draw up to FRAME (a step waits for it)."""
         self._limit(frame)
+
+    def lease_to(self, frame):
+        """A click-until waiting for its line: the client runs LEASE frames past the frame e2e has seen, as in a wait,
+        but not past FRAME (the frame before its next click). Allowing FRAME at once let it run there however early
+        the line came; the limit only rises, so the steps after the match were late (EnB-TestBench #39)."""
+        self._limit(min(frame, self.frame() + self.lease))
 
     def enter_wait(self):
         """A wait for something the client has yet to do starts: the client runs while e2e polls (release() each

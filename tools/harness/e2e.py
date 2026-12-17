@@ -1844,8 +1844,15 @@ class Session:
                             while True:
                                 due = last_click + step
                                 if sched.hold:      # held at the frame before the next click: the line seen or not by then
-                                    sched.allow(due - 1)
+                                    # The client runs as in a wait, at most LEASE frames past the frame e2e has
+                                    # seen, and never past that frame. Allowing due - 1 at once let it run on to
+                                    # there when the line came at once, and the limit only rises: past the targets
+                                    # of the steps after the match (the anchor is the click, + OFFSET, then + GAP),
+                                    # so a step after a shot went out a frame late in every run (sp_nexttarget,
+                                    # sp_combat; EnB-TestBench #39). The frames the client draws and gets its input
+                                    # at do not change, only how far it may run ahead of e2e.
                                     while w_until.hit is None and sched.frame() < due - 1 and not fail:
+                                        sched.lease_to(due - 1)
                                         fail = tick()
                                         time.sleep(0.01)
                                 while w_until.hit is None and sched.frame() < due - framesched.LEAD and not fail:

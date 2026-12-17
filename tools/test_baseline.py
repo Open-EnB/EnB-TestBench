@@ -722,6 +722,57 @@ class TextureMatrices(unittest.TestCase):
         self.assertIn('written without texture matrices', baseline.drawlog_exact_diff(a, old))
         self.assertIsNone(baseline.drawlog_exact_diff(self.load(), old))       # no stage transforms: nothing missing
 
+    def unread(self, ttf, at, value, bits=False):
+        """A log whose draw 2 has stage 1 under TTF with the camera-space position (0x20000), m[AT] = VALUE."""
+        lg = drawlog()
+        lg['texture_matrices'] = 1
+        m = list(IDENT)
+        m[at] = value
+        t = {'s': 1, 'ttf': ttf, 'tci': 0x20000, 'm': m}
+        lg['draws'][2]['texm'] = [t]
+        if bits:
+            lg['format'] = 'd3d8shot-drawlog 2'
+            for k in ('views', 'projections'):
+                lg[k + '_bits'] = [[struct.pack('>f', x).hex() for x in v] for v in lg.get(k, [])]
+            for d in lg['draws']:
+                d['world_bits'] = [struct.pack('>f', x).hex() for x in d['world']]
+                for tt in d.get('texm', []):
+                    tt['m_bits'] = [struct.pack('>f', x).hex() for x in tt['m']]
+        path = os.path.join(self.tmp.name, f'u{ttf}-{at}-{value}-{bits}.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(lg, f)
+        return baseline.load_drawlog(path)
+
+    def test_unread_columns_are_not_compared(self):
+        # sp_land's draw 42 (#38): stage 1, COUNT2 over the camera-space position, the unwritten elements of columns
+        # 2 and 3 hold stack garbage (pointer-like, as floats) that differs from run to run
+        for bits in (False, True):
+            for at in (2, 3, 6, 7, 10, 11, 14, 15):
+                self.assertIsNone(baseline.drawlog_exact_diff(self.unread(2, at, 1.7e-34, bits),
+                                                              self.unread(2, at, 3.9e-31, bits)), (at, bits))
+            for at in (0, 1, 4, 5, 8, 9, 12, 13):           # columns 0 and 1 are read
+                self.assertIn(f'texm stage 1 m[{at}]', baseline.drawlog_exact_diff(
+                    self.unread(2, at, 0.25, bits), self.unread(2, at, 0.5, bits)) or '', (at, bits))
+        # COUNT1 reads column 0 only; COUNT3 columns 0-2
+        self.assertIsNone(baseline.drawlog_exact_diff(self.unread(1, 1, 0.25), self.unread(1, 1, 0.5)))
+        self.assertIsNotNone(baseline.drawlog_exact_diff(self.unread(3, 2, 0.25), self.unread(3, 2, 0.5)))
+        self.assertIsNone(baseline.drawlog_exact_diff(self.unread(3, 3, 0.25), self.unread(3, 3, 0.5)))
+        # COUNT4, and COUNT2 | PROJECTED (0x102): every element compared
+        for ttf in (4, 0x102):
+            self.assertIsNotNone(baseline.drawlog_exact_diff(self.unread(ttf, 15, 0.25), self.unread(ttf, 15, 0.5)))
+        # the flags themselves are compared first
+        self.assertEqual(baseline.drawlog_exact_diff(self.unread(2, 15, 0.25), self.unread(3, 15, 0.25)),
+                         'draw 2 texm stage 1 ttf: 2 vs 3')
+
+    def test_drawmask_table(self):
+        import drawmask
+        self.assertEqual(sorted(drawmask.texm_unread(2)), [2, 3, 6, 7, 10, 11, 14, 15])
+        self.assertEqual(sorted(drawmask.texm_unread(3)), [3, 7, 11, 15])
+        for ttf in (0, 4, 0x100, 0x102, None, '2'):
+            self.assertEqual(drawmask.texm_unread(ttf), frozenset(), ttf)
+        self.assertEqual(drawmask.mark([1, 2, 3], {1}), [1, drawmask.MARK, 3])
+        self.assertIsNone(drawmask.mark(None, {1}))
+
     def test_tolerant_compare_ignores_them(self):
         c = baseline.compare_drawlogs(self.load([(0, 2, 0, 0.858)]), self.load([(0, 2, 0, 0.326)]))
         self.assertEqual((c['fields'], c['bad'], c['unmatched']), ({}, {}, 0))

@@ -85,6 +85,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import machine                                  # noqa: E402
 import pktmask                                  # noqa: E402  (the client's garbage bytes in messages)
+import drawmask                                 # noqa: E402  (the draw-log values the device never reads)
 import deviations                               # noqa: E402  (what a build declares it sends differently)
 import builds as buildinfo                      # noqa: E402  (the proxies' and the test server's builds, the contract)
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
@@ -1291,7 +1292,10 @@ def _texm_diff(ta, tb, both_logged, ba=None, bb=None):
         for name, va, vb in zip(('ttf', 'tci'), ta[s], tb[s]):
             if va != vb:
                 return f'texm stage {s} {name}: {va} vs {vb}'
-        d = _matrix_diff(ta[s][2], tb[s][2], (ba or {}).get(s), (bb or {}).get(s))
+        # the columns the device never reads under these flags (drawmask.py, reviewed like pktmask's rows)
+        unread = drawmask.texm_unread(ta[s][0])
+        d = _matrix_diff(drawmask.mark(ta[s][2], unread), drawmask.mark(tb[s][2], unread),
+                         drawmask.mark((ba or {}).get(s), unread), drawmask.mark((bb or {}).get(s), unread))
         if d:
             return f'texm stage {s} m{d}' if d.startswith('[') else f'texm stage {s}{d}'
     return None

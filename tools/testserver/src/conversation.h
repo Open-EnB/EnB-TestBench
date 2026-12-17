@@ -11,6 +11,8 @@
 //   chatter 0xOPCODE ...                         more client opcodes that trigger nothing (optional)
 //   lookahead N                                  recorded triggers a match may pass over (default 8)
 //   session LABEL SECTOR                         a sector connection: what follows belongs to it
+//   session global 0                             the login connections (the global server), all of them in order:
+//                                                its client messages are the global side's triggers (main.cpp)
 //   MS c>s 0xOPCODE NAME HEX                     a client message, MS its time in the session (ms)
 //   MS s>c 0xOPCODE NAME HEX                     a server message
 #pragma once
@@ -82,6 +84,10 @@ public:
     // every opcode's name the file uses, both ways
     [[nodiscard]] const std::map<std::uint16_t, std::string> &names() const { return names_; }
     [[nodiscard]] std::optional<std::uint32_t> recorded_server_clock() const { return server_clock_; }
+    // The recording's global session (`session global`), when it has one: the global server's side, its own script
+    // (one session, its triggers every client message on the login connections, matched as the sector's are).
+    [[nodiscard]] bool has_global() const { return global_.has_value(); }
+    void make_global_script(ConversationScript &out) const;
 
     // The client's LOGIN: the next recorded session starts; its replies are what followed the recorded LOGIN.
     Outcome begin_session(std::span<const std::uint8_t> payload);
@@ -102,6 +108,7 @@ private:
     Outcome take(std::size_t session, std::size_t t, std::span<const std::uint8_t> payload);
 
     std::vector<ConvSession> sessions_;
+    std::optional<ConvSession> global_;
     std::vector<std::vector<Trigger>> triggers_; // per session; [0] the LOGIN (or the session's start)
     std::vector<std::size_t> first_time_;        // per session: its first CLIENT_SET_TIME, the one LOGIN's time goes in
     std::map<std::uint16_t, std::string> names_;

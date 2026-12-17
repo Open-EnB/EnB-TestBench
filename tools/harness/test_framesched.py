@@ -117,6 +117,37 @@ class HoldTest(unittest.TestCase):
         self.assertGreater(self.s.due(), self.limit())       # the next target (250) ahead of the client
         self.assertEqual(self.limit(), 249)
 
+    def test_a_click_until_then_a_shot_then_a_click_is_never_late(self):
+        """sp_nexttarget 2026-12-16 (#39): a key until its line (every 1.5 s, the click at 2236), the line at once, a
+        wait anchored at 2262, the shot at 2322 and a click-until at 2325, with the client already at 2325: allow(due
+        - 1) had let it run to the frame before the next key, 2325. Leased, it runs 30 past what e2e saw."""
+        self.s.waited(2176)
+        self.s.input(0x1234, clientrun.plan_step('key', '69', True), 2236)
+        due = 2236 + framesched.frames_of(1.5)
+        for at in (2236, 2240, 2245):                       # the line comes at 2245: seen there
+            self.client_at(at)
+            self.s.lease_to(due - 1)
+        self.assertEqual(self.limit(), 2275)
+        self.s.waited(2236)                                 # the until's anchor: the key
+        with self.s.waiting():                              # the wait-event, seen at 2262
+            self.client_at(2262)
+            self.s.release()
+            self.s.waited(2262)
+        self.s.shot('mob_targeted', self.s.due())
+        self.assertEqual(self.s.end, 2322)
+        self.client_at(2323)                                # the shot's reach(target + 1)
+        self.assertFalse(self.s.late(self.s.due()))         # 2325, past the limit (2324): in time
+        self.client_at(2240)
+        self.s.lease_to(2400)
+        self.assertLessEqual(self.limit(), 2400)
+
+    def test_lease_to_stops_at_its_frame(self):
+        self.client_at(100)
+        self.s.lease_to(110)
+        self.assertEqual(self.limit(), 110)
+        self.s.lease_to(500)
+        self.assertEqual(self.limit(), 130)
+
     def test_the_limit_never_falls(self):
         with self.s.waiting():
             self.client_at(500)

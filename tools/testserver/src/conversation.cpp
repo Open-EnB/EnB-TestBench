@@ -65,12 +65,14 @@ bool ConversationScript::load(const std::string &path, std::string &error) {
 
 bool ConversationScript::load_text(const std::string &text, std::string &error, const std::string &where) {
     sessions_.clear();
+    global_.reset();
     names_.clear();
     built_ = false;
     std::istringstream in(text);
     std::string line;
     int number = 0;
     bool format = false;
+    ConvSession *current = nullptr;
     while (std::getline(in, line)) {
         ++number;
         if (!line.empty() && line.back() == '\r') {
@@ -103,7 +105,17 @@ bool ConversationScript::load_text(const std::string &text, std::string &error, 
         } else if (head == "session") {
             ConvSession s;
             words >> s.label >> s.sector;
-            sessions_.push_back(std::move(s));
+            if (s.label == "global") {
+                if (global_) {
+                    error = at + "a second 'session global'";
+                    return false;
+                }
+                global_ = std::move(s);
+                current = &*global_;
+            } else {
+                sessions_.push_back(std::move(s));
+                current = &sessions_.back();
+            }
         } else if (!head.empty() && std::isdigit(static_cast<unsigned char>(head[0]))) {
             ConvMessage m;
             std::string dir;
@@ -121,12 +133,12 @@ bool ConversationScript::load_text(const std::string &text, std::string &error, 
                 error = at + "a message is MS DIR 0xOPCODE NAME HEX ('-' for no payload)";
                 return false;
             }
-            if (sessions_.empty()) {
+            if (!current) {
                 error = at + "a message before the first 'session' line";
                 return false;
             }
             names_.emplace(m.opcode, m.name);
-            sessions_.back().messages.push_back(std::move(m));
+            current->messages.push_back(std::move(m));
         } else {
             error = at + "unknown line '" + head + "'";
             return false;
@@ -136,12 +148,21 @@ bool ConversationScript::load_text(const std::string &text, std::string &error, 
         error = where + ": no 'conv 1' line";
         return false;
     }
-    if (sessions_.empty()) {
+    if (sessions_.empty() && !global_) {
         error = where + ": no session";
         return false;
     }
     session_ = static_cast<std::size_t>(-1);
     return true;
+}
+
+void ConversationScript::make_global_script(ConversationScript &out) const {
+    out = ConversationScript{};
+    if (global_) {
+        out.sessions_.push_back(*global_);
+        out.names_ = names_;
+        out.lookahead_ = lookahead_;
+    }
 }
 
 bool ConversationScript::is_chatter(std::uint16_t opcode) const { return chatter_.contains(opcode); }
