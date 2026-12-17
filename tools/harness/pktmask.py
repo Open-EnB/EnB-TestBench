@@ -7,6 +7,9 @@ Rules:
                 field with no NUL is compared whole)
   pointer_pair  8 bytes of stale stack holding one heap pointer twice, inside a name the client left unset: only
                 while the name's first byte is NUL and the two halves are equal; anything else is compared
+  unwritten_tail  the space a sender reserved for a variable-length name and never writes: the message ends where the
+                written data ends, the field's first byte plus the name's length (the bytes before that, the name and
+                its NUL included, are compared); no NUL within the field, nothing is masked
 
 A message is masked only at its wire size. A masked byte reads MARK in the payload's hex."""
 import collections
@@ -25,7 +28,7 @@ class Mask(NamedTuple):
     rule: str
     offset: int               # the field's first byte in the payload
     length: int
-    name_at: int = -1         # pointer_pair: the unset name's first byte
+    name_at: int = -1         # pointer_pair: the unset name's first byte; unwritten_tail: the sized name's
 
 
 # GLOBAL_AVATAR_LIST: five slots of 374 bytes (133 of character info, 241 of avatar description, which starts with
@@ -38,6 +41,10 @@ MASKS = (
     # GLOBAL_CREATE_CHARACTER: galaxy, slot, an int, the account's name[65], then the avatar description
     Mask('received', 'GLOBAL_CREATE_CHARACTER', 0x0072, 539, 'avatar first_name[20]', 'after_nul', 77, 20),
     Mask('received', 'GLOBAL_CREATE_CHARACTER', 0x0072, 539, 'avatar last_name[20]', 'after_nul', 97, 20),
+    # ... and, behind the ship, the 27 bytes Get_Data_Size reserves for the skeleton name at 277 (empty at creation,
+    # so the written data ends at 512); Encode never writes what the name does not fill
+    Mask('received', 'GLOBAL_CREATE_CHARACTER', 0x0072, 539, 'padding behind the ship (512-538)', 'unwritten_tail',
+         512, 27, 277),
     # the server's echo of those two fields
     *(Mask('sent', 'GLOBAL_AVATAR_LIST', 0x0070, 1958, f'slot {i} {name}[20]', 'after_nul',
            i * _SLOT + _DESC + at, 20)
@@ -64,6 +71,11 @@ def _positions(mask, data):
         if data[mask.name_at] != '00' or field[:half] != field[half:]:
             return range(0)
         return range(mask.offset, mask.offset + mask.length)
+    if mask.rule == 'unwritten_tail':
+        name = data[mask.name_at:mask.name_at + mask.length + 1]
+        if '00' not in name:
+            return range(0)
+        return range(mask.offset + name.index('00'), mask.offset + mask.length)
     raise ValueError(f'unknown mask rule {mask.rule!r}')
 
 
