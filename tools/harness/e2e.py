@@ -97,7 +97,7 @@ The format (one step a line, '#' comments, shell-style quoting):
                                   took; fails when the step starts more than SINCE_LATE past that point
     walk-to X,Y [tol T] [within S]  a starbase: the avatar walks to X,Y (the room's floor plane, units of the
                                   client's camera) in a closed loop on the camera the proxy reports each frame
-                                  (D3D8SHOT_CAMERA): turn towards the point (right button drag), hold the walk key,
+                                  (D3D8SHOT_CAMERAMAP): turn towards the point (right button drag), hold the walk key,
                                   correct on the way, stop within T (default 2); fails when the avatar does not
                                   move for 2 s (a wall: give a waypoint) or after S (default 30 s)
     face YAW [tol D] [within S]   turn until the camera looks along YAW degrees (default tolerance 2): what a
@@ -162,6 +162,7 @@ over, so a stand-in an earlier scenario of the session hit is listed again for t
 export still runs; its later scenarios then list only what no earlier one hit ('no stand-in marker' in e2e.log).
 """
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -172,9 +173,11 @@ import subprocess
 import sys
 import time
 
+import camchan
 import detswitches
 import framepilot
 import framesched
+import tail
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SCN = os.path.join(HERE, 'e2e')
@@ -206,14 +209,14 @@ def _key_lparam(vk, up=False):
 
 
 class CameraTrack:
-    """--camera-track: a thread that reads the proxy's camera file (D3D8SHOT_CAMERA, rewritten every 2nd Present)
-    every 20 ms and appends each new frame's view matrices (the file's first 4 distinct ones) to camera-track.txt
+    """--camera-track: a thread that reads the proxy's camera channel (D3D8SHOT_CAMERAMAP, published every 2nd Present;
+    camchan.py) every 20 ms and appends each new frame's view matrices (its first 4 distinct ones) to camera-track.txt
     as 'TICK T FRAME N' and N times 16 floats (TICK the host's GetTickCount, the clock of d3d8shot.log's file
     opens and audio.jsonl; T seconds since the session's events.log start): the camera's path through a whole
     session, for comparing two clients' camera moves (a landing, a gate jump) where one shot per event only
     samples them. In a starbase the first view is the room camera; in space the first is an orthographic one
     (its projection is the draw log's first) and the second the ship camera. Frames between two reads are lost
-    (the file keeps only the newest), so the track is about every 2nd to 4th frame."""
+    (the channel keeps only the newest), so the track is about every 2nd to 4th frame."""
     EVERY = 0.02
 
     def __init__(self, camera, path, t0):
@@ -228,11 +231,7 @@ class CameraTrack:
 
     def _run(self):
         while not self.stop_ev.wait(self.EVERY):
-            try:
-                with open(self.camera) as f:
-                    ms = [re.match(r'frame (\d+) view \d+ of \d+:(.*)', line) for line in f]
-            except OSError:
-                continue
+            ms = [re.match(r'frame (\d+) view \d+ of \d+:(.*)', line) for line in self.camera.read().splitlines()]
             ms = [m for m in ms if m and len(m.group(2).split()) == 16]
             if not ms or ms[0].group(1) == self.last:
                 continue
@@ -247,7 +246,7 @@ class CameraTrack:
 
 
 class Pilot:
-    """The avatar's pose in a starbase from the proxy's camera file (d3d8shot.c D3D8SHOT_CAMERA: the frame's first
+    """The avatar's pose in a starbase from the proxy's camera channel (d3d8shot.c D3D8SHOT_CAMERAMAP: the frame's first
     view matrix is the room's camera, which trails the avatar), and the closed loops that steer by it. Measured on
     the retail client 2026-11-15, in the open hangar: the walk key 'A' and a held right button both walk about
     26 units a second along the camera's heading (0.15 s to start, about 4.5 units of coast after); the right
@@ -275,15 +274,14 @@ class Pilot:
 
     def pose(self, tries=50):
         """{'x', 'y', 'z', 'yaw', 'pitch', 'frame'} of the avatar (x, y: the camera's place moved TRAIL along its
-        heading), or None when the proxy wrote no camera file."""
+        heading), or None when the proxy published no camera."""
         for _ in range(tries):
             try:
-                with open(self.camera) as f:
-                    m = re.match(r'frame (\d+) view 0 of \d+:(.*)', f.readline())
+                m = re.match(r'frame (\d+) view 0 of \d+:(.*)', self.camera.read().split('\n', 1)[0])
                 v = [float(t) for t in m.group(2).split()]
                 if len(v) == 16:
                     break
-            except (OSError, AttributeError, ValueError):
+            except (AttributeError, ValueError):
                 pass
             time.sleep(0.02)
         else:
@@ -301,7 +299,7 @@ class Pilot:
 
     def still(self, within=20.0):
         """Waits until the camera has not moved for 0.6 s (a room's entry move is over: the client ignores the
-        turn drag during it); the pose, or None without a camera file."""
+        turn drag during it); the pose, or None without a camera."""
         end = time.time() + within
         last, since = None, time.time()
         while True:
@@ -334,7 +332,7 @@ class Pilot:
         while True:
             p = self.still(3.0)
             if p is None:
-                return 'no camera file from the proxy (run_reference.py build)'
+                return 'no camera from the proxy (run_reference.py build)'
             err = _wrap(yaw - p['yaw'])
             if abs(err) < tol:
                 return None
@@ -420,7 +418,7 @@ class Pilot:
             while True:
                 p = self.pose()
                 if p is None:
-                    return 'no camera file from the proxy (run_reference.py build)'
+                    return 'no camera from the proxy (run_reference.py build)'
                 d = math.hypot(x - p['x'], y - p['y'])
                 err = _wrap(math.degrees(math.atan2(y - p['y'], x - p['x'])) - p['yaw'])
                 if holding:
@@ -965,6 +963,27 @@ def audio_event_line(line):
     return f'{ev} {e.get("h")} {name}'
 
 
+class GateRows:
+    """detnet_gate.txt's rows (FRAMES, T: the syncs that moved bytes; docs/test-server.md section 9), read as detnet
+    appends them through one handle (tail.py)."""
+    def __init__(self, path):
+        self.log = tail.TailLines(path)
+        self.rows = []
+
+    def read(self):
+        """[(frames, virtual ms)] of every row so far, or None without the file."""
+        if not self.log.exists():
+            return None
+        for line in self.log.lines():
+            w = line.split()
+            if len(w) > 2 and w[0].isdigit() and w[1].isdigit():
+                self.rows.append((int(w[0]), int(w[1])))
+        return self.rows
+
+    def close(self):
+        self.log.close()
+
+
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
     def __init__(self, files, clock=time.time, log=None, window=4096, frame=None):
@@ -978,6 +997,7 @@ class Events:
         self._frame = 0                         # the frame of the line being emitted
         self.pos = {s: 0 for s in self.files}
         self.part = {s: '' for s in self.files}
+        self.tails = {}                         # source -> tail.Tail: each log read through one handle
         self.lines = []                         # bounded sliding window of the last `window` stored tuples
         self.base = 0                           # global index of self.lines[0]
         self.total = 0                          # total stored lines seen (base + len(self.lines))
@@ -1050,11 +1070,24 @@ class Events:
         for fn in self._listeners:
             fn(now, src, text)
 
+    def _tail(self, src, path):
+        """The source's tail.Tail for a with: it stays open between polls (closed by close())."""
+        log = self.tails.get(src)
+        if log is None or log.path != path:
+            if log is not None:
+                log.close()
+            log = self.tails[src] = tail.Tail(path, restarted=lambda src=src: self._restart(src))
+            log.pos = self.pos[src]
+        return contextlib.nullcontext(log)
+
+    def _restart(self, src):
+        """The source's log is read from its start again (truncated): the partial line was the old text's."""
+        self.pos[src], self.part[src] = 0, ''
+
     def poll(self):
         for src, path in self.files.items():
             try:
-                with open(path, 'rb') as f:
-                    f.seek(self.pos[src])
+                with self._tail(src, path) as f:
                     while True:
                         data = f.read(_POLL_CHUNK)
                         if not data:
@@ -1154,6 +1187,8 @@ class Events:
 
     def close(self):
         self.flush_repeats()
+        for log in self.tails.values():
+            log.close()
         if self._log is not None:
             self._log.close()
             self._log = None
@@ -1280,8 +1315,9 @@ class Session:
         self.shot_frames = {}           # shot NAME -> the newest frame before its step (expect-ink reads a newer one)
         # under the virtual clock the logs' ticks are virtual: a result bounds its scenario in frames (baseline.py)
         self.virtual = env.get('D3D8SHOT_CLOCK') in ('virtual', 'virtual-fast')
-        self.camera = os.path.join(self.out, 'camera.txt')
-        env.update(D3D8SHOT_CAMERA=self.camera)
+        # the camera channel (camchan.py): shared memory, no file per publication; camera.txt at close
+        self.camera = camchan.CameraChannel()
+        env.update(self.camera.env())
         env.update(D3D8SHOT_DRAWLOG='1')    # every shot also writes shot_NAME_<frame>.json, its draw log (test-plan C3)
         # the scenarios' frames: headers (fixed-frame shots), the session's
         frames = sorted({f for sc in scs for f in sc.get('frames') or []})
@@ -1319,6 +1355,7 @@ class Session:
                                                           extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
                          frame=self.sched.frame if self.sched else None)
+        self.gate = GateRows(os.path.join(self.out, 'detnet_gate.txt'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
         self.note(f'{"test server" if getattr(args, "testserver", None) else "antprox"} pid {self.a.pid}, client pid {self.pid}'
@@ -1591,18 +1628,13 @@ class Session:
                 that served it, and detnet_gate.txt lists each sync that moved bytes as 'FRAMES T ...': the first at
                 or after it. None without the file or such a sync (the wait is then rounded as for any other source)."""
                 m = re.match(r't=(\d+) ', hit[2])
-                path = os.path.join(self.out, 'detnet_gate.txt')
-                if not m or not os.path.isfile(path):
+                if not m or self.gate.read() is None:
                     return None
                 t, end = int(m.group(1)), time.time() + within
                 while True:                     # detnet writes the sync's line just after the server's answer
-                    with open(path, encoding='ascii', errors='replace') as f:
-                        for line in f:
-                            w = line.split()
-                            if len(w) > 2 and w[0].isdigit() and w[1].isdigit() and int(w[1]) >= t:
-                                return int(w[0])
-                    if time.time() > end:
-                        return None
+                    frames = next((f for f, ms in self.gate.read() if ms >= t), None)
+                    if frames is not None or time.time() > end:
+                        return frames
                     time.sleep(0.05)
 
             def since_frame(hit, seconds):
@@ -1613,18 +1645,12 @@ class Session:
                 (detclock.c D3D8SHOT_CLOCK_LOADPRESENT), so counting 60 frames a second from the line would land early
                 after a sector entry. None without the file, a t= or the virtual clock (frames counted as before)."""
                 m = re.match(r't=(\d+) ', hit[2])
-                path = os.path.join(self.out, 'detnet_gate.txt')
-                if hit[1] != 'antprox' or not m or not os.path.isfile(path) or not self.clock_virtual:
+                if hit[1] != 'antprox' or not m or not self.clock_virtual:
                     return None
-                last = None
-                with open(path, encoding='ascii', errors='replace') as f:
-                    for line in f:
-                        w = line.split()
-                        if len(w) > 2 and w[0].isdigit() and w[1].isdigit():
-                            last = (int(w[0]), int(w[1]))
-                if last is None:
+                rows = self.gate.read()
+                if not rows:
                     return None
-                return framesched.frame_at_ms(last[0], last[1], int(m.group(1)) + seconds * 1000.0)
+                return framesched.frame_at_ms(rows[-1][0], rows[-1][1], int(m.group(1)) + seconds * 1000.0)
 
             def reach(frame, within=600.0):
                 """Waits until the client has presented frame FRAME."""
@@ -1998,7 +2024,7 @@ class Session:
                     if sched:
                         sched.leave_wait()
                     if p is None:
-                        fail = f'{st["line"]}: {op}: no camera file from the proxy (run_reference.py build)'
+                        fail = f'{st["line"]}: {op}: no camera from the proxy (run_reference.py build)'
                     elif op == 'pose-mark':
                         self.pose_mark, self.pose_samples = p, []
                         note(f'  marked at {pilot.say(p)} z {p["z"]:.1f}')
@@ -2080,7 +2106,7 @@ class Session:
                         fail = pilot.face(st['to'][0], st['tol'], st['within'])
                     elif op == 'pose':
                         p = pilot.pose()
-                        note('  pose: ' + (pilot.say(p) if p else 'no camera file from the proxy'))
+                        note('  pose: ' + (pilot.say(p) if p else 'no camera from the proxy'))
                     else:
                         w = ev.watch(st['source'], st['pattern'], self.mark)
                         end = time.time() + st['within']
@@ -2263,6 +2289,9 @@ class Session:
         time.sleep(1)
         while self.pid and _alive(self.pid) and time.time() < end:
             time.sleep(0.25)
+        # the client's last camera publication, as the camera.txt the runs keep (baseline.py LOGS)
+        self.camera.save(os.path.join(self.out, 'camera.txt'))
+        self.camera.close()
         while os.path.exists(self.proxy):
             try:
                 os.remove(self.proxy)
@@ -2288,6 +2317,9 @@ class Session:
         self.cp.stop_listener(self.listener, self.inst, self.out if self.messages else None)
         self.ev.poll()
         self.ev.close()
+        self.gate.close()
+        if self.sched:
+            self.sched.close()
         if os.path.exists(self.inst.log):
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
         for name in sorted(os.listdir(self.out)):
@@ -2363,7 +2395,7 @@ def record(args):
     try:
         while s.alive() and s.a.poll() is None:
             n = len(rows)
-            if state['pilot'] is None and s.pid and os.path.exists(s.camera):
+            if state['pilot'] is None and s.pid and s.camera.raw():
                 hwnd = s.cp.find_window(s.pid, s.retail)
                 if hwnd:
                     state['pilot'] = Pilot(hwnd, s.camera, lambda: None, s.note)

@@ -40,6 +40,7 @@ key `, play1_windows' tabs). So e2e also writes the last frame the client may dr
 The limit only rises. Held, the client's virtual clock stands (nothing the client reads moves); only real time passes.
 """
 import contextlib
+import itertools
 import math
 import mmap
 import os
@@ -52,6 +53,7 @@ LEAD = 15           # a click-until queues its next click this many frames befor
 LEASE = 30          # the hold: frames the client may run past the frame e2e last saw, while e2e waits
 SETTLE = 0.25       # seconds e2e reads on with the client held at a click-until's cap (until_cap) before going on
 EXCLUDED = ('gadgets', 'mark', 'trigger')   # 'frame N: <word>' lines e2e's own requests cause at any frame
+_serial = itertools.count()     # in the frame map's name: monotonic_ns() alone repeats within a timer tick
 
 
 def wanted(env):
@@ -88,9 +90,10 @@ class Schedule:
         self.quantum = int(env.get('ENB_E2E_FRAME_Q') or 60)
         self.queue = os.path.join(out, 'input.queue')
         self.stamps = os.path.join(out, 'd3d8shot_stamps.log')
-        self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}'
+        self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}-{next(_serial)}'
         self.map = mmap.mmap(-1, 8, tagname=self.name)    # the frames presented; the hold's limit (0: none)
-        open(self.queue, 'w').close()
+        # one handle for the session: an open and close per write made Defender scan the queue each time
+        self.queue_file = open(self.queue, 'wb', buffering=0)
         self.hold = env.get('ENB_E2E_HOLD') != '0'
         self.lease = int(env.get('ENB_E2E_LEASE') or LEASE)
         self.limit = 0              # the last frame the client may draw (written to the map); 0 until the first step
@@ -217,8 +220,11 @@ class Schedule:
         return target <= self.frame() + 1
 
     def _write(self, lines):
-        with open(self.queue, 'ab') as f:           # one write: the proxy reads complete lines only
-            f.write(''.join(l + '\n' for l in lines).encode('ascii'))
+        # one write (unbuffered): the proxy reads complete lines only
+        self.queue_file.write(''.join(l + '\n' for l in lines).encode('ascii'))
+
+    def close(self):
+        self.queue_file.close()
 
     def input(self, hwnd, messages, target):
         """messages: [(seconds after the one before, message, wParam, lParam)] as clientrun.post_step sends them;

@@ -60,12 +60,16 @@
 **   D3D8SHOT_DRAWLOG 1: a trigger shot is taken one frame later, and that frame's draw calls, textures and view
 **                   and projection matrices go to shot_<name>_NNNNN.json beside it (the draw log, below
 **                   Log_Draw; test-plan C3). Off: nothing changes
-**   D3D8SHOT_CAMERA a file path: at every 2nd Present the frame's view matrices are written to it, one line each
-**                   ('frame N view K of M' and the 16 floats of the K-th SetTransform(D3DTS_VIEW) of the frame, the
-**                   first 4 distinct ones): where the program's camera is, for a harness that steers by it
-**                   (tools/harness/e2e.py's pose / walk steps). Written to <path>.tmp and renamed.
+**   D3D8SHOT_CAMERAMAP a named shared memory block (the camera channel, below): at every 2nd Present the frame's view
+**                   matrices are published into it as text, one line each ('frame N view K of M:' and the 16 floats of
+**                   the K-th SetTransform(D3DTS_VIEW) of the frame, the first 4 distinct ones): where the program's camera
+**                   is, for a harness that steers by it (tools/harness/e2e.py's pose / walk steps; camchan.py reads it
+**                   and writes camera.txt, the last publication, at the session's end). No file is written: a file
+**                   rewritten every 2 frames was created, scanned and renamed by Defender's on-access scanner each time
+**                   (2026-12-16, README "Defender and file churn")
 **   D3D8SHOT_QUEUE  frame-scheduled input and shots (test-plan section 11, phase 4; e2e.py under the clock layer):
-**                   a file e2e appends to, read at every Present, one entry a line, released in file order:
+**                   a file e2e appends to, read on at every Present through one handle (no open a frame), one entry a
+**                   line, released in file order:
 **                   "m FRAME HWND MSG WPARAM LPARAM" (hex but FRAME): the message posted to HWND at the Present
 **                   before frame FRAME is drawn (frames numbered as the shots are); "s FRAME NAME": shot_NAME_FRAME.
 **                   An entry read after its frame is released at once and logged "schedule: LATE"
@@ -233,6 +237,7 @@ typedef struct {
 #define QUEUE_MAX 512
 static char				Queue[MAX_PATH];		/* D3D8SHOT_QUEUE, empty: none */
 static long				QueuePos = 0;			/* the bytes of it read */
+static FILE *			QueueFile = NULL;		/* open from the first Present that finds it */
 static QueueEntry		Pending[QUEUE_MAX];
 static int				PendingHead = 0, PendingCount = 0;
 static FILE *			StampFile = NULL;		/* D3D8SHOT_STAMPS */
@@ -454,8 +459,18 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_IB(void *dev, UINT len, DWORD usage
 	return hr;
 }
 
-static char Camera[MAX_PATH];
-static char CameraTmp[MAX_PATH + 8];
+/* The camera channel (D3D8SHOT_CAMERAMAP): a named shared memory block the harness creates and reads (camchan.py;
+   the layout is its too). Two text slots: the newest is slot Count & 1, and Count is raised only after the slot is
+   complete, so a reader that sees Count unchanged after copying a slot has a whole one, and a program killed while
+   writing leaves the last publication intact */
+#define CAMERA_TEXT		4096
+typedef struct {
+	volatile LONG	Count;			/* publications so far; 0: none */
+	LONG			Len[2];
+	LONG			Pad;
+	char			Text[2][CAMERA_TEXT];
+} CameraBlock;
+static CameraBlock *CameraMap = NULL;
 static float Views[4][16];
 static int ViewCount = 0, ViewSets = 0;
 static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, const float *m)
@@ -477,7 +492,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 			m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
 	}
 	if (k == 1 && m && StableFrames) Stable_View(m);
-	if (k == 1 && m && Camera[0]) {
+	if (k == 1 && m && CameraMap) {
 		int i;
 		ViewSets++;
 		for (i = 0; i < ViewCount; i++) if (!memcmp(Views[i], m, sizeof(Views[i]))) break;
@@ -2213,6 +2228,29 @@ static void Trigger_Mark(void)
 
 static void Msgport_Present(void);	/* detnet.c section 5: the message server listens here */
 
+/* This frame's views, as the harness reads them: CRLF lines, what camera.txt was written as */
+static void Camera_Publish(void)
+{
+	LONG count = CameraMap->Count;
+	int slot = (int)((count + 1) & 1), i, j, n = 0, w;
+	char *text = CameraMap->Text[slot];
+	for (i = 0; i < ViewCount; i++) {
+		w = _snprintf(text + n, CAMERA_TEXT - n, "frame %d view %d of %d:", Presented, i, ViewSets);
+		if (w < 0) break;
+		n += w;
+		for (j = 0; j < 16; j++) {
+			w = _snprintf(text + n, CAMERA_TEXT - n, " %.5f", Views[i][j]);
+			if (w < 0) break;
+			n += w;
+		}
+		if (j < 16 || n + 2 > CAMERA_TEXT) break;
+		text[n++] = '\r';
+		text[n++] = '\n';
+	}
+	CameraMap->Len[slot] = n;
+	InterlockedExchange((LONG *)&CameraMap->Count, count + 1);		/* a full barrier: the slot is written first */
+}
+
 static void Frame_Present(void *dev)
 {
 	Msgport_Present();
@@ -2223,21 +2261,9 @@ static void Frame_Present(void *dev)
 		Trace_Present();
 	}
 	if (LodFile && Presented >= LodLast) Lod_Close("after the range,");
-	if (Camera[0]) {
+	if (CameraMap) {
 		HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
-		if ((Presented & 1) == 0 && ViewCount > 0) {
-			FILE *c = fopen(CameraTmp, "w");
-			if (c) {
-				int i, j;
-				for (i = 0; i < ViewCount; i++) {
-					fprintf(c, "frame %d view %d of %d:", Presented, i, ViewSets);
-					for (j = 0; j < 16; j++) fprintf(c, " %.5f", Views[i][j]);
-					fprintf(c, "\n");
-				}
-				fclose(c);
-				MoveFileExA(CameraTmp, Camera, MOVEFILE_REPLACE_EXISTING);
-			}
-		}
+		if ((Presented & 1) == 0 && ViewCount > 0) Camera_Publish();
 		ViewCount = 0;
 		ViewSets = 0;
 	}
@@ -2320,21 +2346,21 @@ static void Frame_Present(void *dev)
 }
 
 /* The queue's new lines into Pending: complete lines only (e2e appends while this reads); a full Pending leaves the
-   rest for a later frame, so nothing is lost or reordered */
+   rest for a later frame, so nothing is lost or reordered. The file stays open: opened and closed at every Present it
+   was a file open a frame for the host's on-access scanner. The seek drops the stream's buffer and end-of-file mark,
+   so what was appended since (and a line that was half written) is read from the file */
 static void Schedule_Read(void)
 {
 	char line[256], name[64];
-	FILE *f;
 	if (PendingCount >= QUEUE_MAX) return;
-	f = fopen(Queue, "rb");
-	if (!f) return;
-	fseek(f, QueuePos, SEEK_SET);
-	while (PendingCount < QUEUE_MAX && fgets(line, sizeof(line), f)) {
+	if (!QueueFile && !(QueueFile = fopen(Queue, "rb"))) return;
+	fseek(QueueFile, QueuePos, SEEK_SET);
+	while (PendingCount < QUEUE_MAX && fgets(line, sizeof(line), QueueFile)) {
 		QueueEntry *e = &Pending[(PendingHead + PendingCount) % QUEUE_MAX];
 		unsigned long w = 0, m = 0, wp = 0, lp = 0;
 		int frame = 0;
 		if (!strchr(line, '\n')) break;		/* still being written */
-		QueuePos = ftell(f);
+		QueuePos = ftell(QueueFile);
 		if (line[0] == 'm' && sscanf(line + 1, "%d %lx %lx %lx %lx", &frame, &w, &m, &wp, &lp) == 5) {
 			e->Shot = 0;
 			e->Window = (HWND)w;
@@ -2351,7 +2377,6 @@ static void Schedule_Read(void)
 		e->Frame = frame;
 		PendingCount++;
 	}
-	fclose(f);
 }
 
 /* At the end of each Present (Presented: the frames drawn): the due entries, head first. Presented + 1 is the frame
@@ -3254,8 +3279,11 @@ static void Init(void)
 		DWORD got = GetEnvironmentVariableW(L"D3D8SHOT_TITLE_TAG", TitleTag, 64);
 		if (got == 0 || got >= 64) TitleTag[0] = 0;
 	}
-	if (!GetEnvironmentVariableA("D3D8SHOT_CAMERA", Camera, sizeof(Camera))) Camera[0] = 0;
-	if (Camera[0]) { strcpy(CameraTmp, Camera); strcat(CameraTmp, ".tmp"); }
+	if (GetEnvironmentVariableA("D3D8SHOT_CAMERAMAP", path, sizeof(path))) {
+		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(CameraBlock), path);
+		if (map) CameraMap = (CameraBlock *)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof(CameraBlock));
+		if (!CameraMap) Log("camera: no map %s (%lu)\n", path, GetLastError());
+	}
 	if (GetEnvironmentVariableA("D3D8SHOT_DUMP", frames, sizeof(frames))) {
 		for (p = strtok(frames, ","); p && DumpCount < 64; p = strtok(NULL, ",")) {
 			Dumps[DumpCount++] = atoi(p);

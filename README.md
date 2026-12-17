@@ -43,6 +43,26 @@ python -m unittest discover -s tools -p "test_*.py"
 python -m unittest discover -s tools/harness -p "test_*.py"
 ```
 
+## Defender and file churn
+
+Microsoft Defender scans a file when it is opened or created, and again when a written one is closed. Run outputs are
+written and read all the time, so a harness that reopens or remakes files pays for it on every core. Keep it that way
+round without folder exclusions:
+
+- **No file per frame or per poll.** What changes at frame rate goes through shared memory: the camera
+  (`D3D8SHOT_CAMERAMAP`, `tools/harness/camchan.py`; `camera.txt` is written once, at the session's end) and the frame
+  count and hold (`D3D8SHOT_FRAMEMAP`).
+- **One handle per log.** A writer opens its log once and flushes; a reader tails it through one handle
+  (`tools/harness/tail.py`), never open / read / close in a poll loop. A file opened and closed again after every
+  write is scanned every time.
+- `.tmp` files are the dearest to scan.
+
+Measured (2026-12-17, 16 logical processors, run folders where Defender scans them; the default set, 6 clients at
+once): `MsMpEng` fell from 237% of one core (15% of the machine) to 19% (1%), and the harness's Python `open()` calls
+from 1,661,506 to 38,936 over that batch and the two pilot scenarios; the run time was the same. Not in those figures
+(changed after): the client opened `input.queue` at every frame (now one handle, d3d8shot.c `Schedule_Read`) and wrote
+`detclock.json.tmp` every 300 frames (now rewritten in place, detclock.c).
+
 ## Exact baseline comparison (deterministic layer)
 
 For runs captured under the deterministic layer (`docs/test-plan.md` section 2), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent; a test server run's messages with their payloads, from its `testserver.log`, the server's loopback address masked):

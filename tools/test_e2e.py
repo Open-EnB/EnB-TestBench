@@ -761,19 +761,18 @@ class Net7ControlTest(unittest.TestCase):
 
 
 class CameraTrackTest(unittest.TestCase):
-    """--camera-track: each new frame of the proxy's camera file once, every view of it."""
+    """--camera-track: each new frame of the proxy's camera channel once, every view of it."""
 
     @unittest.skipUnless(sys.platform == 'win32', 'GetTickCount')
     def test_track_appends_new_frames_with_all_views(self):
         import time
         with tempfile.TemporaryDirectory() as d:
-            cam, out = os.path.join(d, 'camera.txt'), os.path.join(d, 'camera-track.txt')
+            out = os.path.join(d, 'camera-track.txt')
+            cam = e2e.camchan.CameraChannel()
             m = ' '.join(['1.00000', '0.00000', '0.00000', '0.00000'] * 4)
 
             def write(frame):
-                with open(cam + '.tmp', 'w') as f:
-                    f.write(f'frame {frame} view 0 of 3: {m}\nframe {frame} view 1 of 3: {m}\n')
-                os.replace(cam + '.tmp', cam)
+                cam.publish(f'frame {frame} view 0 of 3: {m}\r\nframe {frame} view 1 of 3: {m}\r\n'.encode())
             write(10)
             tr = e2e.CameraTrack(cam, out, time.time())
             time.sleep(0.15)
@@ -784,6 +783,52 @@ class CameraTrackTest(unittest.TestCase):
                 lines = [ln.split() for ln in f]
             self.assertEqual([ln[2] for ln in lines], ['10', '12'])
             self.assertTrue(all(ln[3] == '2' and len(ln) == 4 + 32 for ln in lines))
+            cam.close()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'named shared memory')
+    def test_pilot_reads_the_first_view(self):
+        cam = e2e.camchan.CameraChannel()
+        pilot = e2e.Pilot.__new__(e2e.Pilot)
+        pilot.camera = cam
+        self.assertIsNone(pilot.pose(tries=1))
+        v = ['1.00000', '0.00000', '0.00000', '0.00000', '0.00000', '1.00000', '0.00000', '0.00000',
+             '0.00000', '0.00000', '1.00000', '0.00000', '0.00000', '0.00000', '0.00000', '1.00000']
+        cam.publish(f'frame 8 view 0 of 1: {" ".join(v)}\r\n'.encode())
+        self.assertEqual(pilot.pose(tries=1)['frame'], 8)
+        cam.close()
+
+
+class EventsTruncationTest(unittest.TestCase):
+    def test_a_truncated_log_is_read_from_its_start(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'stubs.log')
+            ev = e2e.Events({'stubs': path})
+            try:
+                with open(path, 'wb') as f:
+                    f.write(b'first life, a long line\nhalf')
+                ev.poll()
+                with open(path, 'wb') as f:
+                    f.write(b'second\n')
+                ev.poll()
+                self.assertEqual([x[2] for x in ev.lines], ['first life, a long line', 'second'])
+            finally:
+                ev.close()
+
+
+class GateRowsTest(unittest.TestCase):
+    def test_rows_as_they_are_appended(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'detnet_gate.txt')
+            gate = e2e.GateRows(path)
+            self.assertIsNone(gate.read())
+            with open(path, 'w') as f:
+                f.write('# frames t sent answer\n10 100 1 x\n11 1')
+                f.flush()
+                self.assertEqual(gate.read(), [(10, 100)])
+                f.write('17 2 y\n')
+                f.flush()
+                self.assertEqual(gate.read(), [(10, 100), (11, 117)])
+            gate.close()
 
 
 if __name__ == '__main__':

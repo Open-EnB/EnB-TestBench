@@ -123,8 +123,11 @@
 ** UTC: GetTimeZoneInformation answers bias 0, TIME_ZONE_ID_UNKNOWN); GetMessageTime the virtual milliseconds.
 **
 ** Output. detclock.json, rewritten every 300 Presents and at detach (an e2e run kills the client by PID: the last
-** rewrite is what remains): the modules patched, every thread (start address, crt_start, creator, whether it ran
-** before Init, the process's whole thread list from a snapshot), and per (function, thread, caller, outer caller)
+** rewrite is what remains). It is written over itself through one handle (no .tmp and rename: a new file every 300
+** Presents for the host's on-access scanner), so it is for reading once the program has ended, as its readers do
+** (detrun's health line, baseline.py's copy, detcensus.py). It holds: the modules patched, every thread (start
+** address, crt_start, creator, whether it ran before Init, the process's whole thread list from a snapshot), and per
+** (function, thread, caller, outer caller)
 ** the count and, for Sleep / waits, the zero, INFINITE and finite-ms sums. "ra" is the return address of the call;
 ** "ra2" the first word above it on the stack that is a return address in a patched module (preceded by a call
 ** instruction): the caller's caller when the caller is a small wrapper such as Get_Milliseconds 0x4A3B40.
@@ -1347,69 +1350,99 @@ static void Where(char *out, DWORD v, int mod)
 	strcpy(out, "?");
 }
 
+/* detclock.json's text, built whole in memory (with the CRLF line ends a text-mode stream gave it) and written at
+   once over the file, which stays open */
+static HANDLE	CensusFile = INVALID_HANDLE_VALUE;
+static char *	CensusText = NULL;
+static DWORD	CensusLen = 0, CensusCap = 0;
+
+static void Census_Add(const char *format, ...)
+{
+	char piece[4096], *grown;
+	va_list va;
+	int n, i;
+	va_start(va, format);
+	n = _vsnprintf(piece, sizeof(piece), format, va);
+	va_end(va);
+	if (n < 0 || n > (int)sizeof(piece)) n = (int)sizeof(piece);
+	if (CensusLen + 2 * n > CensusCap) {
+		DWORD cap = CensusCap ? CensusCap * 2 : 65536;
+		while (cap < CensusLen + 2 * n) cap *= 2;
+		grown = (char *)realloc(CensusText, cap);
+		if (!grown) return;
+		CensusText = grown;
+		CensusCap = cap;
+	}
+	for (i = 0; i < n; i++) {
+		if (piece[i] == '\n') CensusText[CensusLen++] = '\r';
+		CensusText[CensusLen++] = piece[i];
+	}
+}
+
 static void Write_Census(void)
 {
-	char path[MAX_PATH + 32], tmp[MAX_PATH + 32], w1[128], w2[128];
-	FILE *f;
+	char path[MAX_PATH + 32], w1[128], w2[128];
+	DWORD written;
 	int i, first;
 	HANDLE snap;
 	ULONG cookie = 0;
 	if (!Mode || !Dir[0]) return;
 	_snprintf(path, sizeof(path) - 1, "%s\\detclock.json", Dir);
 	path[sizeof(path) - 1] = 0;
-	_snprintf(tmp, sizeof(tmp) - 1, "%s\\detclock.json.tmp", Dir);
-	tmp[sizeof(tmp) - 1] = 0;
-	f = fopen(tmp, "w");
-	if (!f) return;
+	if (CensusFile == INVALID_HANDLE_VALUE) {
+		CensusFile = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (CensusFile == INVALID_HANDLE_VALUE) return;
+	}
+	CensusLen = 0;
 	if (LdrLockLoaderLock_) LdrLockLoaderLock_(0, NULL, &cookie);		/* Patch_All's order: the loader lock, then Lock */
 	EnterCriticalSection(&Lock);
-	fprintf(f, "{\n\"mode\": \"%s\", \"main_tid\": %lu, \"presents\": %lu, \"virtual_ms\": %.3f, \"sleep_advance_ms\": %lu,\n"
+	Census_Add("{\n\"mode\": \"%s\", \"main_tid\": %lu, \"presents\": %lu, \"virtual_ms\": %.3f, \"sleep_advance_ms\": %lu,\n"
 		"\"spin_advances\": %lu, \"present_advance_ms\": %.3f, \"entries\": %d, \"entries_lost\": %d, \"threads_lost\": %d,\n"
 		"\"present_off_main\": %lu, \"barrier\": {\"loader_tid\": %lu, \"calls\": %lu, \"waits\": %lu, \"timeouts\": %lu, \"ms\": %.1f, \"workers\": %lu, \"worker_waits\": %lu, \"worker_timeouts\": %lu, \"worker_early\": %lu},\n",
 		Mode == 2 ? "virtual" : "census", MainTid, Presents, (double)(__int64)Now / U_PER_MS, SleepAdvanceMs, SpinTotal,
 		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls,
 		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs, WorkerCreated, WorkerWaits, WorkerTimeouts, WorkerEarly);
-	fprintf(f, "\"load_present\": {\"packets\": \"0x%08lX\", \"frame\": \"0x%08lX\", \"no_advance\": %lu, \"depths\": [%ld, %ld], "
+	Census_Add("\"load_present\": {\"packets\": \"0x%08lX\", \"frame\": \"0x%08lX\", \"no_advance\": %lu, \"depths\": [%ld, %ld], "
 		"\"frame_presents\": %lu, \"frame_depths\": [%ld, %ld]},\n",
 		LoadPacketsRa, LoadFrameRa, LoadPresents, LoadPresents ? (long)LoadDepthMin : -1L, LoadPresents ? (long)LoadDepthMax : -1L,
 		FramePresents, FramePresents ? (long)FrameDepthMin : -1L, FramePresents ? (long)FrameDepthMax : -1L);
-	fprintf(f, "\"release\": {\"start\": \"0x%08lX\", \"tid\": %lu, \"creator\": %lu, \"born_frame\": %lu, \"waits\": %lu, "
+	Census_Add("\"release\": {\"start\": \"0x%08lX\", \"tid\": %lu, \"creator\": %lu, \"born_frame\": %lu, \"waits\": %lu, "
 		"\"passes\": %lu, \"give_ups\": %lu, \"birth_waits\": %lu, \"gone\": %ld, \"ms\": %.1f},\n",
 		RelStart, RelTid, RelCreator, RelBornFrame, RelWaits, RelPasses, RelGiveUps, RelBirthWaits, RelGone, RelMs);
-	fprintf(f, "\"modules\": [");
+	Census_Add("\"modules\": [");
 	for (i = 0; i < ModuleCount; i++) {
-		fprintf(f, "%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
+		Census_Add("%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
 			Modules[i].name, Modules[i].base, Modules[i].lo, Modules[i].hi, Modules[i].dead);
 	}
-	fprintf(f, "],\n\"threads\": [");
+	Census_Add("],\n\"threads\": [");
 	for (i = 0; i < ThreadCount; i++) {
 		Thread *t = &Threads[i];
 		Where(w1, t->crt_start ? t->crt_start : t->start, -1);
 		Where(w2, t->creator, -1);
-		fprintf(f, "%s\n {\"slot\": %d, \"tid\": %lu, \"start\": \"0x%08lX\", \"crt_start\": \"0x%08lX\", \"start_where\": \"%s\", "
+		Census_Add("%s\n {\"slot\": %d, \"tid\": %lu, \"start\": \"0x%08lX\", \"crt_start\": \"0x%08lX\", \"start_where\": \"%s\", "
 			"\"creator\": \"0x%08lX\", \"creator_where\": \"%s\", \"before_init\": %d, \"created\": %d, \"main\": %d, \"calls\": %lu}",
 			i ? "," : "", i, t->tid, t->start, t->crt_start, w1, t->creator, w2, t->before, t->created, t->tid == MainTid, t->calls);
 	}
-	fprintf(f, "],\n\"dynamic\": [");
+	Census_Add("],\n\"dynamic\": [");
 	for (i = 0; i < DynCount; i++) {
 		Where(w1, Dyns[i].ra, -1);
-		fprintf(f, "%s\n {\"fn\": \"%s\", \"ra\": \"0x%08lX\", \"ra_where\": \"%s\", \"count\": %lu}", i ? "," : "",
+		Census_Add("%s\n {\"fn\": \"%s\", \"ra\": \"0x%08lX\", \"ra_where\": \"%s\", \"count\": %lu}", i ? "," : "",
 			Funcs[Dyns[i].fn].name, Dyns[i].ra, w1, Dyns[i].count);
 	}
-	fprintf(f, "],\n\"calls\": [");
+	Census_Add("],\n\"calls\": [");
 	first = 1;
 	for (i = 0; i < ENTRIES; i++) {
 		Entry *e = &Entries[i];
 		if (!e->count) continue;
 		Where(w1, e->ra, e->ramod);
 		Where(w2, e->ra2, e->ra2mod);
-		fprintf(f, "%s\n {\"fn\": \"%s\", \"thread\": %d, \"ra\": \"0x%08lX\", \"ra_where\": \"%s\", \"ra2\": \"0x%08lX\", "
+		Census_Add("%s\n {\"fn\": \"%s\", \"thread\": %d, \"ra\": \"0x%08lX\", \"ra_where\": \"%s\", \"ra2\": \"0x%08lX\", "
 			"\"ra2_where\": \"%s\", \"count\": %lu, \"zero\": %lu, \"inf\": %lu, \"ms\": %.0f}",
 			first ? "" : ",", Funcs[e->fn].name, e->thread, e->ra, w1, e->ra2, w2, e->count, e->zero, e->inf, e->ms);
 		first = 0;
 	}
 	LeaveCriticalSection(&Lock);
-	fprintf(f, "],\n\"all_threads\": [");
+	Census_Add("],\n\"all_threads\": [");
 	first = 1;
 	snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 	if (snap != INVALID_HANDLE_VALUE) {
@@ -1424,7 +1457,7 @@ static void Write_Census(void)
 				h = OpenThread_ ? OpenThread_(0x40 /* THREAD_QUERY_INFORMATION */, FALSE, te.th32ThreadID) : NULL;
 				if (h) { start = Start_Of(h); CloseHandle(h); }
 				Where(w1, start, -1);
-				fprintf(f, "%s\n {\"tid\": %lu, \"start\": \"0x%08lX\", \"start_where\": \"%s\", \"priority\": %ld}", first ? "" : ",",
+				Census_Add("%s\n {\"tid\": %lu, \"start\": \"0x%08lX\", \"start_where\": \"%s\", \"priority\": %ld}", first ? "" : ",",
 					te.th32ThreadID, start, w1, te.tpBasePri);
 				first = 0;
 				te.dwSize = sizeof(te);
@@ -1432,10 +1465,16 @@ static void Write_Census(void)
 		}
 		CloseHandle(snap);
 	}
-	fprintf(f, "]\n}\n");
+	Census_Add("]\n}\n");
 	if (LdrUnlockLoaderLock_) LdrUnlockLoaderLock_(0, cookie);
-	fclose(f);
-	MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+	/* one write over the old text, then what is left of a longer old text cut off, only after a whole write. A
+	   program killed by PID finishes a write it is in, but may be killed between the write and the cut: then, when the
+	   new text is shorter than the old (threads or modules gone: seldom), the file is left with the old one's tail and
+	   does not parse (detrun's health line counts nothing from it) */
+	SetFilePointer(CensusFile, 0, NULL, FILE_BEGIN);
+	if (CensusLen && WriteFile(CensusFile, CensusText, CensusLen, &written, NULL) && written == CensusLen) {
+		SetEndOfFile(CensusFile);
+	}
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -1807,6 +1846,7 @@ void Detclock_Exit(void)
 	if (FrameFile) { fflush(FrameFile); fclose(FrameFile); FrameFile = NULL; }
 	if (CallFile) { fflush(CallFile); fclose(CallFile); CallFile = NULL; }
 	Write_Census();
+	if (CensusFile != INVALID_HANDLE_VALUE) { CloseHandle(CensusFile); CensusFile = INVALID_HANDLE_VALUE; }
 	Clog("detclock: exit after %lu Presents, virtual %.3f ms\n", Presents, (double)(__int64)Now / U_PER_MS);
 	if (LogFile) { fclose(LogFile); LogFile = NULL; }
 }

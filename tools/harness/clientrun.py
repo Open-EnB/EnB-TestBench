@@ -122,6 +122,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import symbolize  # noqa: E402
 import bmp2png  # noqa: E402
+import tail  # noqa: E402
 
 MSGLISTEN = os.path.join(HERE, 'msglisten.py')
 
@@ -1055,12 +1056,15 @@ def start_antprox(inst, out, env, args, mode=None, extra=()):
     to_job(a)           # antprox and the client it starts die with this process (job())
     start = time.time()
     pid = None
+    log, said = tail.Tail(os.path.join(out, 'antprox.out')), b''
     try:
         while not mode and time.time() - start < 20 and a.poll() is None:
-            if 'Replay server ready' in open(os.path.join(out, 'antprox.out'), errors='replace').read():
+            said = said[-64:] + log.read()
+            if b'Replay server ready' in said:
                 break
             time.sleep(0.1)
     finally:
+        log.close()
         shutil.rmtree(gate, ignore_errors=True)
     try:
         while time.time() - start < 30 and pid is None and a.poll() is None:
@@ -1088,6 +1092,7 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
     listener = None
     last_input, killed, self_exit = None, None, False
     a, pid, start = start_antprox(inst, out, env, args)
+    antprox_log, said = tail.Tail(os.path.join(out, 'antprox.out')), b''    # opened at the first read
     try:
         print(f'antprox pid {a.pid}, client pid {pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
         if messages and pid:
@@ -1100,8 +1105,8 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
         while time.time() < end:
             if time.time() - seen > 1:
                 seen = time.time()
-                if a.poll() is not None or 'Client exited' in open(os.path.join(out, 'antprox.out'),
-                                                                   errors='replace').read():
+                said = said[-64:] + antprox_log.read()
+                if a.poll() is not None or b'Client exited' in said:
                     self_exit = True
                     break
             if pending and hwnd is None and pid:
@@ -1118,6 +1123,7 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
         if pending:
             print(f'input: {len(pending)} steps not sent')
     finally:
+        antprox_log.close()
         # D207: a client (or antprox) that exited by itself was not killed; exit_report reads killed=None as that
         killed = None if self_exit else datetime.datetime.now()
         if pid:

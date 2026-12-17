@@ -3,6 +3,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import clientrun
 import e2e
@@ -42,6 +43,7 @@ def main():
             lines = f.read().split('\n')
         check('queue', [l.split()[:2] for l in lines if l], [['m', '160'], ['m', '163'], ['m', '166'], ['s', '360']])
         check('the tag and point', lines[1].split()[4:], ['50430001', '14000a'])
+        s.close()
 
         s.end, s.anchor = 100, 0
         check('quiet: no lines', s.quiet_frame([], 30), 130)
@@ -75,6 +77,7 @@ class HoldTest(unittest.TestCase):
         self.s = framesched.Schedule(self.dir.name, {})
 
     def tearDown(self):
+        self.s.close()
         del self.s.map
         self.dir.cleanup()
 
@@ -276,6 +279,18 @@ class HoldTest(unittest.TestCase):
         self.s.allow(162)
         self.assertEqual(self.limit(), 162)
 
+    def test_two_schedules_made_at_once_are_apart(self):
+        with mock.patch('time.monotonic_ns', return_value=1):       # both within one timer tick
+            with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+                one, two = framesched.Schedule(a, {}), framesched.Schedule(b, {})
+                self.addCleanup(one.map.close)
+                self.addCleanup(two.map.close)
+                self.assertNotEqual(one.name, two.name)
+                one.map[0:4] = struct.pack('<i', 7)
+                self.assertEqual((one.frame(), two.frame()), (7, 0))
+                one.close()
+                two.close()
+
     def test_off(self):
         s = framesched.Schedule(self.dir.name, {'ENB_E2E_HOLD': '0'})
         s.waited(100)
@@ -284,6 +299,7 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 0)
         s.map[0:4] = struct.pack('<i', 159)
         self.assertTrue(s.late(160))
+        s.close()
         del s.map
 
 
