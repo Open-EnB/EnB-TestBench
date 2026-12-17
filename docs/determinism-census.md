@@ -181,6 +181,20 @@ wait, and at each Present and before each of the main thread's sleeps and timed 
 main thread until the loader is parked with the queue empty (real time; given up after 2 s then, 10 s since 2026-12-17 (`GIVEUP_MS`); never needed:
 `timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
 
+**Parked means at SITE, read between two wake counts (2026-12-17).** Until then any WaitForSingleObject of the
+loader's thread marked it parked, and the barrier read Parked before the queue. Two ways the main thread presented
+while the loader was mid-task (a lookup's probes stamped in two frames: EnB-Next de9724ac9 runs 1 and 2 of 3,
+`afbodytex0700.dds` @21449/@21450 and `jve0108.dds` @28110/@28111, play1_windows DIFF; retail sb_talk
+20261217-115710 in the store, `jbar0123.dds` @1727/@1728): (a) a FastCriticalSection spin inside a task
+(`Thread_Safe_Set_Flag`'s Switch_Thread, the no-advance return address above the wait) parked the loader with its
+task already off the queue: 1-5 such waits a run in every build (`loader_spins` in detclock.json's barrier, each
+logged `barrier: the loader waits mid-task at frame F`); (b) a loader leaving its wait between the two reads and
+taking the last task looked idle. Now only the wait whose caller's caller is SITE (the return address after `Switch_Thread` in `LoaderThreadClass::Thread_Function`) parks, and the barrier reads the loader's
+wake count before and after Parked and the queue. A main-thread no-advance wait (a lock spin) no longer waits at
+the barrier either (below, the world's residue 4): its clock does not move, and holding SimpleFileFactoryClass's
+CriticalSection in Get_File it waited 10 s for a loader blocked on that CriticalSection (the give-ups at 976 and
+28338 of de9724ac9, 26408 of EnB-Next before, 975, 2866, 24019 and 28338 of retail).
+
 Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
 `detcensus.py align`), the main thread's sleep ms and the virtual-clock step per frame after it:
 
@@ -314,8 +328,9 @@ t1 (retail, 602) has the same 601 and **one more 1 ms wait from `FastCriticalSec
 a lock (`lock bts`) held by another thread (the texture loader, busy with the sector's textures) and spun. It is a
 **thread race**, and its only effect on the frames is that the 1 ms moved the virtual clock. The layer now leaves
 such waits out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`, the return address from `detcensus.py barrier`: retail
-9CF013, ours 9CF023, the function byte-identical in both): the spin still happens and still passes the barrier, but
-the clock moves only by the program's own pacing waits.
+9CF013, ours 9CF023, the function byte-identical in both): the spin still happens, but the clock moves only by the
+program's own pacing waits. Since 2026-12-17 such a wait does not wait at the barrier either (phase 2, "Parked means
+at SITE").
 
 ### 5. The extra 64x64 DXT2 texture of virtual runs, and the lag light: the time zone
 
