@@ -328,6 +328,13 @@ retail's `WWAudioClass::Get_3D_Sample` compare of a playing sound's priority, wi
 register's exact value and the float an `fstp dword` would store), `probelog.py fields RUN` what each probe logged
 (unit tests: `tools/harness/test_probelog.py`). Off, nothing is patched. Two detrun batches at once need
 `--instance` names of their own: the same name kills the other batch's clients.
+**Discrete layers only (`disccmp.py`, 2026-12-16, EnB-Next #37):** a camera an ulp off makes every float of two
+sessions differ, so `compare-runs` stops at the first matrix. `python tools/harness/disccmp.py OURS RETAIL` compares
+only the discrete layers: packets per scenario (the test server's log), each shot's draw log as draw signatures
+(call, primitive type and counts, stride, FVF, texture content hashes, integer render and stage states) and
+audio.jsonl's events per frame without their float fields (volume/pan/rate apart). `disccmp.py --against RETAIL OLD
+NEW` is the regression check of a primitive change: what NEW newly differs in that OLD did not (exit 1), and what
+it newly matches (unit tests: `tools/harness/test_disccmp.py`).
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
 `PredictiveLODOptimizerClass::Optimize_LODs` (ww3d2 predlod.cpp) in those frames to `lodtrace.txt` in the run folder
 (`D3D8SHOT_LODTRACE_FILE=PATH` another file): at its entry the max_cost argument, TotalCost and NumObjects, then for
