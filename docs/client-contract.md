@@ -44,7 +44,7 @@ needs are listed in appendix C.
   implemented by the shim). A proposed obligation is part of v1 for a native client that declares its profile.
 
 Rationale is in prose and the obligations are in tables. The measurements behind a rule are in
-`docs/determinism-census.md`, `docs/test-server.md` and `docs/test-status.md`; this document cites them only where they
+`docs/determinism-census.md`, `docs/test-server.md` and `docs/test-status-2026-12.md`; this document cites them only where they
 decide a rule.
 
 ## 1. Terms
@@ -529,10 +529,10 @@ The shim's own record for retail and client-exact meets core, network, draw (dev
 - retail against retail is 26 / 26 SAME on the default set, serial and with four clients at once;
 - `ts_*` are exact within one path;
 - `_det_idle` and `_det_login` are equal;
-- the measurements are in determinism-census.md and test-server.md section 11 (summed up in test-status.md).
+- the measurements are in determinism-census.md and test-server.md section 11 (summed up in test-status-2026-12.md).
 
 Comparison with retail is not part of conformance. It is the oracle layers' report (section 13). For client-exact it
-reads 23 / 26 today, with the attributed differences listed in test-status.md.
+reads 23 / 26 today, with the attributed differences listed in test-status-2026-12.md.
 
 ## 15. Versioning
 
