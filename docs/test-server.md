@@ -588,7 +588,7 @@ under the virtual clock and the network gate, with results byte-equal to serial 
 | The debug-message port (`-ENABLE_MESSAGES`) | The client listens on the first free TCP port of 9999-10009 without SO_REUSEADDR; `msglisten.py --pid` finds each client's by its pid. |
 | The frame counter, schedule and stamps (framesched) | A named mapping per run (`enb-frame-<pid>-<ns>`), files in the run folder. |
 | The output folders | detrun's batch folder has one folder per run label; e2e's session folders are made with `makedirs` and a counter, so two sessions in one second do not share one. |
-| Not separable | The Creator's `Avatar<N>.dat` (`creator-avatar:` scenarios, Common AppData) and a live Net-7 database (battery.py, `--live`): such runs stay exclusive. |
+| Not separable | A live Net-7 database (battery.py, `--live`): such runs stay exclusive. (The Creator's `Avatar<N>.dat`, Common AppData, was here until 2026-12-17: the d3d8shot proxy now opens them in each run's own folder, `D3D8SHOT_CREATOR_DIR`, section 12.) |
 
 **The lock** (`tools/harness/clientlock.py`, installed over the coordinator's copy 2026-12-16; the old one kept as
 `clientlock.py.bak-20261216-exclusive`): `clientlock.py ID -- CMD` holds the machine alone as before; `clientlock.py ID
@@ -941,7 +941,11 @@ recorded session holds the level-90 avatar's entries, nine sector sessions in al
 expected result: the always-on CRASH check passes the scenario at the first CRASH line matching PATTERN (the steps
 after it are not run) and fails it on any other crash, or when the steps end with none. The scenario expects
 `^CRASH: code C0000005 at 0075CC75 \(address 00000005\)`, retail's and client-exact's address; on the test server the
-recording's DECAL packet carries 1000, so the stored runs are the crash's: the messages, frames and audio up to it.
+recording's DECAL packet carries 1000, so the stored runs are the crash's: the messages and frames up to it, the
+crash record itself (code, faulting instruction, address: `baseline.crash_record`, compared and named on the verdict
+line), and the audio up to the last step's frame (the scenario's audio cut ends there, as every scenario's does; what
+plays between that frame and the crash is not compared). The scenario's own `expect-no` watches are checked before
+the expected crash, so one of them still fails it.
 
 **The click-until's lease** (#39, sp_nexttarget, sp_combat). Under the hold, a click-until waiting for its line let
 the client run at once to the frame before its next click (`allow(due - 1)`, 1.5-2 s of frames). When the line came

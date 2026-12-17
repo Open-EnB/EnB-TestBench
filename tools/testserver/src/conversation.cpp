@@ -152,6 +152,17 @@ bool ConversationScript::load_text(const std::string &text, std::string &error, 
         error = where + ": no session";
         return false;
     }
+    for (const auto *session : [&] {
+             std::vector<const ConvSession *> all;
+             for (const auto &x : sessions_) all.push_back(&x);
+             if (global_) all.push_back(&*global_);
+             return all;
+         }()) {
+        if (session->messages.empty()) { // nothing to match or send; its trigger 0 would have no message
+            error = where + ": session " + session->label + " has no message";
+            return false;
+        }
+    }
     session_ = static_cast<std::size_t>(-1);
     return true;
 }
@@ -246,6 +257,9 @@ ConversationScript::Outcome ConversationScript::take(std::size_t session, std::s
     }
     auto &trigger = list[t];
     trigger.consumed = true;
+    if (messages.empty()) { // load_text refuses such a session; a script built otherwise answers nothing
+        return out;
+    }
     if (t >= next_) {
         next_ = t + 1;
     }

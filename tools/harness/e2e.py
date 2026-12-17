@@ -1241,7 +1241,6 @@ class Session:
         # 'creator-avatar' writes its file there.
         self.creator_dir = os.path.join(self.out, 'creator')
         os.makedirs(self.creator_dir, exist_ok=True)
-        self.creator_slots = []
         for sc in scs:
             if sc.get('creator_avatar'):
                 import avatarfile
@@ -1547,17 +1546,15 @@ class Session:
             note(f'scenario {sc["name"]}' + ('' if first else ' (own steps only: the session is in the world)'))
             ev.add('e2e', f'scenario {sc["name"]}')
 
-            def tick():
+            def tick(release=True):
                 ev.poll()
-                if sched:
+                if sched and release:   # (release=False: the caller sets a wait's cap from this poll first)
                     sched.release()     # the hold's limit (framesched.py): inside a wait, the client's frame + lease
-                for s in standing:
-                    hit = s['watch'].hit
-                    if hit is not None:
-                        if s['line'] == '(always)' and sc['expect_crash'] and sc['expect_crash'].search(hit[2]):
-                            crashed['hit'] = hit        # the crash the scenario expects: it ends here, passed
-                            return f'expect-crash: {hit[2][:160]}'
-                        return f'{s["line"]}: expect-no {s["source"]} {s["pattern"].pattern!r} matched: {hit[2][:160]}'
+                text, hit = standing_check(standing, sc['expect_crash'])
+                if hit is not None:
+                    crashed['hit'] = hit                # the crash the scenario expects: it ends here, passed
+                if text:
+                    return text
                 if not self.alive():
                     self.dead = 'the client exited'
                     return self.dead
@@ -1750,21 +1747,32 @@ class Session:
                 elif op == 'wait-quiet' and sched:
                     end = time.time() + st['within']
                     src, n = st['source'], framesched.frames_of(st['quiet'])
-                    sched.enter_wait()
-                    while True:
-                        now = sched.frame()             # before the poll: every line up to it is then read
-                        fail = tick()
-                        if fail:
-                            break
+
+                    def quiet_so_far():
+                        """(the quiet frame from the lines read so far, whether it is drawn)"""
                         at = sched.quiet_frame(ev.src_frames.get(src, ()), n)
                         drawn = src != 'proxy' or not ev.stable_on
                         if not drawn and ev.stable_n >= self.drawn_after:
                             first = next((f for f in ev.stable_frames if f > sched.end), None)
                             if first is not None:
                                 drawn, at = True, max(at, first)
-                        # drawn: the quiet frame can only move later, so the lease stops short of the step
-                        # after it (not before: the draws-stable line needs the client to run on)
+                        return at, drawn
+                    # drawn: the quiet frame can only move later, so the lease stops short of the step after it
+                    # (not before: the draws-stable line needs the client to run on). The cap is set from each
+                    # poll before the lease moves (tick(release=False), then release()), and before the wait's
+                    # first lease: the limit only rises, so a lease given ahead of the cap could not be taken back
+                    ev.poll()
+                    at, drawn = quiet_so_far()
+                    sched.wait_cap(at if drawn else None)
+                    sched.enter_wait()
+                    while True:
+                        now = sched.frame()             # before the poll: every line up to it is then read
+                        fail = tick(release=False)
+                        if fail:
+                            break
+                        at, drawn = quiet_so_far()
                         sched.wait_cap(at if drawn else None)
+                        sched.release()
                         if drawn and now > at:
                             sched.waited(at)
                             note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
@@ -2175,9 +2183,7 @@ class Session:
                 fail = tick()
             if crashed['hit'] is not None:              # expect-crash: wherever it came, the scenario ends passed
                 note(f'  crashed as expected (expect-crash {sc["expect_crash"].pattern!r}): {crashed["hit"][2][:200]}')
-                fail = None
-            elif sc['expect_crash'] and not fail:
-                fail = f'expect-crash {sc["expect_crash"].pattern!r}: the steps ended with no crash'
+            fail = crash_end(sc['expect_crash'], crashed['hit'], fail)
             if not fail:
                 for s in standins:
                     hit = s['watch'].hit
@@ -2240,9 +2246,6 @@ class Session:
         time.sleep(1)
         while self.pid and _alive(self.pid) and time.time() < end:
             time.sleep(0.25)
-        for slot in getattr(self, 'creator_slots', []):
-            import avatarfile
-            avatarfile.restore(slot)
         while os.path.exists(self.proxy):
             try:
                 os.remove(self.proxy)
@@ -2893,6 +2896,34 @@ def keeps_session(res):
     """Whether the next scenario may run in this client: only after a PASS. An XFAIL's stand-in left its goal unmet
     (browser_credits: the pop-up browser is never destroyed), so the world is not as the scenario found it."""
     return verdict(res) == 'PASS'
+
+
+def standing_check(standing, expect_crash):
+    """The standing watches (expect-no, and the always-on CRASH check) -> (failure text or None, the expected crash's
+    line or None). The scenario's own expect-no watches come first: a line one of them forbids fails the scenario
+    even when it is the crash expect-crash expects. The always-on CRASH check passes the scenario at a CRASH line
+    matching EXPECT_CRASH ('expect-crash: LINE', with the line) and fails it at any other."""
+    own = [s for s in standing if s['line'] != '(always)']
+    always = [s for s in standing if s['line'] == '(always)']
+    for s in own + always:
+        hit = s['watch'].hit
+        if hit is None:
+            continue
+        if s['line'] == '(always)' and expect_crash is not None and expect_crash.search(hit[2]):
+            return f'expect-crash: {hit[2][:160]}', hit
+        return f'{s["line"]}: expect-no {s["source"]} {s["pattern"].pattern!r} matched: {hit[2][:160]}', None
+    return None, None
+
+
+def crash_end(expect_crash, crashed, fail):
+    """A scenario's failure once its steps are over, under expect-crash: None when the expected crash came (CRASHED,
+    its line), the steps' own failure otherwise, and with expect-crash and no failure 'the steps ended with no
+    crash'. Without expect-crash FAIL as it is."""
+    if crashed is not None:
+        return None
+    if expect_crash is not None and not fail:
+        return f'expect-crash {expect_crash.pattern!r}: the steps ended with no crash'
+    return fail
 
 
 def verdict(res):

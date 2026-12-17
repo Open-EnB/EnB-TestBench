@@ -2548,16 +2548,28 @@ static void Log_Open(const char *name, DWORD access, DWORD disposition, HANDLE h
    Beyond\Character and Starship Creator\Avatar<N>.dat, read for every empty slot of character select and written by
    the creation pages) are opened in this folder instead, one per run: the machine's folder is shared by every client
    on the host, and a file one run leaves there (a creation's, a creator-avatar header's) shows as a character in
-   another's character select (EnB-TestBench #41). The log line keeps the client's own path. */
+   another's character select (EnB-TestBench #41). The log line keeps the client's own path. It fails closed: a
+   folder name that does not fit (CreatorBad, Init logs it) or a redirected path that does not fit makes every open of
+   a Creator file fail (an empty path), never fall back to the machine's folder. */
 static char CreatorDir[MAX_PATH];
+static int CreatorBad = 0;
 static const char CreatorKey[] = "\\character and starship creator\\";
 static const char *Creator_Path(const char *name, char *out, size_t size)
 {
 	size_t n = sizeof(CreatorKey) - 1, i;
-	if (!name || !CreatorDir[0]) return name;
+	int got;
+	if (!name || (!CreatorDir[0] && !CreatorBad)) return name;
 	for (i = 0; name[i]; i++) {
 		if (_strnicmp(name + i, CreatorKey, n) == 0) {
-			_snprintf(out, size, "%s\\%s", CreatorDir, name + i + n);
+			if (CreatorBad) {
+				out[0] = 0;
+				return out;
+			}
+			got = _snprintf(out, size, "%s\\%s", CreatorDir, name + i + n);
+			if (got < 0 || (size_t)got >= size) {
+				Log("D3D8SHOT_CREATOR_DIR: %s\\%s does not fit: the open fails\n", CreatorDir, name + i + n);
+				out[0] = 0;
+			}
 			out[size - 1] = 0;
 			return out;
 		}
@@ -2580,13 +2592,25 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LP
 static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
-	HANDLE h = RealCreateFileW(name, access, share, sa, disposition, flags, templ);
-	DWORD err = GetLastError();
-	char ansi[1024];
-	const char *path = "(null)";
+	HANDLE h;
+	DWORD err;
+	char ansi[1024], moved[2 * MAX_PATH];
+	WCHAR wide[2 * MAX_PATH];
+	const char *path = "(null)", *to;
+	LPCWSTR open = name;
 	if (name) {
 		path = WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL) ? ansi : "(unconvertible)";
+		/* the same redirect as CreateFileA's, for a build whose CRT opens files wide (EnB-Next's transitional
+		   client): a Creator path goes to the run's folder, or fails */
+		to = path == ansi ? Creator_Path(ansi, moved, sizeof(moved)) : ansi;
+		if (to != ansi) {
+			wide[0] = 0;
+			if (!to[0] || !MultiByteToWideChar(CP_ACP, 0, to, -1, wide, sizeof(wide) / sizeof(wide[0]))) wide[0] = 0;
+			open = wide;
+		}
 	}
+	h = RealCreateFileW(open, access, share, sa, disposition, flags, templ);
+	err = GetLastError();
 	Log_Open(path, access, disposition, h);
 	SetLastError(err);
 	return h;
@@ -3024,7 +3048,17 @@ static void Init(void)
 		}
 	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_TRIGGER", Trigger, sizeof(Trigger))) Trigger[0] = 0;
-	if (!GetEnvironmentVariableA("D3D8SHOT_CREATOR_DIR", CreatorDir, sizeof(CreatorDir))) CreatorDir[0] = 0;
+	{
+		DWORD got = GetEnvironmentVariableA("D3D8SHOT_CREATOR_DIR", CreatorDir, sizeof(CreatorDir));
+		if (got >= sizeof(CreatorDir)) {	/* too long: the buffer holds nothing usable; fail closed */
+			CreatorDir[0] = 0;
+			CreatorBad = 1;
+			Log("D3D8SHOT_CREATOR_DIR: %lu characters, more than %u: the Creator's files are NOT redirected and every "
+				"open of one fails\n", (unsigned long)got, (unsigned)sizeof(CreatorDir) - 1);
+		} else if (!got) {
+			CreatorDir[0] = 0;
+		}	/* (no line when it works: the proxy's log stays as the stored runs' have it) */
+	}
 	{
 		DWORD got = GetEnvironmentVariableW(L"D3D8SHOT_TITLE_TAG", TitleTag, 64);
 		if (got == 0 || got >= 64) TitleTag[0] = 0;

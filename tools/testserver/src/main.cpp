@@ -21,6 +21,7 @@
 // served at once in every mode.
 #include "clock.h"
 #include "conv_controller.h"
+#include "galaxy_patch.h"
 #include "cord_service.h"
 #include "msglog.h"
 #include "playback.h"
@@ -622,46 +623,6 @@ private:
                                  std::to_string(scenario_.galaxy.id) + " at " + dotted(address_) + ")");
     }
 
-    // A recorded GLOBAL_AVATAR_LIST names the master at the address the recording's client dialled (antprox's, a
-    // loopback); this server's goes in its place, in place, every other byte the recording's. The entries are read
-    // from the front: the five slots, the galaxy count, then 84 bytes a galaxy with its address 68 bytes in. (Net-7
-    // sends its one galaxy in room for two, the second zeroed, which the strict decoder refuses: 2042 bytes, not the
-    // scripted list's 1958.) False when the payload does not look like such a list.
-    bool patch_galaxy_address(std::vector<std::uint8_t> &payload) const {
-        const auto head = enb::encode_payload(enb::GlobalAvatarListPacket{}); // the slots and a zero count
-        if (!head.value || payload.size() < head.value->size()) {
-            return false;
-        }
-        const std::size_t base = head.value->size();
-        constexpr std::size_t entry = enb::GalaxyInfo::wire_size;
-        std::size_t count = 0;
-        for (std::size_t n = 1; n <= 4 && !count; ++n) { // the count's bytes as the encoder writes n
-            enb::GlobalAvatarListPacket probe;
-            probe.galaxies.resize(n);
-            const auto bytes = enb::encode_payload(probe);
-            if (bytes.value && std::equal(bytes.value->begin() + (base - 4), bytes.value->begin() + base,
-                                          payload.begin() + (base - 4))) {
-                count = n;
-            }
-        }
-        if (!count || payload.size() < base + count * entry) {
-            return false;
-        }
-        for (std::size_t i = 0; i < count; ++i) {
-            const std::size_t at = base + i * entry + 68;
-            if (payload[at + 3] != 0x7F) { // little-endian: 127.x.x.x
-                return false;
-            }
-        }
-        for (std::size_t i = 0; i < count; ++i) {
-            const std::size_t at = base + i * entry + 68;
-            for (int k = 0; k < 4; ++k) {
-                payload[at + k] = static_cast<std::uint8_t>(address_ >> (8 * k));
-            }
-        }
-        return true;
-    }
-
     // The global side from the recording (its `session global`): each client message matched to the recorded
     // login connections' triggers in order, as the sector's are (conversation.h), and the server messages that
     // followed it sent at once, as the scripted global side answers (the recording's delays are Net-7's database
@@ -696,10 +657,16 @@ private:
             std::vector<std::uint8_t> payload = r.message->payload;
             std::string what = "(recorded, global trigger " + std::to_string(out.trigger) + ")";
             if (r.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::global_avatar_list)) {
-                what = patch_galaxy_address(payload)
-                           ? "(recorded, global trigger " + std::to_string(out.trigger) + "; galaxy at " +
-                                 dotted(address_) + ")"
-                           : "(recorded, global trigger " + std::to_string(out.trigger) + "; NOT a galaxy list)";
+                // never the recording's address: under --parallel it can be another run's server
+                const std::string why = patch_avatar_list_address(payload, address_);
+                if (!why.empty()) {
+                    log_.event(g.name_, "ERROR: the recorded GLOBAL_AVATAR_LIST (global trigger " +
+                                            std::to_string(out.trigger) + ") cannot take this server's address: " +
+                                            why + "; not sent");
+                    continue;
+                }
+                what = "(recorded, global trigger " + std::to_string(out.trigger) + "; galaxy at " + dotted(address_) +
+                       ")";
             }
             const bool queued = g.tcp->send_frame(r.message->opcode, payload);
             log_.message(g.name_, "->", log_.label(r.message->opcode, payload.size()) + " " + what +

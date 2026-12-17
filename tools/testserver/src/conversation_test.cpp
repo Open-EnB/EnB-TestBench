@@ -2,6 +2,9 @@
 // passes and repeats, the scripted opcodes and the first CLIENT_SET_TIME. Exit 0 when every check holds
 // (tools/test_testserver.py runs it when it is built).
 #include "conversation.h"
+#include "galaxy_patch.h"
+#include "packets/packet_codec.h"
+#include "packets/session_packets.h"
 
 #include <cstdio>
 #include <string>
@@ -124,6 +127,67 @@ int main() {
               "a second global session is refused");
         ConversationScript none;
         check(none.load_text(kText, error) && !none.has_global(), "a sector-only file has no global session");
+    }
+    {
+        ConversationScript s;
+        check(!s.load_text("conv 1\nsession global 0\nsession a 1\n0 c>s 0x0002 LOGIN -\n", error),
+              "an empty global session is refused");
+        check(error.find("session global has no message") != std::string::npos, "and says which: " + error);
+        check(!s.load_text("conv 1\nsession a 1\n", error), "an empty sector session is refused");
+        check(!s.load_text("conv 1\nsession global 0\n", error), "a file of one empty global session is refused");
+    }
+    {
+        // the recorded avatar list's address (galaxy_patch.cpp)
+        const std::uint32_t here = 0x7F00000B; // 127.0.0.11
+        enb::GlobalAvatarListPacket list;
+        enb::GalaxyInfo galaxy;
+        (void)galaxy.name.assign("LocalDev");
+        galaxy.id = 1;
+        galaxy.address = 0x7F000002; // antprox's bind address, as recorded
+        list.galaxies.push_back(galaxy);
+        const auto scripted = enb::encode_payload(list).value.value();
+        check(scripted.size() == 1958, "the scripted size: " + std::to_string(scripted.size()));
+        auto p = scripted;
+        check(testserver::patch_avatar_list_address(p, here).empty(), "1958 bytes: patched");
+        auto decoded = enb::decode_payload<enb::GlobalAvatarListPacket>(p);
+        check(decoded.value && decoded.value->galaxies[0].address == here, "the new address decodes");
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < p.size(); ++i) changed += p[i] != scripted[i];
+        check(changed == 1, "only the address byte that differs (02 -> 0b) changes: " + std::to_string(changed));
+        auto net7 = scripted; // Net-7's: its one galaxy in room for two, the second zeroed
+        net7.resize(2042, 0);
+        check(testserver::patch_avatar_list_address(net7, here).empty(), "2042 bytes with zero padding: patched");
+        check(net7[1958 - 84 + 68] == 0x0B && net7[1958 - 84 + 71] == 0x7F, "at the first galaxy's address");
+        auto junk = scripted;
+        junk.resize(2042, 0);
+        junk[2000] = 1;
+        const auto before = junk;
+        check(!testserver::patch_avatar_list_address(junk, here).empty() && junk == before,
+              "trailing bytes that are not padding: refused, unchanged");
+        enb::GlobalAvatarListPacket skel = list;
+        (void)skel.slots[1].avatar.first_name.assign("Zanor");
+        skel.slots[1].avatar.skeleton = "Skel_Terran_M";
+        const auto with_skel = enb::encode_payload(skel);
+        check(with_skel.value.has_value(), "a list with a skeleton name encodes");
+        if (with_skel.value) {
+            auto q = *with_skel.value;
+            check(q.size() != scripted.size(), "the skeleton moves the galaxies: " + std::to_string(q.size()));
+            check(testserver::patch_avatar_list_address(q, here).empty(), "a non-empty skeleton: patched");
+            auto d = enb::decode_payload<enb::GlobalAvatarListPacket>(q);
+            check(d.value && d.value->galaxies[0].address == here &&
+                      d.value->slots[1].avatar.skeleton == "Skel_Terran_M",
+                  "the address moved with it, the skeleton kept");
+        }
+        enb::GlobalAvatarListPacket remote = list;
+        remote.galaxies[0].address = 0x0A000001; // 10.0.0.1
+        auto r = enb::encode_payload(remote).value.value();
+        const auto r0 = r;
+        check(!testserver::patch_avatar_list_address(r, here).empty() && r == r0, "not a loopback: refused, unchanged");
+        std::vector<std::uint8_t> nothing(100, 0);
+        check(!testserver::patch_avatar_list_address(nothing, here).empty(), "not a list: refused");
+        enb::GlobalAvatarListPacket none;
+        auto n = enb::encode_payload(none).value.value();
+        check(!testserver::patch_avatar_list_address(n, here).empty(), "no galaxy: refused");
     }
     {
         ConversationScript s;

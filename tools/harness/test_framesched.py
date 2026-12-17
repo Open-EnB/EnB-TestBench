@@ -184,6 +184,31 @@ class HoldTest(unittest.TestCase):
             self.s.release()
             self.assertEqual(self.limit(), 3530)
 
+    def test_wait_cap_set_before_the_lease_moves(self):
+        """The poll where the quiet frame turns drawn (#48's review): the cap must be set from that poll before the
+        lease is given, or the limit (which only rises) passes quiet + OFFSET - 1 for good. e2e's wait-quiet polls
+        with tick(release=False), sets the cap, then releases; a quiet frame already drawn caps the wait's first
+        lease (wait_cap before enter_wait)."""
+        with self.s.waiting():
+            self.client_at(3340)
+            self.s.release()                                # not drawn yet: the lease alone
+            self.assertEqual(self.limit(), 3370)
+            self.client_at(3400)                            # the transition poll: drawn, quiet at 3363
+            self.s.wait_cap(3363)
+            self.s.release()
+            self.assertEqual(self.limit(), 3422)            # released first, it would have been 3430
+            self.s.waited(3363)
+        self.assertLess(self.limit(), self.s.due() + 3)     # the step after the next shot (3426) still ahead
+
+        s = framesched.Schedule(self.dir.name, {})
+        s.map[0:4] = struct.pack('<i', 3400)
+        s.wait_cap(3363)                                    # drawn before the wait begins
+        s.enter_wait()
+        self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 3422)     # not 3430
+        s.leave_wait()
+        self.assertIsNone(s.cap)
+        del s.map
+
     def test_lease_to_stops_at_its_frame(self):
         self.client_at(100)
         self.s.lease_to(110)

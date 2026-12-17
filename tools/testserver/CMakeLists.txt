@@ -8,7 +8,7 @@ project(EnBTestServer LANGUAGES CXX)
 add_subdirectory(external/EnB-Next EXCLUDE_FROM_ALL)
 
 add_executable(testserver src/main.cpp src/msglog.cpp src/scenario.cpp src/cord_service.cpp src/home_entry.cpp
-               src/home_aux.cpp src/playback.cpp src/conversation.cpp src/conv_controller.cpp)
+               src/home_aux.cpp src/playback.cpp src/conversation.cpp src/conv_controller.cpp src/galaxy_patch.cpp)
 target_compile_features(testserver PRIVATE cxx_std_20)
 target_link_libraries(testserver PRIVATE enb_net enb_packets enb_auxdata enb_ini ws2_32)
 # the client's path without the game, in lock-step with a server under --pace manual (run.py selftest)
@@ -19,8 +19,9 @@ add_executable(testserver_home_test src/home_entry_test.cpp src/home_entry.cpp s
 target_compile_features(testserver_home_test PRIVATE cxx_std_20)
 target_link_libraries(testserver_home_test PRIVATE enb_net enb_packets enb_auxdata enb_ini ws2_32)
 # the recorded conversation's script (conversation.cpp) without sockets
-add_executable(testserver_conv_test src/conversation_test.cpp src/conversation.cpp)
+add_executable(testserver_conv_test src/conversation_test.cpp src/conversation.cpp src/galaxy_patch.cpp)
 target_compile_features(testserver_conv_test PRIVATE cxx_std_20)
+target_link_libraries(testserver_conv_test PRIVATE enb_packets)
 if(MSVC)
   foreach(t testserver testserver_selftest testserver_home_test testserver_conv_test)
     target_compile_options(${t} PRIVATE /W4 /permissive- /utf-8)

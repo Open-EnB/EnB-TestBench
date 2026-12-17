@@ -13,7 +13,9 @@ Rules:
                   (it divides by the last component passed on) and any other flags: nothing masked.
 
 A masked value reads MARK in a difference's text; the flags (ttf) and the coordinate index (tci) are compared before
-any matrix value is, so two logs whose flags differ are a difference whatever the matrix holds."""
+any matrix value is, so two logs whose flags differ are a difference whatever the matrix holds. What a comparison masked
+is counted (new_report, count, add, report_text) and shown on its verdict line, SAME or DIFF, as pktmask's bytes are:
+'draw-log masked: texm unread columns 48 elements of 6 records in 2 draw logs (12 differed)'."""
 from typing import NamedTuple
 
 MARK = '--'
@@ -38,7 +40,7 @@ MASKS = (
 def texm_unread(ttf):
     """The matrix elements (0-15) the device never reads under these TEXTURETRANSFORMFLAGS: the columns COUNT..3 when
     the flags are COUNT1-3 alone, else none."""
-    if not isinstance(ttf, int) or not D3DTTFF_COUNT1 <= ttf <= D3DTTFF_COUNT3:
+    if isinstance(ttf, bool) or not isinstance(ttf, int) or not D3DTTFF_COUNT1 <= ttf <= D3DTTFF_COUNT3:
         return frozenset()
     return frozenset(r * 4 + c for r in range(4) for c in range(ttf, 4))
 
@@ -48,3 +50,39 @@ def mark(values, unread):
     if values is None or not unread:
         return values
     return [MARK if i in unread else v for i, v in enumerate(values)]
+
+
+def new_report():
+    """A comparison's count of what the rule masked: elements, texm records, draw logs, and the masked elements whose
+    two values differed."""
+    return {'elements': 0, 'records': 0, 'logs': 0, 'differed': 0}
+
+
+def count(report, unread, a, b):
+    """One texm record compared under UNREAD: its masked elements, and how many of them differ between A and B (the
+    16 values or bits of each side; None counts as all differing). Returns whether anything was masked."""
+    if report is None or not unread:
+        return bool(unread)
+    report['elements'] += len(unread)
+    report['records'] += 1
+    if a is None or b is None:
+        report['differed'] += len(unread) if a is not b else 0
+    else:
+        report['differed'] += sum(1 for i in unread if i < len(a) and i < len(b) and a[i] != b[i])
+    return True
+
+
+def add(total, report):
+    """REPORT's counts added into TOTAL."""
+    for k, v in report.items():
+        total[k] = total.get(k, 0) + v
+
+
+def report_text(report):
+    """'draw-log masked: texm unread columns E elements of R records in L draw logs (D differed)', '' when nothing."""
+    if not report or not report.get('elements'):
+        return ''
+    r = report
+    return (f'draw-log masked: texm unread columns {r["elements"]} elements of {r["records"]} record'
+            f'{"s" if r["records"] != 1 else ""} in {r["logs"]} draw log{"s" if r["logs"] != 1 else ""} '
+            f'({r["differed"]} differed)')
