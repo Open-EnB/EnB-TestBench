@@ -1461,6 +1461,19 @@ static void Dump_Threads(const char *why)
 		why, Presents, (DWORD)Lock.OwningThread, Lock.RecursionCount, ldr ? (DWORD)ldr->OwningThread : 0,
 		LoaderTid ? "" : "; no texture loader found");
 	if (LoaderTid) n += sprintf(DumpText + n, "  the texture loader is thread %lu\n", LoaderTid);
+	{	/* this thread's own stack (at a barrier's give-up: the main thread, which may hold what the loader waits for) */
+		DWORD *stk;
+		int found = 0;
+		__asm { mov stk, esp }
+		n += sprintf(DumpText + n, "  thread %lu (this one%s): esp %08lX:", self, self == MainTid ? ", main" : "", (DWORD)stk);
+		for (i = 0; i < 16384 && found < 32; i++) {
+			int m;
+			if ((i == 0 || ((DWORD)(stk + i) & 0xFFF) == 0) && !Readable(stk + i, 4)) break;
+			m = Module_Of(stk[i]);
+			if (m >= 0 && Looks_Like_Return(stk[i], m)) { n += sprintf(DumpText + n, " %08lX", stk[i]); found++; }
+		}
+		n += sprintf(DumpText + n, "\n");
+	}
 	if (snap == INVALID_HANDLE_VALUE) return;
 	te.dwSize = sizeof(te);
 	if (Thread32First(snap, &te)) {
