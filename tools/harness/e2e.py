@@ -1305,6 +1305,8 @@ class Session:
         self.note(f'session of {len(scs)}: {", ".join(sc["name"] for sc in scs)}; exe {self.inst.src_exe}, '
                   f'instance {self.inst.name}, out {self.out}')
         client_args = ['-ENABLE_MESSAGES'] if self.messages else []
+        if self.messages:
+            self.note(f'message port {clientrun.message_port(env, self.out)} (msgport.txt: the client\'s)')
         if getattr(args, 'testserver', None):
             import importlib.util
             spec = importlib.util.spec_from_file_location(

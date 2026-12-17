@@ -7,8 +7,11 @@
 //   testserver --scenario FILE --key FILE [--bind auto|ADDR] [--log FILE] [--ready FILE] [--pace wall|manual]
 //              [--auth-port N] [--global-port N] [--master-port N] [--sector-port N] [--control-port N]
 //
-// --bind auto (the default) takes the first of 127.0.0.2 .. 127.0.0.254 where every listener binds, as antprox
-// does, so each server (and the client pointed at it) has a loopback address of its own. --ready names a file
+// --bind auto (the default) takes a random address of 127.100-254.100-254.100-254 where every listener binds, so
+// each server (and the client pointed at it) has a loopback address of its own, one a finished run's client does not
+// know (#47: the first free address was handed to the next run at once). The client is named on the control port
+// ("client PID"): the game's sockets then take nothing from any other process (client_guard.h). With
+// --expect-client 1 they are not read before that. --ready names a file
 // written once everything listens ("address=..." and the ports, one per line). --pace wall advances the clock
 // by the host's elapsed time (the driver below, standing in until the client's virtual clock drives it);
 // --pace manual advances it only on the control port's lines: "advance N" (by N ms), "sync T" (to T, then serve
@@ -19,6 +22,7 @@
 // between two syncs; the answer adds what was sent to each client port ("t=T out=tPORT:BYTES,uPORT:BYTES ..."),
 // for the client to see it all in its sockets before it reads them. The account login (authlogin.dll's HTTP) is
 // served at once in every mode.
+#include "client_guard.h"
 #include "clock.h"
 #include "conv_controller.h"
 #include "galaxy_patch.h"
@@ -46,6 +50,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -66,6 +71,7 @@ struct Options {
     std::uint16_t sector_port = 3500;
     std::uint16_t sector_data_port = 3102;
     std::uint16_t control_port = 3899;
+    bool expect_client = false;
     std::string world;
     std::string root;
 };
@@ -211,6 +217,8 @@ public:
         sector_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
             handle_sector(peer, op, payload);
         };
+        master_.set_guard(&guard_);
+        sector_.set_guard(&guard_);
         sector_.on_closed = [this](CordPeer &peer) {
             if (conv_) {
                 conv_->on_peer_closed(peer);
@@ -295,6 +303,7 @@ public:
     // Returns how many sockets were ready (0: none within wait_ms).
     // game false (--pace gate between syncs): the game's sockets are left alone (no reads, accepts or pumps).
     int poll(int wait_ms, bool game = true) {
+        game = game && !(options_.expect_client && !guard_.client()); // nothing is read before the client is named
         fd_set reads;
         fd_set writes;
         FD_ZERO(&reads);
@@ -445,9 +454,25 @@ private:
         return s;
     }
 
+    // accept_one for the game's listeners: a connection another process than the client made is closed at once (#47)
+    SOCKET accept_client(SOCKET listener, const char *service, std::uint16_t server_port) {
+        sockaddr_in peer{};
+        int size = sizeof(peer);
+        SOCKET s = accept(listener, reinterpret_cast<sockaddr *>(&peer), &size);
+        if (s == INVALID_SOCKET) {
+            return s;
+        }
+        if (!guard_.allows_tcp(service, ntohs(peer.sin_port), server_port)) {
+            closesocket(s);
+            return INVALID_SOCKET;
+        }
+        nonblocking(s);
+        return s;
+    }
+
     // ---- the account login (authlogin.dll's GET /AuthLogin, LKeyUrl's touchsession) ----
     void accept_http() {
-        SOCKET s = accept_one(auth_);
+        SOCKET s = accept_client(auth_, "auth", options_.auth_port);
         if (s == INVALID_SOCKET) {
             return;
         }
@@ -537,7 +562,7 @@ private:
 
     // ---- the global server ----
     void accept_global() {
-        SOCKET s = accept_one(global_);
+        SOCKET s = accept_client(global_, "global", options_.global_port);
         if (s == INVALID_SOCKET) {
             return;
         }
@@ -945,6 +970,14 @@ private:
                 }
                 c.waiting = true;
                 continue;
+            } else if (verb == "client") {
+                unsigned long pid = 0;
+                words >> pid;
+                if (pid && !guard_.client()) { // once: the run has one client
+                    guard_.set_client(pid);
+                    std::printf("client PID %lu: the game's sockets take nothing from another process\n", pid);
+                    std::fflush(stdout);
+                }
             } else if (verb == "quit") {
                 quit_ = true;
             }
@@ -958,6 +991,7 @@ private:
     MessageLog &log_;
     Scenario &scenario_;
     const enb::RsaPrivateKey &key_;
+    ClientGuard guard_;
     std::uint32_t address_ = 0;
     SOCKET auth_ = INVALID_SOCKET;
     SOCKET global_ = INVALID_SOCKET;
@@ -1043,6 +1077,7 @@ int run(int argc, char **argv) {
         else if (a == "--global-port") o.global_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--master-port") o.master_port = static_cast<std::uint16_t>(std::stoi(v));
         else if (a == "--sector-port") o.sector_port = static_cast<std::uint16_t>(std::stoi(v));
+        else if (a == "--expect-client") o.expect_client = v != "0";
         else if (a == "--world") o.world = v;
         else if (a == "--root") o.root = v;
         else if (a == "--control-port") o.control_port = static_cast<std::uint16_t>(std::stoi(v));
@@ -1097,8 +1132,13 @@ int run(int argc, char **argv) {
     }
     bool bound = false;
     if (o.bind == "auto") {
-        for (std::uint32_t last = 2; last <= 254 && !bound; ++last) {
-            bound = server.listen_at(0x7F000000u | last);
+        // three digits an octet, so every run's address is as long as every other's
+        std::mt19937 random(std::random_device{}() ^ GetCurrentProcessId());
+        std::uniform_int_distribution<std::uint32_t> octet(100, 254);
+        for (int i = 0; i < 200 && !bound; ++i) {
+            const std::uint32_t a = octet(random);
+            const std::uint32_t b = octet(random);
+            bound = server.listen_at(0x7F000000u | a << 16 | b << 8 | octet(random));
         }
     } else {
         in_addr a{};

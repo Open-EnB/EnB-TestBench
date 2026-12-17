@@ -1,5 +1,5 @@
 """Offline tests of the test server's Python tools (tools/testserver: logcmp.py, world_from_trace.py): no server
-binary, no client, no game data.
+binary, no client, no game data; the tests of the built server (skipped without it) start it alone.
 
 python -m unittest discover -s tools -p "test_*.py" (or run this file).
 """
@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -281,6 +282,61 @@ class CreatorPathTest(unittest.TestCase):
             self.skipTest('not built (python tools/testserver/run.py build)')
         r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class ClientGuardTest(unittest.TestCase):
+    """The built server takes the game's datagrams and connections from the client it was told of only (#47,
+    client_guard.h): this process is another run's client when the server is told of a different one."""
+
+    def _run(self, client_pid):
+        """A server told its client is client_pid, then one TCP connection and one datagram from this process:
+        (the connection was kept, the datagram was answered, the server's console, its log, its address)."""
+        import run as testserver
+        if not os.path.isfile(testserver.EXE):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        with tempfile.TemporaryDirectory() as out:
+            server, ready = testserver.start_server(out, 'jupiter_karen', expect_client=True)
+            try:
+                address = ready['address']
+                testserver.control(ready, f'client {client_pid}')
+                with socket.create_connection((address, int(ready['global_port'])), timeout=5) as tcp:
+                    tcp.settimeout(3)
+                    try:
+                        kept = bool(tcp.recv(100))      # the global server speaks first: its RSA key
+                    except OSError:
+                        kept = False
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                    udp.settimeout(2)
+                    # a client data datagram (5) with no session: the client is answered GO_AWAY, anyone else nothing
+                    udp.sendto(bytes([5, 0, 1]) + bytes(13), (address, 3101))     # the master's data port
+                    try:
+                        answered = bool(udp.recv(100))
+                    except OSError:
+                        answered = False
+            finally:
+                server.kill()
+                server.wait()
+            with open(os.path.join(out, 'testserver.out')) as f:
+                console = f.read()
+            with open(os.path.join(out, 'testserver.log')) as f:
+                log = f.read()
+        return kept, answered, console, log, address
+
+    def test_another_client_is_refused_and_named(self):
+        kept, answered, console, log, address = self._run(os.getppid())
+        self.assertFalse(kept)
+        self.assertFalse(answered)
+        self.assertRegex(console, rf'rejected: global: a connection from port \d+ of PID {os.getpid()} ')
+        self.assertRegex(console, rf'rejected: master: a datagram from port \d+ of PID {os.getpid()} ')
+        self.assertNotIn('connected', log)          # nothing of it in the message log the runs are compared by
+        self.assertNotIn('datagram', log)
+        self.assertRegex(address, r'^127\.[12]\d\d\.[12]\d\d\.[12]\d\d$')
+
+    def test_the_client_is_served(self):
+        kept, answered, console, log, _address = self._run(os.getpid())
+        self.assertTrue(kept)
+        self.assertTrue(answered, console + log)
+        self.assertNotIn('rejected', console)
 
 
 if __name__ == '__main__':

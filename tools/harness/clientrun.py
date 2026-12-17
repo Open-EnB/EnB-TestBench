@@ -107,8 +107,10 @@ import hashlib
 import json
 import threading
 import os
+import random
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -124,11 +126,43 @@ import bmp2png  # noqa: E402
 MSGLISTEN = os.path.join(HERE, 'msglisten.py')
 
 
+MSG_PORTS = range(20000, 30000)        # below the system's own picks (49152 up)
+MSG_WAIT_MS = 30000                    # the longest the client's splash waits for msglisten
+
+
+def port_free(port):
+    """True when nothing holds TCP port PORT on every interface or on the loopback msglisten dials."""
+    for host in ('0.0.0.0', '127.0.0.1'):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                s.bind((host, port))
+            except OSError:
+                return False
+    return True
+
+
+def message_port(env, out):
+    """A debug-message port of this launch's own (#46): a free one, given to the d3d8shot proxy (detnet.c section 5),
+    which makes the client's bind of 9999-10009 on it and holds the splash until msglisten is there. Returns it; the
+    client's actual port is out\\msgport.txt (start_listener reads it)."""
+    pick = random.SystemRandom()
+    port = next((p for p in (pick.choice(MSG_PORTS) for _ in range(200)) if port_free(p)), 0)     # 0: the system's
+    env['D3D8SHOT_MSGPORT'] = str(port)
+    env['D3D8SHOT_MSGWAIT'] = str(MSG_WAIT_MS)
+    note = os.path.join(out, 'msgport.txt')
+    if os.path.exists(note):
+        os.remove(note)
+    return port
+
+
 def start_listener(pid, out, seconds):
     """msglisten.py for the client PID, writing out\\messages.log."""
     log = os.path.join(out, 'messages.log')
     print(f'messages: {log}', flush=True)
-    return subprocess.Popen([sys.executable, MSGLISTEN, '--pid', str(pid), '--out', log, '--seconds', str(seconds)],
+    return subprocess.Popen([sys.executable, MSGLISTEN, '--pid', str(pid), '--out', log, '--seconds', str(seconds),
+                             '--port-file', os.path.join(out, 'msgport.txt')],
                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
 
 
@@ -457,6 +491,7 @@ class Inst:
             raise SystemExit(f'{proxy} exists already: not ours, not overwritten')
         shutil.copyfile(PROXY, proxy)
         env['D3D8SHOT_DIR'] = out
+        env.pop('D3D8SHOT_MSGPORT', None)
         env['D3D8SHOT_NOREGISTER'] = '1'     # D249: the client's DllRegisterServer call for BrowserEngine.dll does nothing
         title = self.window_tag
         if title:
@@ -920,6 +955,7 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
     listener = None
     if messages:
         args = ['-ENABLE_MESSAGES'] + list(args)
+        print(f'message port {message_port(env, out)}', flush=True)
     try:
         p = subprocess.Popen([EXE] + list(args), cwd=RELEASE, env=env)
         print(f'client pid {p.pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
@@ -1047,6 +1083,8 @@ def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
     if shots:
         env['D3D8SHOT_FRAMES'] = shots
     args = (['-ENABLE_MESSAGES'] if messages else []) + list(args)
+    if messages:
+        print(f'message port {message_port(env, out)}', flush=True)
     listener = None
     last_input, killed, self_exit = None, None, False
     a, pid, start = start_antprox(inst, out, env, args)

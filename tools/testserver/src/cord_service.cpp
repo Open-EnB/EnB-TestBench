@@ -123,19 +123,24 @@ void CordService::receive(SOCKET s, bool handshake) {
         if (got <= 0) {
             return;
         }
-        received_bytes += static_cast<std::uint64_t>(got);
         const std::uint16_t port = ntohs(from.sin_port);
         const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
         std::span<const std::uint8_t> datagram(buffer, static_cast<std::size_t>(got));
         const auto session = datagram_session(datagram);
+        // Key by (sender, port, session): client.exe reuses its UDP socket across sector handoffs.
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(sender) << 32) | (static_cast<std::uint64_t>(port) << 16) | session.value_or(0);
+        auto it = session ? peers_.find(key) : peers_.end();
+        const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed();
+        // a datagram no connection of the client's takes: from another process, it is not ours (nor the gate's count)
+        if (unknown && guard_ && !guard_->allows_udp(name_, port)) {
+            continue;
+        }
+        received_bytes += static_cast<std::uint64_t>(got);
         if (!session) {
             continue;
         }
-        // Key by (sender, port, session): client.exe reuses its UDP socket across sector handoffs.
-        const std::uint64_t key =
-            (static_cast<std::uint64_t>(sender) << 32) | (static_cast<std::uint64_t>(port) << 16) | *session;
-        auto it = peers_.find(key);
-        if (it == peers_.end() || !it->second->conn || it->second->conn->is_closed()) {
+        if (unknown) {
             if (!handshake) {
                 // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
                 const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);

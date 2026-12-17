@@ -10,8 +10,9 @@
 
 The scenario S is a file, or a name under tools/testserver/scenarios (S.ini). start() is what e2e.py --testserver
 calls in place of clientrun.start_antprox, with the same result: (the server's Popen, the client's PID, start time).
-The server picks its own loopback address (127.0.0.2 .. 254, the first where every listener binds, as antprox picks
-its) and writes it to <out>/testserver.ready; the client gets it through the d3d8shot proxy's detnet layer
+The server picks its own loopback address (a random one of 127.100-254.x.y, so no finished run's client knows it)
+and writes it to <out>/testserver.ready, and takes the game's datagrams and connections from the client it was told
+of only (others are refused and named in testserver.out); the client gets it through the d3d8shot proxy's detnet layer
 (DETNET_SERVER and the ports in its environment; tools/harness/detnet.c), so nothing on disk is changed. The
 server's log of every message is <out>/testserver.log ('antprox' as e2e's event source), its console
 <out>/testserver.out.
@@ -169,8 +170,9 @@ def _replay_files(scenario):
             raise SystemExit(f'the replay file {path} could not be made: {r.stdout}{r.stderr}')
 
 
-def start_server(out, scenario, pace='wall'):
-    """The server for one run, its files in out; (Popen, ready dict). Exits if it does not come up in 10 s."""
+def start_server(out, scenario, pace='wall', expect_client=False):
+    """The server for one run, its files in out; (Popen, ready dict). Exits if it does not come up in 10 s.
+    expect_client: the game's sockets are not read until control(ready, 'client PID') has named the client."""
     if not os.path.isfile(EXE):
         raise SystemExit(f'{EXE}: missing (python tools/testserver/run.py build)')
     out = os.path.abspath(out)
@@ -182,6 +184,7 @@ def start_server(out, scenario, pace='wall'):
         os.remove(ready)
     server = subprocess.Popen([EXE, '--scenario', scenario_path(scenario), '--key', KEY, '--pace', pace,
                                '--root', REPO, '--log', os.path.join(out, 'testserver.log'), '--ready', ready]
+                              + (['--expect-client', '1'] if expect_client else [])
                               + (['--world', world] if world else []),
                               cwd=out, stdout=open(os.path.join(out, 'testserver.out'), 'w'), stderr=subprocess.STDOUT)
     end = time.time() + 10
@@ -213,7 +216,7 @@ def start(inst, out, env, args, scenario):
     # no antprox renames retail's mutex here: the instance's copy gets one of its own for this launch, so clients
     # run side by side and no earlier client (or a relaunch of one) can hold it
     inst.own_mutex()
-    server, ready = start_server(out, scenario, pace='gate' if gate else 'wall')
+    server, ready = start_server(out, scenario, pace='gate' if gate else 'wall', expect_client=True)
     import clientrun
     clientrun.to_job(server)            # the server and the client die with this process, however it ends
     point_client(env, ready)
@@ -226,6 +229,9 @@ def start(inst, out, env, args, scenario):
     flags = deskguard.launch_flags() if env.get('D3D8SHOT_DESKTOP', '').lower() == 'off' else {}
     client = subprocess.Popen(argv, cwd=inst.dir, env=env, **flags)
     clientrun.to_job(client)
+    # the server takes the game's datagrams and connections from this process only (#47, client_guard.h); it is named
+    # before the client can have opened a socket
+    control(ready, f'client {client.pid}')
     print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}'
           + (f' (mutex {inst.mutex_name})' if inst.mutex_name else ''), flush=True)
     return server, client.pid, time.time()

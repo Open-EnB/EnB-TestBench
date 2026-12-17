@@ -133,9 +133,17 @@ the first connection, the registration state again at login). The mutex therefor
 in the instance's copy of every client it starts, retail's and the exact image's too (`Inst.own_mutex`; §10), so
 several clients of any kind run against test servers side by side.
 
-**Addresses**: the server picks its loopback address as antprox does (the first of 127.0.0.2 .. 254 where all its
-listeners bind, exclusively: `SO_EXCLUSIVEADDRUSE`), writes it to its ready file, and run.py gives it to the client
-as `DETNET_SERVER`. No start lock is needed: binding is the claim.
+**Addresses**: the server picks a random loopback address of 127.100-254.x.y where all its listeners bind,
+exclusively (`SO_EXCLUSIVEADDRUSE`), writes it to its ready file, and run.py gives it to the client as
+`DETNET_SERVER`. No start lock is needed: binding is the claim. (Until 2026-12-17 it took the first free of
+127.0.0.2 .. 254, as antprox does, so the next run got the address a run had just freed: a server received
+datagrams from a client that was not its own, #47.) Three digits an octet, so every run's address is as long.
+
+**One server, one client**: run.py names the client's PID on the control port (`client PID`) and starts the server
+with `--expect-client 1` (the game's sockets are not read before that). The server takes a game datagram or
+connection from that process only, by the owner of the loopback port in the system's socket tables
+(`client_guard.h`); another process's is dropped before the gate counts it or anything answers it, and named in
+`testserver.out` (`rejected: ...`), not in the message log the runs are compared by.
 
 ## 4. The server (`tools/testserver/`)
 
@@ -582,10 +590,10 @@ under the virtual clock and the network gate, with results byte-equal to serial 
 
 | Shared thing | How a parallel run gets its own |
 |---|---|
-| The server's addresses and ports (3800, 3805, 3801/3101, 3500/3102, the control port 3899) | Each test server binds all its listeners on a loopback address of its own, the first of 127.0.0.2 .. 254 where all of them bind exclusively (§3): the same ports on different addresses. The client learns its server through its environment (`DETNET_*`). |
+| The server's addresses and ports (3800, 3805, 3801/3101, 3500/3102, the control port 3899) | Each test server binds all its listeners on a loopback address of its own, a random one of 127.100-254.x.y (§3): the same ports on different addresses, and no address a finished run's client still knows. The client learns its server through its environment (`DETNET_*`), and the server takes the game's datagrams and connections from that client only (§3). |
 | The client's folder, exe, ini and output files | An instance each (`clientrun.py`: `CLIENT_DATA_ROOT\inst\NAME`; detrun names it `NAME-LABEL` with `--parallel`), restored from its pristine snapshot at each start. The d3d8shot logs of the default set show the client writes only into the instance's own folders: `enb_client.log` and `chat.log` in its release folder and `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output` (its own copy). The other `Data` folders are junctions to the shared install and only read. |
 | WinMain's mutex `enb_mutex_lock` (a second holder: "Earth & Beyond is already running.", a modal box before any proxy, and exit) | run.py's `start` gives the instance's copy of every client it starts a fresh mutex name at every launch (`Inst.own_mutex`: `enb_mutex_XXXX`, same length, one no live process holds, printed with the client's pid), retail's and the exact image's copy too (antprox, which renamed retail's in memory, is not in these runs). A name per instance was not enough: an earlier client of the same instance, or a relaunch of one, held it (2026-12-16 11:19-11:27). Retail's renamed copy is stamped a second older than the source, so the next `prepare()` copies the original back for an antprox run (antprox knows retail by its bytes). The name is read only by that one `CreateMutexA`; nothing a test compares holds it. `ENB_OWN_MUTEX=0` turns it off. |
-| The debug-message port (`-ENABLE_MESSAGES`) | The client listens on the first free TCP port of 9999-10009 without SO_REUSEADDR; `msglisten.py --pid` finds each client's by its pid. |
+| The debug-message port (`-ENABLE_MESSAGES`) | A port of each launch's own: `clientrun.message_port` picks a free one (20000-29999) and the d3d8shot proxy makes the client's bind of 9999-10009 on it (`detnet.c` section 5; another free one if it was taken since), writing it to the run's `msgport.txt`. `msglisten.py --port-file` reads it, and the proxy holds the client at its splash until msglisten is connected: without a listener the client drops its start-up reports, "Server initialized & ready to go" among them, which failed runs on a loaded host (#46). |
 | The frame counter, schedule and stamps (framesched) | A named mapping per run (`enb-frame-<pid>-<ns>`), files in the run folder. |
 | The output folders | detrun's batch folder has one folder per run label; e2e's session folders are made with `makedirs` and a counter, so two sessions in one second do not share one. |
 | Not separable | A live Net-7 database (battery.py, `--live`): such runs stay exclusive. (The Creator's `Avatar<N>.dat`, Common AppData, was here until 2026-12-17: the d3d8shot proxy now opens them in each run's own folder, `D3D8SHOT_CREATOR_DIR`, section 12.) |
