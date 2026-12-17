@@ -3,11 +3,12 @@ not here): the function is there with its C signature, goes through Log() after 
 two C-EVT-6 prefixes, bounds the line, and the .def exports it by its plain name."""
 import os
 import re
+import sys
 import unittest
 
-import run_reference
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import run_reference  # noqa: E402
 
 
 def body(src, signature):
@@ -40,7 +41,8 @@ class ShimEvent(unittest.TestCase):
         self.assertRegex(self.src, r'#define EVENT_MAX 1024\b')
         self.assertIn('char buf[EVENT_MAX + 1];', self.fn)
         self.assertIn('(truncated)', self.fn)
-        self.assertIn("buf[n - 1] == '\\r' || buf[n - 1] == '\\n'", self.fn)
+        self.assertIn("line[n - 1] == '\\r' || line[n - 1] == '\\n'", self.fn)
+        self.assertIn('if (n > EVENT_MAX)', self.fn)
 
     def test_logged_through_log_only(self):
         # Log() takes LogLock and writes the stamps file; a direct write would skip both

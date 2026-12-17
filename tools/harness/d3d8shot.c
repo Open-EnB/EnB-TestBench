@@ -2077,6 +2077,10 @@ static void Log(const char *format, ...)
 	va_list va;
 	if (!LogFile) return;
 	EnterCriticalSection(&LogLock);
+	if (!LogFile) {				/* closed at detach while this thread waited for the lock */
+		LeaveCriticalSection(&LogLock);
+		return;
+	}
 	fprintf(LogFile, "%10lu ", GetTickCount());
 	va_start(va, format);
 	vfprintf(LogFile, format, va);
@@ -2110,10 +2114,15 @@ void __cdecl D3D8Shot_Event(const char *line)
 	}
 	for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
 		if (!strncmp(line, prefixes[i], strlen(prefixes[i]))) known = 1;
-	for (n = 0; n < EVENT_MAX && line[n]; n++) ;
-	if (line[n]) cut = 1;
+	/* the line's own length without its trailing CR/LF decides the cut, so a full-length line ending in a newline is
+	   not marked truncated, and an inner newline at the cut becomes a space like any other */
+	n = strlen(line);
+	while (n && (line[n - 1] == '\r' || line[n - 1] == '\n')) n--;
+	if (n > EVENT_MAX) {
+		n = EVENT_MAX;
+		cut = 1;
+	}
 	memcpy(buf, line, n);
-	while (n && (buf[n - 1] == '\r' || buf[n - 1] == '\n')) n--;
 	buf[n] = 0;
 	for (i = 0; i < n; i++) if (buf[i] == '\r' || buf[i] == '\n') buf[i] = ' ';	/* one event, one log line */
 	if (!known) {
@@ -3268,8 +3277,10 @@ static void Init(void)
 	}
 	_snprintf(log, sizeof(log) - 1, "%s\\d3d8shot.log", Dir);
 	log[sizeof(log) - 1] = 0;
-	LogFile = fopen(log, "w");
+	/* the stamps file first: LogFile is what Log() and D3D8Shot_Event test, so it is published only once both files
+	   a line goes to are open (a client thread may log before Direct3DCreate8) */
 	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
+	LogFile = fopen(log, "w");
 	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTAG_SKIN", path, sizeof(path))) {
 		char *comma = strchr(path, ',');
 		SkinLo = strtoul(path, NULL, 16);
@@ -3523,8 +3534,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		Trace_Close("at detach,");
 		Lod_Close("at detach,");
 		Log("detach: %d frames presented, %d saved\n", Presented, Saved);
+		EnterCriticalSection(&LogLock);		/* no Log() is mid-write when the file goes */
 		fclose(LogFile);
 		LogFile = NULL;
+		LeaveCriticalSection(&LogLock);
 	}
 	return TRUE;
 }
