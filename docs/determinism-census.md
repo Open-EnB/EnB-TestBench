@@ -848,7 +848,9 @@ that is not the skin renderer's: in the validation runs (`.work/leaks/tag-buy`, 
 sp_warp retail and client-exact) the `bought` and `sold` shots carry 37 tagged draws, 11 of them not skins (9
 alpha-blended sorted draws, 2 under another camera), the login shot 4 (the nebula's sorted meshes), each space
 shot 9; with the predicate the rule matches draws 24-49 of `bought` and `sold`, the avatars' skin block, and
-nothing in the login or the space shots. Both are required. Everything else in the draw log, and every pixel, is compared as before;
+nothing in the login or the space shots. Both are required. `tag-buy2` (sb_buysell retail x6, the tagged proxy, 2026-12-17
+01:20): three runs in each order, 15 of 15 pairs SAME, the 9 pairs across the orders with `skin draw order (#37):
+bought: 5 skin draws in another order; sold: 5 skin draws in another order`. Everything else in the draw log, and every pixel, is compared as before;
 a reorder that changed the picture fails on the pixels. The compare line says when it was used (`skin draw order
 (#37): bought: 5 skin draws in another order`). p37d retail-1 (B) against retail-3 (A): SAME with that note.
 `disccmp.py` does not apply it (a diagnostic: it shows the reorder).
