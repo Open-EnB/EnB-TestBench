@@ -6,7 +6,7 @@ clients) and the harness that compares them (this repository).
 
 This document holds what stays true. Status that changes run by run lives elsewhere:
 
-- [`test-status-2026-12.md`](test-status-2026-12.md): the current status, the dated measurements, the order of work;
+- [`test-status.md`](test-status.md): the current status, the dated measurements, the order of work;
 - [`client-contract.md`](client-contract.md): what a client must expose to be tested (normative, versioned);
 - [`determinism-census.md`](determinism-census.md): where the retail client reads time, randomness and threads, and
   how each source was brought under control;
@@ -512,13 +512,13 @@ Every case records which baseline it compares against, so a case moves to a new 
 
 | Job | Where | Inputs |
 |---|---|---|
-| Harness unit tests (`tools/test_*.py`), the test server's build and self-test | any machine; hosted CI once it exists | none from the game |
-| The `--det` suite on retail, client-exact and the transitional client | the Windows machine with the retail install (a self-hosted runner, nightly, when the user approves it) | the install, the store (private) |
+| Harness unit tests (`tools/test_*.py`), the test server's build and self-test | any machine; hosted CI (the unit tests: `unit-tests.yml`) | none from the game |
+| The `--det` suite on retail, client-exact and the transitional client | the Windows machine with the retail install, run by hand (no self-hosted runners: the user, 2026-12-17) | the install, the store (private) |
 | Contract conformance on the portable client | Windows first, then Linux and macOS (C18) | synthetic fixtures where possible; game data on trusted runners only |
 | Comparison against the store | any device with a clone of the store | the store |
 
-Private data (the store, recordings, the install) never reaches unreviewed code or a forked PR's workflow. A
-self-hosted runner uses no hosted Actions minutes; hosted jobs wait on the repositories going public or the budget.
+Private data (the store, recordings, the install) never reaches unreviewed code or a forked PR's workflow, and no
+hosted job reads it.
 
 ## 9. Gates and the freeze
 
@@ -536,7 +536,7 @@ is reported at the phase's handoff. Their state is in the status doc.
 | **G4** The native core layer (M4 for core) | The native core layer lands with SDL clocks, input and window, on the x86 transitional client first, so one binary is driven by both bindings and gives the same core logs (frame record, event log, input lines, holds) on T-CORE-1 to T-CORE-4; T-CORE-0 written and passing; the harness's native launch, file-backed control words and NOT DECLARED (contract appendix C 1-3) done on Windows first. An SDL3 window hosting the D3D8 device on that build is proposed; EnB-Next confirms it in its Phase 4 design | Phase 4 replaces clocks, input or the window | blocking |
 | **G5** Per-layer oracles with a retail source | Each proven on the D3D8 transitional client while D3D8 exists (the native log equals the shim-derived one): (a) the semantic draw log with hex floats and the `rgba8` hash; (b) the state hook on retail and client-exact; (c) audio status and end-of-sound on the virtual clock; (d) the movie oracle | (a) Phase 6 starts; (c), (d) Phase 5 starts; (b) Phase 7 | blocking; (b) advisory until Phase 7 |
 | **G6** Pixel reference data for another renderer | The tolerance source is the transitional D3D8 client against the portable SDL_GPU client on the same build. Pixels are judged only once the semantic draw log is exact against the same reference, so a tolerance never absorbs a draw-level bug. Each per-scene tolerance is reviewed with its attribution (rasterization rules, filtering, gamma) and stored as reference data, never fitted to make a scene pass. Self-exact baselines on lavapipe and WARP | Phase 6 exit | blocking |
-| **G7** Cross-platform harness and CI | Conformance runnable on Windows, Linux and macOS (C18); hosted CI for the harness tests, the test server's self-test and T-CORE on the portable client with synthetic fixtures; the self-hosted Windows nightly of the `--det` suite on retail, client-exact and the transitional client (available as soon as the user approves the runner) | Phase 7 (advisory before Phase 6 exit) | blocking |
+| **G7** Cross-platform harness and CI | Conformance runnable on Windows, Linux and macOS (C18); hosted CI for the harness tests, the test server's self-test and T-CORE on the portable client with synthetic fixtures; the `--det` suite on retail, client-exact and the transitional client run by hand on the Windows machine with the retail install (no self-hosted runners) | Phase 7 (advisory before Phase 6 exit) | blocking |
 | **G8** The freeze | client-exact equal to retail on every `--det` scenario, or each difference an open EnB issue the user has accepted; every behaviour row in EnB's `behaviour.tsv` closed, and what stays not exact is codegen only or has a case that reaches it; no P0 issue fixed but not exercised; every P0 case under `--det` with a three-run baseline in the store; the freeze commit's byte figures recorded (exact pairs, `imagediff.py`'s summary and its differing ranges) | Phase 8, and before retiring the reference or `transitional/` | blocking |
 
 EnB-Next's Phase 0B exit evidence is, in these terms: three runs per scenario, retail against retail exact under
@@ -565,11 +565,11 @@ Draft 5 of this plan (2026-11-24, last at bc8eb9d) had eleven sections. Code com
 | §4 New test cases | §4 (same IDs; status columns added) |
 | §5 Bugs and the ledger B-01 to B-43 | §5 (policy); the entries: `issue-migration.md` and GitHub issues |
 | §6 Porting the harness | §6 |
-| §7 This week's order and status, the P0 status table | `test-status-2026-12.md` (what is still current); git history for the rest |
+| §7 This week's order and status, the P0 status table | `test-status.md` (what is still current); git history for the rest |
 | §8 Three baselines | §7 |
 | §9 Milestones M1-M4 and the freeze | §9 (gates G0-G8; M4 is G4 and G5, phase 7) |
 | §10 Decisions and open questions | §10 (pointers); the open questions in the status doc |
 | §11 The deterministic test bed: why, design, phases | §2 (phases keep their numbers 0-7, phase 8 added) |
 | §11's table of where client.exe reads time | `determinism-census.md` |
-| §11's status, measurements and open items | `test-status-2026-12.md` |
+| §11's status, measurements and open items | `test-status.md` |
 | §11 "Several clients at once" | §2.3; `test-server.md` section 11 |

@@ -1,0 +1,127 @@
+# Test status
+
+The current state of the test plan's work (`test-plan.md`): results, the gates and phases, the order of work, open
+items and the user's decisions. Kept current: each change updates this file in place, and git history holds the
+earlier states (the December 2026 snapshot was `test-status-2026-12.md`). The measurements behind each line are in
+`determinism-census.md` and `test-server.md`; this file points there instead of repeating them. Every result is
+dated.
+
+## 1. Where things stand
+
+**The deterministic test bed works, and the retail reference is stored under `--det`.** Merged in TestBench PRs #2
+to #55: the virtual clock with the loader, exit and release barriers, LOADPRESENT and Miles' sleeps off the clock; the
+hold; input and shots by frame; the network gate; the test server (C++, no antprox, no Net-7) with the live sets
+played back on it (phase 8); the exact checker with field masks and NOTHING COMPARED; parallel clients
+(`detrun --parallel`, a mutex and a debug-message port per launch, kill-on-close jobs, the desktop untouched, the
+N-slot lock); the Creator's files in each run's own folder; the camera over shared memory and one handle per log
+(Defender's churn); `capture --exe` for builds other than retail; the harness-client contract 1.1 (tagged
+`contract-v1.1`).
+
+| Measure | Result | Where |
+|---|---|---|
+| The default set (26), retail against retail, `--det`, the test server's playback | 26 / 26 SAME serial and with four clients at once; 2380 s of client time at N=1, 596 s at N=4 (4.0 x) (2026-12-16) | test-server.md section 11 |
+| The same, before the test bed (real clock, the old store, leave-one-out) | the retail control 1 / 26; a stored run against the other four 19-21 / 26 | determinism-census.md |
+| **The retail reference under `--det`** (gate G1) | `Open-EnB/baselines-det` 65eddb0 (2026-12-17): retail 249f8524 recaptured on harness eaff00d, all 44 units (the default set, `_det_*`, `ts_*`, the live sets), 2 runs each, every pair exact (`exact.json`). Env `geforce-rtx-3060-ti-1280x1024`, Net-7 data. Captured under contract 1.1, though the manifests say 1.0 (contract section 15) | the store's manifests and `exact.json` |
+| client-exact against retail | the default set 23 / 26 (2026-12-16, EnB 65dfe63d1); every other DIFF in `_det_*`, `ts_*` and the live sets is LOGIN byte 128 alone (EnB #703, the `.bss` layout: a client-exact bug, not masked). Every shot, draw log and audio item of play1, play1_windows and play6 equal | test-server.md sections 11, 12 |
+| `ts_charcreate`, retail against retail | exact under the padding's mask (GLOBAL_CREATE_CHARACTER 528-538, never written; retail varies; EnB #705 closed) | test-server.md section 10 |
+| The live sets on the test server (phase 8) | every live scenario stored under `--det`, two retail runs each, every pair exact: station, space, creation and account screens, sb_buysell, sb_jobs_accept and sb_vendor included (`baselines-det` d76f33d, 76cde8e, 79370e4, d68c1ae; recaptured in 65eddb0). client-exact against them SAME or LOGIN byte 128 alone | test-server.md section 12 |
+| **EnB-Next's transitional client** (gate G2) | its freeze 7658cc59 (EnB-Next 8d16e046b) stored as `next-transitional-7658cc59`: the default set, 3 runs, every pair exact (`baselines-det` 79dcffe, harness 1d4e1d5). Against retail 0 / 26: view and world matrices some ulps apart (x87 precision), particles, textures, play6's `SHIELDH1.WAV` end / stop order; LOGIN's `Name` a declared deviation (`deviations.json`) | determinism-census.md, "EnB-Next's transitional build"; test-server.md section 10 |
+| Parallel clients | N=8 and N=10: 14 runs in 599 s, no barrier timeout, lost gate byte, late step or given-up hold. Defender's load at the default set with 6 clients: 237 % of one core before #49, 19 % after | `tools/harness/README.md`; README "Defender and file churn" |
+| The proxies | antprox-rs 1.2.1 (AntaresProxy-Rust 411f11e, release v1.2.1) in the store's `tools/antprox` (`baselines-det` 18472a9). No `--det` run uses antprox; it serves the old method's live and replay runs and the recordings of new conversations | `baseline.py tools` |
+| Hosted CI | `unit-tests` (`.github/workflows/unit-tests.yml`): the harness's Python unit tests on one Windows job, on pull requests and pushes to main; green on main | GitHub Actions |
+
+## 2. The gates (test-plan section 9)
+
+| Gate | State | Next step |
+|---|---|---|
+| G0 contract pinned | met: 1.0 tagged `contract-v1.0` (2026-12-16); 1.1 tagged `contract-v1.1` (2026-12-17, the user's approval) | EnB-Next's decision record pins 1.1 |
+| G1 retail reference under `--det` | partly: every unit stored, two exact runs each (65eddb0); the manifests name the image, data, harness commit, every proxy's and the test server's build, contract version and probe lines | the third run the gate asks for; EA's data set |
+| G2 transitional baseline | partly: the default set stored, three runs exact (79dcffe) | `ts_*` and `_det_*` for the transitional client; every difference from retail attributed in EnB-Next's migration ledger |
+| G2a file opens compared | not started (the `CreateFileW` hook in place, the transitional client's opens equal retail's multiset) | `compare-runs` over the event log's file lines per frame |
+| G3 network and authentication | not started | test-server fault and reconnect scripts |
+| G4 native core layer | EnB-Next Phase 4 design | the harness's native launch and NOT DECLARED (contract appendix C 1-3) |
+| G5 per-layer oracles | (a)-(d) not started | audio status and end-of-sound; hex floats |
+| G6 pixel reference data | not started (needs Phase 6) | |
+| G7 cross-platform harness and CI | hosted CI for the harness's unit tests in place; no self-hosted runner (the user, 2026-12-17): the `--det` suite runs by hand on the machine with the retail install | the test server's self-test and T-CORE in hosted CI; conformance on Linux and macOS (C18) |
+| G8 freeze | client-exact 23 / 26 on the default set and LOGIN byte 128 alone elsewhere | EnB #703 |
+
+## 3. The phases of the test bed (test-plan section 2.5)
+
+| # | State | Notes |
+|---|---|---|
+| 0 census | met | the release thread was first judged harmless and was not (determinism-census.md, "The release barrier") |
+| 1 virtual clock | met | the login page pixel-exact after the rebase (census residue 6) |
+| 2 barriers | met | loader and release exercised; the exit barrier built, reached by no scenario (the lightmap worker is dead in retail) |
+| 3S test server | met | `ts_charselect`, `ts_charcreate`, `ts_account` exact |
+| 3R recorded playback | met | the default set exact |
+| 4 input and shots by frame | met | the hold removed every LATE step |
+| 5 audio from the virtual clock | partly | positions, lengths and loops on the virtual clock; status queries and end-of-sound callbacks still real time (contract C-AUD-6) |
+| 6 the store under `--det` | partly met | `Open-EnB/baselines-det`: every unit, two runs each; the transitional default set, three runs; build records and the stale refusal in `builds.py`. The store keeps no `audio.jsonl` (#53) |
+| 7 M4 | open | EnB-Next Phase 4; gates G4 and G5 |
+| 8 live sets on the test server | met | every live scenario stored; the station avatars' skin order (#37) and the character-select split (#45) resolved |
+
+## 4. Order of work
+
+1. The third retail run of every unit (G1).
+2. The transitional client's `ts_*` and `_det_*`, and its differences from retail into EnB-Next's ledger (G2).
+3. The event log's file lines compared per frame (G2a); the output-files diff (C4).
+4. `ts_enter`, `ts_world`, `ts_station` measured for exactness; the recordings `_play3` to `_play10` under `--det`.
+5. Re-exercise under `--det` the fixes whose exercise rested on the old method (#22).
+6. Authentication fault scripts in the test server (G3).
+7. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (G4).
+8. Audio status and end-of-sound on the virtual clock; the binkw32 movie oracle; hex floats and the semantic draw log
+   (G5).
+
+## 5. Open items
+
+The open TestBench issues are the list; this section adds what is not an issue.
+
+- client-exact's LOGIN byte 128: EnB #703 (the client's `.bss` layout; sent to the EnB client coordinator).
+- #19: one loader-barrier timeout in one client-exact run per mode.
+- #21: runs do not record or check every proxy's build.
+- #22: re-exercise under `--det` the fixes whose exercise rested on the old method (B-01, B-03, B-05, B-14, B-15).
+- #23: play6 run alone parts at the login by 24 frames, not attributed.
+- #53: the store keeps no `audio.jsonl`, so `disccmp` between two stored folders compares no volume, pan or rate.
+- #54: sp_nexttarget, one healthy retail pair differed (the `mob_destroyed` shot, 3949 pixels; one audio volume frame).
+- A free Present a scenario makes within the last 60 frames before a `wait-since` target would still move the target
+  (none in the default set): a limitation of `wait-since`, to remember when writing scenarios.
+- `battery.py`'s live Net-7 sets stay exclusive (one database); every stored scenario now runs on the test server.
+- Supporting accounts for multi-client cases (groups, formation flying): built when the first such case is written;
+  the baseline is always the admin account's client, baselines are not duplicated per account, and only as many
+  accounts as the case needs (the user, 2026-11-25). On the test server the accounts are scripted, not restored.
+
+## 6. The bug ledger
+
+Moved to GitHub issues (`issue-migration.md`), approved and filed by the user's decision of 2026-12-16: the
+reconstruction's entries as `Open-EnB/EnB` issues (#694 to #717: `needs-case`, `faithful` and `client-exact`), the
+test bed's as `Open-EnB/EnB-TestBench` issues (#19 to #23). New bugs are filed as issues directly (test-plan
+section 5).
+
+## 7. Decisions
+
+The user's decisions on the test bed, with their dates. Proposed entries for EnB's decision log (none has a D-number
+yet) are marked *EnB log*.
+
+| Decision | Date |
+|---|---|
+| **The deterministic store**: `Open-EnB/baselines-det` replaces `Open-EnB/baselines`, whose real-clock runs are not comparable with exact ones. The old store has been removed to free space. *EnB log* | 2026-12-16 |
+| **The store's Git LFS budget is 8 GB** (under the account's 10 GB). Frames and captures go through LFS; every run's frames are kept. About 0.6 GB in the local LFS cache on 2026-12-17 | 2026-12-17 |
+| **No self-hosted runners.** The `--det` suite (the install, the store) runs by hand on the machine with the retail install; hosted CI runs only what needs no game data | 2026-12-17 |
+| **Hosted CI for TestBench's own tests**: the `unit-tests` workflow, lean (one Windows job, docs-only changes skipped) | 2026-12-16 |
+| **The issue migration** (`issue-migration.md`): the labels and the list approved and filed | 2026-12-16 |
+| **Contract changes**: reviewed, then approved by the user before merge; 1.1 approved | 2026-12-17 |
+| **client-exact must equal retail byte for byte, memory layout included**: a data address that differs from retail's is a client-exact bug, never masked; only what retail itself varies run to run is masked (`pktmask.py`) | 2026-12-16 |
+| **The baseline store** is private, cloned beside the tree (its path from the machine config). It holds observations of running the client (frames, logs, manifests) and the run inputs (recordings, conversations, database snapshots), never the game's files. Not encrypted: the repository is private and stays private. *EnB log* | 2026-11-24 |
+| **Baselines are not duplicated per account**: a multi-client case's baseline is the admin account's client; supporting accounts have none. *EnB log* | 2026-11-25 |
+| **The local database may be snapshotted and restored around a test**; superseded for tests on the test server, whose state is scripted. *EnB log* | 2026-11-24 |
+| **Recording 10 holds a stargate jump, a landing and a take-off; no scripted in-game movie shipped**, so SP-09 is a unit check only. *EnB log* | 2026-11-24 |
+| D324 ("everything a server must answer is tested live on the local Net-7") is superseded by D327 (the test server); EnB's log should say so. *EnB log* | 2026-12-16 |
+
+## 8. Open questions for the user
+
+1. **IMG-03 before the freeze?** IMG-03 (test-plan section 4.8) is the end goal of the reconstruction: EnB's linked
+   `client-exact.exe` byte-identical to retail's executable (`imagediff.py` reports IDENTICAL). Gate G8 (the freeze)
+   asks for behaviour: client-exact equal to retail on every `--det` scenario, with the image's byte figures only
+   recorded. The question, carried from EnB: must the image also be byte-identical (or within some named distance of
+   it) before the freeze retires the retail reference and `transitional/`, or is the freeze reached on behaviour alone
+   and IMG-03 pursued after it?
