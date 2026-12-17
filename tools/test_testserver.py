@@ -272,5 +272,16 @@ class ConversationScriptTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+class CreatorPathTest(unittest.TestCase):
+    """The d3d8shot proxy's Creator path mapping (tools/harness/creator_path.h: testserver_creator_test), when built."""
+
+    def test_creator_test_binary(self):
+        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_creator_test.exe')
+        if not os.path.isfile(exe):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

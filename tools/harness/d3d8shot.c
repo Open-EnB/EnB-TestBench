@@ -2674,28 +2674,26 @@ static void Log_Open(const char *name, DWORD access, DWORD disposition, HANDLE h
    a Creator file fail (an empty path), never fall back to the machine's folder. */
 static char CreatorDir[MAX_PATH];
 static int CreatorBad = 0;
-static const char CreatorKey[] = "\\character and starship creator\\";
+#include "creator_path.h"
 static const char *Creator_Path(const char *name, char *out, size_t size)
 {
-	size_t n = sizeof(CreatorKey) - 1, i;
-	int got;
+	int r;
 	if (!name || (!CreatorDir[0] && !CreatorBad)) return name;
-	for (i = 0; name[i]; i++) {
-		if (_strnicmp(name + i, CreatorKey, n) == 0) {
-			if (CreatorBad) {
-				out[0] = 0;
-				return out;
-			}
-			got = _snprintf(out, size, "%s\\%s", CreatorDir, name + i + n);
-			if (got < 0 || (size_t)got >= size) {
-				Log("D3D8SHOT_CREATOR_DIR: %s\\%s does not fit: the open fails\n", CreatorDir, name + i + n);
-				out[0] = 0;
-			}
-			out[size - 1] = 0;
-			return out;
-		}
-	}
-	return name;
+	r = Creator_Map(CreatorBad ? "" : CreatorDir, name, out, size);
+	if (r == CREATOR_NOT) return name;
+	if (r == CREATOR_REFUSED) Log("D3D8SHOT_CREATOR_DIR: %s refused (a leaf that is not a flat file name, a path that "
+		"does not fit, or no usable folder): the call fails\n", name);
+	return out;
+}
+/* a wide path that holds the Creator folder (matched in WCHAR, so a name WideCharToMultiByte cannot convert, a long
+   \\?\ path, still fails closed rather than going to the machine's folder) */
+static int Creator_InW(LPCWSTR name)
+{
+	static const WCHAR key[] = L"\\character and starship creator\\";
+	size_t n = sizeof(key) / sizeof(key[0]) - 1, i;
+	if (!name || (!CreatorDir[0] && !CreatorBad)) return 0;
+	for (i = 0; name[i]; i++) if (_wcsnicmp(name + i, key, n) == 0) return 1;
+	return 0;
 }
 
 /* The Creator's Delete_Avatar (0x78DAF0) ends in RawFileClass::Delete (wwlib rawfile.cpp): Is_Available opens the
@@ -2724,7 +2722,14 @@ static BOOL WINAPI Hook_DeleteFileW(LPCWSTR name)
 	const char *to;
 	BOOL ok;
 	DWORD err;
-	if (!name || !WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL)) return RealDeleteFileW(name);
+	if (!name || !WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL)) {
+		if (Creator_InW(name)) {	/* a Creator path we cannot map: fail closed */
+			Log("DeleteFileW: an unconvertible Creator path refused\n");
+			SetLastError(ERROR_ACCESS_DENIED);
+			return FALSE;
+		}
+		return RealDeleteFileW(name);
+	}
 	to = Creator_Path(ansi, moved, sizeof(moved));
 	if (to == ansi) return RealDeleteFileW(name);
 	if (!to[0] || !MultiByteToWideChar(CP_ACP, 0, to, -1, wide, sizeof(wide) / sizeof(wide[0]))) wide[0] = 0;
@@ -2761,7 +2766,11 @@ static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share, L
 		/* the same redirect as CreateFileA's, for a build whose CRT opens files wide (EnB-Next's transitional
 		   client): a Creator path goes to the run's folder, or fails */
 		to = path == ansi ? Creator_Path(ansi, moved, sizeof(moved)) : ansi;
-		if (to != ansi) {
+		if (path != ansi && Creator_InW(name)) {	/* a Creator path we cannot map: fail closed */
+			Log("CreateFileW: an unconvertible Creator path refused\n");
+			wide[0] = 0;
+			open = wide;
+		} else if (to != ansi) {
 			wide[0] = 0;
 			if (!to[0] || !MultiByteToWideChar(CP_ACP, 0, to, -1, wide, sizeof(wide) / sizeof(wide[0]))) wide[0] = 0;
 			open = wide;

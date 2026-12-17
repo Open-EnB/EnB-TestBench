@@ -53,7 +53,7 @@ def parse(lines, names=None):
                 raise ValueError(f'{line.strip()[:80]}: {size} bytes said, {len(data) // 2} given')
             t = stamp_ms(g)
             gstart = t if gstart is None else gstart
-            glob['messages'].append((t - gstart, 'c>s' if g.group(10) == 'from' else 's>c', op,
+            glob['messages'].append((max(0, t - gstart), 'c>s' if g.group(10) == 'from' else 's>c', op,
                                      names.get(op, 'OP_%04X' % op), data))
             continue
         m = _LINE.match(line.rstrip('\r\n'))

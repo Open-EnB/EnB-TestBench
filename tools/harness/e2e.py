@@ -1247,7 +1247,7 @@ class Session:
         # file one run left showed as a character in another run's character select (EnB-TestBench #41). The
         # d3d8shot proxy opens them in the run's own folder instead (D3D8SHOT_CREATOR_DIR), empty at the start;
         # 'creator-avatar' writes its file there.
-        self.creator_dir = os.path.join(self.out, 'creator')
+        self.creator_dir = os.path.abspath(os.path.join(self.out, 'creator'))   # the client's cwd is not ours
         os.makedirs(self.creator_dir, exist_ok=True)
         for sc in scs:
             if sc.get('creator_avatar'):

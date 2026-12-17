@@ -86,7 +86,9 @@ From test-plan draft 5's section 11 (2026-12-16), still open:
 - A free Present a scenario makes within the last 60 frames before a `wait-since` target would still move the target
   (none in the default set): a limitation of `wait-since`, to remember when writing scenarios.
 - `battery.py`'s live Net-7 sets stay exclusive (one database) until they move to the test server.
-- Scenarios with `creator-avatar:` share a machine-wide file: TB-2.
+- (Resolved 2026-12-17) Scenarios with `creator-avatar:` shared a machine-wide file (TB-2, issue #20), and the
+  creation pages wrote one too (#45): the d3d8shot proxy now opens, creates and deletes the Creator's files in each
+  run's own folder (`D3D8SHOT_CREATOR_DIR`, test-server.md section 12), failing closed.
 
 From the old section 7 (the week of 2026-11-24), still relevant:
 
