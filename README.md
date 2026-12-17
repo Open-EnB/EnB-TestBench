@@ -19,7 +19,7 @@ Direct3D 8 and the Miles sound system, and the baseline store's capture and comp
   a client by `run.py` or `e2e.py --testserver SCENARIO`; the client is pointed at it by `tools/harness/detnet.c`
   in the d3d8shot proxy. `docs/test-server.md` documents both.
 - `docs/test-plan.md`: the test plan (principles, the deterministic method, oracles and tools, cases, the gates);
-  `docs/test-status-2026-12.md` its current status; `docs/client-contract.md` the harness-client contract. Bugs are
+  `docs/test-status.md` its current status; `docs/client-contract.md` the harness-client contract. Bugs are
   GitHub issues (`docs/issue-migration.md`).
 
 ## What it needs

@@ -1,4 +1,7 @@
-# Moving the bug ledger to GitHub issues (proposal, 2026-12-16)
+# Moving the bug ledger to GitHub issues (2026-12-16)
+
+**Approved by the user and filed, 2026-12-16:** the EnB issues as `Open-EnB/EnB` #694 to #717, the TestBench issues
+as `Open-EnB/EnB-TestBench` #19 to #23. The proposal follows as it was approved.
 
 The test plan's bug ledger (B-01 to B-43, test-plan.md section 5 up to bc8eb9d) moves to GitHub issues: the
 reconstruction's bugs to `Open-EnB/EnB`, the test bed's to `Open-EnB/EnB-TestBench` (test-plan.md section 5 has the
