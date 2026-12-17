@@ -1342,6 +1342,9 @@ class Session:
 
     def _db_avatars(self, name, st):
         """db-avatars: the new characters' rows to db-NAME.sql; the failure text, or None."""
+        if self.db_start is None and getattr(self.args, 'testserver', None):
+            self.note('  db-avatars: skipped on the test server (its characters are the scenario\'s and the recording\'s)')
+            return None
         if self.db_start is None:
             return f'{name}:{st["line"]}: db-avatars needs --live'
         new = sorted(set(db_account_avatars(DB_TEST_ACCOUNT)) - self.db_start)
@@ -3372,6 +3375,10 @@ def main(argv=None):
         print(f'e2e: --db-snapshot: ' + ('the schema' if args.db_snapshot == DB_SNAPSHOT_SCHEMA else
                                           f'avatar {args.db_snapshot}') + f' saved to {snap}', flush=True)
     sqls = [q for sc in scs for q in sc.get('db_sql', [])]
+    if sqls and args.testserver:
+        # the database state a db-sql line sets was the recording's (docs/test-server.md section 12)
+        print(f'e2e: {len(sqls)} db-sql line(s) not run: the test server plays what Net-7 sent with them', flush=True)
+        sqls = []
     if sqls and snap is None:
         print('e2e: a db-sql header needs --live --db-snapshot (its restore undoes the statement)')
         return 2

@@ -18,8 +18,8 @@ name: chat channels (live): the saved channels' rejoin at world entry, Set Chann
 timeout: 400
 include _login_live
 # the login's rejoin: type 6, '' / 'New Players' / ' ', data size 0 (30 bytes)
-expect-event antprox 'via UDP, 30 bytes: [0-9a-f]{8}0600000000000b004e657720506c617965727301002000000000 ' within 20
-expect-event antprox 'via UDP, 18 bytes: [0-9a-f]{8}1d000000' within 20
+expect-event antprox '30 bytes(?::| on channel \d+ \|) [0-9a-f]{8}0600000000000b004e657720506c617965727301002000000000(?: |$)' within 20
+expect-event antprox '18 bytes(?::| on channel \d+ \|) [0-9a-f]{8}1d000000' within 20
 # Set Channels: General Chat ticked, OK: type 6 'General' from the window itself (26 bytes)
 click gadget chat.tab.chat
 alive 0.5
@@ -30,7 +30,7 @@ click 572,347
 alive 0.5
 shot channels_general_ticked
 click 471,596
-expect-event antprox 'via UDP, 26 bytes: [0-9a-f]{8}060000000000070047656e6572616c01002000000000 ' within 10
+expect-event antprox '26 bytes(?::| on channel \d+ \|) [0-9a-f]{8}060000000000070047656e6572616c01002000000000(?: |$)' within 10
 wait-quiet proxy 1.0 within 15
 # Quit to Character Selection and back in: a new chat panel, its rejoin
 key esc
@@ -42,8 +42,8 @@ click gadget select.slot0
 click gadget select.enter until antprox 'received LOGIN' redo 1 every 1 within 60
 wait-event antprox 'received START_ACK' within 120
 wait-quiet proxy 1.5 within 60
-expect-event antprox 'via UDP, 30 bytes: [0-9a-f]{8}0600000000000b004e657720506c617965727301002000000000 ' within 20
-expect-event antprox 'via UDP, 26 bytes: [0-9a-f]{8}060000000000070047656e6572616c01002000000000 ' within 20
+expect-event antprox '30 bytes(?::| on channel \d+ \|) [0-9a-f]{8}0600000000000b004e657720506c617965727301002000000000(?: |$)' within 20
+expect-event antprox '26 bytes(?::| on channel \d+ \|) [0-9a-f]{8}060000000000070047656e6572616c01002000000000(?: |$)' within 20
 # B-21: '/gen hi' typed (SClient 0x749ED0): the channel in the second string, the first empty, the text third; the
 # server, the channel joined, sends the line back as a CLIENT_CHAT_EVENT
 key enter
@@ -62,5 +62,5 @@ wait-quiet proxy 1.0 within 15
 click 572,347
 alive 0.5
 click 471,596
-expect-event antprox 'via UDP, 25 bytes: [0-9a-f]{8}070000000000070047656e6572616c000000000000 ' within 10
+expect-event antprox '25 bytes(?::| on channel \d+ \|) [0-9a-f]{8}070000000000070047656e6572616c000000000000(?: |$)' within 10
 wait-quiet proxy 1.0 within 15

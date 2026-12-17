@@ -677,9 +677,33 @@ def capture_live(args):
 
 # ---------------------------------------------------------------- capture under the deterministic method (gate G1)
 
+LIVE_PREFIXES = ('sb_', 'sp_', 'ui_', '_sb_')   # the live sets: each its own recorded conversation (test-server.md 12)
+
+
+def det_server_of(name):
+    """The test server scenario one e2e scenario runs against: DET_SERVERS's, a live scenario's live/NAME (its
+    recorded conversation on the live account), else the recorded playback."""
+    if name in DET_SERVERS:
+        return DET_SERVERS[name]
+    if name.startswith(LIVE_PREFIXES):
+        return 'live/' + name
+    return DET_SERVER
+
+
+def server_files(server):
+    """{'scenario_sha256', and for live/NAME 'conversation': {file, sha256}} of a test server scenario."""
+    sys.path.insert(0, os.path.join(ROOT, 'tools', 'testserver'))
+    import run as tsrun
+    out = {'scenario_sha256': sha256_file(tsrun.scenario_path(server))}
+    if '/' in server:
+        conv = tsrun.conversation_file(server.split('/', 1)[1])
+        out['conversation'] = {'file': os.path.basename(conv), 'sha256': sha256_file(conv)}
+    return out
+
+
 def det_server(names):
     """The test server scenario the e2e scenarios NAMES run against (one session, one server)."""
-    servers = sorted({DET_SERVERS.get(n, DET_SERVER) for n in names})
+    servers = sorted({det_server_of(n) for n in names})
     if len(servers) != 1:
         raise SystemExit(f'baseline: {", ".join(names)}: more than one test server scenario ({", ".join(servers)}): '
                          'they cannot run in one session')
@@ -940,9 +964,8 @@ def capture(args):
             continue
         is_set = bool(args.set) and unit == args.set
         frames = sorted({f for sc in scenarios[unit] for f in sc.get('frames') or []})
-        server_ini = os.path.join(ROOT, 'tools', 'testserver', 'scenarios', servers[unit] + '.ini')
         run_common = dict(common, server={'mode': 'testserver', 'scenario': servers[unit],
-                                          'scenario_sha256': sha256_file(server_ini), 'recordings': recordings})
+                                          **server_files(servers[unit]), 'recordings': recordings})
         dests = []
         for j in mine:
             session = j['session']
@@ -2516,7 +2539,7 @@ def db_dumps_in(d):
 
 INPUTS = 'inputs'
 INPUTS_MANIFEST = 'inputs/manifest.json'
-INPUT_SETS = ('captures', 'records', 'db')
+INPUT_SETS = ('captures', 'records', 'db', 'conversations')
 # antprox /REPLAY's ids (antreplay's RecordingLibrary.Number: one entry per avatar of each recording under
 # /RECORDINGS:, ordered by the avatar's login date). 'scenario': a scenario's comment names the id with the recording;
 # 'rule': the date order (all five EA recordings are 2004, before the Net-7 ones), not observed in a log.
@@ -2589,6 +2612,8 @@ def build_inputs_manifest(store):
                      scenarios=sorted({s for i in ids for s in plays.get(i, [])}))
         elif parts[0] == 'records' and len(parts) == 3:
             e['scenarios'] = records.get(parts[1].split('-')[-1], [])
+        elif parts[0] == 'conversations' and rel.endswith('.conv'):
+            e['scenarios'] = [parts[-1][:-len('.conv')]]       # live/NAME's recorded sector (test-server.md 12)
         files[rel] = e
     for s in INPUT_SETS:
         mine = {r: e for r, e in files.items() if r.startswith(s + '/')}
