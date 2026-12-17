@@ -2,7 +2,9 @@
 
     python tools/harness/symbolize.py MAPFILE LOGFILE      every CRASH: line named (stubs.log, or d3d8shot.log:
                                                            the proxy's first-chance lines, a tick column first)
-                                                           and every 'stackat' line of D3D8SHOT_STACK_AT
+                                                           and every 'stackat' line of D3D8SHOT_STACK_AT, and
+                                                           every probe line of fpuwatch.log with a stack scan
+                                                           (D3D8SHOT_FPUWATCH_AT=...:K)
     python tools/harness/symbolize.py MAPFILE ADDR...      the given addresses
 
 The map's public symbols ("Address Publics by Value Rva+Base Lib:Object") are sorted by address;
@@ -70,10 +72,15 @@ def crash_addrs(text):
 STACKAT = re.compile(r'^(?:\s*\d+ )?(stackat .*? world\):)((?: [0-9A-F]{8}\+[0-9A-F]+>(?:[0-9A-F]{8}|\?))*)\s*$')
 
 
+# a probe line of fpuwatch.log with ':K': 'frame N at ADDR ... ra R (module+off) stack: A+OFF>T ...'
+PROBESTACK = re.compile(r'^(frame \d+ at [0-9A-F]{8}) .*? stack:((?: [0-9A-F]{8}\+[0-9A-F]+>(?:[0-9A-F]{8}|\?))*)\s*$')
+
+
 def stackat_line(line):
     """(head, [(address, stack offset, direct call's target or None)]) of a 'stackat ... set N (...):' log line of
-    d3d8shot.c (D3D8SHOT_STACK_AT), else None."""
-    m = STACKAT.match(line.rstrip('\r\n'))
+    d3d8shot.c (D3D8SHOT_STACK_AT), or of an fpuwatch.log probe line with a stack scan (head 'frame N at ADDR'),
+    else None."""
+    m = STACKAT.match(line.rstrip('\r\n')) or PROBESTACK.match(line.rstrip('\r\n'))
     if not m:
         return None
     out = []

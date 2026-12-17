@@ -29,6 +29,34 @@
 **                                            characters), ':Fn' the three floats it points to as bits and %.9g (a
 **                                            const Vector3 &); a probe with either logs every hit (up to 5000 lines),
 **                                            not only the changed ones. The entry's other fields as above
+**   frame N at A ... m EXPR=BITS (D) z EXPR="TEXT" fsw W top T st0 H80 (D) ... stack: A+OFF>T ...
+**                                            (2026-12-16, EnB-Next #37) more ':' options per probe, any of them making
+**                                            it log every hit (up to 20000 lines a probe). ADDR may be any instruction,
+**                                            not only an entry: the stub saves the whole FPU/SSE state (FXSAVE, then
+**                                            FNINIT for its own use) and restores it (FXRSTOR) with the flags and
+**                                            registers, so a probe between two x87 instructions changes nothing:
+**                                            ':WFIRST-LAST' only in those frames (D3d8shot_Frame, as audio.jsonl's f)
+**                                            ':MEXPR' (up to 32 :M and :Z) a DWORD as bits and float. EXPR: a base, then
+**                                            '+HEX' / '-HEX' offsets, each one added and then read through: 'a1+60'
+**                                            [arg1+0x60], 'ecx+10+2C' [[ecx+0x10]+0x2C], 'esp+24' [esp+0x24] (esp as at
+**                                            the probed instruction), 'esi' esi itself, '#BFAE3C+0' [0xBFAE3C]. Bases:
+**                                            a1-a8 (stack arguments at an entry), eax ecx edx ebx esp ebp esi edi, #ABS
+**                                            ':ZEXPR' the value of EXPR as a pointer to a C string (at most 80 chars)
+**                                            ':X' the x87 status word, its TOP and each valid ST(i) as its 80 bits
+**                                            (sign and exponent first) and %.9g: the values an fcom compares
+**                                            ':K' a stack scan: the word at esp (at an entry, the return address), then
+**                                            up to 15 words above it that look like returns into the exe, each
+**                                            ADDR+OFF>TARGET (TARGET the direct call's, '?' an indirect one), as
+**                                            D3D8SHOT_STACK_AT's; symbolize.py MAPFILE fpuwatch.log names them
+**                                            ':R' (at an entry only) the return too: the main thread's return address
+**                                            is swapped for a stub (up to 64 calls deep) that logs
+**   frame N ret A eax E edx D fsw W top T [st0 ...] cw ... ra R   the probe at A's function returned to R: eax,
+**                                            edx, the x87 stack (a float result in st0), then goes on to R
+**                                            A probe's BYTES must be whole, position-independent instructions (no
+**                                            relative jump or call: they run from a copy) and no other code may jump
+**                                            into them past ADDR (the bytes after the first 5 become int3).
+**                                            tools/harness/probelog.py reads these lines (floats as bits, an 80-bit
+**                                            register's exact value and the float an fstp would store)
 **
 ** C89 for VC6; no SDK headers beyond windows.h.
 */
@@ -80,17 +108,38 @@ static int				ProjCount = 0;
 static WORD				ProjWord = 0;
 static DWORD			ProjTid = 0;
 
-#define PROBES			4
+#define PROBES			16
 #define PROBE_LINES		200
-#define PROBE_DEREF_LINES	5000	/* a probe with ':Sn' / ':Fn' logs every hit */
+#define PROBE_DEREF_LINES	20000	/* a probe with any ':' option logs every hit */
+#define PROBE_MEMS		32
+#define PROBE_OFFS		4
+#define RET_DEPTH		64
+typedef struct {
+	char text[24];				/* as written: "a1+60", "esp+24", "ecx+10+2C" */
+	int base;					/* 0-7: PUSHAD's slot (edi esi ebp esp ebx edx ecx eax), 8 + n: stack argument n, 16:
+								   the number abs */
+	int offs;					/* how many dereferences: each adds its offset, then reads a DWORD */
+	long off[PROBE_OFFS];
+	int str;					/* ':Z': the value is a pointer to a C string, logged as text */
+	DWORD abs;					/* base 16: this number */
+} Mem;
 typedef struct {
 	DWORD addr, arg1, arg2, field, tid;
 	WORD cw;
 	int lines;
 	int str_arg, flt_arg;		/* ':Sn' / ':Fn': the stack argument logged as a string / as 3 floats (0: none) */
+	unsigned long first, last;	/* ':WFIRST-LAST': only in those frames (0, 0: every frame) */
+	int fpu, scan, ret, every;	/* ':X' the x87 stack, ':K' a stack scan, ':R' the return, every hit logged */
+	int mems;
+	Mem mem[PROBE_MEMS];		/* ':M...' */
 } Probe;
 static Probe			Probes[PROBES];
 static int				ProbeCount = 0;
+static DWORD			ExeLo = 0, ExeHi = 0;
+static unsigned char *	RetStub = NULL;
+static DWORD			RetRa[RET_DEPTH];		/* ':R': the hijacked return addresses of the main thread, innermost last */
+static int				RetProbe[RET_DEPTH];
+static int				RetDepth = 0;
 
 WORD Fpuwatch_Word(void)
 {
@@ -292,18 +341,122 @@ static int Readable(const void *p, DWORD n)
 	return (DWORD)p + n <= (DWORD)mi.BaseAddress + mi.RegionSize;
 }
 
-/* from a probe's stub, before the function's own first instruction. regs: PUSHAD's eight (edi esi ebp esp ebx edx ecx
-   eax), the flags, the return address, the stack arguments. Integer code only: the program's FPU is not touched */
-static void __cdecl Probe_Hit(int i, DWORD *regs)
+/* the exe's image, for the stack scan */
+static void Exe_Bounds(void)
+{
+	IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)GetModuleHandleA(NULL);
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)dos + dos->e_lfanew);
+	ExeLo = (DWORD)dos;
+	ExeHi = ExeLo + nt->OptionalHeader.SizeOfImage;
+}
+
+/* a word that points into the exe just after a call instruction (as d3d8shot.c's STACK_AT scan) */
+static int Exe_Return(DWORD a)
+{
+	unsigned char *b = (unsigned char *)a;
+	if (a < ExeLo + 0x1000 || a >= ExeHi || !Readable(b - 6, 6)) return 0;
+	if (b[-5] == 0xE8) return 1;									/* call rel32 */
+	if (b[-6] == 0xFF && (b[-5] & 0x38) == 0x10) return 1;		/* call [disp32] / [reg+disp32] */
+	if (b[-3] == 0xFF && (b[-2] & 0x38) == 0x10) return 1;		/* call [reg+disp8] */
+	if (b[-2] == 0xFF && (b[-1] & 0x38) == 0x10) return 1;		/* call reg / [reg] */
+	return 0;
+}
+
+static DWORD Stack_Top(void)
+{
+	DWORD top;
+	__asm {
+		mov eax, fs:[4]
+		mov top, eax
+	}
+	return top;
+}
+
+/* an 80-bit register of the FXSAVE area as a double (the stub ran FNINIT: the FPU is ours here) */
+static double Ext_Value(const unsigned char *p)
+{
+	double d;
+	__asm {
+		mov eax, p
+		fld tbyte ptr [eax]
+		fstp d
+	}
+	return d;
+}
+
+/* ':M' expression: the base's value, then for each offset [value + offset] */
+static int Mem_Read(const Mem *m, const DWORD *regs, DWORD *out)
+{
+	DWORD v;
+	int i;
+	if (m->base < 8) v = m->base == 3 ? (DWORD)&regs[9] : regs[m->base];		/* esp: as at the probed instruction */
+	else if (m->base == 16) v = m->abs;
+	else v = regs[9 + (m->base - 8)];
+	for (i = 0; i < m->offs; i++) {
+		DWORD at = v + (DWORD)m->off[i];
+		if (!Readable((const void *)at, 4)) return 0;
+		v = *(const DWORD *)at;
+	}
+	*out = v;
+	return 1;
+}
+
+/* " st0 4002c90fdaa22168c000 (3.14159265) st1 ..." (the valid registers of the FXSAVE area), with the control and
+   status words */
+static int Say_Fpu(char *out, const unsigned char *fx)
+{
+	WORD fcw = *(const WORD *)fx, fsw = *(const WORD *)(fx + 2);
+	unsigned char ftw = fx[4];
+	int top = (fsw >> 11) & 7, i, k, n = 0;
+	n += sprintf(out + n, " fsw %04X top %d", fsw, top);
+	for (i = 0; i < 8; i++) {
+		const unsigned char *r = fx + 32 + 16 * i;
+		if (!(ftw & (1 << ((top + i) & 7)))) continue;
+		n += sprintf(out + n, " st%d ", i);
+		for (k = 9; k >= 0; k--) n += sprintf(out + n, "%02x", r[k]);
+		n += sprintf(out + n, " (%.9g)", Ext_Value(r));
+	}
+	(void)fcw;
+	return n;
+}
+
+/* " stack: RA+0>TARGET ADDR+OFF>TARGET ..." from esp at the probe: the word there first (at an entry, the return
+   address), then the words above it that look like returns into the exe (as D3D8SHOT_STACK_AT; '?' an indirect
+   call), at most 16 */
+static int Say_Stack(char *out, const DWORD *sp)
+{
+	DWORD top = Stack_Top();
+	const DWORD *p;
+	int n = 0, count = 0;
+	if (!ExeLo) Exe_Bounds();
+	n += sprintf(out + n, " stack:");
+	for (p = sp; count < 16 && (DWORD)(p + 1) <= top && p < sp + 4096; p++) {
+		DWORD a = *p;
+		if (p != sp && !Exe_Return(a)) continue;
+		n += sprintf(out + n, " %08lX+%lX", a, (DWORD)((p - sp) * 4));
+		if (a >= ExeLo + 6 && a < ExeHi && Readable((const void *)(a - 5), 5) && ((unsigned char *)a)[-5] == 0xE8)
+			n += sprintf(out + n, ">%08lX", a + *(DWORD *)(a - 4));
+		else n += sprintf(out + n, ">?");
+		count++;
+	}
+	return n;
+}
+
+/* from a probe's stub, before the probed instruction. regs: PUSHAD's eight (edi esi ebp esp ebx edx ecx eax), the
+   flags, the word at the probed esp (at an entry, the return address), the stack arguments. fx: the program's
+   FXSAVE area (its FPU is restored from it after; the stub ran FNINIT, so this code may use the FPU) */
+static void __cdecl Probe_Hit(int i, DWORD *regs, unsigned char *fx)
 {
 	Probe *p = &Probes[i];
 	DWORD ecx = regs[6], tid = GetCurrentThreadId(), field = 0, err = GetLastError();
-	WORD cw = Fpuwatch_Word();
+	WORD cw = *(const WORD *)fx;
+	unsigned long frame = D3d8shot_Frame();
 	char a[48], r[128];
+	if (p->first && (frame < p->first || frame > p->last)) { SetLastError(err); return; }
 	if (Readable((const void *)(ecx + 0xB0), 4)) field = *(const DWORD *)(ecx + 0xB0);
-	if ((p->str_arg || p->flt_arg) && p->lines < PROBE_DEREF_LINES) {
-		char extra[256];
-		int k = 0;
+	if (p->every && p->lines < PROBE_DEREF_LINES) {
+		static char extra[4096], stk[1024];	/* the main thread's (another thread: a rare race on a log line only) */
+		int k = 0, j;
 		extra[0] = 0;
 		if (p->str_arg) {
 			const char *str = (const char *)regs[9 + p->str_arg];
@@ -323,10 +476,37 @@ static void __cdecl Probe_Hit(int i, DWORD *regs)
 				k += sprintf(extra + k, " f%d unreadable", p->flt_arg);
 			}
 		}
+		for (j = 0; j < p->mems; j++) {
+			DWORD v;
+			if (!Mem_Read(&p->mem[j], regs, &v)) k += sprintf(extra + k, " m %s=unreadable", p->mem[j].text);
+			else if (p->mem[j].str) {
+				const char *str = (const char *)v;
+				int c = 0;
+				k += sprintf(extra + k, " z %s=\"", p->mem[j].text);
+				while (c++ < 80 && Readable(str, 1) && *str) {
+					extra[k++] = (*str > 32 && *str < 127 && *str != '"') ? *str : '?';
+					str++;
+				}
+				k += sprintf(extra + k, "\"");
+			}
+			else k += sprintf(extra + k, " m %s=%08lx (%.9g)", p->mem[j].text, v, (double)*(const float *)&v);
+		}
+		if (p->fpu) k += Say_Fpu(extra + k, fx);
+		if (p->ret && tid == MainTid && RetStub) {
+			if (RetDepth < RET_DEPTH) {
+				RetRa[RetDepth] = regs[9];
+				RetProbe[RetDepth] = i;
+				RetDepth++;
+				regs[9] = (DWORD)RetStub;
+			}
+			else k += sprintf(extra + k, " (return not followed: %d deep)", RetDepth);
+		}
+		stk[0] = 0;
+		if (p->scan) Say_Stack(stk, &regs[9]);
 		p->lines++;
-		Line("frame %lu at %08lX ecx %08lX args %08lx %08lx%s %s thread %lu%s ra %s\n", D3d8shot_Frame(), p->addr, ecx,
+		Line("frame %lu at %08lX ecx %08lX args %08lx %08lx%s %s thread %lu%s ra %s%s\n", frame, p->addr, ecx,
 			regs[10], regs[11], extra, Say_Word(a, cw), tid, tid == MainTid ? " (main)" : " (NOT the main thread)",
-			Say_Ra(r, regs[9]));
+			Say_Ra(r, p->ret && regs[9] == (DWORD)RetStub ? RetRa[RetDepth - 1] : regs[9]), stk);
 		SetLastError(err);
 		return;
 	}
@@ -338,14 +518,59 @@ static void __cdecl Probe_Hit(int i, DWORD *regs)
 		p->arg1 = regs[10];
 		p->arg2 = regs[11];
 		p->field = field;
-		Line("frame %lu at %08lX ecx %08lX args %08lx %08lx [ecx+B0] %08lx %s thread %lu%s ra %s\n", D3d8shot_Frame(),
+		Line("frame %lu at %08lX ecx %08lX args %08lx %08lx [ecx+B0] %08lx %s thread %lu%s ra %s\n", frame,
 			p->addr, ecx, regs[10], regs[11], field, Say_Word(a, cw), tid, tid == MainTid ? " (main)" : " (NOT the main thread)",
 			Say_Ra(r, regs[9]));
 	}
 	SetLastError(err);
 }
 
-/* pushfd; pushad; Probe_Hit(i, esp); popad; popfd; the n bytes of the function; jmp back */
+/* ':R': the probed function returned (to RetStub, whose pushed slot regs[9] gets the real return address) */
+static void __cdecl Ret_Hit(DWORD *regs, unsigned char *fx)
+{
+	DWORD err = GetLastError();
+	char extra[512], a[48], r[128];
+	int i, k = 0;
+	if (!RetDepth) {		/* cannot happen: RetStub is only ever a return address pushed with an entry */
+		Line("ret: no return address kept: the program cannot go on\n");
+		ExitProcess(3);
+	}
+	RetDepth--;
+	regs[9] = RetRa[RetDepth];
+	i = RetProbe[RetDepth];
+	k += Say_Fpu(extra + k, fx);
+	Line("frame %lu ret %08lX eax %08lX edx %08lX%s %s thread %lu ra %s\n", D3d8shot_Frame(), Probes[i].addr, regs[7],
+		regs[5], extra, Say_Word(a, *(const WORD *)fx), GetCurrentThreadId(), Say_Ra(r, regs[9]));
+	SetLastError(err);
+}
+
+/* pushfd; pushad; FXSAVE to an aligned area; FNINIT; FN(args); FXRSTOR; popad; popfd. index < 0: no index argument
+   (the return stub). Returns the next byte */
+static unsigned char *Emit_Call(unsigned char *q, int index, void *fn)
+{
+	*q++ = 0x9C;							/* pushfd */
+	*q++ = 0x60;							/* pushad */
+	*q++ = 0x8B; *q++ = 0xC4;				/* mov eax, esp	(regs) */
+	*q++ = 0x8B; *q++ = 0xDC;				/* mov ebx, esp	(kept across the call: callee-saved) */
+	*q++ = 0x81; *q++ = 0xEC; *(DWORD *)q = 528; q += 4;		/* sub esp, 528 */
+	*q++ = 0x83; *q++ = 0xE4; *q++ = 0xF0;	/* and esp, -16 */
+	*q++ = 0x0F; *q++ = 0xAE; *q++ = 0x04; *q++ = 0x24;			/* fxsave [esp] */
+	*q++ = 0xDB; *q++ = 0xE3;				/* fninit */
+	*q++ = 0x8B; *q++ = 0xCC;				/* mov ecx, esp	(fx) */
+	*q++ = 0x51;							/* push ecx */
+	*q++ = 0x50;							/* push eax */
+	if (index >= 0) { *q++ = 0x68; *(DWORD *)q = (DWORD)index; q += 4; }		/* push i */
+	*q++ = 0xB8; *(DWORD *)q = (DWORD)fn; q += 4;				/* mov eax, fn */
+	*q++ = 0xFF; *q++ = 0xD0;				/* call eax */
+	*q++ = 0x83; *q++ = 0xC4; *q++ = (unsigned char)(index >= 0 ? 12 : 8);		/* add esp, 12 / 8 */
+	*q++ = 0x0F; *q++ = 0xAE; *q++ = 0x0C; *q++ = 0x24;			/* fxrstor [esp] */
+	*q++ = 0x8B; *q++ = 0xE3;				/* mov esp, ebx */
+	*q++ = 0x61;							/* popad */
+	*q++ = 0x9D;							/* popfd */
+	return q;
+}
+
+/* the probe stub, then the n bytes of the program, then jmp back */
 static int Probe_Put(DWORD at, const unsigned char *bytes, int n)
 {
 	unsigned char *s, *q;
@@ -353,19 +578,10 @@ static int Probe_Put(DWORD at, const unsigned char *bytes, int n)
 	if (ProbeCount >= PROBES || !Readable((const void *)at, n) || memcmp((const void *)at, bytes, n)) return 0;
 	s = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
 	if (!s) return 0;
-	q = s;
-	*q++ = 0x9C;							/* pushfd */
-	*q++ = 0x60;							/* pushad */
-	*q++ = 0x8B; *q++ = 0xC4;				/* mov eax, esp */
-	*q++ = 0x50;							/* push eax */
-	*q++ = 0x68; *(DWORD *)q = ProbeCount; q += 4;				/* push i */
-	*q++ = 0xB8; *(DWORD *)q = (DWORD)Probe_Hit; q += 4;		/* mov eax, Probe_Hit */
-	*q++ = 0xFF; *q++ = 0xD0;				/* call eax */
-	*q++ = 0x83; *q++ = 0xC4; *q++ = 0x08;	/* add esp, 8 */
-	*q++ = 0x61;							/* popad */
-	*q++ = 0x9D;							/* popfd */
+	q = Emit_Call(s, ProbeCount, (void *)Probe_Hit);
 	memcpy(q, bytes, n); q += n;
 	*q++ = 0xE9; *(DWORD *)q = (at + n) - ((DWORD)q + 4);		/* jmp back */
+	memset(&Probes[ProbeCount], 0, sizeof(Probe));
 	Probes[ProbeCount++].addr = at;
 	if (!VirtualProtect((void *)at, n, PAGE_EXECUTE_READWRITE, &old)) return 0;
 	*(unsigned char *)at = 0xE9;
@@ -376,10 +592,58 @@ static int Probe_Put(DWORD at, const unsigned char *bytes, int n)
 	return 1;
 }
 
+/* push 0 (the slot Ret_Hit fills with the real return address); the call; ret */
+static void Ret_Stub_Make(void)
+{
+	unsigned char *q;
+	if (RetStub) return;
+	RetStub = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	if (!RetStub) return;
+	q = RetStub;
+	*q++ = 0x6A; *q++ = 0x00;				/* push 0 */
+	q = Emit_Call(q, -1, (void *)Ret_Hit);
+	*q++ = 0xC3;							/* ret */
+}
+
+/* ':M' text: BASE[+OFF|-OFF]... (hex offsets), BASE a1-a8 or a register. 0: not one */
+static int Mem_Parse(Mem *m, const char *text, int len)
+{
+	static const char *names[8] = { "edi", "esi", "ebp", "esp", "ebx", "edx", "ecx", "eax" };
+	char t[64], *q = NULL;
+	int i;
+	if (len <= 0 || len >= (int)sizeof(m->text) || len >= (int)sizeof(t)) return 0;
+	memcpy(t, text, len);
+	t[len] = 0;
+	strcpy(m->text, t);
+	m->offs = 0;
+	m->base = -1;
+	for (i = 0; i < 8; i++) if (!_strnicmp(t, names[i], 3)) { m->base = i; q = t + 3; break; }
+	if (m->base < 0 && t[0] == '#') {			/* an absolute address: '#BFAE3C+0' reads [0xBFAE3C] */
+		m->base = 16;
+		m->abs = strtoul(t + 1, &q, 16);
+		if (q == t + 1) return 0;
+	}
+	else if (m->base < 0) {
+		if ((t[0] != 'a' && t[0] != 'A') || t[1] < '1' || t[1] > '8') return 0;
+		m->base = 8 + (t[1] - '0');
+		q = t + 2;
+	}
+	while (*q == '+' || *q == '-') {
+		int neg = *q == '-';
+		char *e;
+		unsigned long v = strtoul(q + 1, &e, 16);
+		if (e == q + 1 || m->offs >= PROBE_OFFS) return 0;
+		m->off[m->offs++] = neg ? -(long)v : (long)v;
+		q = e;
+	}
+	return *q == 0;
+}
+
 void Fpuwatch_Patch(void)
 {
 	static int done = 0;
-	char v[256], *q;
+	static char v[4096];
+	char *q;
 	if (!Fpuwatch_On || done) return;
 	done = 1;
 	if (!GetEnvironmentVariableA("D3D8SHOT_FPUWATCH_AT", v, sizeof(v))) return;
@@ -396,12 +660,36 @@ void Fpuwatch_Patch(void)
 		}
 		if (at && n >= 5) {
 			int ok = Probe_Put(at, bytes, n);
+			Probe *p = ok ? &Probes[ProbeCount - 1] : NULL;
 			Line("probe %08lX: %s\n", at, ok ? "patched" : "not this program's code: left alone");
 			while (*q == ':' && q[1]) {
 				char kind = (char)toupper((unsigned char)q[1]);
-				int arg = (int)strtoul(q + 2, &q, 10);
-				if (ok && arg >= 1 && arg <= 8 && kind == 'S') Probes[ProbeCount - 1].str_arg = arg;
-				else if (ok && arg >= 1 && arg <= 8 && kind == 'F') Probes[ProbeCount - 1].flt_arg = arg;
+				char *e = q + 2;
+				while (*e && *e != ':' && *e != ',') e++;
+				if (p && (kind == 'S' || kind == 'F')) {
+					int arg = (int)strtoul(q + 2, NULL, 10);
+					if (arg >= 1 && arg <= 8 && kind == 'S') p->str_arg = arg, p->every = 1;
+					else if (arg >= 1 && arg <= 8) p->flt_arg = arg, p->every = 1;
+				}
+				else if (p && (kind == 'M' || kind == 'Z') && p->mems < PROBE_MEMS) {
+					p->mem[p->mems].str = kind == 'Z';
+					if (Mem_Parse(&p->mem[p->mems], q + 2, (int)(e - (q + 2)))) p->mems++, p->every = 1;
+					else Line("probe %08lX: ':%c%.*s' is not BASE[+OFF]...: ignored\n", at, kind, (int)(e - (q + 2)), q + 2);
+				}
+				else if (p && kind == 'W') {
+					char *d;
+					p->first = strtoul(q + 2, &d, 10);
+					p->last = *d == '-' ? strtoul(d + 1, NULL, 10) : p->first;
+					if (!p->first) p->last = 0;
+					p->every = 1;
+				}
+				else if (p && kind == 'X') p->fpu = 1, p->every = 1;
+				else if (p && kind == 'K') p->scan = 1, p->every = 1;
+				else if (p && kind == 'R') {
+					Ret_Stub_Make();
+					p->ret = 1, p->every = 1;
+				}
+				q = e;
 			}
 		}
 		while (*q && *q != ',') q++;
