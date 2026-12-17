@@ -52,6 +52,14 @@
 **                                            is swapped for a stub (up to 64 calls deep) that logs
 **   frame N ret A eax E edx D fsw W top T [st0 ...] cw ... ra R   the probe at A's function returned to R: eax,
 **                                            edx, the x87 stack (a float result in st0), then goes on to R
+**   frame N count C at A [first m EXPR=V last m EXPR=V] callers H   ':C' (2026-12-16, A10 triage): no line per hit
+**                                            but one per frame with hits, the main thread's only: their count, the
+**                                            first ':M' expression's value at the frame's first and last hit (e.g. the
+**                                            CRT rand() seed: retail A28A36=8b481469c9fd430300:C:Meax+14) and an FNV-1a
+**                                            of the words at esp in hit order (exe-specific: callers, not comparable
+**                                            across exes). Written when a later frame hits, and at exit
+**                                            ':QEXPR=HEX' (up to 4): only the hits where the DWORD EXPR reads equals HEX
+**                                            (e.g. one colour's input bits inside a function called 10000 times)
 **                                            A probe's BYTES must be whole, position-independent instructions (no
 **                                            relative jump or call: they run from a copy) and no other code may jump
 **                                            into them past ADDR (the bytes after the first 5 become int3).
@@ -130,6 +138,14 @@ typedef struct {
 	int str_arg, flt_arg;		/* ':Sn' / ':Fn': the stack argument logged as a string / as 3 floats (0: none) */
 	unsigned long first, last;	/* ':WFIRST-LAST': only in those frames (0, 0: every frame) */
 	int fpu, scan, ret, every;	/* ':X' the x87 stack, ':K' a stack scan, ':R' the return, every hit logged */
+	int count;					/* ':C': one summary line per frame instead of a line per hit */
+	int conds;					/* ':QEXPR=HEX': only hits where every such DWORD equals its value */
+	Mem cond[4];
+	DWORD condval[4];
+	unsigned long cframe, chits;	/* ':C': the frame being counted, its hits */
+	DWORD cfirst, clast, ccallers;	/* ':C': the first :M's value at the frame's first and last hit; FNV-1a of
+								   the words at esp (at an entry, the return addresses) in hit order */
+	int cvalid;
 	int mems;
 	Mem mem[PROBE_MEMS];		/* ':M...' */
 } Probe;
@@ -442,6 +458,17 @@ static int Say_Stack(char *out, const DWORD *sp)
 	return n;
 }
 
+/* ':C': the summary line of the frame counted so far */
+static void Count_Flush(Probe *p)
+{
+	if (!p->chits) return;
+	if (p->mems && p->cvalid)
+		Line("frame %lu count %lu at %08lX first m %s=%08lx last m %s=%08lx callers %08lx\n", p->cframe, p->chits, p->addr,
+			p->mem[0].text, p->cfirst, p->mem[0].text, p->clast, p->ccallers);
+	else Line("frame %lu count %lu at %08lX callers %08lx\n", p->cframe, p->chits, p->addr, p->ccallers);
+	p->chits = 0;
+}
+
 /* from a probe's stub, before the probed instruction. regs: PUSHAD's eight (edi esi ebp esp ebx edx ecx eax), the
    flags, the word at the probed esp (at an entry, the return address), the stack arguments. fx: the program's
    FXSAVE area (its FPU is restored from it after; the stub ran FNINIT, so this code may use the FPU) */
@@ -453,7 +480,31 @@ static void __cdecl Probe_Hit(int i, DWORD *regs, unsigned char *fx)
 	unsigned long frame = D3d8shot_Frame();
 	char a[48], r[128];
 	if (p->first && (frame < p->first || frame > p->last)) { SetLastError(err); return; }
+	{
+		int c;
+		for (c = 0; c < p->conds; c++) {
+			DWORD v;
+			if (!Mem_Read(&p->cond[c], regs, &v) || v != p->condval[c]) { SetLastError(err); return; }
+		}
+	}
 	if (Readable((const void *)(ecx + 0xB0), 4)) field = *(const DWORD *)(ecx + 0xB0);
+	if (p->count) {			/* ':C': counted, a line per frame (on the frame's first hit after it, and at exit) */
+		DWORD v = 0, ra = regs[9];
+		int k, ok;
+		if (tid != MainTid) { SetLastError(err); return; }		/* the main thread's hits only */
+		ok = p->mems ? Mem_Read(&p->mem[0], regs, &v) : 0;
+		if (p->chits && frame != p->cframe) {
+			if (p->lines < PROBE_DEREF_LINES) { p->lines++; Count_Flush(p); }
+			else p->chits = 0;
+		}
+		if (!p->chits) { p->cframe = frame; p->cfirst = v; p->ccallers = 2166136261UL; p->cvalid = ok; }
+		p->chits++;
+		p->clast = v;
+		p->cvalid = p->cvalid && ok;
+		for (k = 0; k < 4; k++) { p->ccallers ^= (ra >> (8 * k)) & 0xFF; p->ccallers *= 16777619UL; }
+		SetLastError(err);
+		return;
+	}
 	if (p->every && p->lines < PROBE_DEREF_LINES) {
 		static char extra[4096], stk[1024];	/* the main thread's (another thread: a rare race on a log line only) */
 		int k = 0, j;
@@ -685,6 +736,16 @@ void Fpuwatch_Patch(void)
 				}
 				else if (p && kind == 'X') p->fpu = 1, p->every = 1;
 				else if (p && kind == 'K') p->scan = 1, p->every = 1;
+				else if (p && kind == 'C') p->count = 1, p->every = 1;
+				else if (p && kind == 'Q' && p->conds < 4) {
+					char *eq = q + 2;
+					while (eq < e && *eq != '=') eq++;
+					if (eq < e && Mem_Parse(&p->cond[p->conds], q + 2, (int)(eq - (q + 2)))) {
+						p->condval[p->conds++] = strtoul(eq + 1, NULL, 16);
+						p->every = 1;
+					}
+					else Line("probe %08lX: ':Q%.*s' is not EXPR=HEX: ignored\n", at, (int)(e - (q + 2)), q + 2);
+				}
 				else if (p && kind == 'R') {
 					Ret_Stub_Make();
 					p->ret = 1, p->every = 1;
@@ -725,6 +786,10 @@ void Fpuwatch_Exit(void)
 	if (!Fpuwatch_On) return;
 	unreg = (Fw_Unregister)GetProcAddress(GetModuleHandleA("ntdll.dll"), "LdrUnregisterDllNotification");
 	if (unreg && Cookie) unreg(Cookie);
+	{
+		int k;
+		for (k = 0; k < ProbeCount; k++) if (Probes[k].count) Count_Flush(&Probes[k]);
+	}
 	Fpuwatch_On = 0;
 	Line("detach at frame %lu: %s\n", D3d8shot_Frame(), Say_Word(a, Fpuwatch_Word()));
 	fclose(File);

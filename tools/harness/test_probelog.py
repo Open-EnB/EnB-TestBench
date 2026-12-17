@@ -40,6 +40,15 @@ class ParseTests(unittest.TestCase):
         r = probelog.parse_line(RET)
         self.assertEqual((r['kind'], r['addr'], r['eax'], r['edx'], r['ra']), ('ret', 0x9F15E0, 0x12345678, 0, 0x9F8F7A))
 
+    def test_count_line(self):
+        r = probelog.parse_line('frame 19621 count 2181 at 00A28A36 first m eax+14=b0344819 last m eax+14=61c4f53c'
+                                ' callers 9fbadf2d\n')
+        self.assertEqual((r['kind'], r['frame'], r['count'], r['addr']), ('count', 19621, 2181, 0xA28A36))
+        self.assertEqual((r['expr'], r['first'], r['last'], r['callers']), ('eax+14', 'b0344819', '61c4f53c', '9fbadf2d'))
+        r = probelog.parse_line('frame 5 count 3 at 00401000 callers 00000001\n')
+        self.assertEqual((r['count'], r['callers']), (3, '00000001'))
+        self.assertNotIn('first', r)
+
     def test_other_lines(self):
         self.assertIsNone(probelog.parse_line('probe 009F15E0: patched\n'))
         self.assertIsNone(probelog.parse_line('frame 50 cw 027F pc 53 rc nearest\n'))

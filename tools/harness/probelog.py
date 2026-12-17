@@ -10,8 +10,10 @@ x87 registers and stack scan as fields, every float as its bits.
 RUN: a run folder (its fpuwatch.log is found below it). A probe line is
     frame N at ADDR ecx E args A1 A2 [s1 "T"] [f2 H H H (...)] [m EXPR=BITS (D)]... [z EXPR="T"]...
     [fsw W top T [stN H80 (D)]...] cw ... thread T ... ra R [stack: A+OFF>T ...]
-and a return line
+a return line
     frame N ret ADDR eax E edx D [fsw W top T [stN ...]] cw ... thread T ra R
+and a ':C' probe's line per frame (kind 'count')
+    frame N count C at ADDR [first m EXPR=V last m EXPR=V] callers H
 (unit tests: tools/harness/test_probelog.py).
 """
 import argparse
@@ -22,6 +24,8 @@ import sys
 from fractions import Fraction
 
 HEAD = re.compile(r'^frame (\d+) (at|ret) ([0-9A-F]{8}) ')
+# ':C': 'frame N count C at ADDR [first m EXPR=V last m EXPR=V] callers H'
+COUNT = re.compile(r'^frame (\d+) count (\d+) at ([0-9A-F]{8})(?: first m (\S+?)=([0-9a-f]{8}) last m \S+?=([0-9a-f]{8}))? callers ([0-9a-f]{8})')
 MEM = re.compile(r' m (\S+?)=([0-9a-f]{8}|unreadable)(?: \(([^)]*)\))?')
 STR = re.compile(r' z (\S+?)="([^"]*)"')
 ST = re.compile(r' (st\d) ([0-9a-f]{20}) \(([^)]*)\)')
@@ -82,6 +86,13 @@ def parse_line(line):
     eax / edx, args, mem {EXPR: bits or None}, str {EXPR: text}, st {stN: 80-bit hex}, fsw, top, cw, ra, stack
     [(addr, off, target or None)]."""
     line = line.rstrip('\r\n')
+    c = COUNT.match(line)
+    if c:
+        rec = {'frame': int(c.group(1)), 'kind': 'count', 'count': int(c.group(2)), 'addr': int(c.group(3), 16),
+               'callers': c.group(7), 'line': line, 'mem': {}, 'str': {}, 'st': {}, 'stack': []}
+        if c.group(4):
+            rec['first'], rec['last'], rec['expr'] = c.group(5), c.group(6), c.group(4)
+        return rec
     m = HEAD.match(line)
     if not m:
         return None

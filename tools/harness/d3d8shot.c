@@ -113,7 +113,8 @@
 **                   unless written): ':WFIRST-LAST' only those frames; ':MEXPR' a DWORD read through registers,
 **                   arguments or an absolute address ('a1+60', 'esp+24', 'ecx+10+2C', '#BFAE3C+0'); ':ZEXPR' a
 **                   string through a pointer; ':X' the x87 registers (80 bits); ':K' a stack scan of the callers;
-**                   ':R' the function's return (eax, edx, st0). ADDR may be any instruction boundary: the probe
+**                   ':R' the function's return (eax, edx, st0); ':C' one line per frame (hits, first and last
+**                   value of the first ':M', callers' hash); ':QEXPR=HEX' only hits where EXPR's DWORD is HEX. ADDR may be any instruction boundary: the probe
 **                   saves and restores the whole FPU/SSE state. tools/harness/probelog.py reads the lines
 ** Output: d3d8shot.log, frame_NNNNN.bmp (24-bit), draws_NNNNN.bin.
 **
