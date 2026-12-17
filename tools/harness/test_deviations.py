@@ -373,6 +373,34 @@ class Stored(Runs):
             self.assertIn('no stored retail baseline; give --client', out)
             self.assertNotIn(': SAME', out)
 
+    def test_a_stored_next_run_without_client_is_compared_with_retail(self):
+        mine = self.stored('next-transitional', NEXT)
+        self.stored('next-transitional', NEXT)                      # a sibling it must not be compared with
+        self.stored('retail', RETAIL)
+        for command in (('verify', '--exact'), ('verify',)):
+            rc, out = self.verify(mine, command=command)
+            self.check_declared(rc, out, 'verify --exact --run')
+            self.assertIn('[retail-249f8524/box-noshots/_det_idle, 1 runs]', out)
+            self.assertNotIn('[next-transitional-', out)
+
+    def test_stored_next_runs_without_client_and_no_retail_fail(self):
+        first = self.stored('next-transitional', NEXT)
+        second = self.stored('next-transitional', NEXT)
+        for run in (first, second):
+            for command in (('verify', '--exact'), ('verify',)):
+                rc, out = self.verify(run, command=command)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('no stored retail baseline; give --client', out)
+                self.assertNotIn(': SAME', out)
+        self.check_plain(*self.verify(first, self.CLIENTS['next-transitional']))     # named: its siblings
+
+    def test_a_stored_retail_run_without_client_keeps_its_own(self):
+        first = self.stored('retail', RETAIL)
+        self.stored('retail', RETAIL)
+        rc, out = self.verify(first)
+        self.check_plain(rc, out)
+        self.assertIn('the run itself left out', out)
+
 
 if __name__ == '__main__':
     unittest.main()

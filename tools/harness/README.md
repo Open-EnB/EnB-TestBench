@@ -815,7 +815,8 @@ runs stay in `<store>/.staging/` to be read.
 so no declared deviation applies. The exe must be one `clientrun.window_tag` names (client-exact, next-transitional,
 next-portable; not retail), its det switches must derive (`detswitches.py`, from the `.map` beside it), and a
 `REVISION.txt` beside it is recorded. **Comparing:** without `--client`, `verify` compares with the retail baselines
-only (none: `no stored retail baseline; give --client`); a stored build is compared with when named
+only (none: `no stored retail baseline; give --client`), a stored run of a build of ours as `--run` too (only a
+stored retail run's own client is taken from its manifest); a stored build is compared with when named
 (`--client next-transitional-<8 hex>`). Declared deviations (`deviations.py`) apply between a stored build of ours
 and retail or client-exact as between two runs, never between a build and itself.
 

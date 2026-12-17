@@ -39,8 +39,8 @@ SHA-256, the server scenario, the det switches, the run's health and whether the
 capture --exe PATH stores that build's runs, under the same method and rules: what is compared before storing is the
 build against itself, so no declared deviation applies. The exe needs its .map's det switches (detswitches.py), and
 the manifest's client names the exe's file, SHA-256, .map's SHA-256 and the REVISION.txt beside it, if any. A run
-compared with the store without --client is compared with the retail baselines only: name a stored build with
---client to compare with it.
+compared with the store without --client is compared with the retail baselines only (a stored run of a build of ours
+too): name a stored build with --client to compare with it.
 
 Exact runs have no spread, so a --det folder has no noise.json: exact.json records that its stored runs are
 identical, and verify checks it covers them. verify checks every stored file against its manifest's SHA-256 (a Git
@@ -816,6 +816,13 @@ def oracle_only(holders, client):
     if client:
         return holders
     return [h for h in holders if h[0].startswith('retail-')]
+
+
+def verify_client(named, man):
+    """The stored client a verify compares with: NAMED (--client), else a stored retail run's own. A stored build of
+    ours names none, so oracle_only gives it retail: never its own sibling runs unasked."""
+    own = ((man or {}).get('client') or {}).get('name') or ''
+    return named or (own if own.startswith('retail-') else None)
 
 
 def no_baseline(client):
@@ -3227,11 +3234,11 @@ def verify_run(args):
     import e2e
     store = store_root(args)
     dirs, man = _run_input(args.run)
-    if man is None:                     # an e2e run (a stored run is retail)
+    if man is None:                     # an e2e run: its exe's age (a stored run's build is not checked)
         exe, retail = run_exe(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
             return 2
-    client = args.client or (man and man['client']['name'])
+    client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     found = [(c, e, s, d) for c, e, s, d in scenario_dirs(store)
              if (not client or c == client) and (not env or e == env)]
@@ -3778,7 +3785,7 @@ def verify_exact_run(args):
         exe, retail = run_exe(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
             return 2
-    client = args.client or (man and man['client']['name'])
+    client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     names = [n for n in results if not args.names or n in args.names]
     if not names:
