@@ -526,6 +526,28 @@ them differs in LOGIN byte 128 alone, every shot, draw log and audio item equal.
 The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
 logs or audio (section 11 of the test plan, items 1 and 2).
 
+### The texture matrices' unread columns (draw logs, `drawmask.py`)
+
+The draw logs have one such rule, `tools/harness/drawmask.py` (`MASKS`), applied by the exact comparison
+(`baseline.py drawlog_exact_diff`: `verify --exact`, `compare-runs`, detrun) to retail and ours alike, under the same
+review as `pktmask.MASKS`.
+
+| Field | Rule | When | Why the device never reads it |
+|---|---|---|---|
+| a draw's `texm` `m` / `m_bits` (a stage's `D3DTS_TEXTUREn`, in `D3DMATRIX` order `_11 _12 _13 _14 _21 ... _44`) | `unread_columns`: the columns from COUNT on, elements `4r + c` for `c >= COUNT` | the stage's `TEXTURETRANSFORMFLAGS` is `COUNT1`, `COUNT2` or `COUNT3` (1-3), without `PROJECTED`; the flags and `TEXCOORDINDEX` are compared before any element | the fixed-function texture transform multiplies the stage's input, a row vector (the texture coordinates, or with `TCI_CAMERASPACEPOSITION` the generated camera-space position `x y z 1`), by the matrix and hands the rasterizer the first COUNT components of the result; component `c` is the input dotted with column `c` (`m[c]`, `m[4+c]`, `m[8+c]`, `m[12+c]`). So under `COUNT2` columns 2 and 3 (`m[2,3,6,7,10,11,14,15]`) are never read, whatever the input. `COUNT4`, `PROJECTED` (it divides by the last component passed on) and any other flags mask nothing |
+
+**Evidence** (EnB-TestBench #38; `sp_land`, `sp_land_pld`, retail x2 each under `--det --testserver live/NAME`,
+2026-12-16, `.work/p8b/det1`, `.work/p8b/texm_evidence.py`): 920 texm records compared (696 and 224). Every one has
+`ttf` 2 (`COUNT2`); stages 0 and 1, `tci` 0, 1, 2, `0x10000` (camera-space normal), `0x20000` (camera-space position),
+`0x30000` (reflection vector), FVFs `0x12`, `0x112`, `0x152`, `0x212`, `0x252`, `0x312`. One differs between the two
+runs, in every pair and in both scenarios: draw 42's stage 1 (the launch pad's and the surface's effect: FVF `0x252`,
+`XYZ | NORMAL | DIFFUSE | TEX2`, `tci 0x20000`, the camera-space position), at `m[2]`, `m[6]`, `m[10]`, `m[11]`,
+`m[14]`, `m[15]`: bit patterns `0x04cf5c10` against `0x0104d1b0`, `0x04bd0050` against `0x04d30050` and the like, heap
+and stack addresses read as floats (1e-36 and smaller), never written by the client. All six lie in columns 2 and 3; the
+same draw's columns 0 and 1 and every other draw's whole matrix are equal, and the shots are pixel-equal (9 and 4).
+With the rule both scenarios are SAME, retail against retail (`unread_columns` is the only rule; `test_baseline.py`
+`TextureMatrices` holds it: an unread element differing is equal, a read one or other flags is not).
+
 ### Declared deviations (not masks)
 
 A mask says a byte is garbage in both clients. A **deviation** says one build sends something else on purpose, and it
@@ -820,24 +842,22 @@ included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the pro
    stage 1's texture transform with D3DTTFF_COUNT2 and camera-space-position texgen, so the device reads the matrix's
    first two columns only. The unwritten elements m[2], m[6], m[10], m[11], m[14], m[15] hold pointer-like stack values
    (0x07xxxxxx, 0x0cxxxxxx) that change from run to run; the pixels are equal. That is garbage the client never reads.
-   A draw-log rule for the unread columns of a COUNT2 texture matrix would need review (section 10's rule for masks):
-   not added.
+   Since 2026-12-17 a reviewed draw-log rule leaves them out (`drawmask.py`, section 10's "The texture matrices'
+   unread columns", EnB-TestBench #38): both scenarios SAME.
 5. **A comparison fault, fixed (logcmp.py).** The server's own loopback address was masked in every payload, and a
    recorded ITEM_BASE (sb_vendor) holds `04 00 00 7f` by chance: masked in the run whose server sat at 127.0.0.4 and
    not in the other, it read as a difference in a message the server sent. The address is now masked only in
    GLOBAL_AVATAR_LIST and CLIENT_REDIRECT, byte-aligned. Stored runs are unaffected (none held such bytes).
 
-Not moved, each for its own reason:
+Not moved on 2026-12-16, each for its own reason (all taken up on 2026-12-17: "The remainder" below):
 - **sb_vault_ops**: the vault's withdraw drag (`down`, a quiet wait, `up` 90 frames later) sends no INVENTORY_MOVE
-  under `--det`, in every run; the deposit drag before it does. The drag's input timing under the frame schedule is to
-  be looked at; written, not stored before either.
-- **sp_land_cam7, sp_land_pld_all**: their recordings failed on Net-7 (a CAMERA_CONTROL payload and a
-  SERVER_HANDOFF that need a Net-7 change, test-plan section 4.11).
+  under `--det`, in every run; the deposit drag before it does.
+- **sp_land_cam7, sp_land_pld_all**: their recordings failed on Net-7.
 - **ui_chardecal_secret**: every client crashes in the decal library (its expected result); no exact baseline is
   stored for a crash.
 - **ui_charcreate, ui_charname, ui_charcreator**: character creation needs the global server's answers recorded
   (Net-7's name refusals), the created character's entry, and the Creator's `Avatar<N>.dat`; `ts_charcreate` covers
-  UI-01's path. Not started.
+  UI-01's path.
 
 ### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
 
