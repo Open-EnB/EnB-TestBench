@@ -88,7 +88,7 @@
 ** the main thread's timed waits and sleeps moves the clock, the main thread waits until the loader is parked and the
 ** background queue is empty: every task queued until then is loaded before the virtual clock moves, so the
 ** foreground step (TextureLoader::Update, main thread) finds the same tasks done at the same frame in every run. A
-** wait over 2 real seconds is given up (counted, logged).
+** wait over GIVEUP_MS (30 real seconds; 2 until 2026-12-16) is given up (counted, logged).
 ** One-shot workers (D3D8SHOT_BARRIER_EXIT): LandClass::Update_Lightmap_Threaded (0x46DDD0) creates its worker and
 ** polls WaitForSingleObject(thread, 0) every frame, the first time right after CreateThread. Such a thread finishes,
 ** as the main thread sees it, exactly at the first Present after its creation: a zero-timeout wait on its handle in
@@ -104,7 +104,7 @@
 ** BASE + its timeout, BASE being the clock when it was created (its first wait; the main thread's CreateThread call,
 ** read before the thread runs) or when its last pass was let go. It stays parked (a real wait on its event and the
 ** layer's own) until a Present of the main thread finds the clock at or past that: the main thread then lets it go and
-** waits (real time, 2 s at most, a give-up logged) until it is parked again or gone. So every pass, and every
+** waits (real time, GIVEUP_MS at most, a give-up logged) until it is parked again or gone. So every pass, and every
 ** Release_Later it makes, falls at the same Present in every run and in every exe. Its event (End_Delayed_Release_
 ** Thread, at shutdown) still ends it at once. rand() is the static CRT's per-thread one (_getptd()->_holdrand, set to
 ** 1 by _initptd in _beginthread: 0xA2E19E), so the timeouts are 2041, 2467, 2334, ... in every run. A thread created
@@ -614,6 +614,12 @@ static int Main_Sleep(DWORD ms)
 	return 1;
 }
 
+/* How long a barrier waits in real time for a thread before it gives up (counted, logged: real time let in). 2 s
+   until 2026-12-16: under a loaded host (16 CPU burners beside 10 clients, #36) one loader task took longer, and
+   the give-up let that run's main thread on before the task was done. A wait as long as the host needs keeps the
+   frames; the bound only keeps a hung thread from hanging the program */
+#define GIVEUP_MS	30000
+
 /* the frame barrier: the main thread waits until the loader is parked with nothing queued (real time, bounded) */
 static void Barrier(void)
 {
@@ -629,9 +635,9 @@ static void Barrier(void)
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
 		if (LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue) break;
 		QueryPerformanceCounter(&t);
-		if ((t.QuadPart - t0.QuadPart) * 1000 / RealFreq.QuadPart > 2000) {
+		if ((t.QuadPart - t0.QuadPart) * 1000 / RealFreq.QuadPart > GIVEUP_MS) {
 			BarrierTimeouts++;
-			Clog("barrier: the loader not parked after 2 s at Present %lu (parked %ld, queue %s): given up\n", Presents,
+			Clog("barrier: the loader not parked after %d s at Present %lu (parked %ld, queue %s): given up\n", GIVEUP_MS / 1000, Presents,
 				LoaderParked, *(volatile DWORD *)LoaderQueue == LoaderQueue ? "empty" : "not empty");
 			break;
 		}
@@ -859,7 +865,7 @@ static DWORD Release_Wait(HANDLE h, DWORD ms, DWORD ra)
 	return r;
 }
 
-/* a real wait (2 s at most) until the release thread is parked again or gone; 0 on a give-up */
+/* a real wait (GIVEUP_MS at most) until the release thread is parked again or gone; 0 on a give-up */
 static int Release_Parked_Wait(LARGE_INTEGER *t0)
 {
 	LARGE_INTEGER t;
@@ -868,7 +874,7 @@ static int Release_Parked_Wait(LARGE_INTEGER *t0)
 		if (RelParked || RelGone) return 1;
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
 		QueryPerformanceCounter(&t);
-		if ((t.QuadPart - t0->QuadPart) * 1000 / RealFreq.QuadPart > 2000) return RelParked || RelGone;
+		if ((t.QuadPart - t0->QuadPart) * 1000 / RealFreq.QuadPart > GIVEUP_MS) return RelParked || RelGone;
 	}
 }
 
@@ -887,7 +893,7 @@ static void Release_Pass(void)
 		QueryPerformanceCounter(&t0);
 		if (!Release_Parked_Wait(&t0)) {
 			RelGiveUps++;
-			Clog("release: the thread created at frame %lu not parked 2 s after Present %lu: given up\n", RelBornFrame, Presents);
+			Clog("release: the thread created at frame %lu not parked %d s after Present %lu: given up\n", RelBornFrame, GIVEUP_MS / 1000, Presents);
 		}
 	}
 	EnterCriticalSection(&Lock);
@@ -1685,6 +1691,17 @@ void Detclock_Init(HMODULE self)
 void Detclock_Hold(int on)
 {
 	InterlockedExchange((LONG *)&WatchHeld, on ? 1 : 0);
+}
+
+int Detclock_Thread_Kind(void)
+{
+	DWORD tid;
+	if (!Mode) return 0;
+	tid = GetCurrentThreadId();
+	if (tid == MainTid) return 'm';
+	if (LoaderTid && tid == LoaderTid) return 'l';
+	if (RelTid && tid == RelTid) return 'r';
+	return 't';
 }
 
 void Detclock_Present(void)

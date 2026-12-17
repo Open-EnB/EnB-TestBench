@@ -883,7 +883,11 @@ _OWN_OPEN = re.compile(r'^CreateFileA\("[^"]*stubs\.log"', re.I)
 # d3d8shot.c Stable_Present's line: the screen's 2D layer drew the same for a while with no input since; an event,
 # not a file open, so it leaves wait-quiet's quiet alone
 _STABLE_LINE = re.compile(r'^frame \d+: draws stable ')
-_STAMP = re.compile(r'^\s*\d+ @(\d+) ')
+# the stamps file: '@N ' the frame a line was logged in; '@N/K ' a line of another thread than the main one
+# (d3d8shot.c Log, detclock.h Detclock_Thread_Kind): 'l' the texture loader and 'r' WWAudio's release thread act only
+# at frames the barriers fix, 't' is any other thread, stamped when it happened to run (real time: #36)
+_STAMP = re.compile(r'^\s*\d+ @(\d+)(?:/([a-z]))? ')
+REALTIME_THREADS = ('t',)
 _HARNESS_LINE = re.compile(r'^frame \d+: (?:%s)\b' % '|'.join(framesched.EXCLUDED))
 
 
@@ -1057,9 +1061,11 @@ class Events:
                             self._frame = self.frame_fn() if self.frame_fn else 0
                             if src == 'proxy':      # d3d8shot.log: '%10lu ' (GetTickCount) before each line
                                 m = _STAMP.match(l)
+                                realtime = False
                                 if m:               # the stamps file: '@N ' the frame it was logged in
                                     self._frame = int(m.group(1))
-                                l = re.sub(r'^\s*\d+ (?:@\d+ )?', '', l, count=1)
+                                    realtime = m.group(2) in REALTIME_THREADS
+                                l = re.sub(r'^\s*\d+ (?:@\d+(?:/[a-z])? )?', '', l, count=1)
                                 if _OWN_OPEN.match(l):
                                     continue
                                 if self.frame_fn and _STABLE_LINE.match(l):
@@ -1080,7 +1086,9 @@ class Events:
                                 l = audio_event_line(l)
                                 if l is None:
                                     continue
-                            if self.frame_fn and not (src == 'proxy' and _HARNESS_LINE.match(l)):
+                            # wait-quiet's lines: not the harness's own, and not a line another thread logged at a
+                            # real moment (its stamp varies run to run, so would the quiet's frame)
+                            if self.frame_fn and not (src == 'proxy' and (_HARNESS_LINE.match(l) or realtime)):
                                 self.src_frames.setdefault(src, []).append(self._frame)
                             self._emit(now, src, l)
                             kept = True

@@ -332,9 +332,12 @@ register's exact value and the float an `fstp dword` would store), `probelog.py 
 sessions differ, so `compare-runs` stops at the first matrix. `python tools/harness/disccmp.py OURS RETAIL` compares
 only the discrete layers: packets per scenario (the test server's log), each shot's draw log as draw signatures
 (call, primitive type and counts, stride, FVF, texture content hashes, integer render and stage states) and
-audio.jsonl's events per frame without their float fields (volume/pan/rate apart). `disccmp.py --against RETAIL OLD
-NEW` is the regression check of a primitive change: what NEW newly differs in that OLD did not (exit 1), and what
-it newly matches (unit tests: `tools/harness/test_disccmp.py`).
+audio.jsonl's events per frame without their float fields (volume/pan/rate apart), and the file opens per frame as
+a multiset (gate G2a, 2026-12-16: `d3d8shot_stamps.log`'s `CreateFileA("...", ...) = ok|failed` lines, the stub
+log's own left out; the order inside a frame is the texture loader's interleaving with the main thread and is not
+compared, which opens a frame has is; lines of a thread on real time, `@N/t`, are counted apart and not compared).
+`disccmp.py --against RETAIL OLD NEW` is the regression check of a primitive change: what NEW newly differs in that
+OLD did not (exit 1), and what it newly matches (unit tests: `tools/harness/test_disccmp.py`).
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
 `PredictiveLODOptimizerClass::Optimize_LODs` (ww3d2 predlod.cpp) in those frames to `lodtrace.txt` in the run folder
 (`D3D8SHOT_LODTRACE_FILE=PATH` another file): at its entry the max_cost argument, TotalCost and NumObjects, then for
@@ -714,7 +717,11 @@ On under `D3D8SHOT_CLOCK=virtual` / `virtual-fast` or `ENB_E2E_FRAMES=1` (`ENB_E
 `record` never). e2e then appends its input and shots to `input.queue` in the run folder, one entry a line with its
 frame, and the proxy posts each at the Present before that frame, in file order (`d3d8shot.c` `D3D8SHOT_QUEUE`).
 The proxy also writes `d3d8shot_stamps.log` (the log's lines with `@FRAME`: e2e's `proxy` source then) and keeps the
-frame count in shared memory (`D3D8SHOT_FRAMEMAP`). `framesched.py`'s header says how a step's frame is derived;
+frame count in shared memory (`D3D8SHOT_FRAMEMAP`). Under the clock layer a line another thread than the main one
+logged reads `@FRAME/K` (2026-12-16): `l` the texture loader and `r` WWAudio's release thread, which act only at
+frames the barriers fix (the loader's file opens are stamped with the frame whose barrier waits for them, the same
+in every run), and `t` any other thread, stamped when it happened to run: `wait-quiet` does not count `t` lines. In
+the station and space sets none has come up (every open is the main thread's or the loader's). `framesched.py`'s header says how a step's frame is derived;
 `at N` / `after N` in a scenario give one (e2e.py's header). A step queued after its frame is noted `LATE` in
 `e2e.log` and `schedule: LATE` in the proxy's log: that run's frames differ from the others.
 
@@ -723,7 +730,9 @@ client may draw, and the proxy holds the client at the Present before a frame pa
 clock stands) until e2e raises it. Outside a wait the limit is the frame before the earliest the next step can
 target, so a step is queued before its frame whatever e2e's own pace (the default set's 1-frame jitter of
 2026-12-16 was such LATE steps: a key 3 frames after a shot, a move after an expect-ink); inside a wait it runs 30
-frames past what e2e has seen. Held, the proxy answers gadget lookups (and only then: the probe's frame is the
+frames past what e2e has seen, until the wait is satisfied: from then on the limit is the frame before the next
+step's (a loaded host let the client run a lease past the frame it was held at while e2e decided, and the next click
+went out LATE: 2026-12-16, #36). Held, the proxy answers gadget lookups (and only then: the probe's frame is the
 schedule's). `hold.txt` in the run folder lists each hold (frame, the limit that released it, real ms);
 `D3D8SHOT_HOLD_MAX` (ms, default 300000) bounds one. The draws-stable line under the virtual clock counts virtual ms
 and names textures by their creation serial, not their pointer (the slot-click split of `ts_account`:
@@ -1091,6 +1100,17 @@ on the virtual clock:
   as retail) and `tutorial.dat` (2) opens were missing and play1's `play1_entered` shot moved by 4 frames.
   Retail (VC6 CRT) and client-exact import `CreateFileW` and called it 0 times in the default set
   (2026-12-16), so their logs are unchanged.
+
+* **A lost D3D device (Open-EnB/EnB-TestBench#36).** The host can take every D3D device on the machine at once
+  (builder live's and probe37's batches of 2026-12-16: every client running lost it at the same real tick, not one
+  of them caused it; 16 CPU burners beside 10 clients did not). The client then sleeps on the real clock until it
+  can reset (`DX8Wrapper::End_Scene`'s `Sleep_Ms(200)`, `KernelClass::Run_One_Cycle`'s task-interval sleeps while
+  it cannot render): 1.7-2.2 virtual seconds at a frame the host chose, and every later step on other frames (the
+  login shot at 956 / 964 / 976 for 967, play1's sessions 101 frames off, sp_flight's warp end). Under the virtual
+  clock the proxy now waits the loss out inside the failed Present (`D3D8SHOT_LOSTWAIT`, d3d8shot.c), so the client
+  resets at once and never sleeps on it; the reset itself still falls at the host's frame, so detrun counts
+  `device_lost` (`Present failed ... (device lost` in d3d8shot.log) and capture runs such a run again.
+  `D3D8SHOT_LOSE_AT=FRAME:MS` simulates one in a single client.
 
 * **The stub log's own opens are not the game's (e2e `wait-quiet proxy`).** Our client tees each
   `G_ASSERT` / `FAIL_IF` into stubs.log, and `Stub_Log_Line` opens the file once a line, so d3d8shot.log

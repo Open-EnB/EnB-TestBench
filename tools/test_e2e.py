@@ -166,6 +166,23 @@ class EventsTest(unittest.TestCase):
         self.assertEqual([l[1:] for l in ev.lines], [('antprox', 'one'), ('antprox', 'two'),
                                                      ('stubs', 'STUB first call: gen X')])
 
+    def test_stamps_thread_kinds(self):
+        """d3d8shot's stamps file: '@N ' the main thread, '@N/K ' another; a 't' line (a thread on real time, #36)
+        is an event but not one wait-quiet counts; the loader's ('l') and the release thread's ('r') are"""
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, 'd3d8shot_stamps.log')
+        ev = e2e.Events({'proxy': p}, clock=lambda: 0.0, frame=lambda: 999)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write('  410680078 @195 CreateFileA("a.dds", R, disposition 3) = ok\n'
+                    '  410680079 @196/l CreateFileA("b.dds", R, disposition 3) = ok\n'
+                    '  410680080 @197/t CreateFileA("c.mp3", R, disposition 3) = ok\n'
+                    '  410680081 @198/r CreateFileA("d.wav", R, disposition 3) = ok\n')
+        ev.poll()
+        self.assertEqual([x[2] for x in ev.lines], [f'CreateFileA("{n}", R, disposition 3) = ok'
+                                                    for n in ('a.dds', 'b.dds', 'c.mp3', 'd.wav')])
+        self.assertEqual(ev.line_frames, [195, 196, 197, 198])
+        self.assertEqual(ev.src_frames['proxy'], [195, 196, 198])
+
     def test_find_from_mark_and_source(self):
         lines = [(0, 'antprox', 'received START_ACK'), (1, 'stubs', 'CRASH: code C0000005'),
                  (2, 'antprox', 'received START_ACK again')]
