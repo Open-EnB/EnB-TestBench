@@ -566,7 +566,8 @@ under the virtual clock and the network gate, with results byte-equal to serial 
 | The debug-message port (`-ENABLE_MESSAGES`) | The client listens on the first free TCP port of 9999-10009 without SO_REUSEADDR; `msglisten.py --pid` finds each client's by its pid. |
 | The frame counter, schedule and stamps (framesched) | A named mapping per run (`enb-frame-<pid>-<ns>`), files in the run folder. |
 | The output folders | detrun's batch folder has one folder per run label; e2e's session folders are made with `makedirs` and a counter, so two sessions in one second do not share one. |
-| Not separable | The Creator's `Avatar<N>.dat` (`creator-avatar:` scenarios, Common AppData) and a live Net-7 database (battery.py, `--live`): such runs stay exclusive. |
+| The Character and Starship Creator's `Avatar<N>.dat` (Common AppData, read by every client's character select for its empty slots) | The run folder's `creator` (`D3D8SHOT_CREATOR`, clientrun.py `use_proxy`; d3d8shot.c sends the client's opens of the machine's folder there). Before 2026-12-17 one folder for the machine: another run's `creator-avatar:` file gave a run a fourth avatar at character select (#45, #20; docs/determinism-census.md). |
+| Not separable | A live Net-7 database (battery.py, `--live`): such runs stay exclusive. |
 
 **The lock** (`tools/harness/clientlock.py`, installed over the coordinator's copy 2026-12-16; the old one kept as
 `clientlock.py.bak-20261216-exclusive`): `clientlock.py ID -- CMD` holds the machine alone as before; `clientlock.py ID
