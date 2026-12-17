@@ -109,6 +109,55 @@ class DrawTraceTest(unittest.TestCase):
         self.assertIn('first difference in presence (a draw only one has): frame 2', out.getvalue())
         self.assertIn('first s0 offset difference: frame 3', out.getvalue())
 
+    def test_vertex_hashes(self):
+        """D3D8SHOT_DRAWTRACE_VERTS's v: field: the first frame a paired draw reads other positions or colours."""
+        def vtrace(rows):
+            out = ['# d3d8shot-drawtrace 1 1 9\n', 'T 0 h0 64 64 22 7\n', 'T 1 h1 64 64 22 7\n']
+            for n, vs in rows.items():
+                for i, v in enumerate(vs):
+                    out.append(f'D {n} {i} DIP 4 4 12 44 594 {i % 2} -1 w v 0 0 0 - - {v}\n')
+                out.append(f'F {n} {len(vs)}\n')
+            return ''.join(out)
+        a = {1: ['v:aa:c1:ii:12', 'v:bb:c2:ii:12'], 2: ['v:aa:c1:ii:12', 'v:bb:c2:ii:12'],
+             3: ['v:aa:c1:ii:12', 'v:bb:c2:ii:12']}
+        b = {1: ['v:aa:c1:ii:12', 'v:bb:c2:ii:12'], 2: ['v:aa:c9:ii:12', 'v:bb:c2:ii:12'],
+             3: ['v:ab:c1:ii:12', 'v:-']}
+        a, b = self.write('a', vtrace(a)), self.write('b', vtrace(b))
+        (n, draws), _, _ = drawtrace.frames(a)
+        self.assertEqual(draws[0].vx, 'v:aa:c1:ii:12')
+        first, counts, unhashed = drawtrace.vertex_differences(a, b)
+        self.assertEqual({k: v[0] for k, v in first.items()}, {'col': 2, 'pos': 3})
+        self.assertEqual([x.i for x, _ in first['col'][1]], [0])
+        self.assertEqual((counts[1], counts[2], counts[3], unhashed), ((2, 0, 0, 0), (2, 0, 1, 0), (2, 1, 0, 0), 1))
+        first, _, _ = drawtrace.vertex_differences(a, b, keep=lambda d: d.tex0 == 'h1/64x64')
+        self.assertEqual(first, {})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(drawtrace.main(['verts', a, b, '--tex', 'h0']), 0)
+        self.assertIn('first difference in vertex colours: frame 2, 1 of 1 paired draws', out.getvalue())
+        self.assertIn('first difference in vertex positions: frame 3', out.getvalue())
+
+    def test_lines_without_the_vertex_field_read_as_before(self):
+        (n, draws), = drawtrace.frames(self.write('a', trace({1: [(PLANET, '-', 'v1')]})))
+        self.assertEqual(draws[0].vx, '')
+        self.assertIsNone(drawtrace.vfields(draws[0]))
+
+    def test_peeks_first_difference(self):
+        def ptrace(rows):
+            out = ['# d3d8shot-drawtrace 1 1 9\n']
+            for n, vals in rows.items():
+                out += [f'M {n} 00c40840 {v}\n' for v in vals]
+                out.append(f'F {n} 0\n')
+            return ''.join(out)
+        a = self.write('a', ptrace({1: ['0100', 'aa'], 2: ['0200', 'aa'], 3: ['0300', 'ab']}))
+        b = self.write('b', ptrace({1: ['0100', 'aa'], 2: ['0201', 'aa'], 3: ['0301', 'ab']}))
+        self.assertEqual(drawtrace.peeks(a)[2], ['0200', 'aa'])
+        lines = []
+        self.assertEqual(drawtrace.report_peek(a, b, say=lines.append), 0)
+        self.assertIn('peek 0: first differs at frame 2: A 0200 B 0201; frame 1: A 0100 B 0100; 2 frames differ', lines)
+        self.assertIn('peek 1: equal in every frame', lines)
+        self.assertEqual([n for n, _ in drawtrace.frames(a)], [1, 2, 3])
+
 
 if __name__ == '__main__':
     unittest.main()

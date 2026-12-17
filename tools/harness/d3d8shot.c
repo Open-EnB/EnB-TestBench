@@ -25,6 +25,13 @@
 **   D3D8SHOT_DRAWTRACE FIRST-LAST: a compact line per draw call of every frame FIRST..LAST (frames numbered as the
 **                   shots are) to D3D8SHOT_DRAWTRACE_FILE (default <D3D8SHOT_DIR>\drawtrace.txt), for comparing two
 **                   runs frame by frame (tools/harness/drawtrace.py; the format at Trace_Draw). Off: nothing changes
+**   D3D8SHOT_DRAWTRACE_VERTS 1: each draw trace line also hashes what the draw reads of its vertices (positions,
+**                   diffuse colours) and indices, so a particle drawn with the same state but another colour or place
+**                   shows (the 'v:' field at Trace_Draw). It shadows the buffers from the start as D3D8SHOT_DUMP=0
+**                   does. Off (default): the lines are as before
+**   D3D8SHOT_DRAWTRACE_PEEK ADDR:LEN[,ADDR:LEN...] (hex address, decimal length up to 64; at most 8): with the draw
+**                   trace, the program's memory there at the end of each traced frame as an 'M' line (a static such as
+**                   a random generator's state, from the exe's map; the address is the exe's own). Off: no M lines
 **   D3D8SHOT_LODTRACE FIRST-LAST: PredictiveLODOptimizerClass::Optimize_LODs at its entry and its exit in every frame
 **                   FIRST..LAST: max_cost, TotalCost, NumObjects and each object of its array (pointer, vtable, LOD level,
 **                   cost, value, post-increment value) before and after, to D3D8SHOT_LODTRACE_FILE (default
@@ -217,7 +224,9 @@ static void Stable_View(const float *m);
 
 /* The draw trace (D3D8SHOT_DRAWTRACE; defined at Trace_Draw) */
 static int				TraceOn = 0;			/* the frame being drawn is one of the range */
-static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride);
+static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride, UINT first,
+	const void *data, const void *idx, UINT idxfmt);
+static int				TraceVerts = 0;			/* D3D8SHOT_DRAWTRACE_VERTS=1: the 'v:' field */
 static void Trace_Forget(void *tex);
 
 /* The UI layout query (d3d8shot_ui.c, test-plan C7): a trigger line 'gadgets ...' */
@@ -504,7 +513,9 @@ static void Close_Dump(void)
 /*
 ** The 32-bit textures (A8R8G8B8, X8R8G8B8) a dumped frame draws with are saved once each as
 ** tex_<frame>_<pointer>.bmp (level 0, 24-bit, alpha dropped), read with LockRect(READONLY): this
-** works for managed textures (WW3D's), whose system-memory copy the runtime keeps.
+** works for managed textures (WW3D's), whose system-memory copy the runtime keeps. The DXT1-5 ones
+** are saved as tex_<frame>_<pointer>.dds: a DDS header and level 0's blocks as the program sees them
+** (tools/harness/texname.py names a file by them; a recoloured texture keeps its source's indices).
 */
 #define SLOT_TEX_LOCKRECT		16
 #define SLOT_TEX_UNLOCKRECT		17
@@ -515,6 +526,42 @@ static int				SavedTextureCount = 0;
 
 #define SLOT_TEX_GETSURFACELEVEL	15
 typedef HRESULT (STDMETHODCALLTYPE *GetSurfaceLevelType)(void *, UINT, void **);
+
+/* a DXT texture's level 0 as a .dds file (managed textures only: LockRect READONLY) */
+static void Save_Texture_Dds(void *tex, const SurfaceDesc *d)
+{
+	LockedRect lr;
+	DWORD head[32];
+	char name[MAX_PATH];
+	FILE *fp;
+	UINT block = d->Format == 0x31545844 ? 8 : 16, row = ((d->Width + 3) / 4) * block, rows = (d->Height + 3) / 4, y;
+	if (FAILED(((TexLockRectType)VT(tex, SLOT_TEX_LOCKRECT))(tex, 0, &lr, NULL, 0x10 /* READONLY */))) {
+		Log("texture %p: not readable as DXT\n", tex);
+		return;
+	}
+	_snprintf(name, sizeof(name) - 1, "%s\\tex_%05d_%p.dds", Dir, DumpFrame, tex);
+	name[sizeof(name) - 1] = 0;
+	fp = fopen(name, "wb");
+	if (fp) {
+		memset(head, 0, sizeof(head));
+		head[0] = 0x20534444;				/* "DDS " */
+		head[1] = 124;
+		head[2] = 0x1 | 0x2 | 0x4 | 0x1000 | 0x80000;	/* CAPS HEIGHT WIDTH PIXELFORMAT LINEARSIZE */
+		head[3] = d->Height;
+		head[4] = d->Width;
+		head[5] = row * rows;
+		head[7] = 1;						/* one level */
+		head[19] = 32;
+		head[20] = 0x4;						/* DDPF_FOURCC */
+		head[21] = d->Format;
+		head[27] = 0x1000;					/* DDSCAPS_TEXTURE */
+		fwrite(head, sizeof(head), 1, fp);
+		for (y = 0; y < rows; y++) fwrite((const unsigned char *)lr.Bits + lr.Pitch * (int)y, row, 1, fp);
+		fclose(fp);
+		Log("texture %p (%ux%u, format %08x) saved: %s\n", tex, d->Width, d->Height, d->Format, name);
+	}
+	((TexUnlockRectType)VT(tex, SLOT_TEX_UNLOCKRECT))(tex, 0);
+}
 
 static void Save_Texture(void *dev, void *tex, const SurfaceDesc *d)
 {
@@ -532,7 +579,13 @@ static void Save_Texture(void *dev, void *tex, const SurfaceDesc *d)
 	for (i = 0; i < SavedTextureCount; i++) {
 		if (SavedTextures[i] == tex) return;
 	}
-	if (SavedTextureCount >= 256 || (d->Format != 21 && d->Format != 22)) return;
+	if (SavedTextureCount >= 256) return;
+	if (d->Format >= 0x31545844 && d->Format <= 0x35545844 && (d->Format & 0xFFFFFF) == 0x545844) {
+		SavedTextures[SavedTextureCount++] = tex;
+		Save_Texture_Dds(tex, d);
+		return;
+	}
+	if (d->Format != 21 && d->Format != 22) return;
 	SavedTextures[SavedTextureCount++] = tex;
 	if (FAILED(((TexLockRectType)VT(tex, SLOT_TEX_LOCKRECT))(tex, 0, &lr, NULL, 0x10 /* READONLY */))) {
 		/* a default-pool texture: copy level 0 into an image surface first, as the back buffer */
@@ -1149,9 +1202,19 @@ static void Stable_Present(void)
 **       world matrix's translation (%.9g); s0 / s1 are '-' when that stage's TEXTURETRANSFORMFLAGS is DISABLE, else
 **       flags:m8,m9:dec8,dec9:hash, the D3DTS_TEXTUREn matrix's m[8] and m[9] (the offsets of a 2D transform) as
 **       bits (8 hex digits) and %.9g, and FNV-1a 32 of its 16 floats
+**       With D3D8SHOT_DRAWTRACE_VERTS=1 one more field, v:pos:col:idx:n, what the draw reads: pos the FNV-1a 32 of
+**       its vertices' positions (each vertex's first 12 bytes, 16 for XYZRHW), col of their diffuse colours (the
+**       D3DFVF_DIFFUSE dword; '-' without one), idx of its indices as 32-bit values ('-' for DP / DPUP), n the
+**       vertices hashed. DIP and DP read the stream 0 buffer's shadow (vertices min index.. + count from the base
+**       vertex; DP start..), DIPUP / DPUP the program's own pointers. 'v:-' when a buffer has no shadow (created
+**       before the device was hooked) or a range falls outside it.
 **   F frame draws      after a frame's draws: the frame presented and how many draws it had (0: none)
+**   M frame addr hex   before the F line, with D3D8SHOT_DRAWTRACE_PEEK: LEN bytes at addr (hex, '-' unreadable)
 */
 static FILE *			TraceFile = NULL;
+#define TRACE_PEEKS		8
+static struct { DWORD Addr; int Len; } TracePeeks[TRACE_PEEKS];
+static int				TracePeekCount = 0;
 static int				TraceFirst = 0, TraceLast = 0;
 static int				TraceDraws = 0;			/* this frame's */
 static long				TraceTotal = 0;
@@ -1217,7 +1280,75 @@ static void Trace_Stage(void *dev, int stage, char *out)
 		Fnv(2166136261UL, m, sizeof(m)));
 }
 
-static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
+/* the position size of an FVF (12 XYZ, 16 XYZRHW, 12 + 4 per blend weight); 0: not one we read */
+static UINT Fvf_Pos(DWORD fvf)
+{
+	DWORD p = fvf & 0x00E;
+	return p == 0x002 ? 12 : p == 0x004 ? 16 : p >= 0x006 ? 12 + 4 * ((p - 0x004) / 2) : 0;
+}
+
+/* 'v:pos:col:idx:n' of one draw (D3D8SHOT_DRAWTRACE_VERTS): vb the vertices it reads (n of stride bytes, NULL:
+   unknown), ib its indices (count of them, 2 or 4 bytes each; NULL: none) */
+static void Trace_Verts(DWORD fvf, const unsigned char *vb, UINT n, UINT stride, const unsigned char *ib, UINT count,
+	UINT isz, char *out)
+{
+	UINT k, possize = Fvf_Pos(fvf), col = 0;
+	unsigned long hp = 2166136261UL, hc = 2166136261UL, hi = 2166136261UL;
+	int hascol = (fvf & 0x040) != 0;
+	if (!vb || !possize || stride < possize) { strcpy(out, "v:-"); return; }
+	col = possize + ((fvf & 0x010) ? 12 : 0) + ((fvf & 0x020) ? 4 : 0);	/* after the position, normal, point size */
+	if (hascol && col + 4 > stride) hascol = 0;
+	for (k = 0; k < n; k++) {
+		hp = Fnv(hp, vb + k * stride, (int)(possize == 16 && (fvf & 0x00E) == 0x004 ? 16 : 12));
+		if (hascol) hc = Fnv(hc, vb + k * stride + col, 4);
+	}
+	if (ib) {
+		for (k = 0; k < count; k++) {
+			UINT v = isz == 4 ? ((const UINT *)ib)[k] : ((const unsigned short *)ib)[k];
+			hi = Fnv(hi, &v, 4);
+		}
+	}
+	sprintf(out, "v:%08lx:", hp);
+	if (hascol) sprintf(out + strlen(out), "%08lx:", hc);
+	else strcat(out, "-:");
+	if (ib) sprintf(out + strlen(out), "%08lx:%u", hi, n);
+	else sprintf(out + strlen(out), "-:%u", n);
+}
+
+/* the 'v:' field of a draw from the stream 0 / index buffer shadows (DIP, DP) or the program's pointers (UP calls) */
+static void Trace_Draw_Verts(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride, UINT first,
+	const void *data, const void *idx, UINT idxfmt, DWORD fvf, char *out)
+{
+	UINT nidx = type == 4 ? prims * 3 : type == 5 || type == 6 ? prims + 2 : type == 2 ? prims * 2 : type == 3 ? prims + 1 : prims;
+	if (call < 2) {
+		Shadow *vs, *is;
+		void *obj = NULL, *ib = NULL;
+		UINT s = 0, base = 0, at, isz;
+		((GetStreamSourceType)VT(dev, SLOT_GETSTREAMSOURCE))(dev, 0, &obj, &s);
+		if (obj) ((ReleaseType)VT(obj, SLOT_RELEASE))(obj);
+		vs = obj ? Find_Shadow(obj, 0) : NULL;
+		if (call == 0) {
+			((GetIndicesType)VT(dev, SLOT_GETINDICES))(dev, &ib, &base);
+			if (ib) ((ReleaseType)VT(ib, SLOT_RELEASE))(ib);
+		}
+		at = (call == 0 ? base + first : first) * s;
+		if (!vs || !vs->Data || !s || at + verts * s > vs->Size) { strcpy(out, "v:-"); return; }
+		if (call == 1) { Trace_Verts(fvf, vs->Data + at, verts, s, NULL, 0, 0, out); return; }
+		is = ib ? Find_Shadow(ib, 0) : NULL;
+		isz = (is && is->Index32) ? 4 : 2;
+		if (!is || !is->Data || (idxfmt + nidx) * isz > is->Size) { strcpy(out, "v:-"); return; }
+		/* idxfmt carries DIP's start index here */
+		Trace_Verts(fvf, vs->Data + at, verts, s, is->Data + idxfmt * isz, nidx, isz, out);
+	} else if (call == 2) {
+		Trace_Verts(fvf, (const unsigned char *)data, verts, stride, NULL, 0, 0, out);
+	} else {
+		Trace_Verts(fvf, data ? (const unsigned char *)data + first * stride : NULL, verts, stride,
+			(const unsigned char *)idx, nidx, idxfmt == 102 ? 4 : 2, out);
+	}
+}
+
+static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride, UINT first,
+	const void *data, const void *idx, UINT idxfmt)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
 	float world[16], view[16];
@@ -1225,7 +1356,8 @@ static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, U
 	void *obj, *tex[2];
 	UINT s0 = 0;
 	int id[2], k;
-	char a[96], b[96];
+	char a[96], b[96], v[64];
+	UINT ustride = stride;
 	memset(world, 0, sizeof(world));
 	memset(view, 0, sizeof(view));
 	((GetTransformType)VT(dev, SLOT_GETTRANSFORM))(dev, 256, world);
@@ -1245,9 +1377,14 @@ static void Trace_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, U
 	}
 	Trace_Stage(dev, 0, a);
 	Trace_Stage(dev, 1, b);
-	fprintf(TraceFile, "D %d %d %s %u %u %u %u %lu %d %d %08lx %08lx %.9g %.9g %.9g %s %s\n", Presented + 1, TraceDraws,
+	v[0] = 0;
+	if (TraceVerts) {
+		v[0] = ' ';
+		Trace_Draw_Verts(dev, call, type, prims, verts, ustride, first, data, idx, idxfmt, fvf, v + 1);
+	}
+	fprintf(TraceFile, "D %d %d %s %u %u %u %u %lu %d %d %08lx %08lx %.9g %.9g %.9g %s %s%s\n", Presented + 1, TraceDraws,
 		calls[call], type, prims, verts, stride, fvf, id[0], id[1], Fnv(2166136261UL, world, sizeof(world)),
-		Fnv(2166136261UL, view, sizeof(view)), (double)world[12], (double)world[13], (double)world[14], a, b);
+		Fnv(2166136261UL, view, sizeof(view)), (double)world[12], (double)world[13], (double)world[14], a, b, v);
 	TraceDraws++;
 	TraceTotal++;
 }
@@ -1265,7 +1402,17 @@ static void Trace_Close(const char *why)
 static void Trace_Present(void)
 {
 	if (!TraceFile) return;
-	if (TraceOn) fprintf(TraceFile, "F %d %d\n", Presented, TraceDraws);
+	if (TraceOn) {
+		int k, j;
+		for (k = 0; k < TracePeekCount; k++) {
+			const unsigned char *m = (const unsigned char *)TracePeeks[k].Addr;
+			fprintf(TraceFile, "M %d %08lx ", Presented, TracePeeks[k].Addr);
+			if (IsBadReadPtr(m, TracePeeks[k].Len)) fputc('-', TraceFile);
+			else for (j = 0; j < TracePeeks[k].Len; j++) fprintf(TraceFile, "%02x", m[j]);
+			fputc('\n', TraceFile);
+		}
+		fprintf(TraceFile, "F %d %d\n", Presented, TraceDraws);
+	}
 	TraceDraws = 0;
 	if (Presented >= TraceLast) Trace_Close("after the range,");
 	else TraceOn = Presented + 1 >= TraceFirst;
@@ -1493,7 +1640,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT mi
 	int frame = Presented + 1;
 	FPUWATCH_HOOK("DrawIndexedPrimitive");
 	if (LOGGING()) Log_Draw(dev, 0, type, prims, count, 0);
-	if (TraceOn) Trace_Draw(dev, 0, type, prims, count, 0);
+	if (TraceOn) Trace_Draw(dev, 0, type, prims, count, 0, minidx, NULL, NULL, start);
 	if (StableFrames) Stable_Draw(0, type, prims, count);
 	if (Dumping(frame)) {
 		Shadow *vs, *is;
@@ -1550,7 +1697,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT 
 {
 	FPUWATCH_HOOK("DrawPrimitive");
 	if (LOGGING()) Log_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
-	if (TraceOn) Trace_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
+	if (TraceOn) Trace_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0, start, NULL, NULL, 0);
 	if (StableFrames) Stable_Draw(1, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawPrimitive(dev, type, start, prims);
@@ -1560,7 +1707,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive_UP(void *dev, UINT type, UI
 {
 	FPUWATCH_HOOK("DrawPrimitiveUP");
 	if (LOGGING()) Log_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
-	if (TraceOn) Trace_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
+	if (TraceOn) Trace_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride, 0, data, NULL, 0);
 	if (StableFrames) Stable_Draw(2, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawPrimitiveUP(dev, type, prims, data, stride);
@@ -1571,7 +1718,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed_UP(void *dev, UINT type, UINT
 {
 	FPUWATCH_HOOK("DrawIndexedPrimitiveUP");
 	if (LOGGING()) Log_Draw(dev, 3, type, prims, count, stride);
-	if (TraceOn) Trace_Draw(dev, 3, type, prims, count, stride);
+	if (TraceOn) Trace_Draw(dev, 3, type, prims, count, stride, minidx, data, idx, fmt);
 	if (StableFrames) Stable_Draw(3, type, prims, count);
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
 	return RealDrawIndexedUP(dev, type, minidx, count, prims, idx, fmt, data, stride);
@@ -2863,7 +3010,28 @@ static void Init(void)
 			else Log("stackat: D3D8SHOT_STACK_AT '%s' is not FRAME:DRAW: ignored\n", p);
 		}
 	}
-	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE", frames, sizeof(frames))) Trace_Init(frames, Dir);
+	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE", frames, sizeof(frames))) {
+		Trace_Init(frames, Dir);
+		if (TraceFile && GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE_VERTS", frames, sizeof(frames)) && frames[0] == '1') {
+			TraceVerts = 1;
+			if (DumpCount == 0) Dumps[DumpCount++] = 0;		/* the buffers shadowed from the start, no frame dumped */
+			Log("drawtrace: vertex hashes on (D3D8SHOT_DRAWTRACE_VERTS)\n");
+		}
+		if (TraceFile && GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE_PEEK", frames, sizeof(frames))) {
+			for (p = strtok(frames, ","); p && TracePeekCount < TRACE_PEEKS; p = strtok(NULL, ",")) {
+				DWORD addr = 0;
+				int len = 0;
+				if (sscanf(p, "%lx:%d", &addr, &len) == 2 && addr && len > 0 && len <= 64) {
+					TracePeeks[TracePeekCount].Addr = addr;
+					TracePeeks[TracePeekCount].Len = len;
+					TracePeekCount++;
+					Log("drawtrace: peek %08lx, %d bytes, each frame\n", addr, len);
+				} else {
+					Log("drawtrace: D3D8SHOT_DRAWTRACE_PEEK '%s' is not ADDR:LEN (LEN 1-64): ignored\n", p);
+				}
+			}
+		}
+	}
 	if (GetEnvironmentVariableA("D3D8SHOT_LODTRACE", frames, sizeof(frames))) Lod_Init(frames, Dir);
 	DrawLog = GetEnvironmentVariableA("D3D8SHOT_DRAWLOG", frames, sizeof(frames)) && frames[0] == '1';
 	if (DrawLog) Log("draw log on (D3D8SHOT_DRAWLOG): a trigger shot is taken one frame later, with its JSON\n");

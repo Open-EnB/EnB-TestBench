@@ -24,6 +24,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `e2e.py` | end-to-end scenarios for client builds (D237): `tools/harness/e2e/*.scn`, one client session for all of them, event-driven steps, tagged input through the proxy, shots on events, the gen stand-ins per scenario (section below) | the linked client (`build.py link --program client`, every library and binkmovie built at that tree's head), antprox, a current proxy |
 | `gadgetkeys.py` | the `@KEY`s of `e2e/gadgets.txt` from runs with `ENB_E2E_GADGETS=check`: per entry the keys its clicks found, a verdict (`key`, `same`, `differs`, `several`, `generic`, `none`) and the entries whose point lies outside the found gadget's box; `--apply` writes the single-key ones (section below, "The UI layout query") | run folders |
 | `dumpquads.py` | lists the WW3D point-group quads (FVF 0x252, camera space) of draw dumps: each quad's half size and colour, the draws with a quad of `--min` (1e6) or more, a count per folder (`dumpquads.py DIR... [--all]`). 2026-12-14: `_play3`'s tinted p120 shots are one 3-particle emitter's quad of size 1e21-1e29 drawn over the screen, retail included (`_play3_dump.scn` reproduces it with `D3D8SHOT_DUMP=0`) | a dump (`shot dump_*`) |
+| `texname.py` | names a drawn texture: the .dds (loose or in a MIX1 mix) whose mip level has the content hash a draw trace or draw log gives, a DXT1 file also as the client's DXT2 (`texname.py HASH... --trace RUN`; "Naming a drawn texture" below) | the client's Data |
 | `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
 | `machine.py`, `machine.example.json` | the per-machine config: every path outside the tree (below, "Machine config and the baseline store") | nothing |
 | `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines`: capture retail runs with manifests and noise, verify them (no game needed), compare a run (below) | the store's checkout; capture: retail, the local Net-7 server |
@@ -282,6 +283,31 @@ differ in presence, order, camera or texture offset, and, for each object whose 
 it was drawn in, the frames its mesh was drawn a different number of times at any place (instances of a mesh share
 its material, so its offset depends on all of them) and the first frame its offsets differ (unit tests:
 `tools/harness/test_drawtrace.py`).
+**Vertex hashes and memory peeks in the draw trace (2026-12-16, EnB-Next #36-#38):** with the draw trace on,
+`D3D8SHOT_DRAWTRACE_VERTS=1` adds a field `v:pos:col:idx:n` to each `D` line: FNV-1a 32 of what the draw reads of its
+vertices' positions (12 bytes, 16 for XYZRHW), of their diffuse colours (`-` without D3DFVF_DIFFUSE) and of its
+indices (`-` for DP / DPUP), and the vertex count. DIP and DP read the stream's shadow buffer (it shadows the buffers
+from the start, as `D3D8SHOT_DUMP=0`), the UP calls the program's pointers; `v:-` when a buffer has no shadow.
+`python tools/harness/drawtrace.py verts A B [--fvf N] [--prims N] [--verts N] [--tex HASH]` prints the first frame
+where a draw drawn in both traces (paired by call, counts, format and textures, in order) reads other positions,
+colours or indices, and the frames that differ (`--fvf 594 --tex 4ebfe8` follows one emitter's point-group quads).
+`D3D8SHOT_DRAWTRACE_PEEK=ADDR:LEN[,...]` (hex address from the exe's map, up to 64 bytes, at most 8) writes an
+`M frame addr hex` line per peek at the end of each traced frame, e.g. a random generator's state
+(`Vector3Randomizer::Randomizer`: retail `C40B10:8`; client-exact's map gives C40840, its `.data` is laid out otherwise); `drawtrace.py peek A B` gives each peek's first differing
+frame (each exe's own addresses, in the same order). Both off by default; lines without them read as before.
+**Naming a drawn texture (`texname.py`, 2026-12-16):** `python tools/harness/texname.py HASH... --trace RUN` names
+the .dds behind a draw trace's (or draw log's) texture hash: it hashes every mip level of every .dds in
+`CLIENT_DATA_ROOT\Data` (loose and inside the MIX1 mixes) as the proxy does, and a DXT1 file also as the DXT2
+texture the client makes of it (an opaque alpha block before each colour block). A prefix is resolved through the
+trace's T lines; `HASH:WxH[:FORMAT]` without one. No match means the client changed the content: a texture recoloured
+at load (`ENBAssetManager` HSV shift, `ddsfile.cpp`) keeps its source's DXT index bits, so a dump's `.dds` (below)
+compared block by block finds the source. Matches are cached in `.work/texture-names.json`
+(`tools/harness/test_texname.py`). A draw dump (`D3D8SHOT_DUMP`) now also saves each DXT1-5 texture a dumped frame
+draws as `tex_<frame>_<pointer>.dds` (a DDS header and level 0 as the program sees it), beside the 32-bit ones' .bmp.
+**An entry probe's arguments (`D3D8SHOT_FPUWATCH_AT=ADDR=BYTES:S1:F2`, with `D3D8SHOT_FPUWATCH=1`):** a probe
+(fpuwatch.c) with `:Sn` logs stack argument n as a string, with `:Fn` the three floats it points to (bits and
+decimals: a `const Vector3 &`), at every hit up to 5000 lines, in `fpuwatch.log`. E.g. the HSV shift of each
+recoloured texture at `ENBAssetManager::Find_Texture(name, &hsv)`: retail `48CF90=6aff681b4caa0064a100000000:S1:F2`.
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
 `PredictiveLODOptimizerClass::Optimize_LODs` (ww3d2 predlod.cpp) in those frames to `lodtrace.txt` in the run folder
 (`D3D8SHOT_LODTRACE_FILE=PATH` another file): at its entry the max_cost argument, TotalCost and NumObjects, then for
