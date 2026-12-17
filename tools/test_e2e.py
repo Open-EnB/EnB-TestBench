@@ -94,6 +94,14 @@ class ParserTest(unittest.TestCase):
             with self.assertRaises(e2e.ScenarioError, msg=bad):
                 P(bad)
 
+    def test_expect_crash_header(self):
+        sc = P("expect-crash: ^CRASH: code C0000005 at 0075CC75\nalive 2\n")
+        self.assertTrue(sc['expect_crash'].search('CRASH: code C0000005 at 0075CC75 (address 00000005) stack: 1'))
+        self.assertFalse(sc['expect_crash'].search('CRASH: code C0000005 at 00400000'))
+        self.assertIsNone(P("alive 2\n")['expect_crash'])
+        with self.assertRaises(e2e.ScenarioError):
+            P("expect-crash:\nalive 2\n")
+
     def test_stand_in_step(self):
         sc = P("stand-in '^STUB first call: POC Unknown5CE240Class'\n")
         st = sc['steps'][0]

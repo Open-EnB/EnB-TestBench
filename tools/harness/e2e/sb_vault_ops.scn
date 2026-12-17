@@ -34,7 +34,12 @@ wait-quiet proxy 1.0 within 20
 move 1000,880
 wait-quiet proxy 0.5 within 10
 shot vault_deposited
-# withdraw: back to cargo column 1 row 1
+# withdraw: back to cargo column 1 row 1. The pointer rests on the vault slot first: pressed there 3 frames after the
+# deposited shot (the frame schedule's GAP), as the deposit's press is on its cargo slot, the vault slot the deposit
+# filled takes no drag and the drop sends nothing, in every --det run (EnB-TestBench #40); rested on for a quiet
+# spell, or 3 s later, it does. Under the real clock e2e's own pace gave it that time.
+move 441,437
+wait-quiet proxy 0.5 within 10
 down 441,437
 wait-quiet proxy 0.3 within 5
 up 60,440

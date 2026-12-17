@@ -37,6 +37,10 @@ The format (one step a line, '#' comments, shell-style quoting):
     creator-avatar: SLOT DECAL NAME   header: a Character and Starship Creator file for character select's empty
                                   slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts,
                                   the old file put back at the end (UI-01: a Creator character's creation)
+    expect-crash: PATTERN         header: the client is to crash (a known crash, ui_chardecal_secret's B-42): the
+                                  always-on CRASH check passes the scenario at the first CRASH: line matching PATTERN,
+                                  wherever it comes (the steps after it are not run), and fails it on any other CRASH:
+                                  line or when the steps end with no crash
     db-sql: STATEMENT             header (repeatable; --live --db-snapshot only): one SQL statement on net7_user
                                   after the snapshot's dump, so its restore undoes it (UI-01: a ship's decal)
     include NAME                  NAME.scn's steps here (its headers are not taken)
@@ -546,7 +550,7 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     first own step (after the includes before it)}. loader(NAME) -> text, for include."""
     gadgets = gadgets if gadgets is not None else {}
     sc = {'name': name, 'expected_fail': None, 'timeout': 300, 'messages': False, 'tutorial_fresh': False,
-          'creator_avatar': None, 'db_sql': [], 'frames': [], 'steps': [], 'own': 0}
+          'creator_avatar': None, 'db_sql': [], 'frames': [], 'expect_crash': None, 'steps': [], 'own': 0}
     seen_step = False
     for n, raw in enumerate(text.splitlines(), 1):
         where = f'{name}:{n}'
@@ -575,6 +579,10 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
                 sc['creator_avatar'] = (int(parts[0]), int(parts[1]), parts[2])
             elif key == 'db-sql':
                 sc['db_sql'].append(val.rstrip(';'))
+            elif key == 'expect-crash':
+                if not val:
+                    raise ScenarioError(f'{where}: expect-crash: PATTERN (the CRASH: line the client is to end on)')
+                sc['expect_crash'] = _regex(val, where)
             elif key == 'frames':
                 if not re.fullmatch(r'\d+(\s*,\s*\d+)*', val):
                     raise ScenarioError(f'{where}: frames: F,F,...')
@@ -1503,6 +1511,7 @@ class Session:
         matched = []                # the lines this scenario's waits and expects matched, (t, source, text) (wait-since)
         own_from = 0
         seen = {'stubs': [], 'human': 0, 'marker': False}
+        crashed = {'hit': None}     # expect-crash: the expected CRASH: line, once seen
 
         def on_event(t, src, text):
             if src == 'stubs':
@@ -1540,6 +1549,9 @@ class Session:
                 for s in standing:
                     hit = s['watch'].hit
                     if hit is not None:
+                        if s['line'] == '(always)' and sc['expect_crash'] and sc['expect_crash'].search(hit[2]):
+                            crashed['hit'] = hit        # the crash the scenario expects: it ends here, passed
+                            return f'expect-crash: {hit[2][:160]}'
                         return f'{s["line"]}: expect-no {s["source"]} {s["pattern"].pattern!r} matched: {hit[2][:160]}'
                 if not self.alive():
                     self.dead = 'the client exited'
@@ -2139,6 +2151,11 @@ class Session:
                 fail = reach(max(sched.anchor, sched.end), 120)
             if not fail:
                 fail = tick()
+            if crashed['hit'] is not None:              # expect-crash: wherever it came, the scenario ends passed
+                note(f'  crashed as expected (expect-crash {sc["expect_crash"].pattern!r}): {crashed["hit"][2][:200]}')
+                fail = None
+            elif sc['expect_crash'] and not fail:
+                fail = f'expect-crash {sc["expect_crash"].pattern!r}: the steps ended with no crash'
             if not fail:
                 for s in standins:
                     hit = s['watch'].hit
@@ -2165,6 +2182,8 @@ class Session:
                 if self.sched:
                     res.update(frame_start=frame_start, frame_input=self.sched.first,
                                frame_end=max(self.sched.anchor, self.sched.end))
+            if sc['expect_crash']:
+                res['expect_crash'] = sc['expect_crash'].pattern
             if crash and self.inst.map and os.path.exists(self.inst.map):
                 import symbolize
                 syms = symbolize.load(self.inst.map)
