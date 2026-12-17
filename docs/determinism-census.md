@@ -992,13 +992,15 @@ roots' SIZE and HASH are compared too:
 
 | Pair | Result |
 |---|---|
-| 44 retail units, run 1 against run 2 | 43 equal; with SRC 43. **sb_talk differs** at 1727 / 1728: the load above resolves at 1728 in 115710 and at 1727 in 113958, whose whole series is at 1727 (its loader has 74 lines at 1728, the other 88). The raw probe lines differ there too: the loader thread crossed a frame point mid-lookup in one run, which its barrier does not prevent. Placed at the first probe (this PR's first rule) both runs gave 1727 and the pair was equal; at resolution, the rule section 9.1 adopts, it is not |
+| 44 retail units, run 1 against run 2 | 43 equal; with SRC 43. **sb_talk differs** at 1727 / 1728: the load above resolves at 1728 in 115710 and at 1727 in 113958, whose whole series is at 1727 (its loader has 74 lines at 1728, the other 88). The raw probe lines differ there too: the loader thread crossed a frame point mid-lookup in one run. Cause: a loader barrier race (fix in progress): the barrier reads "parked" and "queue empty" separately, and the loader can wake and dequeue between the two reads. Placed at the first probe (this PR's first rule) both runs gave 1727 and the pair was equal; at resolution, the rule section 9.1 adopts, it is not |
 | transitional default, 3 pairs | 3 equal; with SRC 3 |
 | transitional default (3 runs) against retail default (2 runs), 6 pairs | equal, with SRC too (4,671 load lines each): the transitional build probes the same files in the same order |
 
 So `loadevents_proof.py` exits 1 today, on this pair alone (its verdict: `self-exact ... sb_talk`, without and with
-SRC). The difference is the loader's, not the translation's: a load line placed where the lookup resolves shows a
-frame point the raw probe lines already crossed in one run and not the other.
+SRC). The difference is the loader barrier race's (fix in progress), not the translation's: a load line placed where the
+lookup resolves shows a frame point the raw probe lines already crossed in one run and not the other. Once the fix
+merges, sb_talk (and any unit whose stored pair shows a split loader series) is recaptured; the proof should then
+pass with the translator unchanged.
 
 **c. Mix loads.** All 116,447 name an entry of the archive they opened, and exactly one archive in the data holds
 it. The lookup rule: NAME's basename, case-insensitive (47,954 differ in case from the entry; none has a folder
