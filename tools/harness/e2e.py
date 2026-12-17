@@ -32,6 +32,8 @@ The format (one step a line, '#' comments, shell-style quoting):
     name: TEXT / expected-fail: REASON / timeout: SECONDS     headers (before the steps)
     tutorial: fresh               header: the instance's tutorial.dat removed before the client starts, so the
                                   first-run tutorial voice lines play (character creation, UI-01)
+    frames: F,F,...               header: shots at these frames, draw-logged (D3D8SHOT_FRAMES, unless the environment
+                                  sets it): every run of the scenario takes the same ones
     creator-avatar: SLOT DECAL NAME   header: a Character and Starship Creator file for character select's empty
                                   slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts,
                                   the old file put back at the end (UI-01: a Creator character's creation)
@@ -541,7 +543,7 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     first own step (after the includes before it)}. loader(NAME) -> text, for include."""
     gadgets = gadgets if gadgets is not None else {}
     sc = {'name': name, 'expected_fail': None, 'timeout': 300, 'messages': False, 'tutorial_fresh': False,
-          'creator_avatar': None, 'db_sql': [], 'steps': [], 'own': 0}
+          'creator_avatar': None, 'db_sql': [], 'frames': [], 'steps': [], 'own': 0}
     seen_step = False
     for n, raw in enumerate(text.splitlines(), 1):
         where = f'{name}:{n}'
@@ -570,6 +572,10 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
                 sc['creator_avatar'] = (int(parts[0]), int(parts[1]), parts[2])
             elif key == 'db-sql':
                 sc['db_sql'].append(val.rstrip(';'))
+            elif key == 'frames':
+                if not re.fullmatch(r'\d+(\s*,\s*\d+)*', val):
+                    raise ScenarioError(f'{where}: frames: F,F,...')
+                sc['frames'] = [int(f) for f in val.split(',')]
             else:
                 raise ScenarioError(f'{where}: unknown header {key!r}')
             continue
@@ -1254,7 +1260,12 @@ class Session:
         self.camera = os.path.join(self.out, 'camera.txt')
         env.update(D3D8SHOT_CAMERA=self.camera)
         env.update(D3D8SHOT_DRAWLOG='1')    # every shot also writes shot_NAME_<frame>.json, its draw log (test-plan C3)
-        env.update(D3D8SHOT_TRIGGER=self.trigger, D3D8SHOT_MAX=str(3000 if self.record else 20 * len(scs)))
+        # the scenarios' frames: headers (fixed-frame shots), the session's
+        frames = sorted({f for sc in scs for f in sc.get('frames') or []})
+        if frames and not env.get('D3D8SHOT_FRAMES'):
+            env['D3D8SHOT_FRAMES'] = ','.join(map(str, frames))
+        env.update(D3D8SHOT_TRIGGER=self.trigger,
+                   D3D8SHOT_MAX=str(3000 if self.record else 20 * len(scs) + len(frames)))
         # the draws-stable event wait-quiet proxy waits on (d3d8shot.c Stable_Present); ENB_E2E_STABLE overrides
         env.update(D3D8SHOT_STABLE=os.environ.get('ENB_E2E_STABLE', STABLE))
         if os.environ.get('ENB_E2E_STABLE_TRACE') == '1':

@@ -30,7 +30,7 @@ Windows runs the clients. `python tools/harness/machine.py` prints every path th
 - `enb_root`: a checkout of `Open-EnB/EnB`, by default `EnB` beside this checkout. The harness takes the client builds
   (`build/programs/client`, `client-exact`), `docs/data` (symbols, the packet table) and `tools/vc6` (which builds the
   two proxies with VC6) from it. `--exe PATH` runs any other client build.
-- `baselines`: the baseline store (`Open-EnB/baselines`, private: it holds the observations of runs).
+- `baselines`: the baseline store (`Open-EnB/baselines-det`, private: it holds the observations of runs).
 - the retail install, the client data folders, the proxy (`antprox-rs`) and the local Net-7 server for live runs.
 
 Set any of them in `~/.enb/machine.json` (copy `tools/harness/machine.example.json`; `ENB_MACHINE` names another file)

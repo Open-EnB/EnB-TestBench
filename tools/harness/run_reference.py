@@ -49,6 +49,9 @@ def build(pool):
     for f in SOURCES:                # d3d8shot.c includes d3d8shot_ui.c (the UI layout query) and detnet.c
         shutil.copy(os.path.join(HERE, f), os.path.join(DLL_DIR, f))
     open(os.path.join(DLL_DIR, 'd3d8shot.def'), 'w', newline='').write(DEF)
+    # the source copies above say what the DLL was built from (builds.py), so a failed build must leave no old DLL
+    if os.path.exists(os.path.join(DLL_DIR, 'd3d8.dll')):
+        os.remove(os.path.join(DLL_DIR, 'd3d8.dll'))
 
     def go():
         w = vc6.WORK + '\\d3d8shot'

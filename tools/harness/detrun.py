@@ -9,6 +9,8 @@ C:/EnBDevelopment/EnB/.work/coord): serially (--parallel 1, the default) each ru
 up to N runs go at once, each in one of the lock's slots, an instance of its own (NAME-LABEL) and a test server of its
 own (each server takes a loopback address of its own), so other builders' slot runs may share the machine while an
 exclusive run waits for all of them. --no-lock: the caller holds the lock already (clientlock.py ID -- detrun.py ...).
+The batch's folder holds builds.json: the SHA-256 and sources of the d3d8 proxy, mss32log and the test server
+(builds.py). A stale or missing build stops the batch (--allow-stale: run on it, and say so).
 Every run has:
     D3D8SHOT_CLOCK=virtual
     D3D8SHOT_BARRIER_LOADER, _EXIT, D3D8SHOT_CLOCK_NOADVANCE, _REBASE (the exe's own: detswitches.py, cached by hash;
@@ -22,6 +24,7 @@ first differences. 'SAME (N declared deviation(s))' (deviations.py) is counted a
 """
 import argparse
 import concurrent.futures
+import json
 import os
 import re
 import subprocess
@@ -32,6 +35,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+import builds as buildinfo  # noqa: E402
 import detswitches  # noqa: E402
 import machine  # noqa: E402
 
@@ -353,6 +357,8 @@ def parse_args(argv=None):
                          '(default 1: one after the other, each holding the whole lock)')
     ap.add_argument('--no-lock', action='store_true',
                     help='take no client lock (the caller holds it: clientlock.py ID -- detrun.py ...)')
+    ap.add_argument('--allow-stale', action='store_true',
+                    help='run although a proxy or the test server is older than its sources')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
     args = ap.parse_args(raw)
@@ -374,6 +380,16 @@ def main(argv=None):
     out_dir = os.path.abspath(args.out) if args.out else _unique_out_dir()
     os.makedirs(out_dir, exist_ok=True)
     lock_path = default_clientlock()
+
+    builds = buildinfo.all_builds()
+    with open(os.path.join(out_dir, 'builds.json'), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(dict(builds, contract=buildinfo.contract()), f, indent=1)
+    for why in buildinfo.stale(builds):
+        print(f'detrun: STALE BUILD: {why}', flush=True)
+    if buildinfo.stale(builds) and not args.allow_stale:
+        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build), '
+              'or --allow-stale')
+        return 2
 
     runs = []
     for i in range(1, args.retail + 1):
