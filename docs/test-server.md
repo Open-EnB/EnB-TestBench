@@ -82,7 +82,7 @@ The global connection (EnB-Next `src/net/tcp_stream.*`, `src/crypto/rsa.*`; Net-
 
 The client closes the global connection itself after the ticket; a server that closes first gets "Lost connection
 to the global server". Recorded references: antprox's logs of past runs (`EnB/.work/e2e/*/antprox-logs`, e.g. a
-2042-byte GLOBAL_AVATAR_LIST from Net-7, padded to two galaxies), the store's captures (`baselines/inputs/captures`:
+2042-byte GLOBAL_AVATAR_LIST from Net-7, padded to two galaxies), the store's captures (`baselines-det/inputs/captures`:
 EA-UDP only, no TCP login), antreplay's `GlobalLoginServer.cs` / `HomeCharacter.cs` (Karen, recorded in
 `session_2026-10-21_111654`).
 
