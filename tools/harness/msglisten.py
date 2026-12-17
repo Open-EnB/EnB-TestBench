@@ -1,6 +1,6 @@
 """Listens to a running client's debug-message server (msgserv.cpp, started by the client's -ENABLE_MESSAGES).
 
-    python tools/harness/msglisten.py [--pid PID | --port P] [--host H] [--out FILE] [--seconds N]
+    python tools/harness/msglisten.py [--pid PID | --port P] [--port-file F] [--host H] [--out FILE] [--seconds N]
                                       [--levels MASK] [--modules A,B] [--files F,G] [--prefix TEXT] [--raw]
 
 The client's side (app/shared/message/msgserv.cpp, app/shared/message*.cpp): MessageServerClass listens on
@@ -18,6 +18,8 @@ window's line at x, y), 0x20 0x4BC3A0's; 0xFFFFFF clears the listener's filters.
 when one of its filters takes it (0x4BE2C0: the level, then one of the modules among sender / category, one of
 the files, the text's prefix).
 
+--port-file works with or without --pid. The harness gives each launch a port of its own (clientrun.message_port: the proxy makes the client's bind on it and
+holds the splash until a listener is there) and --port-file names the file the proxy writes it to. Without the file,
 --pid PID finds the port the client listens on (netstat -ano; several clients each get their own port) and
 waits for it; --port P (or neither: 9999) connects there. It retries the connection until the server is up and
 reconnects while the PID lives. Each message is printed (and appended to --out) as
@@ -26,18 +28,38 @@ reconnects while the PID lives. Each message is printed (and appended to --out) 
 the PID, if given, has gone).
 """
 import argparse
+import ctypes
 import datetime
+import os
 import socket
 import subprocess
 import time
 
 PORTS = range(9999, 10010)
+NETSTAT_EVERY = 1.0          # seconds between netstat runs while --port-file's file is awaited
 LEVELS = {1: 'DEBUG', 2: 'INFO', 4: 'WARN', 8: 'ERROR', 0x10: 'STAT', 0x20: 'L20'}
 
 
 def pid_alive(pid):
-    out = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'], capture_output=True, text=True).stdout
-    return str(pid) in out
+    """True while the process runs (asked of the system: tasklist took seconds on a loaded host)."""
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return k32.GetLastError() == 5               # access denied: it is there
+    code = ctypes.c_ulong()
+    alive = not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value == 259     # STILL_ACTIVE
+    k32.CloseHandle(h)
+    return alive
+
+
+def file_port(path):
+    """The port in the proxy's msgport.txt (its first line), or None while there is none."""
+    try:
+        with open(path, encoding='ascii') as f:
+            first = f.readline()
+    except OSError:
+        return None
+    return int(first) if first.endswith('\n') and first.strip().isdigit() else None
 
 
 def pid_port(pid):
@@ -93,6 +115,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--pid', type=int, help="the client's process: find its port (netstat) and wait for it")
     ap.add_argument('--port', type=int, help='the port (default 9999 without --pid)')
+    ap.add_argument('--port-file', help="the client's port, once the proxy has written it (msgport.txt)")
     ap.add_argument('--host', default='127.0.0.1')
     ap.add_argument('--out', help='append the decoded messages to this file too')
     ap.add_argument('--seconds', type=float, help='stop after N seconds')
@@ -117,20 +140,29 @@ def main():
 
     count = 0
     told = False
+    found, netstat_at = None, 0.0        # the port netstat gave, and when it may next be asked
     while running():
+        if a.pid and not pid_alive(a.pid):
+            emit(f'# msglisten: PID {a.pid} has gone')
+            break
         port = a.port
-        if a.pid:
-            if not pid_alive(a.pid):
-                emit(f'# msglisten: PID {a.pid} has gone')
-                break
-            if port is None:
-                port, addr = pid_port(a.pid)
-                if port is None:
-                    time.sleep(0.2)
-                    continue
-                if not told:
-                    emit(f'# msglisten: PID {a.pid} listens on {addr}:{port}')
+        if port is None and a.port_file:
+            port = file_port(a.port_file)
+            if port and not told:
+                emit(f'# msglisten: the client\'s port is {port} ({os.path.basename(a.port_file)})')
+                told = True
+        if port is None and a.pid:
+            # netstat for an exe the proxy gives no port file: seldom while one is awaited, it is slow on a loaded host
+            if found is None and time.time() >= netstat_at:
+                found, addr = pid_port(a.pid)
+                netstat_at = time.time() + (NETSTAT_EVERY if a.port_file else 0.2)
+                if found and not told:
+                    emit(f'# msglisten: PID {a.pid} listens on {addr}:{found}')
                     told = True
+            port = found
+        if port is None and (a.pid or a.port_file):
+            time.sleep(0.2)
+            continue
         port = port or 9999
         try:
             s = socket.create_connection((a.host, port), timeout=1)

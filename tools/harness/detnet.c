@@ -952,3 +952,124 @@ static void Detnet_Init(void)
 	Dn_Hook(auth, "authlogin", "wininet.dll", "InternetSetOptionA", (void **)&Dn_Real_InternetSetOptionA, (void *)Dn_InternetSetOptionA);
 	Dn_Print("detnet: hooks installed\n");
 }
+
+/* ---- 5. the message server's port (#46; not part of the redirect, on with D3D8SHOT_MSGPORT alone) ----
+**
+** With -ENABLE_MESSAGES the client's message server listens on the first free TCP port of 9999-10009
+** (0x4BCCB0). With D3D8SHOT_MSGPORT (clientrun.py: a free port picked for this launch) its bind of such a port is
+** made on that one (on another free one of the system's choice if it was taken since), so no two launches share
+** one, and <D3D8SHOT_DIR>\msgport.txt says which. The listener (msglisten.py) must be accepted by the server's
+** second pump, after WinMain's 4000 ms splash sleep: without one the client drops what it reports, "Server
+** initialized & ready to go" included, and on a loaded host msglisten came later than that. So with
+** D3D8SHOT_MSGWAIT (ms) the listen itself is made at the first Present (the splash's: after the server's first
+** pump, which so never accepts), and that Present waits, in real time, until a connection is there.
+*/
+typedef int (WINAPI *MgBindType)(SOCKET, const struct sockaddr *, int);
+typedef int (WINAPI *MgListenType)(SOCKET, int);
+typedef int (WINAPI *MgSelectType)(int, fd_set *, fd_set *, fd_set *, const struct timeval *);
+typedef int (WINAPI *MgGetsocknameType)(SOCKET, struct sockaddr *, int *);
+typedef int (WINAPI *MgGetsockoptType)(SOCKET, int, int, char *, int *);
+static MgBindType Mg_Real_bind;
+static MgListenType Mg_Real_listen;
+static MgSelectType Mg_select;
+static MgGetsocknameType Mg_getsockname;
+static MgGetsockoptType Mg_getsockopt;
+static SOCKET Mg_Socket = INVALID_SOCKET;
+static int Mg_Port = 0, Mg_Backlog = 0, Mg_Deferred = 0;
+static DWORD Mg_Wait = 0;
+static char Mg_File[MAX_PATH];
+
+#define MG_SWAP(p) ((unsigned short)((((p) >> 8) | ((p) << 8)) & 0xFFFF))
+
+static void Mg_Say(const char *mode, const char *format, ...)
+{
+	va_list args;
+	FILE *f = fopen(Mg_File, mode);
+	if (!f) return;
+	va_start(args, format);
+	vfprintf(f, format, args);
+	va_end(args);
+	fclose(f);
+}
+
+static int WINAPI Mg_bind(SOCKET s, const struct sockaddr *a, int n)
+{
+	struct sockaddr_in to;
+	int type = 0, len = sizeof(type), got = sizeof(to), port;
+	if (Mg_Socket != INVALID_SOCKET || !a || n < (int)sizeof(to) || a->sa_family != AF_INET) return Mg_Real_bind(s, a, n);
+	to = *(const struct sockaddr_in *)a;
+	port = MG_SWAP(to.sin_port);
+	if (to.sin_addr.s_addr != 0 || port < 9999 || port > 10009
+		|| Mg_getsockopt(s, SOL_SOCKET, SO_TYPE, (char *)&type, &len) != 0 || type != SOCK_STREAM)
+		return Mg_Real_bind(s, a, n);
+	to.sin_port = MG_SWAP(Mg_Port);
+	if (Mg_Real_bind(s, (const struct sockaddr *)&to, sizeof(to)) != 0) {
+		to.sin_port = 0;
+		if (Mg_Real_bind(s, (const struct sockaddr *)&to, sizeof(to)) != 0) return Mg_Real_bind(s, a, n);
+	}
+	if (Mg_getsockname(s, (struct sockaddr *)&to, &got) != 0) return 0;
+	Mg_Socket = s;
+	Mg_Say("w", "%d\n", MG_SWAP(to.sin_port));
+	return 0;
+}
+
+static int WINAPI Mg_listen(SOCKET s, int backlog)
+{
+	if (s == Mg_Socket && s != INVALID_SOCKET && Mg_Wait) {
+		Mg_Backlog = backlog;
+		Mg_Deferred = 1;
+		return 0;
+	}
+	return Mg_Real_listen(s, backlog);
+}
+
+static void Msgport_Present(void)
+{
+	fd_set reads;
+	struct timeval tv;
+	DWORD t0;
+	int ready;
+	if (!Mg_Deferred) return;
+	Mg_Deferred = 0;
+	if (Mg_Real_listen(Mg_Socket, Mg_Backlog) != 0) {
+		Mg_Say("a", "listen failed\n");
+		return;
+	}
+	t0 = GetTickCount();
+	Detclock_Hold(1);			/* the harness holds the program here: no hang for the watchdog */
+	FD_ZERO(&reads);
+	FD_SET(Mg_Socket, &reads);
+	tv.tv_sec = Mg_Wait / 1000;
+	tv.tv_usec = (Mg_Wait % 1000) * 1000;
+	ready = Mg_select(0, &reads, NULL, NULL, &tv);
+	Detclock_Hold(0);
+	Mg_Say("a", "%s after %lu ms\n", ready == 1 ? "a listener connected" : "no listener came: gone on",
+		(unsigned long)(GetTickCount() - t0));
+}
+
+static void Msgport_Init(void)
+{
+	char v[32];
+	HMODULE exe = GetModuleHandleA(NULL), ws;
+	void **bind_slot, **listen_slot;
+	DWORD n;
+	if (!GetEnvironmentVariableA("D3D8SHOT_MSGPORT", v, sizeof(v))) return;
+	Mg_Port = atoi(v);
+	if (GetEnvironmentVariableA("D3D8SHOT_MSGWAIT", v, sizeof(v)) && atoi(v) > 0) Mg_Wait = (DWORD)atoi(v);
+	n = GetEnvironmentVariableA("D3D8SHOT_DIR", Mg_File, sizeof(Mg_File) - 16);
+	if (n == 0 || n >= sizeof(Mg_File) - 16) return;		/* too long: nothing was copied */
+	strcat(Mg_File, "\\msgport.txt");
+	ws = GetModuleHandleA("ws2_32.dll");
+	if (!ws) ws = LoadLibraryA("ws2_32.dll");
+	if (!ws) return;
+	Mg_select = (MgSelectType)GetProcAddress(ws, "select");
+	Mg_getsockname = (MgGetsocknameType)GetProcAddress(ws, "getsockname");
+	Mg_getsockopt = (MgGetsockoptType)GetProcAddress(ws, "getsockopt");
+	bind_slot = Dn_Slot_Of(exe, "ws2_32.dll", (void *)GetProcAddress(ws, "bind"));
+	listen_slot = Dn_Slot_Of(exe, "ws2_32.dll", (void *)GetProcAddress(ws, "listen"));
+	if (!Mg_select || !Mg_getsockname || !Mg_getsockopt || !bind_slot || !listen_slot) return;
+	Mg_Real_bind = (MgBindType)*bind_slot;
+	Mg_Real_listen = (MgListenType)*listen_slot;
+	Dn_Patch(bind_slot, (void *)Mg_bind);
+	Dn_Patch(listen_slot, (void *)Mg_listen);
+}

@@ -5,6 +5,7 @@
 // payload}); every packet in and out is logged, the datagrams and acks under them are not.
 #pragma once
 
+#include "client_guard.h"
 #include "clock.h"
 #include "msglog.h"
 
@@ -78,6 +79,8 @@ public:
     Handler on_packet;
     std::function<void(CordPeer &)> on_closed;
     void set_prefix(std::string prefix) { prefix_ = std::move(prefix); }
+    // datagrams from anyone but the run's client are dropped before they are counted or answered (#47)
+    void set_guard(ClientGuard *guard) { guard_ = guard; }
     [[nodiscard]] CordPeer *find_peer(std::uint64_t key);
     // The network gate's counts (--pace gate): every datagram byte received, and the bytes sent per client port
     std::uint64_t received_bytes = 0;
@@ -95,6 +98,7 @@ private:
     const TestClock &clock_;
     MessageLog &log_;
     const enb::RsaPrivateKey &key_;
+    ClientGuard *guard_ = nullptr;
     std::uint32_t cookie_;
     std::uint32_t address_ = 0;
     std::uint16_t handshake_port_ = 0;

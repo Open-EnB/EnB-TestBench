@@ -2211,8 +2211,11 @@ static void Trigger_Mark(void)
 	TriggerName[0] = 0;
 }
 
+static void Msgport_Present(void);	/* detnet.c section 5: the message server listens here */
+
 static void Frame_Present(void *dev)
 {
+	Msgport_Present();
 	Detclock_Present();
 	Presented++;
 	if (TraceFile) {
@@ -3430,6 +3433,7 @@ unsigned long WINAPI D3d8shot_Frame(void)
 }
 
 static void Detnet_Init(void);
+static void Msgport_Init(void);
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
@@ -3441,6 +3445,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		Fpuwatch_Init();		/* before the clock layer, whose hooks check the word; off without D3D8SHOT_FPUWATCH */
 		Detclock_Init(inst);
 		Detnet_Init();		/* the test server redirect (detnet.c), off without DETNET_SERVER */
+		Msgport_Init();		/* the message server's port (detnet.c), off without D3D8SHOT_MSGPORT */
 	}
 	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
