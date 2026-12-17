@@ -891,8 +891,8 @@ host, and the harness writes it: `ui_charcreator`'s `creator-avatar: 3 -1 Swatch
 **The fix (layer).** `D3D8SHOT_CREATOR_DIR=DIR` (d3d8shot.c and `creator_path.h`; one mechanism since PR #48, builder phase8b with split's delete redirect): the program's `CreateFileA`, `DeleteFileA` and
 `GetFileAttributesA` of any path with `\Character and Starship Creator\` in it go to `DIR\<name>`; the event log keeps
 the program's path (the run's opens read as before, only an empty folder's `Avatar4.dat` now `failed` where the
-machine had an empty file). clientrun.py's `use_proxy` sets it for every run to the run folder's `creator` (empty;
-`clientrun.creator_dir`), and e2e's `creator-avatar` header writes its file there (`avatarfile.write(..., folder)`),
+machine had an empty file). e2e.py sets it for every session to the run folder's `creator` (empty at the start;
+`Session.creator_dir`), and e2e's `creator-avatar` header writes its file there (`avatarfile.write(..., folder)`),
 so no run sees another's and nothing is restored. The registry key the client checks first
 (`HKLM\SOFTWARE\Westwood Studios\Earth and Beyond\Character and Starship Creator`) and its `Make_Folder` calls on the
 machine's folder are unchanged. `avatarfile.py write/restore` without `--folder` are still the machine's (a client

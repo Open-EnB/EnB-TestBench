@@ -449,8 +449,8 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   17 (no line) for a forbidden ship name. `ui_charcreator` plants a Character and Starship Creator file for the
   empty fourth slot (header `creator-avatar: SLOT DECAL NAME`, `avatarfile.py`; AvatarFileClass 0x78CEE0 reads
   `<Common AppData>\Westwood Studios\Earth and Beyond\Character and Starship Creator\Avatar<slot+1>.dat` while
-  that registry key exists; the proxy serves that folder from the run folder's `creator`, `D3D8SHOT_CREATOR`, set
-  for every run by clientrun.py, and the header writes there, #45): Enter on it goes straight to the name page and
+  that registry key exists; the proxy serves that folder from the run folder's `creator`, `D3D8SHOT_CREATOR_DIR`, set
+  for every session by e2e.py, and the header writes there, #45): Enter on it goes straight to the name page and
   Play Game stores the Creator's look and ship as they are (its decal -1 in `db-created.sql`). No click reaches a
   swatch (a negative decal index) or a secret decal (1000 and up): the ship page's rows step through
   decal_textures.ini and a Creator character skips the page. The server's DECAL packet does: `ui_chardecal_swatch`
