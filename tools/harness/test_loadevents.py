@@ -81,6 +81,26 @@ class TestTranslate(unittest.TestCase):
         self.assertEqual(le.src_of('..\\data\\client\\mixfiles\\m.mix'), 'data:client\\mixfiles\\m.mix')
         self.assertEqual(le.src_of('C:\\x\\a.dat'), 'abs:C:\\x\\a.dat')
 
+    def test_absolute_paths_take_their_root(self):
+        roots = [('exe', 'C:\\Inst\\release'), ('data', 'C:\\Inst\\Data')]
+        self.assertEqual(le.src_of('C:\\inst\\RELEASE\\rfull.txt', roots), 'exe:rfull.txt')
+        self.assertEqual(le.src_of('C:/Inst/release/../Data/client/ini/a.ini', roots), 'data:client\\ini\\a.ini')
+        self.assertEqual(le.src_of('C:\\Other\\x.txt', roots), 'abs:C:\\Other\\x.txt')
+        self.assertEqual(le.src_of('D:\\Any\\Character and Starship Creator\\Avatar4.dat', roots),
+                         'creator:Avatar4.dat')
+        # in a translation: NAME stays as opened, SRC takes the root; an absolute archive joins its lookup as mix:
+        lines = [opn('C:\\Inst\\release\\rfull.txt'), opn('c:\\inst\\data\\common\\x_256.pgm')] + \
+            probes('t.dds', n=14) + [opn('C:\\Inst\\Data\\client\\mixfiles\\m.mix'),
+                                     opn('C:\\Inst\\Data\\client\\mixfiles\\global.th6')]
+        rep = le.Report()
+        out = le.translate_lines([(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in lines)],
+                                 None, rep, roots=roots)
+        self.assertEqual([t for _, _, t in out], [
+            'load: C:\\Inst\\release\\rfull.txt = ok exe:rfull.txt ? ?',
+            'load: c:\\inst\\data\\common\\x_256.pgm = ok data:common\\x_256.pgm ? ?',
+            'load: t.dds = ok mix:client\\mixfiles\\m.mix ? ?'])
+        self.assertEqual((rep.counts['mount'], rep.counts.get('!abs', 0)), (1, 0))
+
     def test_loose_with_reopens(self):
         ini = le.SEARCH.index('..\\data\\client\\ini\\')
         lines = probes('DAZZLE.INI', found=ini) + [opn('..\\data\\client\\ini\\DAZZLE.INI')] * 3

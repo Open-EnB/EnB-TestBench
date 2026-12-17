@@ -141,7 +141,7 @@ def main(argv=None):
     for r in runs:
         lines = le.read_stamps(os.path.join(r, le.STAMPS))
         rep = le.Report()
-        t = le.translate_lines(lines, content, rep)
+        t = le.translate_lines(lines, content, rep, roots=le.run_roots(r, content))
         orig[r], trans[r], reps[r] = lines, t, rep
         total.merge(rep)
         rel = os.path.relpath(r, os.path.join(args.store, 'runs')).replace(os.sep, '__')

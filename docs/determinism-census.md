@@ -1037,8 +1037,11 @@ either matches (0 differ); a pattern no stored run exercises keeps the same rule
   at all (`? ?`, reported as `writable-content-unknown`: new characters' `player<N>_options.ini` / `cam<N>.ini`, the
   Creator's `Avatar4.dat`). Between clients these writable roots are compared by (NAME, ok / missing) only; within
   a client both sides hash the same offline copy.
-- **Absolute paths.** The Creator's files are `creator:` (NAME and SRC); `abs:` is left only as a fallback and every
-  one is reported (`!abs`: 0 in the store).
+- **Absolute paths.** The Creator's files are `creator:` (NAME and SRC). An absolute path under the run's exe folder
+  or data root (its instance's `release` and `Data`) takes that root's tag in SRC (`exe:rfull.txt`), matched
+  case-insensitively after normalising `..` and slashes; NAME stays as opened. `abs:` is left only for paths outside
+  every known root, and every one is reported (`!abs`: 0 in the store; the store has no other absolute opens, so no
+  number above changed).
 - **Direct opens.** Their NAME is the path as opened, `..\data\` prefix included: a native client must log those
   opens with the same string, not as a factory lookup of the basename.
 - **Mounts.** `global.th6`'s two opens are not load events; they are left out and counted. wait-quiet does not notice

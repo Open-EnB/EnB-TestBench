@@ -35,7 +35,10 @@ is no lookup's: a `.th6` (a texture-header cache, the start-up `global.th6`) is 
 
 SRC and TAG: paths are normalised (`art\\..\\X` is `X`) and relative to the exe folder (`exe:`), the data root
 `..\\data` (`data:`) or the Character and Starship Creator's folder (`creator:NAME`, wherever the host puts it);
-`abs:` is the fallback for anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
+an absolute path under the run's exe folder or data root (its instance's release and Data, run_roots) takes
+that root's tag with the path relative to it (`C:\\...\\release\\rfull.txt` is `exe:rfull.txt`; an archive under the
+data root is an archive like `..\\data\\client\\mixfiles\\X.mix`): SRC does not depend on how the caller spelled
+the path, NAME stays the string as opened. `abs:` is the fallback for anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
 the resource's whole content, 16 lowercase hex, computed offline from the game data (machine.py client_data: Data
 and release), never from the run: `?` `?` when the content is not there (and with --no-content). A write is one per
 open with W or RW access.
@@ -93,8 +96,6 @@ INFO = ('mount', 'direct-ok', 'direct-missing', 'spans-frames', 'writable-conten
 
 _STAMP = re.compile(r'^\s*\d+ @(\d+)(?:/([a-z]))? (.*)$')
 _OPEN = re.compile(r'^CreateFileA\("([^"]*)", (R|W|RW), disposition (\d+)\) = (ok|failed)$')
-_ARCHIVE = re.compile(r'^\.\.\\data\\client\\mixfiles\\[^\\]+\.(?:mix|th6)$', re.I)
-_MIX = re.compile(r'\.mix$', re.I)
 _LOAD = re.compile(r'^load: (.*?) = (?:ok (.+) (\S+) (\S+)|missing)$')
 _WRITE = re.compile(r'^write: (.*) = (ok|failed)$')
 
@@ -105,17 +106,57 @@ def fnv64(data, x=0xcbf29ce484222325):
     return x
 
 
-def src_of(path):
-    """A probed path (relative to the exe folder) as SRC: creator:, exe:, data: or abs:, normalised."""
+def src_of(path, roots=()):
+    """A path as the game opened it (relative to the exe folder, or absolute) as SRC: creator:, exe:, data: or abs:,
+    normalised. roots: [(tag, host folder)] of the run (`exe`, `data`): an absolute path under one of them takes its
+    tag and the path relative to it (case-insensitive, after normalising `..` and slashes), so SRC does not depend on
+    how the caller spelled the path; `abs:` only for a path outside every known root."""
+    path = path.replace('/', '\\')
     i = path.lower().find(CREATOR)
     if i >= 0:
         return 'creator:' + ntpath.normpath(path[i + len(CREATOR):])
     if ntpath.isabs(path):
-        return 'abs:' + ntpath.normpath(path)
+        p = ntpath.normpath(path)
+        for tag, root in sorted(roots, key=lambda r: -len(r[1])):
+            r = ntpath.normpath(root).rstrip('\\') + '\\'
+            if p.lower().startswith(r.lower()):
+                return f'{tag}:{p[len(r):]}'
+        return 'abs:' + p
     p = ntpath.normpath(path)
     if p.lower().startswith(DATA_ROOT):
         return 'data:' + p[len(DATA_ROOT):]
     return 'exe:' + p
+
+
+def is_archive(src, mix_only=False):
+    """Is SRC an archive of the data root's client\\mixfiles (a .mix, or a .th6 unless mix_only)?"""
+    low = src.lower()
+    if not low.startswith('data:client\\mixfiles\\') or '\\' in low[len('data:client\\mixfiles\\'):]:
+        return False
+    return low.endswith('.mix') or (not mix_only and low.endswith('.th6'))
+
+
+def run_roots(run, content=None):
+    """[(tag, host folder)] of a run: its instance's release and Data (e2e.log's `instance NAME`, under machine.py
+    client_data's inst), and the content's exe and data folders."""
+    roots = []
+    d = run if os.path.isdir(run) else os.path.dirname(run)
+    try:
+        with open(os.path.join(d, 'e2e.log'), encoding='utf-8', errors='replace') as f:
+            m = re.search(r'\binstance ([^\s:,]+)', f.read(1 << 16))
+        if m:
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)
+            import machine
+            inst = os.path.join(machine.get('client_data'), 'inst', m.group(1))
+            roots += [('exe', os.path.join(inst, 'release')), ('data', os.path.join(inst, 'Data'))]
+    except (OSError, ImportError, KeyError, SystemExit):
+        pass
+    if content is not None and getattr(content, 'exe_dir', None):
+        roots.append(('exe', content.exe_dir))
+    if content is not None and getattr(content, 'data_root', None):
+        roots.append(('data', content.data_root))
+    return roots
 
 
 def writable(src):
@@ -320,11 +361,15 @@ def _probe_of(path, name):
     return low.endswith(n) and low[:len(low) - len(n)] in _SEARCH_LOW
 
 
-def translate_lines(lines, content=None, report=None, logged='keep'):
+def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
     """[(frame, kind, text)] with the CreateFileA lines replaced by load and write lines (module doc). logged:
     'keep' passes a client's own load / write lines through, 'drop' leaves them out (both counted)."""
     content = content or NoContent()
     report = report if report is not None else Report()
+
+    def src_of(path):
+        return globals()['src_of'](path, roots)
+
     out = []                                    # (pos, frame, kind, text)
     cur = {}                                    # kind -> open Lookup
 
@@ -428,13 +473,13 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
                 s.loose = path
             continue
         if (s is not None and ok and s.loose is None and not s.archives and s.probes == MIX_PROBES
-                and _MIX.search(path) and _ARCHIVE.match(path)):
+                and is_archive(src_of(path), mix_only=True)):
             s.archives.append(path)
             joined(s, frame, pos)
             continue
         close(kind)
-        if _ARCHIVE.match(path):
-            if _MIX.search(path):
+        if is_archive(src_of(path)):
+            if is_archive(src_of(path), mix_only=True):
                 report.add('!archive-outside-lookup', 1, f'@{frame} {path} = {res}')
             else:
                 report.add('mount', 1, f'@{frame} {path} = {res}')
@@ -464,9 +509,10 @@ def stamps_path(run):
     return os.path.join(run, STAMPS) if os.path.isdir(run) else run
 
 
-def translate(stamps, content=None, report=None, logged='keep'):
-    """The translated event log of a stamps file (or run folder): [(frame, kind, line)]."""
-    return translate_lines(read_stamps(stamps_path(stamps)), content, report, logged)
+def translate(stamps, content=None, report=None, logged='keep', roots=None):
+    """The translated event log of a stamps file (or run folder): [(frame, kind, line)]. roots default: run_roots."""
+    roots = run_roots(stamps, content) if roots is None else roots
+    return translate_lines(read_stamps(stamps_path(stamps)), content, report, logged, roots)
 
 
 def logged_lines(lines, report=None):
@@ -489,7 +535,7 @@ def events_of(stamps, content=None, report=None, use='auto'):
         use = 'translated' if any(_OPEN.match(t) for _, _, t in lines) else 'logged'
     if use == 'logged':
         return logged_lines(lines, report)
-    return translate_lines(lines, content, report, logged='drop')
+    return translate_lines(lines, content, report, 'drop', run_roots(stamps, content))
 
 
 def _norm_name(name):
