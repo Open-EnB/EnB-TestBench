@@ -50,7 +50,8 @@
 **   D3D8SHOT_TRIGGER a file path: when it exists at a Present (looked at every 8th), that frame is saved as
 **                   shot_<the file's first line>_NNNNN.bmp and the file deleted (tools/harness/e2e.py's 'shot' step:
 **                   a shot on an event, not at a frame number). A first line 'mark NAME' is a marker instead:
-**                   logged, and passed to the program's exported Stub_Log_Mark when it has one. A first line
+**                   logged, and passed to the program's exported Stub_Log_Mark when it has one (the other way,
+**                   the program's own lines into this log: the D3D8Shot_Event export, below). A first line
 **                   'gadgets ...' is the UI layout query (d3d8shot_ui.c, test-plan C7): its answer file, no shot
 **   D3D8SHOT_CREATOR_DIR a folder: the Character and Starship Creator's Avatar<N>.dat are opened there instead of in
 **                   the machine's Common AppData folder (one per run: the machine's is shared by every client on the
@@ -143,6 +144,16 @@
 **                   value of the first ':M', callers' hash); ':QEXPR=HEX' only hits where EXPR's DWORD is HEX. ADDR may be any instruction boundary: the probe
 **                   saves and restores the whole FPU/SSE state. tools/harness/probelog.py reads the lines
 ** Output: d3d8shot.log, frame_NNNNN.bmp (24-bit), draws_NNNNN.bin.
+**
+** Exports beside Direct3DCreate8 (by name, undecorated: run_reference.py's .def): D3d8shot_Frame (the frame being
+** drawn, for mss32log.c) and D3D8Shot_Event, void __cdecl D3D8Shot_Event(const char *line): a client's semantic
+** file events in this log, through Log() (its lock, so any thread; its "@N" / "@N/k" frame stamps in the
+** D3D8SHOT_STAMPS file). Only lines starting 'load: ' or 'write: ' (the provisional C-EVT-6 vocabulary) are
+** logged; trailing CR/LF is stripped and one newline added (an inner CR or LF becomes a space); a line over
+** EVENT_MAX (1024) characters is cut there and marked ' (truncated)'. NULL or any other line logs
+** 'D3D8Shot_Event: refused (REASON)'. Before Init, or with no log open, nothing happens. The client (EnB-Next's transitional build) looks it up once at start-up,
+** GetProcAddress(GetModuleHandleA("d3d8.dll"), "D3D8Shot_Event"), and logs nothing when it is absent (retail's
+** d3d8.dll, an older proxy).
 **
 ** The draw dump (D3D8SHOT_DUMP): every vertex and index buffer the program locks is shadowed (the
 ** bytes it wrote are copied at Unlock, so dynamic write-only buffers can be read back), and each
@@ -2081,6 +2092,36 @@ static void Log(const char *format, ...)
 		fflush(StampFile);
 	}
 	LeaveCriticalSection(&LogLock);
+}
+
+/* The D3D8Shot_Event export (the header): a client's 'load: ' / 'write: ' line into this log, with Log()'s lock and
+   frame stamps. Exported by name (run_reference.py's .def). */
+#define EVENT_MAX 1024
+void __cdecl D3D8Shot_Event(const char *line)
+{
+	static const char *const prefixes[] = {"load: ", "write: "};
+	char buf[EVENT_MAX + 1];
+	size_t n, i;
+	int known = 0, cut = 0;
+	if (!LogFile) return;
+	if (!line) {
+		Log("D3D8Shot_Event: refused (NULL line)\n");
+		return;
+	}
+	for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
+		if (!strncmp(line, prefixes[i], strlen(prefixes[i]))) known = 1;
+	for (n = 0; n < EVENT_MAX && line[n]; n++) ;
+	if (line[n]) cut = 1;
+	memcpy(buf, line, n);
+	while (n && (buf[n - 1] == '\r' || buf[n - 1] == '\n')) n--;
+	buf[n] = 0;
+	for (i = 0; i < n; i++) if (buf[i] == '\r' || buf[i] == '\n') buf[i] = ' ';	/* one event, one log line */
+	if (!known) {
+		if (n > 40) strcpy(buf + 40, "...");
+		Log("D3D8Shot_Event: refused (not 'load: ' or 'write: '): \"%s\"\n", buf);
+		return;
+	}
+	Log("%s%s\n", buf, cut ? " (truncated)" : "");
 }
 
 static void Patch(void **slot, void *value)

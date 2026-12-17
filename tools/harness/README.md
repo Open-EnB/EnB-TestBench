@@ -243,6 +243,16 @@ scenario hits are listed again for it. `gen` is every generated stand-in hit whi
 those hit in its own steps that the session's login had not hit (the queue's score input, P-M2-6). A build
 without the export still runs (`no stand-in marker` in e2e.log; later scenarios then list only new ones).
 
+**Client file events (`D3D8Shot_Event`, 2026-12-17):** the proxy exports `void __cdecl D3D8Shot_Event(const char
+*line)` by name, undecorated, so a client (EnB-Next's transitional build) can write its own semantic file events into
+`d3d8shot.log` with the same tick, lock and frame stamps (`@F` / `@F/k` in the `D3D8SHOT_STAMPS` file) as the proxy's
+lines: the line goes through the proxy's `Log()`. Only lines starting `load: ` or `write: ` are logged (the provisional
+C-EVT-6 vocabulary); trailing CR/LF is stripped and one newline added (an inner CR or LF becomes a space); a line over
+1024 characters is cut there and ends ` (truncated)`. NULL or any other line logs `D3D8Shot_Event: refused (REASON)`.
+Any thread may call it; before the proxy's Init, or with no log open, it does nothing. The client looks it up once at
+start-up, `GetProcAddress(GetModuleHandleA("d3d8.dll"), "D3D8Shot_Event")`, and logs nothing when it is absent
+(retail's d3d8.dll, a proxy built before this export). `run_reference.py build` prints whether the export is there.
+
 **Shots on events:** `shot NAME` writes the proxy's trigger file (`D3D8SHOT_TRIGGER`, d3d8shot.c: looked at every
 8th Present); the next frame is saved as `shot_NAME_NNNNN.png` from the client's own back buffer (D69). The proxy
 in `build/d3d8shot/` must be current: `python tools/harness/run_reference.py build` after any change to
