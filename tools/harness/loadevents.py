@@ -21,12 +21,17 @@ SRC `exe:PATH` or `data:PATH`), at the archive opens that follow exactly 14 fail
 entry is NAME's basename looked up case-insensitively in that archive's index; the 15th probe, the last
 `client\\output`, comes only when no archive has the name), or, all 15 failed, `= missing`.
 
-The re-open rule: an open of the path a lookup has just resolved (its loose file, `.\\NAME` for an exe-folder hit,
-or its archive again), on the same thread and before any other open there, is part of that lookup (retail's ini
-readers open a file 3 to 5 times, an archive is opened 3 to 5 times per entry). Any other open on the thread, and
-any write, ends the lookup. An archive open that does not follow exactly 14 failed probes, or follows a finished mix
-lookup's opens of another archive, is no lookup's: a `.th6` (a texture-header cache, the start-up `global.th6`) is a
-mount, left out and counted; a `.mix` is reported (`!archive-outside-lookup`).
+Folds (contract 1.2 section 9.1, the Folds row): a request, a lookup or a direct open, folds into the thread's last
+lookup, and gets no line of its own, when it re-requests the name or opens the path that lookup just resolved
+`= ok`, with no other file request or open on that thread in between. Only an `= ok` resolution starts a fold;
+names and paths match case-insensitively. Any other file request or open on the thread ends the fold, also one that
+logs no line: a `.th6` open (a mount, no event) and a write (W or RW) end it too. Under this binding (probe lines)
+the derivation applies the rule as "until any other open on the thread": the further opens of a found loose file
+(retail's ini readers open it 3 to 5 times in all), `.\\NAME` again after an exe-folder hit, and a mix lookup's
+archive again (3 to 5 opens) fold; once any other open has come, an open of that path is a direct load of its own.
+An archive open that does not follow exactly 14 failed probes, or a finished mix lookup's opens of another archive,
+is no lookup's: a `.th6` (a texture-header cache, the start-up `global.th6`) is a mount, left out and counted; a
+`.mix` is reported (`!archive-outside-lookup`).
 
 SRC and TAG: paths are normalised (`art\\..\\X` is `X`) and relative to the exe folder (`exe:`), the data root
 `..\\data` (`data:`) or the Character and Starship Creator's folder (`creator:NAME`, wherever the host puts it);
@@ -37,18 +42,16 @@ open with W or RW access.
 
 Other opens are no factory lookup and are reported, never dropped silently:
   mount       see above;
-  re-request  an R open, `= ok`, of a path a lookup of the same thread resolved, outside that lookup's fold (after
-              another open): no line (contract 1.2 section 9.1: a re-request of a resolved name is no lookup, and a
-              direct open of a path a lookup resolved is no load of its own);
-  direct      any other R open that is neither a probe or re-open of the current lookup nor a `.\\` probe
+  direct      any other R open that is neither a probe nor a fold of the current lookup nor a `.\\` probe
               (`tutorial.dat`, the Creator's Avatar<N>.dat, the heightfields' .pgm / .pld, the options writer's
-              existence check of `..\\data\\client\\output\\X` after a full series): a lookup of its own, NAME
-              the path as opened (`creator:NAME` for the Creator's files: no absolute host path in a NAME).
-Every open and every file request on a thread (a mount, a write, a re-request, an unparsed CreateFile line) ends
-that thread's fold.
+              existence check of `..\\data\\client\\output\\X` after a full series; also an open of a path an
+              earlier lookup resolved, once its fold has ended): a lookup of its own, NAME the path as opened
+              (`creator:NAME` for the Creator's files: no absolute host path in a NAME).
+Every open on a thread (a mount, a write, a direct open, an unparsed CreateFile line) ends that thread's fold.
 Lines that are not CreateFileA pass through unchanged, per thread kind (the stamp's /k: the loader thread's probes
-interleave with the main thread's). A load line takes the frame of its lookup's first probe and its place in the
-log. A client's own logged `load:` / `write:` lines (EnB-Next's) pass through (`--logged keep`, the default) or are
+interleave with the main thread's). A load line takes the frame and the place in the log of its lookup's last line
+(its last probe or fold open: where the lookup resolves, where a client logs it); a lookup whose lines cross a frame
+point is reported (`spans-frames`, first and last frame). A client's own logged `load:` / `write:` lines (EnB-Next's) pass through (`--logged keep`, the default) or are
 left out (`drop`); translate() returns [(frame, kind, line)], the Report says what each CreateFileA line became.
 
 compare: per frame (a real-time kind's lines at no frame), the multiset of each load's (NAME, ok or missing, SIZE,
@@ -86,7 +89,7 @@ DATA_ROOT = '..\\data\\'
 CREATOR = '\\character and starship creator\\'
 WRITABLE = ('data:client\\output\\', 'creator:')
 REALTIME = ('t',)
-INFO = ('mount', 'direct-ok', 'direct-missing', 'spans-frames', 'writable-content-unknown', 'logged', 're-request')
+INFO = ('mount', 'direct-ok', 'direct-missing', 'spans-frames', 'writable-content-unknown', 'logged')
 
 _STAMP = re.compile(r'^\s*\d+ @(\d+)(?:/([a-z]))? (.*)$')
 _OPEN = re.compile(r'^CreateFileA\("([^"]*)", (R|W|RW), disposition (\d+)\) = (ok|failed)$')
@@ -250,10 +253,12 @@ class NoContent:
 
 class Lookup:
     """One probe series of one thread kind."""
-    __slots__ = ('name', 'frame', 'last_frame', 'kind', 'pos', 'probes', 'loose', 'reopens', 'archives', 'gap')
+    __slots__ = ('name', 'frame', 'last_frame', 'kind', 'pos', 'last_pos', 'probes', 'loose', 'reopens', 'archives',
+                 'gap')
 
     def __init__(self, name, frame, kind, pos):
         self.name, self.frame, self.last_frame, self.kind, self.pos = name, frame, frame, kind, pos
+        self.last_pos = pos                     # its last line: where it resolves, the load line's frame and place
         self.probes, self.loose, self.reopens, self.archives = 0, None, 0, []
         self.gap = None                         # another line of its kind came after its last open
 
@@ -322,7 +327,6 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
     report = report if report is not None else Report()
     out = []                                    # (pos, frame, kind, text)
     cur = {}                                    # kind -> open Lookup
-    resolved = collections.defaultdict(set)     # kind -> the paths its lookups resolved (casefolded)
 
     def size_hash(r):
         return f'{r[0]} {r[1]}' if r else '? ?'
@@ -337,7 +341,6 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
             return
         n = s.probes + s.reopens + len(s.archives)
         if s.loose:
-            resolved[kind].add(s.loose.lower())
             src = src_of(s.loose)
             r = content.loose(src)
             line = f'load: {s.name} = ok {src} {size_hash(r)}'
@@ -365,10 +368,10 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
             report.add('spans-frames', 0, f'{s.name} @{s.frame}-{s.last_frame}')
         report.add(cls, n, line)
         report.lookups.append((s, cls, line))
-        out.append((s.pos, s.frame, s.kind, line))
+        out.append((s.last_pos, s.last_frame, s.kind, line))
 
-    def joined(s, frame):
-        s.last_frame = frame
+    def joined(s, frame, pos):
+        s.last_frame, s.last_pos = frame, pos
         if s.gap is not None:
             report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}')
             s.gap = None
@@ -399,14 +402,14 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
                 report.add('!abs', 0, out[-1][3])
             continue
         low = path.lower()
-        # the re-open rule: the path the lookup resolved, again (before the `.\` rule: an exe-folder hit's re-open)
+        # a fold: the path the lookup resolved `= ok`, again (before the `.\` rule: an exe-folder hit's re-open)
         if s is not None and ok and s.loose is not None and low == s.loose.lower():
             s.reopens += 1
-            joined(s, frame)
+            joined(s, frame, pos)
             continue
         if s is not None and ok and s.archives and low == s.archives[-1].lower():
             s.archives.append(path)
-            joined(s, frame)
+            joined(s, frame, pos)
             continue
         if path.startswith('.\\'):
             close(kind)
@@ -420,14 +423,14 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
             if low != (SEARCH[s.probes] + s.name).lower():
                 report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}')
             s.probes += 1
-            joined(s, frame)
+            joined(s, frame, pos)
             if ok:
                 s.loose = path
             continue
         if (s is not None and ok and s.loose is None and not s.archives and s.probes == MIX_PROBES
                 and _MIX.search(path) and _ARCHIVE.match(path)):
             s.archives.append(path)
-            joined(s, frame)
+            joined(s, frame, pos)
             continue
         close(kind)
         if _ARCHIVE.match(path):
@@ -435,10 +438,6 @@ def translate_lines(lines, content=None, report=None, logged='keep'):
                 report.add('!archive-outside-lookup', 1, f'@{frame} {path} = {res}')
             else:
                 report.add('mount', 1, f'@{frame} {path} = {res}')
-            continue
-        # a re-open of a path a lookup of this thread resolved, outside its fold: a re-request, no line
-        if ok and low in resolved[kind]:
-            report.add('re-request', 1, f'@{frame} {path}')
             continue
         # a direct open: a lookup of its own, NAME the path as opened (the Creator's: creator:NAME)
         src = src_of(path)

@@ -952,11 +952,12 @@ ends at the first `= ok` (a loose file, opened 3 to 5 times in all: the further 
 `.mix` opens after the first 14 probes failed (every mix lookup: `client\output` twice, then 3 to 5 opens of one
 archive), or with all 15 failed (`= missing`: the third `client\output` probe comes only when no archive has the
 name). Each probe must be the next entry + NAME (a probe out of that order is reported, `!probe-order`: 0 in the
-store). The fold: an open of the path the lookup resolved (`.\NAME` too, for an exe-folder hit; its archive again),
-on the same thread before any other open there, is part of it; any other open or file request on the thread ends
-it, a write and a `.th6` mount included. Later, a probe-less open of a path a lookup of that thread resolved is a
-re-request: no line (section 9.1). An archive open that does not follow exactly 14 failed probes is no lookup's
-(`!archive-outside-lookup` for a `.mix`: 0). A load line takes the frame of its first probe. HASH is computed
+store). The fold (section 9.1, Folds): an open of the path the thread's last lookup resolved `= ok` (`.\NAME` too,
+for an exe-folder hit; its archive again), with no other open on that thread in between, is part of it; any other
+open ends the fold, a write and a `.th6` mount included, and a later open of that path is a direct load of its own.
+An archive open that does not follow exactly 14 failed probes is no lookup's (`!archive-outside-lookup` for a
+`.mix`: 0). A load line takes the frame and the place of the lookup's last line, where it resolves (where a client
+logs it). HASH is computed
 offline from the game data (client_data; the store's `data.id` and every run's `settings.ini` hash match it today),
 never from the run; its cache key holds offset and size (two archives have a 0-byte entry at the next entry's
 offset: `mixfile_art_01.mix` `bst30a-1.w3d`, `mixfile_art_18.mix` `PLogo_01_P3.w3d`).
@@ -967,25 +968,22 @@ offset: `mixfile_art_01.mix` `bst30a-1.w3d`, `mixfile_art_18.mix` `PLogo_01_P3.w
 | `missing`: 15 failed probes, no open | 25,448 | 381,720 |
 | `loose-ok`: probes to the first `= ok`, its reopens | 19,206 | 199,037 |
 | `exe-ok` (`.\NAME = ok`) | 0 | 0 |
-| direct: an R open outside a series (NAME the path as opened) | 182 ok, 256 missing | 438 |
-| re-request: a probe-less re-open of a path a lookup resolved, after the fold (no line) | 38 | 38 |
+| direct: an R open outside a series or fold (NAME the path as opened) | 220 ok, 256 missing | 476 |
 | write | 1,616 | 1,616 |
 | mount: `global.th6`, twice at frame 1 in every run, no probes before it | 182 | 182 (not translated, reported) |
 | unclassified, unparsed, any `!` anomaly | 0 | 0 |
 
 The direct opens: `tutorial.dat` (174 ok, 18 missing), the Creator's `Avatar<N>.dat` (8 ok, 218 missing; NAME
-`creator:Avatar<N>.dat`), and the options writer's existence check: after a full failed series it opens `..\data\client\output\X` once more, then
+`creator:Avatar<N>.dat`), the heightfields' `..\data\common\heightfields\X_256.pgm` and
+`..\data\client\output\X_256.pld` (38 ok: their lookups resolved the same paths earlier, but other opens came
+between, so the folds had ended), and the options writer's existence check: after a full failed series it opens `..\data\client\output\X` once more, then
 writes it (20: `player<N>_options.ini`, `cam<N>.ini`). `.th6` is a texture-header cache (`THU6`: name, size, format
-per texture); no lookup ever opened one, so a `.th6` open never joins a series. The re-requests are the heightfields'
-`..\data\common\heightfields\X_256.pgm` and `..\data\client\output\X_256.pld` (38), re-opened by path after
-their lookups resolved them (until this round they were translated as 38 direct loads; wait-quiet's frames and b
-hold either way).
+per texture); no lookup ever opened one, so a `.th6` open never joins a series.
 
 **a. wait-quiet's active frames.** The frames with a line wait-quiet counts (e2e.py `Events.poll`: not
 `_HARNESS_LINE`, not a real-time kind, not `_OWN_OPEN`, not draws-stable), before and after the replacement: **91 of
-91 runs identical**. One lookup spans two frames (sb_talk 20261217-115710: the loader's `jbar0123.dds` probes at 1727
-and 1728); 1728 has other lines. Its other run has the whole series at 1727, so the raw probe lines differ between
-the two runs there and the load line (at 1727) does not.
+91 runs identical**. One lookup spans two frames (`spans-frames`: sb_talk 20261217-115710, the loader's second
+`jbar0123.dds` lookup, probes 1 to 11 at 1727, 12 to 15 and the archive opens at 1728); 1728 has other lines.
 
 **b. Self-exact.** Per frame, the multiset of (NAME casefolded, ok / missing, SIZE, HASH) and (TARGET, result);
 between clients (the default) a writable root's load (`data:client\output\`, `creator:`) is (NAME, ok / missing)
@@ -994,9 +992,13 @@ roots' SIZE and HASH are compared too:
 
 | Pair | Result |
 |---|---|
-| 44 retail units, run 1 against run 2 | 44 equal; with SRC 44 |
+| 44 retail units, run 1 against run 2 | 43 equal; with SRC 43. **sb_talk differs** at 1727 / 1728: the load above resolves at 1728 in 115710 and at 1727 in 113958, whose whole series is at 1727 (its loader has 74 lines at 1728, the other 88). The raw probe lines differ there too: the loader thread crossed a frame point mid-lookup in one run, which its barrier does not prevent. Placed at the first probe (this PR's first rule) both runs gave 1727 and the pair was equal; at resolution, the rule section 9.1 adopts, it is not |
 | transitional default, 3 pairs | 3 equal; with SRC 3 |
 | transitional default (3 runs) against retail default (2 runs), 6 pairs | equal, with SRC too (4,671 load lines each): the transitional build probes the same files in the same order |
+
+So `loadevents_proof.py` exits 1 today, on this pair alone (its verdict: `self-exact ... sb_talk`, without and with
+SRC). The difference is the loader's, not the translation's: a load line placed where the lookup resolves shows a
+frame point the raw probe lines already crossed in one run and not the other.
 
 **c. Mix loads.** All 116,447 name an entry of the archive they opened, and exactly one archive in the data holds
 it. The lookup rule: NAME's basename, case-insensitive (47,954 differ in case from the entry; none has a folder

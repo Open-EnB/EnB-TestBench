@@ -181,25 +181,34 @@ class TestTranslate(unittest.TestCase):
         lines = probes('login.ini', found=12) + [opn(path), opn(path, access='W'), opn(path)]
         out, rep = run(lines)
         self.assertEqual([t for _, _, t in out], [
-            'load: login.ini = ok data:client\\output\\login.ini ? ?', 'write: data:client\\output\\login.ini = ok'])
+            'load: login.ini = ok data:client\\output\\login.ini ? ?', 'write: data:client\\output\\login.ini = ok',
+            'load: ..\\data\\client\\output\\login.ini = ok data:client\\output\\login.ini ? ?'])
         self.assertEqual(rep.lines['loose-ok'], 14)          # the probes and the one re-open before the write
-        self.assertEqual(rep.counts['re-request'], 1)        # after it: a re-request of the resolved path, no line
+        self.assertEqual(rep.counts['direct-ok'], 1)         # after it: a direct load of its own
 
     def test_mount_ends_fold(self):
         path = '..\\data\\client\\ini\\a.ini'
         th6 = opn('..\\data\\client\\mixfiles\\global.th6')
         out, rep = run(probes('a.ini', found=5) + [opn(path), th6, opn(path)])
-        self.assertEqual([t for _, _, t in out], ['load: a.ini = ok data:client\\ini\\a.ini ? ?'])
-        self.assertEqual(rep.lines['loose-ok'], 7)
-        self.assertEqual((rep.counts['mount'], rep.counts['re-request']), (1, 1))
-
-    def test_re_request_per_thread(self):
-        path = '..\\data\\client\\ini\\a.ini'
-        out, rep = run(probes('a.ini', found=5) + [opn('tutorial.dat'), opn(path), opn(path, kind='l')])
         self.assertEqual([t for _, _, t in out], ['load: a.ini = ok data:client\\ini\\a.ini ? ?',
-                                                  'load: tutorial.dat = ok exe:tutorial.dat ? ?',
                                                   'load: ..\\data\\client\\ini\\a.ini = ok data:client\\ini\\a.ini ? ?'])
-        self.assertEqual(rep.counts['re-request'], 1)        # the main thread's; the loader's is a direct load
+        self.assertEqual(rep.lines['loose-ok'], 7)
+        self.assertEqual((rep.counts['mount'], rep.counts['direct-ok']), (1, 1))
+
+    def test_open_after_fold_is_direct(self):
+        """A lookup resolves P, another open, then an open of P: a direct load (the heightfields' .pgm / .pld)."""
+        path = '..\\data\\common\\heightfields\\x_256.pgm'
+        lines = probes('x_256.pgm', found=10) + [opn('..\\data\\client\\output\\x_256.pld', res='failed'), opn(path)]
+        out, rep = run(lines)
+        self.assertEqual([t for _, _, t in out], [
+            'load: x_256.pgm = ok data:common\\heightfields\\x_256.pgm ? ?',
+            'load: ..\\data\\client\\output\\x_256.pld = missing',
+            'load: ..\\data\\common\\heightfields\\x_256.pgm = ok data:common\\heightfields\\x_256.pgm ? ?'])
+        self.assertEqual(rep.counts['direct-ok'], 1)
+        # another thread's open ends nothing on this one; on the same thread, a non-open line does not end the fold
+        out, _ = run(probes('x_256.pgm', found=10) + [opn('tutorial.dat', kind='l'), '  1 @5 note', opn(path)])
+        self.assertEqual([t for _, _, t in out], ['load: tutorial.dat = ok exe:tutorial.dat ? ?', 'note',
+                                                  'load: x_256.pgm = ok data:common\\heightfields\\x_256.pgm ? ?'])
 
     def test_probe_order(self):
         lines = probes('a.ini', n=3)
@@ -224,12 +233,13 @@ class TestTranslate(unittest.TestCase):
         self.assertEqual(rep.counts['spans-frames'], 1)
         self.assertEqual(out[0][2], 'load: a.dds = missing')
         self.assertEqual(out[1][2], 'x')
-        self.assertEqual(out[2][:2], (5, None))
+        self.assertEqual(out[2][:2], (6, None))         # the frame it resolves at, not its first probe's
+        self.assertEqual(rep.examples['spans-frames'], ['c.dds @5-6'])
 
     def test_passthrough_order(self):
         lines = ['  1 @2 hello'] + probes('a.ini', frame=2, n=2) + ['  1 @2 world'] + probes('a.ini', frame=2)[2:]
         out, rep = run(lines)
-        self.assertEqual([t for _, _, t in out], ['hello', 'load: a.ini = missing', 'world'])
+        self.assertEqual([t for _, _, t in out], ['hello', 'world', 'load: a.ini = missing'])   # at its last probe
         self.assertEqual(rep.counts['!gap'], 1)
 
 
