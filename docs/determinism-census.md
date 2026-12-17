@@ -758,6 +758,20 @@ they ran, the proxy of before; 10 of 28 pairs SAME; detrun's health caught each)
   msglisten found port 10007 for its PID and reached another process's listener there. A FAIL, run again; not
   fixed.
 
+**After the fixes** (the same scenario, the final build):
+
+| Batch | Host | Result |
+|---|---|---|
+| load-b: sb_talk retail x8 | 16 CPU burners while they ran, other builders' clients beside | 7 passed (one startup port collision): all 21 pairs SAME, the same anchors, no device lost, no `t` line; two late steps (fixed after it: the lease from the frame checked) |
+| load-c: sb_talk retail x10 at `--parallel 10` | all 10 slots of the host full (this batch, others' runs), 16 burners | every run's health clean (no late step, no give-up, no lost device); 2 failed (a startup port collision, a later failure); the 8 others **in two paths, 3 and 5**, parted at character select |
+
+load-c's two paths are not #36's: inputs (the queue and the proxy's `input:` lines) and the test server's log are
+the same up to the client's own later requests; at frame 1227 (the character select's avatars built) the second
+path looks up `AFTBEARD00.w3d` once more (150 lines against 120) and at 1347 `ABANIM04-21.w3d`, and its draws-stable
+signature at 1300 counts 115 draws against 95. Every earlier sb_talk run (the store's two, load-a, load-b, lose-*)
+took the first path. Not attributed: a client-internal choice at character select, possibly the same kind as #37
+(heap addresses), first seen with ten clients on the host. Open.
+
 ### 3. #42: sp_flight's warp end
 
 The same lost device (rep4, the 20:42 event): the three runs slept 1701 ms at frames 11537, 11538 and 11546.

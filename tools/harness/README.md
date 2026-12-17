@@ -721,7 +721,8 @@ frame count in shared memory (`D3D8SHOT_FRAMEMAP`). Under the clock layer a line
 logged reads `@FRAME/K` (2026-12-16): `l` the texture loader and `r` WWAudio's release thread, which act only at
 frames the barriers fix (the loader's file opens are stamped with the frame whose barrier waits for them, the same
 in every run), and `t` any other thread, stamped when it happened to run: `wait-quiet` does not count `t` lines. In
-the station and space sets none has come up (every open is the main thread's or the loader's). `framesched.py`'s header says how a step's frame is derived;
+sb_talk, sb_buysell and the default set (retail, client-exact, EnB-Next A13; 2026-12-16/17) none has come up:
+every open is the main thread's or the loader's. `framesched.py`'s header says how a step's frame is derived;
 `at N` / `after N` in a scenario give one (e2e.py's header). A step queued after its frame is noted `LATE` in
 `e2e.log` and `schedule: LATE` in the proxy's log: that run's frames differ from the others.
 
