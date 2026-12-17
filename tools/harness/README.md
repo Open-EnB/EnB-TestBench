@@ -325,7 +325,12 @@ whole position-independent instructions (no relative jump or call) that no other
 retail's `WWAudioClass::Get_3D_Sample` compare of a playing sound's priority, with the candidates' priorities:
 `9F1752=d8542414dfe0:W31925-31935:Mesi:Mesp+10:Mesp+14:Mesp+24:Mesi+60:Mesi+64:X`.
 `python tools/harness/probelog.py show RUN [--at ADDR] [--frames A-B] [--field EXPR]` lists the hits (an 80-bit
-register's exact value and the float an `fstp dword` would store), `probelog.py fields RUN` what each probe logged
+register's exact value and the float an `fstp dword` would store), `probelog.py fields RUN` what each probe logged. Two more options (2026-12-16, A10 triage): `:C` writes one line per
+frame instead of one per hit, the main thread's hits only (`frame N count C at ADDR first m EXPR=V last m EXPR=V callers
+H`: the first `:M`'s value at the frame's first and last hit, and a hash of the return addresses, which differs between
+exes), e.g. the first frame two exes' CRT `rand()` sequences part (retail `A28A36=8b481469c9fd430300:C:Meax+14`, the
+per-thread seed); `:QEXPR=HEX` (up to 4) logs only the hits where EXPR's DWORD equals HEX, e.g. one colour's input
+inside a function called thousands of times. `probelog.py` reads both
 (unit tests: `tools/harness/test_probelog.py`). Off, nothing is patched. Two detrun batches at once need
 `--instance` names of their own: the same name kills the other batch's clients.
 **Discrete layers only (`disccmp.py`, 2026-12-16, EnB-Next #37):** a camera an ulp off makes every float of two
