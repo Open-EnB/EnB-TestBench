@@ -908,6 +908,18 @@ and the reconnects at the quit to character select. antprox-rs's `/DUMP` logged 
   scripted global side, so every recording before these plays as it did. `testserver_conv_test` and
   `test_testserver.py` hold both.
 
+**The Creator's files, one folder per run.** The client reads `<Common AppData>\Westwood Studios\Earth and
+Beyond\Character and Starship Creator\Avatar<N>.dat` for every slot the server's list leaves empty, and the creation
+pages write one (`Avatar4.dat`, `OPEN_ALWAYS`, in ui_charname's and ui_charcreate's runs); ui_charcreator's header wrote
+its file there too. The folder is the machine's, shared by every client on the host, so with runs side by side one
+run's file showed as a character in another's character select: client-exact's ui_charname of 2026-12-17 00:49 read a
+0-byte `Avatar4.dat` a creation run had left at 00:45, saw slot 3 taken and never reached the class page (removed by
+hand at 00:53; runs by any builder between 00:45 and 00:53 whose character select shows slot 3 may have seen it). The
+d3d8shot proxy now opens these files in the run's own folder, `D3D8SHOT_CREATOR_DIR` (e2e: `<session>/creator`, empty
+at the start; `creator-avatar` writes there), and its log line keeps the client's path. ui_charname and ui_charcreator
+side by side are then SAME, retail against retail and against the stored runs (made with the machine's folder empty
+at each start), and the machine's folder stays empty.
+
 ui_charname's recording: 11 client and 13 server messages on the login connections in 105 s (VERSION_REQUEST,
 GLOBAL_CONNECT, four refused names, the accepted one, the ticket, the reconnect, the delete), then the new
 character's sector entry. ui_charcreate: 7 and 9; ui_charcreator: 6 and 8. `db-avatars` is skipped on the test server
@@ -965,5 +977,37 @@ the deposit filled does not take a drag at that point; given time, with or witho
 client-side cause (the slot's or the drag's state after the AUX_DATA) is not pinned. The scenario now rests on the
 vault slot first, as a person's drag would; under the real clock e2e's own pace gave it that time.
 
-{{RUNS}}
+### Runs (2026-12-17, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
+
+Recordings against Net-7 (one each, the store's database state applied first, Net-7 restarted): ui_charname,
+ui_charcreate, ui_charcreator (`--db-snapshot schema`), sp_land_pld_all (avatar 7, admin level 90), sp_land_cam7 (avatar
+7, the B-01 build's `landing_camera=1`); antprox-rs RS28. Stored: `baseline.py capture` (two retail runs each, compared
+exactly), store commits 76cde8e and 79370e4 (Open-EnB/baselines-det). client-exact (linked 2026-12-16 14:08, sha256
+9b102ff9): one run each, `baseline.py verify --exact --run` against the stored runs.
+
+| Scenario | Retail x2 | client-exact against the store | Stored |
+|---|---|---|---|
+| sp_nexttarget | SAME | SAME (a first run differed in the pixels of three shots from the explosion on, `mob_destroyed`, `next_target_1`, `next_target_2`, 11-21 thousand pixels, with packets, draw logs, inputs and the server's log equal; a second run SAME: an unattributed one-off, not filed) | 76cde8e |
+| sp_land | SAME (with drawmask) | LOGIN byte 128 only | 76cde8e |
+| sp_land_pld | SAME (with drawmask) | LOGIN byte 128 only | 79370e4 |
+| sp_combat | SAME | SAME | 79370e4 |
+| sb_vault_ops | SAME | SAME | 79370e4 |
+| ui_chardecal_secret | SAME (the expected crash, `expect-crash`) | LOGIN byte 128 only (the same crash, at retail's address) | 79370e4 |
+| ui_charname, ui_charcreate | SAME | LOGIN byte 128 only | 79370e4 |
+| ui_charcreator | SAME | LOGIN byte 128 only | 79370e4 |
+| sp_land_pld_all | SAME | LOGIN byte 128 only | 79370e4 |
+| sp_land_cam7 | SAME | LOGIN byte 128 only | 79370e4 |
+| sb_rooms, ui_chat_rejoin (stored by builder live, d76f33d) | - | LOGIN byte 128 only | - |
+
+The first capture (2026-12-16 22:49, with 10 clients on the host) stored sp_nexttarget and sp_land; sp_land_pld,
+sb_vault_ops and ui_chardecal_secret were left out because their retail pair differed from the login screen on by one
+frame (`sfx_mouse_over_21` at 1467 against 1468, the quiet wait's anchor of item 2 above, builder leaks' #36), and
+sp_combat because of its late steps and its 20-byte line (above). The second capture (2026-12-17 00:34) stored the other
+nine. The first client-exact runs of six of them, beside 9 other clients, showed the same one-frame drift at the
+login screen and no other attribution; run again with fewer clients they read as the table says.
+
+Retired from the old store (`Open-EnB/baselines`, real clock): sp_combat, sp_land, ui_charcreate, ui_charcreator and
+ui_charname now have `--det` runs. What still needs it: sb_buysell, sb_jobs_accept and sb_vendor (the station's two
+avatars' skin order, item 1, builder leaks' #37); the old store's `station` set holds them.
+
 

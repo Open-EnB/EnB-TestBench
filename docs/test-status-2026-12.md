@@ -25,7 +25,7 @@ this rewrite of the plan.
 | `ts_charcreate`, retail against retail | exact under the padding's mask, and stored (baselines-det daac589). Without it: GLOBAL_CREATE_CHARACTER bytes 528, 530-532, 534-536, 538 (the padding behind the ship, never written; ten retail runs: five all zero, five with leftovers, no two alike) | test-server.md section 10 |
 | Parallel clients | N=8: 14 runs in 599 s wall (2,578 s summed), memory never below 10.7 GB free, CPU 21 % average (peak 74 %). N=10: 14 runs in 599 s, never below 10.1 GB, CPU 29 % (peak 100 %). No barrier timeout, lost gate byte, late step or given-up hold at either | `tools/harness/README.md` |
 | EnB-Next's transitional client | being measured (builder tnext, branch `t3/compare-transitional-retail`): retail x2 and transitional x2, `--parallel 3`, the first divergences per layer | to come |
-| The live sets (station, space, creation screens) | still on the old method: five retail runs of 2026-12-14 / 15 in the store (real clock, antprox-rs RS25-RS27, Net-7); the 2026-12-14 battery read every live set DIFF on both ours and the one-stage link, mostly random foley, clock-driven draws and pilot steps that stop short | `Open-EnB/baselines` 5e28a20 |
+| The live sets (station, space, creation screens) | on the test server under `--det` (phase 8): a recording of one Net-7 run per scenario played back keyed on the client's messages, the global side too for character creation. 34 scenarios stored, two retail runs each, every pair exact; client-exact against them SAME or LOGIN byte 128 alone (EnB-10, Open-EnB/EnB#703). Left on the old store: sb_buysell, sb_jobs_accept, sb_vendor (the station avatars' skin draw order, EnB-TestBench #37) | `Open-EnB/baselines-det` d76f33d, 76cde8e, 79370e4; test-server.md section 12 |
 
 ## 2. The gates (test-plan section 9)
 
@@ -55,7 +55,7 @@ this rewrite of the plan.
 | 5 audio from the virtual clock | partly | positions, lengths and loops on the virtual clock; status queries and end-of-sound callbacks still real time (contract C-AUD-6) |
 | 6 the store under `--det` | partly met | `Open-EnB/baselines-det`: the default set, `_det_*`, `ts_charselect`, `ts_charcreate`, `ts_account`, two runs each; issue #21's build records and stale refusal in `builds.py` |
 | 7 M4 | open | EnB-Next Phase 4; gates G4 and G5 |
-| 8 live sets on the test server | open | `ts_enter`, `ts_world`, `ts_station` pass on the real clock; their exactness is not measured |
+| 8 live sets on the test server | met but for three | 34 stored (station, space, creation and account screens); sb_buysell, sb_jobs_accept and sb_vendor wait for #37; the quiet wait's anchor under load (#36) can still part a pair (test-server.md section 12) |
 
 ## 4. Order of work
 
@@ -66,7 +66,7 @@ this rewrite of the plan.
    runs each (G1, phase 6).
 4. The event log's file lines compared per frame (G2a); the output-files diff (C4).
 5. `ts_enter`, `ts_world`, `ts_station` measured for exactness; the recordings `_play3` to `_play10` under `--det`.
-6. The live sets moved to the test server in the order the scenarios need it: station entry and its terminals
+6. (Done but for sb_buysell, sb_jobs_accept, sb_vendor, 2026-12-17) The live sets moved to the test server in the order the scenarios need it: station entry and its terminals
    (`sb_*`, UI-03, UI-04), then space (`sp_*`), then the creation and account screens (`ui_*`) (phase 8). Each move
    retires that scenario's old store run.
 7. Authentication fault scripts in the test server (G3).
