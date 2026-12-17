@@ -900,8 +900,11 @@ and the reconnects at the quit to character select. antprox-rs's `/DUMP` logged 
   session answers the global side from it, a second script over that one session matched as the sector's are (in
   order by opcode, repeats, the look-ahead; payload differences noted). The replies go at once (the scripted global
   side answers at once too; the recorded delays are Net-7's database work on the real clock). A recorded
-  GLOBAL_AVATAR_LIST gets this server's address in place (each galaxy entry's address, 68 bytes into its 84, checked
-  against the decoded list), every other byte the recording's. A conversation without a global session keeps the
+  GLOBAL_AVATAR_LIST gets this server's address in place, every other byte the recording's: the entries are read from
+  the front (the five slots, the count, 84 bytes a galaxy, its address 68 bytes in, a loopback in the recording).
+  Net-7 sends its one galaxy in room for two, the second zeroed (2042 bytes, the scripted list 1958), which the strict
+  decoder refuses; read from the end, as first written, the address stayed antprox's and the client dialled another
+  server's master after its ticket (ui_charcreator's first runs). A conversation without a global session keeps the
   scripted global side, so every recording before these plays as it did. `testserver_conv_test` and
   `test_testserver.py` hold both.
 
@@ -937,6 +940,21 @@ click). Only how far the client may run ahead of e2e changes, not the frames it 
 runs stand. `test_framesched.py` replays the numbers. sp_combat then ran on to a second, unrelated fault: its hulk
 check waited for a 24-byte VERB_UPDATE on the test server's line, which gives the payload's 20 (antprox's `[0018]`
 counts the 4-byte head); fixed.
+
+Under load (10 clients on the host, 2026-12-17's first capture) the lease alone was not enough: a click-until's anchor
+is its click, its line comes some frames later and e2e reads it later still, so the client could be 30 frames past a
+frame well beyond the click + OFFSET the next steps go to (sp_combat: the key at 4711, `shot hulk_targeted` at 4771,
+the next click-until at 4774 with the client at 4776, in both runs of a pair). A wait-quiet's quiet frame is the same
+kind of anchor, fixed after the fact (sp_land_pld: quiet at 3363, read with the client at 3371, the key after the next
+shot at 3426 with the client at 3427). So both now stop the lease short of the steps after them:
+- a click-until first leases the client only to `until_cap`, the click + OFFSET - 1, and reads on there for SETTLE
+  (0.25 s; the server is gated on the client's frames, so nothing more comes while it is held) before it lets the
+  client on towards the next click;
+- a wait-quiet whose quiet frame is known so far (drawn) caps the lease at that frame + OFFSET - 1 (`wait_cap`; the
+  frame can only move later, and before the draws-stable line the lease alone, as the line needs the client to run).
+Neither changes an anchor, a target or a decision (the line seen by the frame before the next click or not), so the
+stored runs stand; `test_framesched.py` replays both cases. (The wait-quiet change is in the lease only, beside builder
+leaks' change to the quiet signature, #36.)
 
 **The vault withdraw** (#40, sb_vault_ops). The withdraw press came 3 frames after the `vault_deposited` shot (GAP), as
 the deposit's press comes 3 frames after `vault_open`, with the same input shape (move, press 3 frames later, move and

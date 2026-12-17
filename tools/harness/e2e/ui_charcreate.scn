@@ -17,8 +17,9 @@ timeout: 420
 include _login_live_account
 shot select_start
 click gadget select.slot3
-wait-quiet proxy 1.0 within 20
-click gadget select.enter
+# an empty slot goes on to the class page by itself, about 2 s after its click (the page's voice line, 328se, at
+# frame 1595 under --det); Enter is disabled meanwhile, and a click at its place once the page is up is the class
+# page's Next (create.next, the same point): the scenario clicked it at 1597 under --det, after the line it waited for
 wait-event audio 'start \S+ 1492_00_328se\.mp3' within 40
 wait-quiet proxy 1.5 within 40
 shot class_enter
