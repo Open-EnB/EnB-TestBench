@@ -882,4 +882,70 @@ Recordings: 34 runs against Net-7 (one each, `--db-snapshot` 6 or 7, Net-7 resta
 **The late step** (sp_nexttarget, sp_combat): `shot mob_targeted` at frame 2322, then `click ... until` targets 2325
 and the client is already at 2325 in every run, so detrun counts a late step and no verdict is drawn. A click-until
 directly after a shot (GAP 3 frames) meets the until-loop's wait lease before its first post; it is the harness's
-schedule, not the server. Open.
+schedule, not the server. Fixed 2026-12-17 (below, EnB-TestBench #39).
+
+### The remainder (2026-12-17, builder phase8b: EnB-TestBench #38, #39, #40, #41)
+
+**The global side recorded** (#41: ui_charcreate, ui_charname, ui_charcreator). Character creation talks to the
+global server: GLOBAL_CREATE_CHARACTER is answered with GLOBAL_ERROR (Net-7's name checks: too short 10, a letter
+three times 12, no vowel 11, taken 8) or a new GLOBAL_AVATAR_LIST, then GLOBAL_TICKET_REQUEST, GLOBAL_DELETE_CHARACTER
+and the reconnects at the quit to character select. antprox-rs's `/DUMP` logged the sector link only, so:
+- **antprox-rs RS28** (AntaresProxy-Rust, branch `rs28-global-dump`, d6ddc93, on 6a5fe60, the store's build): `/DUMP`
+  logs the login connections too, `Global #N [0xOPCODE] from the client, N bytes: HEX` as the client sent it and
+  `... for the client ...` as the client got it (after the GLOBAL_LOGIN stand-in and the galaxy address rewrite).
+  The recordings of 2026-12-17 ran it (`ANTPROX_EXE`); the store's `tools/antprox` keeps RS27 (nothing else changed).
+- **`conv_from_antprox.py`** writes those lines as the file's first session, `session global 0`: every login
+  connection in order, its times from the first.
+- **The test server** (`conversation.{h,cpp}`, `main.cpp handle_global_recorded`): a conversation with a global
+  session answers the global side from it, a second script over that one session matched as the sector's are (in
+  order by opcode, repeats, the look-ahead; payload differences noted). The replies go at once (the scripted global
+  side answers at once too; the recorded delays are Net-7's database work on the real clock). A recorded
+  GLOBAL_AVATAR_LIST gets this server's address in place (each galaxy entry's address, 68 bytes into its 84, checked
+  against the decoded list), every other byte the recording's. A conversation without a global session keeps the
+  scripted global side, so every recording before these plays as it did. `testserver_conv_test` and
+  `test_testserver.py` hold both.
+
+ui_charname's recording: 11 client and 13 server messages on the login connections in 105 s (VERSION_REQUEST,
+GLOBAL_CONNECT, four refused names, the accepted one, the ticket, the reconnect, the delete), then the new
+character's sector entry. ui_charcreate: 7 and 9; ui_charcreator: 6 and 8. `db-avatars` is skipped on the test server
+(e2e says so): its rows were Net-7's, compared once when recorded.
+
+**sp_land_cam7** (#41) needs the B-01 Net-7 build (Net-7 sends CAMERA_CONTROL 1 after a landing only with
+`landing_camera=1`); the first recording ran stock Net-7, so its `expect-event` for that message failed. `bin_local`'s
+Net7.exe is the B-01 build already (the same SHA-256, 493bef892051, as `bin_local_b01`'s); only the config line was
+missing. The recording run (`.work/p8b/record.py`) copies the B-01 files in, adds `landing_camera=1`, restarts Net-7
+and puts the three files back after the run. The scenario's check also matches the test server's own line (`sent
+CAMERA_CONTROL 0x0092, 8 bytes: ... | 0000000100000000`).
+
+**sp_land_pld_all** (#41): Net-7 refuses `/wormhole` out of a surface unless the avatar's admin level is exactly 90
+(`Player::HandleWormholeRequest`), and the store's rows have 100: the first recording stopped at the second hop. The
+recording run sets 90 first and 100 after (`pldcheck.admin_level`, as `pldcheck.py --admin-level 90` does); the
+recorded session holds the level-90 avatar's entries, nine sector sessions in all.
+
+**ui_chardecal_secret** (#41, B-42, Open-EnB/EnB#717): a scenario header `expect-crash: PATTERN` makes a known crash the
+expected result: the always-on CRASH check passes the scenario at the first CRASH line matching PATTERN (the steps
+after it are not run) and fails it on any other crash, or when the steps end with none. The scenario expects
+`^CRASH: code C0000005 at 0075CC75 \(address 00000005\)`, retail's and client-exact's address; on the test server the
+recording's DECAL packet carries 1000, so the stored runs are the crash's: the messages, frames and audio up to it.
+
+**The click-until's lease** (#39, sp_nexttarget, sp_combat). Under the hold, a click-until waiting for its line let
+the client run at once to the frame before its next click (`allow(due - 1)`, 1.5-2 s of frames). When the line came
+at once the limit stayed there (it only rises), past the steps after the match: their anchor is the click itself, so
+`shot mob_targeted` went to 2322 and the next click-until to 2325, with the client already at 2325. The loop now
+leases the client as a wait does (`framesched.lease_to`: the client's frame + LEASE, at most the frame before the next
+click). Only how far the client may run ahead of e2e changes, not the frames it draws or gets its input at, so stored
+runs stand. `test_framesched.py` replays the numbers. sp_combat then ran on to a second, unrelated fault: its hulk
+check waited for a 24-byte VERB_UPDATE on the test server's line, which gives the payload's 20 (antprox's `[0018]`
+counts the 4-byte head); fixed.
+
+**The vault withdraw** (#40, sb_vault_ops). The withdraw press came 3 frames after the `vault_deposited` shot (GAP), as
+the deposit's press comes 3 frames after `vault_open`, with the same input shape (move, press 3 frames later, move and
+release 91 frames on). The deposit's drag sends INVENTORY_MOVE; the withdraw's picks up nothing and sends none, in
+every run. Three variants, retail, `--det --testserver live/sb_vault_ops`: unchanged, fails; the pointer moved onto
+the vault slot and a quiet spell (0.5 s) before the press, passes; `alive 3` before the press, passes. So the vault slot
+the deposit filled does not take a drag at that point; given time, with or without the pointer on it, it does. The
+client-side cause (the slot's or the drag's state after the AUX_DATA) is not pinned. The scenario now rests on the
+vault slot first, as a person's drag would; under the real clock e2e's own pace gave it that time.
+
+{{RUNS}}
+
