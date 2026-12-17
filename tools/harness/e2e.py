@@ -1235,15 +1235,15 @@ class Session:
                 os.remove(tut)
                 self.note(f'tutorial: fresh: {tut} removed')
         # 'creator-avatar': AvatarFileClass (0x78CEE0) reads the Creator's Avatar<N>.dat for an empty slot of the
-        # server's list; the file is the machine's (Common AppData), so close() puts the old one back
-        self.creator_slots = []
+        # server's list; the proxy serves the client's opens of it from the run's own folder (D3D8SHOT_CREATOR,
+        # clientrun.creator_dir, #45), so the file is written there and no other run sees it
         for sc in scs:
             if sc.get('creator_avatar'):
                 import avatarfile
                 slot, decal, cname = sc['creator_avatar']
-                avatarfile.write(slot, decal, cname)
-                self.creator_slots.append(slot)
-                self.note(f'creator-avatar: {avatarfile.path_of(slot)}: {cname}, decal {decal}')
+                folder = clientrun.creator_dir(self.out)
+                avatarfile.write(slot, decal, cname, folder)
+                self.note(f'creator-avatar: {avatarfile.path_of(slot, folder)}: {cname}, decal {decal}')
         env = dict(os.environ)
         if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
             detswitches.turn_on(env)
@@ -2205,9 +2205,6 @@ class Session:
         time.sleep(1)
         while self.pid and _alive(self.pid) and time.time() < end:
             time.sleep(0.25)
-        for slot in getattr(self, 'creator_slots', []):
-            import avatarfile
-            avatarfile.restore(slot)
         while os.path.exists(self.proxy):
             try:
                 os.remove(self.proxy)

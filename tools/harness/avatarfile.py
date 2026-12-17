@@ -1,7 +1,13 @@
 """A Character and Starship Creator avatar file (Avatar<N>.dat) for the client's character select (test-plan UI-01).
 
-python tools/harness/avatarfile.py write SLOT [--decal D] [--name NAME]   the file for slot SLOT (0-4)
+python tools/harness/avatarfile.py write SLOT [--decal D] [--name NAME] [--folder DIR]   the file for slot SLOT (0-4)
 python tools/harness/avatarfile.py restore SLOT                           the slot's file as it was before `write`
+
+A harness run has its own Creator folder (#45): clientrun.py's use_proxy sets D3D8SHOT_CREATOR to the run folder's
+`creator` (clientrun.creator_dir), and the proxy sends the client's opens of the machine's folder there, so a run
+never sees another run's file. e2e's `creator-avatar` header writes into that folder (write's `folder`); nothing
+is restored. Without --folder, `write` and `restore` are the machine's folder's, as before (a client started by
+hand reads that one).
 
 The client reads, for every slot the server's avatar list leaves empty, the Creator's file
 '<Common AppData>\\Westwood Studios\\Earth and Beyond\\Character and Starship Creator\\Avatar<slot+1>.dat'
@@ -60,18 +66,22 @@ def checksum(data):
     return (n * data[0] + n * (n - 1) // 2) & 0xFFFFFFFF
 
 
-def path_of(slot):
-    return os.path.join(FOLDER, 'Avatar%d.dat' % (slot + 1))
+def path_of(slot, folder=None):
+    return os.path.join(folder or FOLDER, 'Avatar%d.dat' % (slot + 1))
 
 
-def write(slot, decal, name):
-    if not os.path.isdir(FOLDER):
-        raise SystemExit(f'avatarfile: no {FOLDER} (the Creator key and folder are needed)')
+def write(slot, decal, name, folder=None):
+    """The file for SLOT; in FOLDER (a run's own, made here) when given, else in the machine's (its file kept)."""
     data = avatar_short(name) + ship_short(decal) + b''.ljust(0x80, b'\0')
-    path = path_of(slot)
-    saved = path + '.enb-saved'
-    if os.path.exists(path) and not os.path.exists(saved):
-        os.replace(path, saved)
+    path = path_of(slot, folder)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    else:
+        if not os.path.isdir(FOLDER):
+            raise SystemExit(f'avatarfile: no {FOLDER} (the Creator key and folder are needed)')
+        saved = path + '.enb-saved'
+        if os.path.exists(path) and not os.path.exists(saved):
+            os.replace(path, saved)
     with open(path, 'wb') as f:
         f.write(struct.pack('<I', checksum(data)) + data)
     print(f'avatarfile: {path}: {name}, decal {decal}')
@@ -93,16 +103,18 @@ def main(argv):
     slot = int(argv[1])
     if argv[0] == 'restore':
         return restore(slot)
-    decal, name = NO_DECAL, 'Creator'
+    decal, name, folder = NO_DECAL, 'Creator', None
     rest = argv[2:]
     while rest:
         if rest[0] == '--decal':
             decal = int(rest[1]); rest = rest[2:]
         elif rest[0] == '--name':
             name = rest[1]; rest = rest[2:]
+        elif rest[0] == '--folder':
+            folder = rest[1]; rest = rest[2:]
         else:
             raise SystemExit(__doc__)
-    write(slot, decal, name)
+    write(slot, decal, name, folder)
 
 
 if __name__ == '__main__':
