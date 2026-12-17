@@ -141,6 +141,49 @@ class HoldTest(unittest.TestCase):
         self.s.lease_to(2400)
         self.assertLessEqual(self.limit(), 2400)
 
+    def test_until_cap_then_the_next_click(self):
+        """sp_combat with 10 clients on the host (#39): the key at 4711, its line read with the client 30 past a
+        frame beyond 4740, the shot at 4771 and the next click at 4774 with the client at 4776. Capped first at the
+        frame before the steps after a match, the client stops at 4770 until e2e has read the frames up to it."""
+        self.s.waited(4645)
+        self.s.input(0x1234, clientrun.plan_step('key', '78', True), 4708)
+        last_click = self.s.end
+        cap = framesched.until_cap(last_click, self.s.offset)
+        self.assertEqual(cap, 4770)
+        for at in (4711, 4730, 4745, 4760, 4770):            # e2e slow: each poll 15 frames on
+            self.client_at(at)
+            self.s.lease_to(min(last_click + 90 - 1, cap))
+        self.assertEqual(self.limit(), 4770)
+        self.s.waited(last_click)                           # the line read at last: the anchor is the click
+        self.s.shot('hulk_targeted', self.s.due())
+        self.assertEqual(self.s.end, 4771)
+        self.client_at(4772)                                # the shot's reach(target + 1)
+        self.assertFalse(self.s.late(self.s.due()))         # 4774, past the limit: in time
+
+    def test_wait_cap(self):
+        """sp_land_pld with 10 clients (#39): a wait-quiet whose quiet frame (3363) e2e read with the client far past
+        it let the client run to 3427, past the key after the next shot (3426). Capped at the quiet frame so far."""
+        with self.s.waiting():
+            self.client_at(3340)
+            self.s.release()
+            self.assertEqual(self.limit(), 3370)
+            self.s.wait_cap(3363)                           # drawn, quiet from 3363 unless a line comes
+            for at in (3380, 3400, 3420):
+                self.client_at(at)
+                self.s.release()
+            self.assertEqual(self.limit(), 3422)            # 3363 + 60 - 1: not 3450
+            self.s.waited(3363)
+        self.assertIsNone(self.s.cap)                       # cleared with the wait
+        self.s.shot('planet_target', self.s.due())
+        self.assertEqual(self.s.end, 3423)
+        self.client_at(3422)
+        self.assertFalse(self.s.late(self.s.due()))
+        with self.s.waiting():
+            self.s.wait_cap(None)                           # not drawn yet: the lease alone
+            self.client_at(3500)
+            self.s.release()
+            self.assertEqual(self.limit(), 3530)
+
     def test_lease_to_stops_at_its_frame(self):
         self.client_at(100)
         self.s.lease_to(110)

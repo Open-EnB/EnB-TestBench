@@ -1757,6 +1757,9 @@ class Session:
                             first = next((f for f in ev.stable_frames if f > sched.end), None)
                             if first is not None:
                                 drawn, at = True, max(at, first)
+                        # drawn: the quiet frame can only move later, so the lease stops short of the step
+                        # after it (not before: the draws-stable line needs the client to run on)
+                        sched.wait_cap(at if drawn else None)
                         if drawn and now > at:
                             sched.waited(at)
                             note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
@@ -1863,10 +1866,24 @@ class Session:
                                     # so a step after a shot went out a frame late in every run (sp_nexttarget,
                                     # sp_combat; EnB-TestBench #39). The frames the client draws and gets its input
                                     # at do not change, only how far it may run ahead of e2e.
-                                    while w_until.hit is None and sched.frame() < due - 1 and not fail:
-                                        sched.lease_to(due - 1)
-                                        fail = tick()
-                                        time.sleep(0.01)
+                                    # The lease alone is not enough under load: the line comes some frames after the
+                                    # click and e2e reads it later still, so the client could be 30 past a frame
+                                    # well beyond the click + OFFSET the next steps go to (sp_combat's hulk_targeted
+                                    # with 10 clients on the host). So the client first stops at the frame before
+                                    # those steps (framesched.until_cap) and e2e reads what the frames up to it
+                                    # logged (the server is gated on the client's frames: nothing comes while it is
+                                    # held) before it lets the client on towards the next click.
+                                    cap = min(due - 1, framesched.until_cap(last_click, sched.offset))
+                                    for upto in (cap, due - 1):
+                                        while w_until.hit is None and sched.frame() < upto and not fail:
+                                            sched.lease_to(upto)
+                                            fail = tick()
+                                            time.sleep(0.01)
+                                        if upto == cap < due - 1 and w_until.hit is None and not fail:
+                                            settle = time.time() + framesched.SETTLE
+                                            while w_until.hit is None and time.time() < settle and not fail:
+                                                fail = tick()
+                                                time.sleep(0.01)
                                 while w_until.hit is None and sched.frame() < due - framesched.LEAD and not fail:
                                     fail = tick()
                                     time.sleep(0.01)

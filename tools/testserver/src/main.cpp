@@ -622,27 +622,39 @@ private:
                                  std::to_string(scenario_.galaxy.id) + " at " + dotted(address_) + ")");
     }
 
-    // A recorded GLOBAL_AVATAR_LIST names the master at the address the recording's client dialled (antprox's); this
-    // server's goes in its place, in place (the galaxy entries are the payload's last 84 bytes each, the address at
-    // 68 of each), so every other byte is the recording's. False when the payload is not such a list.
+    // A recorded GLOBAL_AVATAR_LIST names the master at the address the recording's client dialled (antprox's, a
+    // loopback); this server's goes in its place, in place, every other byte the recording's. The entries are read
+    // from the front: the five slots, the galaxy count, then 84 bytes a galaxy with its address 68 bytes in. (Net-7
+    // sends its one galaxy in room for two, the second zeroed, which the strict decoder refuses: 2042 bytes, not the
+    // scripted list's 1958.) False when the payload does not look like such a list.
     bool patch_galaxy_address(std::vector<std::uint8_t> &payload) const {
-        const auto list = enb::decode_payload<enb::GlobalAvatarListPacket>(payload);
-        if (!list.value) {
+        const auto head = enb::encode_payload(enb::GlobalAvatarListPacket{}); // the slots and a zero count
+        if (!head.value || payload.size() < head.value->size()) {
             return false;
         }
-        const auto n = list.value->galaxies.size();
+        const std::size_t base = head.value->size();
         constexpr std::size_t entry = enb::GalaxyInfo::wire_size;
-        if (payload.size() < n * entry) {
+        std::size_t count = 0;
+        for (std::size_t n = 1; n <= 4 && !count; ++n) { // the count's bytes as the encoder writes n
+            enb::GlobalAvatarListPacket probe;
+            probe.galaxies.resize(n);
+            const auto bytes = enb::encode_payload(probe);
+            if (bytes.value && std::equal(bytes.value->begin() + (base - 4), bytes.value->begin() + base,
+                                          payload.begin() + (base - 4))) {
+                count = n;
+            }
+        }
+        if (!count || payload.size() < base + count * entry) {
             return false;
         }
-        const std::size_t base = payload.size() - n * entry;
-        for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < count; ++i) {
             const std::size_t at = base + i * entry + 68;
-            const std::uint32_t was = payload[at] | payload[at + 1] << 8 | payload[at + 2] << 16 |
-                                      static_cast<std::uint32_t>(payload[at + 3]) << 24;
-            if (was != list.value->galaxies[i].address) {
+            if (payload[at + 3] != 0x7F) { // little-endian: 127.x.x.x
                 return false;
             }
+        }
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t at = base + i * entry + 68;
             for (int k = 0; k < 4; ++k) {
                 payload[at + k] = static_cast<std::uint8_t>(address_ >> (8 * k));
             }
