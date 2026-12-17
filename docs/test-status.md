@@ -10,13 +10,14 @@ a new version, since a change after the tag would make every new manifest record
 ## 1. Where things stand
 
 **The deterministic test bed works, and the retail reference is stored under `--det`.** Merged in TestBench PRs #2
-to #55: the virtual clock with the loader, exit and release barriers, LOADPRESENT and Miles' sleeps off the clock; the
+to #61: the virtual clock with the loader, exit and release barriers, LOADPRESENT and Miles' sleeps off the clock; the
 hold; input and shots by frame; the network gate; the test server (C++, no antprox, no Net-7) with the live sets
 played back on it (phase 8); the exact checker with field masks and NOTHING COMPARED; parallel clients
 (`detrun --parallel`, a mutex and a debug-message port per launch, kill-on-close jobs, the desktop untouched, the
 N-slot lock); the Creator's files in each run's own folder; the camera over shared memory and one handle per log
 (Defender's churn); `capture --exe` for builds other than retail; the harness-client contract 1.1 (tagged
-`contract-v1.1`).
+`contract-v1.1`); the client's `D3D8Shot_Event` export (#57); load events derived from retail's probes
+(`loadevents.py`, #59); the loader barrier's race fixed (#61, sb_talk recaptured in `baselines-det` 431e898).
 
 | Measure | Result | Where |
 |---|---|---|
@@ -26,7 +27,7 @@ N-slot lock); the Creator's files in each run's own folder; the camera over shar
 | client-exact against retail | the default set 23 / 26 (2026-12-16, EnB 65dfe63d1, EnB PR #693); every other DIFF in `_det_*`, `ts_*` and the live sets is LOGIN byte 128 alone (EnB #703, the `.bss` layout: a client-exact bug, not masked). Every shot, draw log and audio item of play1, play1_windows and play6 equal | issue-migration.md (EnB-10, EnB-11); test-server.md section 12 |
 | `ts_charcreate`, retail against retail | exact under the padding's mask (GLOBAL_CREATE_CHARACTER 512-538, never written; retail's bytes 528-538 vary; EnB #705 closed) | test-server.md section 10 |
 | The live sets on the test server (phase 8) | every live scenario stored under `--det`, two retail runs each, every pair exact: station, space, creation and account screens, sb_buysell, sb_jobs_accept and sb_vendor included (`baselines-det` d76f33d, 76cde8e, 79370e4, d68c1ae; recaptured in 65eddb0). client-exact, run against those of them it was run on (not yet sb_jobs_accept or sb_vendor), SAME or LOGIN byte 128 alone, after one unattributed pixel difference in a first sp_nexttarget run | test-server.md section 12 |
-| **EnB-Next's transitional client** (gate G2) | its freeze 7658cc59 (EnB-Next 8d16e046b) stored as `next-transitional-7658cc59`: the default set, 3 runs, every pair exact (`baselines-det` 79dcffe, harness 1d4e1d5). Against retail 0 / 26: view and world matrices some ulps apart (x87 precision), particles, textures, play6's `SHIELDH1.WAV` end / stop order; LOGIN's `Name` a declared deviation (`deviations.json`) | determinism-census.md, "EnB-Next's transitional build"; test-server.md section 10 |
+| **EnB-Next's transitional client** (gate G2) | its freeze 7658cc59 (EnB-Next 8d16e046b) stored as `next-transitional-7658cc59`: the default set, 3 runs, every pair exact (`baselines-det` 79dcffe, harness 1d4e1d5). Against retail 0 / 26: per EnB-Next's migration ledger: view and world matrices some ulps apart (x87 precision, #35), play6's trail particles (#37b), 20 frames of doppler (T4), and LOGIN's `Name`, a declared deviation (`deviations.json`); the textures and `SHIELDH1.WAV` differences of the first measurement were fixed before the freeze (#36 / T1, #37 / T3). Its load-event build (EnB-Next #51, round 7 bd2b4dea3, 2026-12-17): every layer SAME against this baseline, and its logged load events equal retail's derived events on all 891 frames | determinism-census.md, "EnB-Next's transitional build"; test-server.md section 10 |
 | Parallel clients | N=8 and N=10: 14 runs in 599 s, no barrier timeout, lost gate byte, late step or given-up hold. Defender's load at the default set with 6 clients: 237 % of one core before #49, 19 % after | `tools/harness/README.md`; README "Defender and file churn" |
 | The proxies | antprox-rs 1.2.1 (AntaresProxy-Rust 411f11e, release v1.2.1) in the store's `tools/antprox` (`baselines-det` 18472a9). No `--det` run uses antprox; it serves the old method's live and replay runs and the recordings of new conversations | `baseline.py tools` |
 | Hosted CI | `unit-tests` (`.github/workflows/unit-tests.yml`): the harness's Python unit tests on one Windows job, on pull requests and pushes to main; green on main | GitHub Actions |
@@ -38,7 +39,7 @@ N-slot lock); the Creator's files in each run's own folder; the camera over shar
 | G0 contract pinned | met for 1.1: 1.0 tagged `contract-v1.0` (2026-12-16); 1.1 tagged `contract-v1.1` (2026-12-17, the user's approval), the current tag. 1.2 drafted (PR #60, paired with EnB-Next#53; in review) | 1.2 reviewed, approved, merged with EnB-Next#53 and tagged `contract-v1.2` |
 | G1 retail reference under `--det` | partly: the 44 units stored, two exact runs each (65eddb0); the manifests name the image, data, harness commit, every proxy's and the test server's build, contract version and probe lines | the third run the gate asks for; `ts_enter`, `ts_world`, `ts_station` (not yet stored); EA's data set |
 | G2 transitional baseline | partly: the default set stored, three runs exact (79dcffe) | `ts_*` and `_det_*` for the transitional client; every difference from retail attributed in EnB-Next's migration ledger |
-| G2a load events compared (file opens until 1.2) | partly: `disccmp.py` compares the opens per frame as multisets (PR #44; determinism-census.md, "Gate G2a"), and the transitional baseline holds its 80,318 opens (`CreateFileW` hooked) | the comparison in `compare-runs` / `verify --exact`; the output-files diff (C4, advisory) |
+| G2a load events compared (file opens until 1.2) | partly: `loadevents.py` (#59) derives and compares load events per frame (the store's 91 runs self-exact on them), `disccmp.py` compares the opens per frame (#44); EnB-Next's round 7 logs events equal to retail's on all 891 default-set frames | the comparison in `compare-runs` / `verify --exact`; the output-files diff (C4, advisory) |
 | G3 network and authentication | not started | test-server fault and reconnect scripts |
 | G4 native core layer | EnB-Next Phase 4 design | the harness's native launch and NOT DECLARED (contract appendix C 1-3) |
 | G5 per-layer oracles | (a) partly: draw-log floats as their exact bits (format 2, PR #18); the semantic draw log and the `rgba8` hash not started. (b)-(d) not started; (b), the retail state hook and the transitional client's state through `D3D8Shot_State`, is due before the first arithmetic re-baseline | the state hook and `D3D8Shot_State` (b); audio status and end-of-sound; the semantic draw log |
