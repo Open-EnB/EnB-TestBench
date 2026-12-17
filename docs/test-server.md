@@ -916,7 +916,12 @@ run's file showed as a character in another's character select: client-exact's u
 0-byte `Avatar4.dat` a creation run had left at 00:45, saw slot 3 taken and never reached the class page (removed by
 hand at 00:53; runs by any builder between 00:45 and 00:53 whose character select shows slot 3 may have seen it). The
 d3d8shot proxy now opens these files in the run's own folder, `D3D8SHOT_CREATOR_DIR` (e2e: `<session>/creator`, empty
-at the start; `creator-avatar` writes there), and its log line keeps the client's path. ui_charname and ui_charcreator
+at the start; `creator-avatar` writes there), and its log line keeps the client's path. The program's CreateFileA,
+CreateFileW, DeleteFileA and DeleteFileW of a Creator path all go there (the deletes from builder split, #45:
+Delete_Avatar ends in wwlib's `RawFileClass::Delete`, which checks through the redirected open and then deletes the
+client's path), and it fails closed: a folder value that does not fit, or a path that does not, makes the open fail
+(logged), never the machine's folder. This is the one Creator-isolation mechanism (split's own was dropped for it);
+#45's phantom fourth avatar was this leak. ui_charname and ui_charcreator
 side by side are then SAME, retail against retail and against the stored runs (made with the machine's folder empty
 at each start), and the machine's folder stays empty.
 

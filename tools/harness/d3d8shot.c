@@ -54,7 +54,9 @@
 **                   'gadgets ...' is the UI layout query (d3d8shot_ui.c, test-plan C7): its answer file, no shot
 **   D3D8SHOT_CREATOR_DIR a folder: the Character and Starship Creator's Avatar<N>.dat are opened there instead of in
 **                   the machine's Common AppData folder (one per run: the machine's is shared by every client on the
-**                   host); the CreateFileA log line keeps the client's own path
+**                   host); the CreateFileA log line keeps the client's own path. CreateFileW, DeleteFileA and
+**                   DeleteFileW of such a path too (the Creator's Delete_Avatar, RawFileClass::Delete; #45). A
+**                   value that does not fit fails every open of a Creator file (logged), never the machine's
 **   D3D8SHOT_DRAWLOG 1: a trigger shot is taken one frame later, and that frame's draw calls, textures and view
 **                   and projection matrices go to shot_<name>_NNNNN.json beside it (the draw log, below
 **                   Log_Draw; test-plan C3). Off: nothing changes
@@ -2577,6 +2579,43 @@ static const char *Creator_Path(const char *name, char *out, size_t size)
 	return name;
 }
 
+/* The Creator's Delete_Avatar (0x78DAF0) ends in RawFileClass::Delete (wwlib rawfile.cpp): Is_Available opens the
+   file (CreateFileA, redirected), then DeleteFile(Filename) with the client's path. Without this the run's file would
+   stay and the machine's be deleted (or the call fail into RawFileClass::Error) (#45; builder split's ddb9156). */
+typedef BOOL (WINAPI *DeleteFileAType)(LPCSTR);
+typedef BOOL (WINAPI *DeleteFileWType)(LPCWSTR);
+static DeleteFileAType RealDeleteFileA = NULL;
+static DeleteFileWType RealDeleteFileW = NULL;
+static BOOL WINAPI Hook_DeleteFileA(LPCSTR name)
+{
+	char moved[2 * MAX_PATH];
+	const char *path = Creator_Path(name, moved, sizeof(moved));
+	BOOL ok = RealDeleteFileA(path);
+	if (path != name) {
+		DWORD err = GetLastError();
+		Log("DeleteFileA(\"%s\") = %s (in D3D8SHOT_CREATOR_DIR)\n", name, ok ? "ok" : "failed");
+		SetLastError(err);
+	}
+	return ok;
+}
+static BOOL WINAPI Hook_DeleteFileW(LPCWSTR name)
+{
+	char ansi[1024], moved[2 * MAX_PATH];
+	WCHAR wide[2 * MAX_PATH];
+	const char *to;
+	BOOL ok;
+	DWORD err;
+	if (!name || !WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL)) return RealDeleteFileW(name);
+	to = Creator_Path(ansi, moved, sizeof(moved));
+	if (to == ansi) return RealDeleteFileW(name);
+	if (!to[0] || !MultiByteToWideChar(CP_ACP, 0, to, -1, wide, sizeof(wide) / sizeof(wide[0]))) wide[0] = 0;
+	ok = RealDeleteFileW(wide);
+	err = GetLastError();
+	Log("DeleteFileW(\"%s\") = %s (in D3D8SHOT_CREATOR_DIR)\n", ansi, ok ? "ok" : "failed");
+	SetLastError(err);
+	return ok;
+}
+
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
@@ -2645,6 +2684,16 @@ static void Hook_Imports(void)
 				RealCreateFileW = (CreateFileWType)funcs->u1.Function;
 				Patch((void **)&funcs->u1.Function, (void *)Hook_CreateFileW);
 				Log("hooked the program's CreateFileW import\n");
+			}
+			if (strcmp((const char *)ibn->Name, "DeleteFileA") == 0) {
+				RealDeleteFileA = (DeleteFileAType)funcs->u1.Function;
+				Patch((void **)&funcs->u1.Function, (void *)Hook_DeleteFileA);
+				Log("hooked the program's DeleteFileA import (D3D8SHOT_CREATOR_DIR's deletes)\n");
+			}
+			if (strcmp((const char *)ibn->Name, "DeleteFileW") == 0) {
+				RealDeleteFileW = (DeleteFileWType)funcs->u1.Function;
+				Patch((void **)&funcs->u1.Function, (void *)Hook_DeleteFileW);
+				Log("hooked the program's DeleteFileW import (D3D8SHOT_CREATOR_DIR's deletes)\n");
 			}
 			if (noregister && strcmp((const char *)ibn->Name, "GetProcAddress") == 0) {
 				RealGetProcAddress = (GetProcAddressType)funcs->u1.Function;
