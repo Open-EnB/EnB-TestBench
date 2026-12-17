@@ -1036,11 +1036,13 @@ static void Msgport_Present(void)
 		return;
 	}
 	t0 = GetTickCount();
+	Detclock_Hold(1);			/* the harness holds the program here: no hang for the watchdog */
 	FD_ZERO(&reads);
 	FD_SET(Mg_Socket, &reads);
 	tv.tv_sec = Mg_Wait / 1000;
 	tv.tv_usec = (Mg_Wait % 1000) * 1000;
 	ready = Mg_select(0, &reads, NULL, NULL, &tv);
+	Detclock_Hold(0);
 	Mg_Say("a", "%s after %lu ms\n", ready == 1 ? "a listener connected" : "no listener came: gone on",
 		(unsigned long)(GetTickCount() - t0));
 }
@@ -1050,10 +1052,12 @@ static void Msgport_Init(void)
 	char v[32];
 	HMODULE exe = GetModuleHandleA(NULL), ws;
 	void **bind_slot, **listen_slot;
+	DWORD n;
 	if (!GetEnvironmentVariableA("D3D8SHOT_MSGPORT", v, sizeof(v))) return;
 	Mg_Port = atoi(v);
-	if (GetEnvironmentVariableA("D3D8SHOT_MSGWAIT", v, sizeof(v))) Mg_Wait = (DWORD)atoi(v);
-	if (!GetEnvironmentVariableA("D3D8SHOT_DIR", Mg_File, sizeof(Mg_File) - 16)) return;
+	if (GetEnvironmentVariableA("D3D8SHOT_MSGWAIT", v, sizeof(v)) && atoi(v) > 0) Mg_Wait = (DWORD)atoi(v);
+	n = GetEnvironmentVariableA("D3D8SHOT_DIR", Mg_File, sizeof(Mg_File) - 16);
+	if (n == 0 || n >= sizeof(Mg_File) - 16) return;		/* too long: nothing was copied */
 	strcat(Mg_File, "\\msgport.txt");
 	ws = GetModuleHandleA("ws2_32.dll");
 	if (!ws) ws = LoadLibraryA("ws2_32.dll");

@@ -39,7 +39,7 @@ std::string image_of(unsigned long pid) {
 }
 } // namespace
 
-bool ClientGuard::allows_udp(const std::string &service, std::uint16_t peer_port) {
+bool ClientGuard::allows_udp(const std::string &service, std::uint32_t peer_address, std::uint16_t peer_port) {
     if (!client_) {
         return true;
     }
@@ -53,7 +53,9 @@ bool ClientGuard::allows_udp(const std::string &service, std::uint16_t peer_port
     unsigned long other = 0;
     for (DWORD i = 0; i < rows->dwNumEntries; ++i) {
         const auto &row = rows->table[i];
-        if (ntohs(static_cast<std::uint16_t>(row.dwLocalPort)) != peer_port) {
+        // the sender's socket: bound to every interface (the client's are) or to the address the datagram came from
+        if (ntohs(static_cast<std::uint16_t>(row.dwLocalPort)) != peer_port ||
+            (row.dwLocalAddr != 0 && ntohl(row.dwLocalAddr) != peer_address)) {
             continue;
         }
         if (row.dwOwningPid == client_) {
@@ -68,7 +70,8 @@ bool ClientGuard::allows_udp(const std::string &service, std::uint16_t peer_port
     return false;
 }
 
-bool ClientGuard::allows_tcp(const std::string &service, std::uint16_t peer_port, std::uint16_t server_port) {
+bool ClientGuard::allows_tcp(const std::string &service, std::uint32_t peer_address, std::uint16_t peer_port,
+                             std::uint32_t server_address, std::uint16_t server_port) {
     if (!client_) {
         return true;
     }
@@ -82,8 +85,10 @@ bool ClientGuard::allows_tcp(const std::string &service, std::uint16_t peer_port
     unsigned long other = 0;
     for (DWORD i = 0; i < rows->dwNumEntries; ++i) {
         const auto &row = rows->table[i];
+        // the peer's end of this connection: from it to this server's address and port
         if (ntohs(static_cast<std::uint16_t>(row.dwLocalPort)) != peer_port ||
-            ntohs(static_cast<std::uint16_t>(row.dwRemotePort)) != server_port) {
+            ntohs(static_cast<std::uint16_t>(row.dwRemotePort)) != server_port ||
+            ntohl(row.dwLocalAddr) != peer_address || ntohl(row.dwRemoteAddr) != server_address) {
             continue;
         }
         if (row.dwOwningPid == client_) {

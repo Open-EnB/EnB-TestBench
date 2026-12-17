@@ -11,7 +11,7 @@
 // each server (and the client pointed at it) has a loopback address of its own, one a finished run's client does not
 // know (#47: the first free address was handed to the next run at once). The client is named on the control port
 // ("client PID"): the game's sockets then take nothing from any other process (client_guard.h). With
-// --expect-client 1 they are not read before that. --ready names a file
+// --expect-client 1 the account login and the game's sockets are not served before that. --ready names a file
 // written once everything listens ("address=..." and the ports, one per line). --pace wall advances the clock
 // by the host's elapsed time (the driver below, standing in until the client's virtual clock drives it);
 // --pace manual advances it only on the control port's lines: "advance N" (by N ms), "sync T" (to T, then serve
@@ -303,19 +303,23 @@ public:
     // Returns how many sockets were ready (0: none within wait_ms).
     // game false (--pace gate between syncs): the game's sockets are left alone (no reads, accepts or pumps).
     int poll(int wait_ms, bool game = true) {
-        game = game && !(options_.expect_client && !guard_.client()); // nothing is read before the client is named
+        // nothing but the control port is accepted or read before the client is named: the guard cannot yet tell
+        const bool client_named = !options_.expect_client || guard_.client() != 0;
+        game = game && client_named;
         fd_set reads;
         fd_set writes;
         FD_ZERO(&reads);
         FD_ZERO(&writes);
-        FD_SET(auth_, &reads);
+        if (client_named) {
+            FD_SET(auth_, &reads);
+        }
         if (game) {
             FD_SET(global_, &reads);
             master_.add_reads(reads);
             sector_.add_reads(reads);
         }
         FD_SET(control_, &reads);
-        for (auto &h : http_) {
+        for (auto &h : http_) { // empty until the client is named: nothing was accepted
             FD_SET(h.socket, h.reply.empty() ? &reads : &writes);
         }
         if (game) {
@@ -462,7 +466,7 @@ private:
         if (s == INVALID_SOCKET) {
             return s;
         }
-        if (!guard_.allows_tcp(service, ntohs(peer.sin_port), server_port)) {
+        if (!guard_.allows_tcp(service, ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port), address_, server_port)) {
             closesocket(s);
             return INVALID_SOCKET;
         }

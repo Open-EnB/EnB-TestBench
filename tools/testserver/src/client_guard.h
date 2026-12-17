@@ -20,9 +20,11 @@ public:
 
     // False when another process than the client owns the peer's UDP port (a port nobody owns any more, the client's
     // own closed socket, is let through). Each refusal is counted and reported.
-    bool allows_udp(const std::string &service, std::uint16_t peer_port);
-    // False when another process than the client made the TCP connection from peer_port to this server's address
-    bool allows_tcp(const std::string &service, std::uint16_t peer_port, std::uint16_t server_port);
+    bool allows_udp(const std::string &service, std::uint32_t peer_address, std::uint16_t peer_port);
+    // False when another process than the client made the TCP connection from the peer to this server. Addresses in
+    // host order: parallel servers listen on the same ports, so the ports alone can name another run's connection.
+    bool allows_tcp(const std::string &service, std::uint32_t peer_address, std::uint16_t peer_port,
+                    std::uint32_t server_address, std::uint16_t server_port);
     [[nodiscard]] std::uint64_t refused() const { return refused_; }
 
 private:

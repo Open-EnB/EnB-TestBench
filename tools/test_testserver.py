@@ -332,6 +332,36 @@ class ClientGuardTest(unittest.TestCase):
         self.assertNotIn('datagram', log)
         self.assertRegex(address, r'^127\.[12]\d\d\.[12]\d\d\.[12]\d\d$')
 
+    def test_nothing_is_served_before_the_client_is_named(self):
+        """With --expect-client a connection made before "client PID" waits, and is judged once the client is known."""
+        import run as testserver
+        if not os.path.isfile(testserver.EXE):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        with tempfile.TemporaryDirectory() as out:
+            server, ready = testserver.start_server(out, 'jupiter_karen', expect_client=True)
+            try:
+                with socket.create_connection((ready['address'], int(ready['auth_port'])), timeout=5) as stray:
+                    stray.sendall(b'GET /AuthLogin?username=stray HTTP/1.1\r\n\r\n')
+                    stray.settimeout(1.5)
+                    with self.assertRaises(socket.timeout):     # not accepted, so not answered
+                        stray.recv(100)
+                    with open(os.path.join(out, 'testserver.log')) as f:
+                        self.assertNotIn('auth#', f.read())
+                    testserver.control(ready, f'client {os.getppid()}')
+                    stray.settimeout(5)
+                    try:
+                        reply = stray.recv(100)
+                    except ConnectionError:
+                        reply = b''
+                    self.assertEqual(reply, b'')                # refused, not served
+            finally:
+                server.kill()
+                server.wait()
+            with open(os.path.join(out, 'testserver.out')) as f:
+                self.assertRegex(f.read(), rf'rejected: auth: a connection from port \d+ of PID {os.getpid()} ')
+            with open(os.path.join(out, 'testserver.log')) as f:
+                self.assertNotIn('auth#', f.read())
+
     def test_the_client_is_served(self):
         kept, answered, console, log, _address = self._run(os.getpid())
         self.assertTrue(kept)

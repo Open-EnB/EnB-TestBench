@@ -133,7 +133,7 @@ void CordService::receive(SOCKET s, bool handshake) {
         auto it = session ? peers_.find(key) : peers_.end();
         const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed();
         // a datagram no connection of the client's takes: from another process, it is not ours (nor the gate's count)
-        if (unknown && guard_ && !guard_->allows_udp(name_, port)) {
+        if (unknown && guard_ && !guard_->allows_udp(name_, sender, port)) {
             continue;
         }
         received_bytes += static_cast<std::uint64_t>(got);
