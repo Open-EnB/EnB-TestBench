@@ -187,7 +187,7 @@ class HoldTest(unittest.TestCase):
     def test_wait_cap_set_before_the_lease_moves(self):
         """The poll where the quiet frame turns drawn (#48's review): the cap must be set from that poll before the
         lease is given, or the limit (which only rises) passes quiet + OFFSET - 1 for good. e2e's wait-quiet polls
-        with tick(release=False), sets the cap, then releases; a quiet frame already drawn caps the wait's first
+        with tick(lease=False), sets the cap, then leases (release(now)); a quiet frame already drawn caps the wait's first
         lease (wait_cap before enter_wait)."""
         with self.s.waiting():
             self.client_at(3340)
@@ -203,7 +203,9 @@ class HoldTest(unittest.TestCase):
         s = framesched.Schedule(self.dir.name, {})
         s.map[0:4] = struct.pack('<i', 3400)
         s.wait_cap(3363)                                    # drawn before the wait begins
-        s.enter_wait()
+        s.enter_wait()                                      # (#36: no lease at the entry, due() - 1 only)
+        self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 59)
+        s.release(seen=3400)                                # the first check failed: its lease, capped
         self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 3422)     # not 3430
         s.leave_wait()
         self.assertIsNone(s.cap)
@@ -215,6 +217,45 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(self.limit(), 110)
         self.s.lease_to(500)
         self.assertEqual(self.limit(), 130)
+
+    def test_no_lease_once_the_wait_is_satisfied(self):
+        """sb_talk under a loaded host (2026-12-16, #36): quiet at 509 decided with the client at 511; e2e slow, the
+        client ran on to the limit 542 before waited(); the lease from there (572) let it pass the click's 569"""
+        self.s.waited(330)
+        with self.s.waiting():
+            self.client_at(511)
+            self.s.release()
+            self.assertEqual(self.limit(), 541)
+            self.client_at(541)                             # held at the limit while e2e decides
+            self.s.waited(509)
+            self.assertEqual(self.limit(), 568)             # due() - 1, not 541 + 30
+            self.s.release()                                # a poll after it, still inside the wait
+            self.assertEqual(self.limit(), 568)
+        self.assertFalse(self.s.late(self.s.due()))
+        with self.s.waiting():                              # the next wait leases again
+            self.client_at(568)
+            self.s.release()
+            self.assertEqual(self.limit(), 598)
+
+    def test_the_lease_runs_from_the_frame_checked(self):
+        """load-b (2026-12-16): quiet at 509 read with the client at 520, the client then held at 541 (the lease of
+        511) while e2e polled; leasing from the live frame gave 571, past the click's 569. A wait checks first and
+        leases from the frame it read before its poll"""
+        self.s.waited(330)
+        self.s.enter_wait()
+        self.assertEqual(self.limit(), 389)                 # no lease at the wait's entry: due() - 1 only
+        self.client_at(511)
+        self.s.release(seen=511)                            # not quiet yet
+        self.assertEqual(self.limit(), 541)
+        self.client_at(541)                                 # held there while e2e polls
+        self.s.waited(509)                                  # the check (read up to 520) found it: no lease first
+        self.assertEqual(self.limit(), 568)
+        self.s.leave_wait()
+        self.assertFalse(self.s.late(self.s.due()))
+        self.s.enter_wait()
+        self.client_at(568)
+        self.s.release(seen=560)
+        self.assertEqual(self.limit(), 590)                 # from the frame checked, not the live 568
 
     def test_the_limit_never_falls(self):
         with self.s.waiting():

@@ -88,7 +88,7 @@
 ** the main thread's timed waits and sleeps moves the clock, the main thread waits until the loader is parked and the
 ** background queue is empty: every task queued until then is loaded before the virtual clock moves, so the
 ** foreground step (TextureLoader::Update, main thread) finds the same tasks done at the same frame in every run. A
-** wait over 2 real seconds is given up (counted, logged).
+** wait over GIVEUP_MS (10 real seconds; 2 until 2026-12-16) is given up (counted, logged with every thread's place).
 ** One-shot workers (D3D8SHOT_BARRIER_EXIT): LandClass::Update_Lightmap_Threaded (0x46DDD0) creates its worker and
 ** polls WaitForSingleObject(thread, 0) every frame, the first time right after CreateThread. Such a thread finishes,
 ** as the main thread sees it, exactly at the first Present after its creation: a zero-timeout wait on its handle in
@@ -104,14 +104,14 @@
 ** BASE + its timeout, BASE being the clock when it was created (its first wait; the main thread's CreateThread call,
 ** read before the thread runs) or when its last pass was let go. It stays parked (a real wait on its event and the
 ** layer's own) until a Present of the main thread finds the clock at or past that: the main thread then lets it go and
-** waits (real time, 2 s at most, a give-up logged) until it is parked again or gone. So every pass, and every
+** waits (real time, GIVEUP_MS at most, a give-up logged) until it is parked again or gone. So every pass, and every
 ** Release_Later it makes, falls at the same Present in every run and in every exe. Its event (End_Delayed_Release_
 ** Thread, at shutdown) still ends it at once. rand() is the static CRT's per-thread one (_getptd()->_holdrand, set to
 ** 1 by _initptd in _beginthread: 0xA2E19E), so the timeouts are 2041, 2467, 2334, ... in every run. A thread created
 ** and not yet parked is waited for (bounded) at the next Present, so its first deadline is known before it can pass.
 ** Each pass is logged: "release: pass N at frame F, virtual V ms (due D, timeout T ms): parked again after R ms"
 ** (detcensus.py releases compares runs).
-** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
+** Watchdog: a thread of the layer's own; when no Present has come for 20 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
 ** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart. Not while the harness
 ** holds the program at a Present (Detclock_Hold, d3d8shot.c's hold).
@@ -285,6 +285,7 @@ static GetModuleHandleExAType		GetModuleHandleExA_ = NULL;
 
 static void Write_Census(void);
 static void Barrier(void);
+static void Dump_Threads(const char *why);
 static void Workers_Finish(void);
 static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms);
 
@@ -614,6 +615,14 @@ static int Main_Sleep(DWORD ms)
 	return 1;
 }
 
+/* How long a barrier waits in real time for a thread before it gives up (counted, logged with every thread's place:
+   real time let in). 2 s until 2026-12-16: under a loaded host (16 CPU burners beside 10 clients, #36) one loader
+   task took longer, and the give-up let that run's main thread on before the task was done. Not every give-up is a
+   slow host: EnB-Next's transitional build gives up at Present 26408 of the default set in every run (2 s and 30 s
+   alike: the loader not parked, its queue not empty), and retail runs elsewhere (975, 2866, 28338): a loader that
+   cannot go on until the main thread does. The thread dump at a give-up (detclock.log) is there to say which */
+#define GIVEUP_MS	10000
+
 /* the frame barrier: the main thread waits until the loader is parked with nothing queued (real time, bounded) */
 static void Barrier(void)
 {
@@ -629,10 +638,11 @@ static void Barrier(void)
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
 		if (LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue) break;
 		QueryPerformanceCounter(&t);
-		if ((t.QuadPart - t0.QuadPart) * 1000 / RealFreq.QuadPart > 2000) {
+		if ((t.QuadPart - t0.QuadPart) * 1000 / RealFreq.QuadPart > GIVEUP_MS) {
 			BarrierTimeouts++;
-			Clog("barrier: the loader not parked after 2 s at Present %lu (parked %ld, queue %s): given up\n", Presents,
+			Clog("barrier: the loader not parked after %d s at Present %lu (parked %ld, queue %s): given up\n", GIVEUP_MS / 1000, Presents,
 				LoaderParked, *(volatile DWORD *)LoaderQueue == LoaderQueue ? "empty" : "not empty");
+			if (BarrierTimeouts <= 3) Dump_Threads("barrier: given up");
 			break;
 		}
 	}
@@ -859,7 +869,7 @@ static DWORD Release_Wait(HANDLE h, DWORD ms, DWORD ra)
 	return r;
 }
 
-/* a real wait (2 s at most) until the release thread is parked again or gone; 0 on a give-up */
+/* a real wait (GIVEUP_MS at most) until the release thread is parked again or gone; 0 on a give-up */
 static int Release_Parked_Wait(LARGE_INTEGER *t0)
 {
 	LARGE_INTEGER t;
@@ -868,7 +878,7 @@ static int Release_Parked_Wait(LARGE_INTEGER *t0)
 		if (RelParked || RelGone) return 1;
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
 		QueryPerformanceCounter(&t);
-		if ((t.QuadPart - t0->QuadPart) * 1000 / RealFreq.QuadPart > 2000) return RelParked || RelGone;
+		if ((t.QuadPart - t0->QuadPart) * 1000 / RealFreq.QuadPart > GIVEUP_MS) return RelParked || RelGone;
 	}
 }
 
@@ -887,7 +897,7 @@ static void Release_Pass(void)
 		QueryPerformanceCounter(&t0);
 		if (!Release_Parked_Wait(&t0)) {
 			RelGiveUps++;
-			Clog("release: the thread created at frame %lu not parked 2 s after Present %lu: given up\n", RelBornFrame, Presents);
+			Clog("release: the thread created at frame %lu not parked %d s after Present %lu: given up\n", RelBornFrame, GIVEUP_MS / 1000, Presents);
 		}
 	}
 	EnterCriticalSection(&Lock);
@@ -1429,12 +1439,24 @@ static void Write_Census(void)
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
-/* the watchdog: no Present for 10 s, every thread's stack to the log. One thread suspended at a time; nothing that
+/* the watchdog: no Present for 20 s (a barrier's give-up, GIVEUP_MS, dumps at 10 s), every thread's stack to the log. One thread suspended at a time; nothing that
    takes a lock (heap, stdio, ours) is called while it is: the text is kept in a static buffer and written after */
 
 static char DumpText[65536];
 
-static void Dump_Threads(void)
+/* One dump at a time: the main thread (a barrier's give-up) and the watchdog can both call it, and each suspends
+   the other threads, so two at once could suspend each other for good and would share DumpText. Interlocked, not a
+   critical section (the threads it suspends could hold one); the loser skips its dump */
+static volatile LONG	DumpBusy = 0;
+static void Dump_Threads_Locked(const char *why);
+static void Dump_Threads(const char *why)
+{
+	if (InterlockedExchange((LONG *)&DumpBusy, 1)) return;
+	Dump_Threads_Locked(why);
+	InterlockedExchange((LONG *)&DumpBusy, 0);
+}
+
+static void Dump_Threads_Locked(const char *why)
 {
 	int n = 0, i;
 	DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
@@ -1447,8 +1469,23 @@ static void Dump_Threads(void)
 		mov peb, eax
 	}
 	ldr = *(CRITICAL_SECTION **)(peb + 0xA0);
-	n += sprintf(DumpText + n, "watchdog: no Present for 10 s after %lu; the layer's lock owned by %lu (count %ld), the loader lock by %lu\n",
-		Presents, (DWORD)Lock.OwningThread, Lock.RecursionCount, ldr ? (DWORD)ldr->OwningThread : 0);
+	n += sprintf(DumpText + n, "%s after Present %lu; the layer's lock owned by %lu (count %ld), the loader lock by %lu%s\n",
+		why, Presents, (DWORD)Lock.OwningThread, Lock.RecursionCount, ldr ? (DWORD)ldr->OwningThread : 0,
+		LoaderTid ? "" : "; no texture loader found");
+	if (LoaderTid) n += sprintf(DumpText + n, "  the texture loader is thread %lu\n", LoaderTid);
+	{	/* this thread's own stack (at a barrier's give-up: the main thread, which may hold what the loader waits for) */
+		DWORD *stk;
+		int found = 0;
+		__asm { mov stk, esp }
+		n += sprintf(DumpText + n, "  thread %lu (this one%s): esp %08lX:", self, self == MainTid ? ", main" : "", (DWORD)stk);
+		for (i = 0; i < 16384 && found < 32; i++) {
+			int m;
+			if ((i == 0 || ((DWORD)(stk + i) & 0xFFF) == 0) && !Readable(stk + i, 4)) break;
+			m = Module_Of(stk[i]);
+			if (m >= 0 && Looks_Like_Return(stk[i], m)) { n += sprintf(DumpText + n, " %08lX", stk[i]); found++; }
+		}
+		n += sprintf(DumpText + n, "\n");
+	}
 	if (snap == INVALID_HANDLE_VALUE) return;
 	te.dwSize = sizeof(te);
 	if (Thread32First(snap, &te)) {
@@ -1491,8 +1528,9 @@ static DWORD WINAPI Watchdog(void *unused)
 	for (;;) {
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(1000);
 		if (WatchHeld || WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
-		if (++quiet == 10 && dumps < 3) { Dump_Threads(); dumps++; }
-		if (quiet >= 40) quiet = 0;
+		/* 20 s: past a barrier's give-up (GIVEUP_MS), so a barrier wait is dumped by the barrier, not twice */
+		if (++quiet == 20 && dumps < 3) { Dump_Threads("watchdog: no Present for 20 s"); dumps++; }
+		if (quiet >= 50) quiet = 0;
 	}
 	return 0;
 }
@@ -1685,6 +1723,17 @@ void Detclock_Init(HMODULE self)
 void Detclock_Hold(int on)
 {
 	InterlockedExchange((LONG *)&WatchHeld, on ? 1 : 0);
+}
+
+int Detclock_Thread_Kind(void)
+{
+	DWORD tid;
+	if (!Mode) return 0;
+	tid = GetCurrentThreadId();
+	if (tid == MainTid) return 'm';
+	if (LoaderTid && tid == LoaderTid) return 'l';
+	if (RelTid && tid == RelTid) return 'r';
+	return 't';
 }
 
 void Detclock_Present(void)

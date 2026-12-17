@@ -73,6 +73,17 @@ class PortBuild(unittest.TestCase):
         self.assertEqual(detcensus.map_addresses(lines, ['Thread_Function@LoaderThreadClass', 'Get_Milliseconds']),
                          {'Thread_Function@LoaderThreadClass': 0x6BF180, 'Get_Milliseconds': None})
 
+    def test_map_end(self):
+        """the skin renderer's range (D3D8SHOT_DRAWTAG_SKIN): the first public symbol above the function, in any order,
+        header and section lines and unparsable addresses ignored"""
+        lines = [' Address         Publics by Value              Rva+Base       Lib:Object',
+                 ' 0001:0029a660       ?Check_If_Mesh_Fits@DX8SkinFVFCategoryContainer@@QAE_NPAVMeshModelClass@@@Z 0069d660 f   a:b.obj',
+                 ' 0001:0029a370       ?Render@DX8SkinFVFCategoryContainer@@UAEXXZ 0069d370 f   a:b.obj',
+                 ' 0001:0029b000       ?Reset@DX8SkinFVFCategoryContainer@@QAEXXZ 0069e000 f   a:b.obj',
+                 ' 0001:00000000       ?Junk@@YAXXZ zzzzzzzz f   a:b.obj']
+        self.assertEqual(detcensus.map_end(lines, 0x69D370), 0x69D660)
+        self.assertIsNone(detcensus.map_end(lines, 0x69E000))
+
     def test_loader(self):
         for head in (b'\x81\x3d' + struct.pack('<II', 0x8E2060, 0x8E2060),                 # cmp dword [Q], Q
                      b'\xbf' + struct.pack('<I', 0x8E2060) + b'\x39\x3d' + struct.pack('<I', 0x8E2060)):   # VC6

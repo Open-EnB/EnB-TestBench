@@ -891,7 +891,11 @@ _OWN_OPEN = re.compile(r'^CreateFileA\("[^"]*stubs\.log"', re.I)
 # d3d8shot.c Stable_Present's line: the screen's 2D layer drew the same for a while with no input since; an event,
 # not a file open, so it leaves wait-quiet's quiet alone
 _STABLE_LINE = re.compile(r'^frame \d+: draws stable ')
-_STAMP = re.compile(r'^\s*\d+ @(\d+) ')
+# the stamps file: '@N ' the frame a line was logged in; '@N/K ' a line of another thread than the main one
+# (d3d8shot.c Log, detclock.h Detclock_Thread_Kind): 'l' the texture loader and 'r' WWAudio's release thread act only
+# at frames the barriers fix, 't' is any other thread, stamped when it happened to run (real time: #36)
+_STAMP = re.compile(r'^\s*\d+ @(\d+)(?:/([a-z]))? ')
+REALTIME_THREADS = ('t',)
 _HARNESS_LINE = re.compile(r'^frame \d+: (?:%s)\b' % '|'.join(framesched.EXCLUDED))
 
 
@@ -1065,9 +1069,11 @@ class Events:
                             self._frame = self.frame_fn() if self.frame_fn else 0
                             if src == 'proxy':      # d3d8shot.log: '%10lu ' (GetTickCount) before each line
                                 m = _STAMP.match(l)
+                                realtime = False
                                 if m:               # the stamps file: '@N ' the frame it was logged in
                                     self._frame = int(m.group(1))
-                                l = re.sub(r'^\s*\d+ (?:@\d+ )?', '', l, count=1)
+                                    realtime = m.group(2) in REALTIME_THREADS
+                                l = re.sub(r'^\s*\d+ (?:@\d+(?:/[a-z])? )?', '', l, count=1)
                                 if _OWN_OPEN.match(l):
                                     continue
                                 if self.frame_fn and _STABLE_LINE.match(l):
@@ -1088,7 +1094,9 @@ class Events:
                                 l = audio_event_line(l)
                                 if l is None:
                                     continue
-                            if self.frame_fn and not (src == 'proxy' and _HARNESS_LINE.match(l)):
+                            # wait-quiet's lines: not the harness's own, and not a line another thread logged at a
+                            # real moment (its stamp varies run to run, so would the quiet's frame)
+                            if self.frame_fn and not (src == 'proxy' and (_HARNESS_LINE.match(l) or realtime)):
                                 self.src_frames.setdefault(src, []).append(self._frame)
                             self._emit(now, src, l)
                             kept = True
@@ -1546,9 +1554,11 @@ class Session:
             note(f'scenario {sc["name"]}' + ('' if first else ' (own steps only: the session is in the world)'))
             ev.add('e2e', f'scenario {sc["name"]}')
 
-            def tick(release=True):
+            def tick(lease=True):
+                """lease=False: a wait that checks its condition first and leases after (framesched.release(seen));
+                wait-quiet also sets its cap from the poll before it leases (framesched.wait_cap)"""
                 ev.poll()
-                if sched and release:   # (release=False: the caller sets a wait's cap from this poll first)
+                if sched and lease:
                     sched.release()     # the hold's limit (framesched.py): inside a wait, the client's frame + lease
                 text, hit = standing_check(standing, sc['expect_crash'])
                 if hit is not None:
@@ -1649,7 +1659,8 @@ class Session:
                 end = time.time() + 60
                 with sched.waiting():
                     while True:
-                        f = tick()
+                        seen = sched.frame()        # before the poll: every line up to it is then read
+                        f = tick(lease=False)       # checked first, leased after (as wait_for and wait-quiet)
                         if f:
                             return f, None
                         hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
@@ -1658,6 +1669,7 @@ class Session:
                             return None, ev.frame_of(hit) + spec['n']
                         if time.time() > end:
                             return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
+                        sched.release(seen)
                         time.sleep(0.02)
 
             def wait_for(source, pattern, within, what, watch=None, anchor=True):
@@ -1667,7 +1679,8 @@ class Session:
                     sched.enter_wait()
                 try:
                     while True:
-                        f = tick()
+                        seen = sched.frame() if sched else 0    # before the poll: every line up to it is then read
+                        f = tick(lease=False)
                         if f:
                             return f, False
                         if w.hit is not None:
@@ -1680,6 +1693,8 @@ class Session:
                             return None, True
                         if time.time() > end:
                             return what, False
+                        if sched:
+                            sched.release(seen)     # not seen yet: the client may run a lease past what was read
                         time.sleep(0.02)
                 finally:
                     if sched:
@@ -1758,21 +1773,20 @@ class Session:
                                 drawn, at = True, max(at, first)
                         return at, drawn
                     # drawn: the quiet frame can only move later, so the lease stops short of the step after it
-                    # (not before: the draws-stable line needs the client to run on). The cap is set from each
-                    # poll before the lease moves (tick(release=False), then release()), and before the wait's
-                    # first lease: the limit only rises, so a lease given ahead of the cap could not be taken back
+                    # (not before: the draws-stable line needs the client to run on). Each poll decides the quiet
+                    # first and sets the cap from it, then leases from the frame decided on (#36's order, leaks):
+                    # the limit only rises, so a lease given ahead of the cap could not be taken back
                     ev.poll()
                     at, drawn = quiet_so_far()
                     sched.wait_cap(at if drawn else None)
                     sched.enter_wait()
                     while True:
                         now = sched.frame()             # before the poll: every line up to it is then read
-                        fail = tick(release=False)
+                        fail = tick(lease=False)        # the quiet decided first, the lease after (below)
                         if fail:
                             break
                         at, drawn = quiet_so_far()
                         sched.wait_cap(at if drawn else None)
-                        sched.release()
                         if drawn and now > at:
                             sched.waited(at)
                             note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
@@ -1781,6 +1795,7 @@ class Session:
                             fail = (f'{st["line"]}: wait-quiet {src} {st["quiet"]:g}: not quiet within '
                                     f'{st["within"]:.0f} s' + ('' if drawn else ' (no draws-stable line since the input)'))
                             break
+                        sched.release(now)              # not quiet yet: a lease past the frame decided on
                         time.sleep(0.01)
                     sched.leave_wait()
                 elif op == 'wait-quiet':

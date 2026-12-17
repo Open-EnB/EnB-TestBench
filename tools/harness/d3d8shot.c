@@ -70,7 +70,24 @@
 **                   before frame FRAME is drawn (frames numbered as the shots are); "s FRAME NAME": shot_NAME_FRAME.
 **                   An entry read after its frame is released at once and logged "schedule: LATE"
 **   D3D8SHOT_STAMPS a file that gets every d3d8shot.log line again with "@N " after the tick: the frame being
-**                   drawn when it was logged (e2e derives its target frames from it)
+**                   drawn when it was logged (e2e derives its target frames from it). Under the clock layer a line
+**                   another thread than the main one logged reads "@N/K " (detclock.h Detclock_Thread_Kind): K 'l' the
+**                   texture loader, 'r' WWAudio's release thread (both act only at frames the barriers fix, so N is
+**                   the same in every run), 't' any other thread (N is when it happened to run: real time)
+**   D3D8SHOT_LOSTWAIT 0: a Present that finds the device lost returns at once, as without the layer. Default
+**                   under D3D8SHOT_CLOCK=virtual*: the proxy waits (real time, the virtual clock standing) until
+**                   TestCooperativeLevel no longer says D3DERR_DEVICELOST, so the program, told the device is lost,
+**                   resets it at once (DX8Wrapper::Unknown_Restore_Device) and never sleeps on it (End_Scene's
+**                   Sleep_Ms(200), the kernel's sleeps while it cannot render: real time into the virtual clock,
+**                   Open-EnB/EnB-TestBench#36). Every failed Present and every Reset is logged ('frame N: Present
+**                   failed ...', 'frame N: Reset ...') with or without it; detrun counts a lost device as real time
+**                   let in (the frame it struck at is the host's)
+**   D3D8SHOT_DRAWTAG_SKIN START,END (hex): a logged draw made from inside DX8SkinFVFCategoryContainer::Render
+**                   (a return address in START..END on the stack) is tagged "skin":1 (#37; at Skin_Caller)
+**   D3D8SHOT_LOSE_AT FRAME[:MS] (a test of the above): the Present of frame FRAME answers D3DERR_DEVICELOST, and
+**                   TestCooperativeLevel answers D3DERR_DEVICELOST for MS real ms (default 0) after it, then
+**                   D3DERR_DEVICENOTRESET until the program's Reset: a host's lost device as the program sees it,
+**                   without losing the machine's other devices (a real loss strikes every client on the host)
 **   D3D8SHOT_FRAMEMAP a named shared memory block (8 bytes): the first LONG kept at the number of frames presented;
 **                   the second, written by the harness, the last frame the program may draw (0: no limit). At the
 **                   Present after which the next frame would pass it, the program is held (the hold, below) until the
@@ -118,7 +135,8 @@
 **                   unless written): ':WFIRST-LAST' only those frames; ':MEXPR' a DWORD read through registers,
 **                   arguments or an absolute address ('a1+60', 'esp+24', 'ecx+10+2C', '#BFAE3C+0'); ':ZEXPR' a
 **                   string through a pointer; ':X' the x87 registers (80 bits); ':K' a stack scan of the callers;
-**                   ':R' the function's return (eax, edx, st0). ADDR may be any instruction boundary: the probe
+**                   ':R' the function's return (eax, edx, st0); ':C' one line per frame (hits, first and last
+**                   value of the first ':M', callers' hash); ':QEXPR=HEX' only hits where EXPR's DWORD is HEX. ADDR may be any instruction boundary: the probe
 **                   saves and restores the whole FPU/SSE state. tools/harness/probelog.py reads the lines
 ** Output: d3d8shot.log, frame_NNNNN.bmp (24-bit), draws_NNNNN.bin.
 **
@@ -996,6 +1014,27 @@ static void Log_Tex_Matrices(void *dev, Buf *b)
 
 static void StackAt_Log(int frame, int draw);
 
+/* D3D8SHOT_DRAWTAG_SKIN=START,END (hex; detswitches.py sets it from detcensus.py barrier): the code range of
+   DX8SkinFVFCategoryContainer::Render. A logged draw made while a return address into it is on the stack (a scan of
+   the live stack above the draw hook, at most 2048 words, to the thread's stack base) gets "skin":1 in the draw log:
+   baseline.py's skin rule (#37) relaxes the order of tagged draws only. Off: no tag, the draw log as before */
+static DWORD			SkinLo = 0, SkinHi = 0;
+static int Skin_Caller(void)
+{
+	DWORD *p, *top;
+	int i;
+	if (!SkinLo) return 0;
+	__asm {
+		mov eax, fs:[4]
+		mov top, eax
+	}
+	p = (DWORD *)&i;
+	for (i = 0; i < 2048 && p + i < top; i++) {
+		if (p[i] >= SkinLo && p[i] < SkinHi) return 1;
+	}
+	return 0;
+}
+
 static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
@@ -1039,6 +1078,7 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 	}
 	Buf_Add(&LogDraws, "]");
 	Log_Tex_Matrices(dev, &LogDraws);
+	if (Skin_Caller()) Buf_Add(&LogDraws, ",\"skin\":1");
 	Buf_Add(&LogDraws, "}");
 	LogDrawCount++;
 	LogCalls[call]++;
@@ -2017,7 +2057,9 @@ static void Log(const char *format, ...)
 	va_end(va);
 	fflush(LogFile);
 	if (StampFile) {
-		fprintf(StampFile, "%10lu @%d ", GetTickCount(), Presented + 1);
+		int kind = Detclock_Thread_Kind();
+		if (kind && kind != 'm') fprintf(StampFile, "%10lu @%d/%c ", GetTickCount(), Presented + 1, kind);
+		else fprintf(StampFile, "%10lu @%d ", GetTickCount(), Presented + 1);
 		va_start(va, format);
 		vfprintf(StampFile, format, va);
 		va_end(va);
@@ -2444,6 +2486,68 @@ static void Title_Window(HWND wnd)
 	Title_Apply();
 }
 
+/* A Present that failed (Open-EnB/EnB-TestBench#36). D3DERR_DEVICELOST comes from the host, at a real moment: in
+   builder live's phase-8 batches every client on the machine lost its device at the same real tick (not one of them
+   caused it). The program then sleeps on the real clock until it can reset (DX8Wrapper::End_Scene: Sleep_Ms(200);
+   KernelClass::Run_One_Cycle: a task interval's Sleep each cycle while it cannot render), and under the virtual clock
+   every such sleep moves the clock: 1.7-2.2 virtual s at the login page, and every later step on other frames. So
+   under the virtual clock (unless D3D8SHOT_LOSTWAIT=0) the proxy waits here, the clock standing, until
+   TestCooperativeLevel no longer answers D3DERR_DEVICELOST (D3DERR_DEVICENOTRESET: the program may reset; D3D_OK),
+   bounded by LOSTWAIT_MAX; the program, told the device is lost, finds it resettable at once
+   (Unknown_Restore_Device), resets in this frame and does not sleep. The frame the loss struck at stays the host's,
+   so a run with a lost device is still not exact (detrun counts the 'device lost' line) */
+#define SLOT_TESTCOOPERATIVELEVEL	3
+#define LOSTWAIT_MAX				600000
+#define D3DERR_DEVICELOST_			0x88760868L
+#define D3DERR_DEVICENOTRESET_		0x88760869L
+typedef HRESULT (STDMETHODCALLTYPE *TestCooperativeLevelType)(void *);
+static int LostWait = -1;		/* D3D8SHOT_LOSTWAIT; -1: not read yet */
+static int LostCount = 0;
+/* D3D8SHOT_LOSE_AT: the simulated loss (0 none; 1 lost, TestCooperativeLevel lost until LoseT0 + LoseMs, then not
+   reset; 2 over: the program reset) */
+static int LoseFrame = 0, LoseState = 0;
+static DWORD LoseMs = 0, LoseT0 = 0;
+static TestCooperativeLevelType RealTestCooperativeLevel = NULL;
+static HRESULT STDMETHODCALLTYPE Hook_Test_Cooperative_Level(void *dev)
+{
+	if (LoseState == 1) return GetTickCount() - LoseT0 < LoseMs ? D3DERR_DEVICELOST_ : D3DERR_DEVICENOTRESET_;
+	return RealTestCooperativeLevel(dev);
+}
+static void Present_Failed(void *dev, HRESULT hr)
+{
+	TestCooperativeLevelType tcl = (TestCooperativeLevelType)VT(dev, SLOT_TESTCOOPERATIVELEVEL);
+	DWORD t0 = GetTickCount(), polls = 0;
+	HRESULT now;
+	if (LostWait < 0) {
+		char v[8];
+		LostWait = Detclock_Mode() == 2 && !(GetEnvironmentVariableA("D3D8SHOT_LOSTWAIT", v, sizeof(v)) && v[0] == '0');
+	}
+	if (hr != D3DERR_DEVICELOST_) {
+		Log("frame %d: Present failed %08lX\n", Presented, hr);
+		return;
+	}
+	LostCount++;
+	if (!LostWait) {
+		Log("frame %d: Present failed %08lX (device lost %d; not waited out)\n", Presented, hr, LostCount);
+		return;
+	}
+	/* logged before the wait (a client killed during it still shows the loss: detrun counts '(device lost '), and
+	   after it without that pattern (counted once) */
+	Log("frame %d: Present failed %08lX (device lost %d): waiting until TestCooperativeLevel no longer says lost\n",
+		Presented, hr, LostCount);
+	Detclock_Hold(1);
+	for (;;) {
+		now = tcl(dev);
+		polls++;
+		if (now != D3DERR_DEVICELOST_ || GetTickCount() - t0 > LOSTWAIT_MAX) break;
+		Sleep(20);
+	}
+	Detclock_Hold(0);
+	Log("frame %d: lost device %d waited out: %lu ms (%lu polls) until TestCooperativeLevel = %08lX%s\n",
+		Presented, LostCount, GetTickCount() - t0, polls, now,
+		now == D3DERR_DEVICENOTRESET_ ? " (resettable)" : now == D3DERR_DEVICELOST_ ? " (given up)" : "");
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
 {
 	DWORD ra = 0;
@@ -2460,27 +2564,40 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 	if (FrameMap) *FrameMap = Presented;
 	if (FrameMap) Hold_Wait();
 	if (Queue[0]) Schedule_Present(dev);
-	if (!Fpuwatch_On) return RealPresent(dev, src, dst, wnd, dirty);
-	Fpuwatch_Check("the real Present (entry)", ra);
-	hr = RealPresent(dev, src, dst, wnd, dirty);
-	Fpuwatch_Check("the real Present (return)", ra);
+	if (Fpuwatch_On) Fpuwatch_Check("the real Present (entry)", ra);
+	if (LoseState == 1) hr = D3DERR_DEVICELOST_;			/* the simulated loss lasts until the program resets */
+	else hr = RealPresent(dev, src, dst, wnd, dirty);
+	if (Fpuwatch_On) Fpuwatch_Check("the real Present (return)", ra);
+	if (LoseFrame && !LoseState && Presented == LoseFrame) {
+		LoseState = 1;
+		LoseT0 = GetTickCount();
+		Log("frame %d: a lost device simulated (D3D8SHOT_LOSE_AT, lost for %lu real ms)\n", Presented, LoseMs);
+		hr = D3DERR_DEVICELOST_;
+	}
+	if (FAILED(hr)) Present_Failed(dev, hr);
 	return hr;
 }
 
-/* IDirect3DDevice8::Reset, hooked under D3D8SHOT_FPUWATCH only: it sets the FPU up again */
+/* IDirect3DDevice8::Reset: logged (a reset after a lost device, #36: the program re-creates its default-pool
+   resources, so the texture serials and file opens after it differ from a run without one); under D3D8SHOT_FPUWATCH
+   it sets the FPU up again */
 typedef HRESULT (STDMETHODCALLTYPE *ResetType)(void *, void *);
 static ResetType RealReset = NULL;
 #define SLOT_RESET				14
 static HRESULT STDMETHODCALLTYPE Hook_Reset(void *dev, void *params)
 {
-	DWORD ra;
-	WORD before;
+	DWORD ra = 0;
+	WORD before = 0;
 	HRESULT hr;
-	FPUWATCH_RA(ra);
-	Fpuwatch_Check("Reset (entry)", ra);
-	before = Fpuwatch_Word();
+	if (Fpuwatch_On) {
+		FPUWATCH_RA(ra);
+		Fpuwatch_Check("Reset (entry)", ra);
+		before = Fpuwatch_Word();
+	}
 	hr = RealReset(dev, params);
-	Fpuwatch_Device("Reset", 0, hr, ra, before);
+	if (Fpuwatch_On) Fpuwatch_Device("Reset", 0, hr, ra, before);
+	if (LoseState == 1) LoseState = 2;
+	Log("frame %d: Reset = %08lX\n", Presented, hr);
 	return hr;
 }
 
@@ -2507,9 +2624,11 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		}
 		if (DumpCount > 0) Hook_Dump(*device);
 		if (DrawLog || TraceFile) Hook_Draw_Log(*device);
+		HOOK(*device, SLOT_RESET, RealReset, ResetType, Hook_Reset);
+		if (LoseFrame) HOOK(*device, SLOT_TESTCOOPERATIVELEVEL, RealTestCooperativeLevel, TestCooperativeLevelType,
+			Hook_Test_Cooperative_Level);
 		if (Fpuwatch_On) {
 			HOOK(*device, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
-			HOOK(*device, SLOT_RESET, RealReset, ResetType, Hook_Reset);
 			Fpuwatch_Patch();
 		}
 		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
@@ -3073,6 +3192,17 @@ static void Init(void)
 	log[sizeof(log) - 1] = 0;
 	LogFile = fopen(log, "w");
 	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
+	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTAG_SKIN", path, sizeof(path))) {
+		char *comma = strchr(path, ',');
+		SkinLo = strtoul(path, NULL, 16);
+		SkinHi = comma ? strtoul(comma + 1, NULL, 16) : 0;
+		if (SkinHi <= SkinLo) SkinLo = SkinHi = 0;
+	}
+	if (GetEnvironmentVariableA("D3D8SHOT_LOSE_AT", path, sizeof(path))) {
+		char *colon = strchr(path, ':');
+		LoseFrame = atoi(path);
+		if (colon) LoseMs = (DWORD)atol(colon + 1);
+	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_QUEUE", Queue, sizeof(Queue))) Queue[0] = 0;
 	if (GetEnvironmentVariableA("D3D8SHOT_FRAMEMAP", path, sizeof(path))) {
 		HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 2 * sizeof(LONG), path);
