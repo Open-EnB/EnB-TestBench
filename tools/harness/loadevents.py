@@ -1,7 +1,9 @@
 """Load events from retail's file probes: the event log's CreateFileA lines as one line per file-factory lookup.
 
-    python tools/harness/loadevents.py translate RUN|STAMPS [--loads] [--data DIR] [--exe DIR] [--no-content]
-    python tools/harness/loadevents.py compare A B [--src] [--data DIR] [--exe DIR] [--no-content]
+    python tools/harness/loadevents.py translate RUN|STAMPS [--loads] [--logged keep|drop] [--data DIR] [--exe DIR]
+                                                            [--no-content]
+    python tools/harness/loadevents.py compare A B [--src] [--use auto|logged|translated] [--data DIR] ...
+    python tools/harness/loadevents.py compare --logged-vs-translated RUN [--src] [--data DIR] ...
 
 RUN is a run folder holding d3d8shot_stamps.log, STAMPS the file itself (C-EVT-1: `%10lu @F[/k] TEXT`).
 
@@ -11,30 +13,51 @@ The grammar (provisional, for contract 1.2; docs/determinism-census.md "Load eve
     load: NAME = missing
     write: TAG:PATH = ok|failed
 
-One load line per lookup of retail's file factory, which probes its search list (SEARCH) in order: the first probe is
-always `.\\NAME` (the exe folder), so NAME is the text after that `.\\`, the string the game passed. The lookup ends
-at the first `= ok` probe (a loose file, SRC `exe:PATH` or `data:PATH`; the open repeats), at the archive opens
-that follow the first 14 probes failed (SRC `mix:ARCHIVE`, the entry is NAME's basename looked up case-insensitively
-in that archive's index), or, all 15 failed, `= missing` (the last `client\\output` probe comes only when no archive
-has the name). SRC paths are normalised (`art\\..\\X`
-is `X`) and relative to the exe folder (exe:) or to the data root `..\\data` (data:); a path outside both is `abs:`.
-SIZE is decimal bytes, HASH FNV-1a 64 over the resource's whole content, 16 lowercase hex, computed offline from the
-game data (machine.py client_data: Data and release): never from the run, so `?` `?` when the content is not there
-(and with --no-content). A write is one per open with W or RW access, TAG as SRC's.
+A load line is logged only for a lookup that walks the search list: one line per lookup of retail's file factory,
+which probes its search list (SEARCH) in order. The first probe is always `.\\NAME` (the exe folder), so NAME is the
+text after that `.\\`, the string the game passed; every further probe must be the next entry + NAME (a probe of NAME
+out of that order is joined and reported, `!probe-order`). The lookup ends at the first `= ok` probe (a loose file,
+SRC `exe:PATH` or `data:PATH`), at the archive opens that follow exactly 14 failed probes (SRC `mix:ARCHIVE`: the
+entry is NAME's basename looked up case-insensitively in that archive's index; the 15th probe, the last
+`client\\output`, comes only when no archive has the name), or, all 15 failed, `= missing`.
 
-Lines that are not CreateFileA pass through unchanged. Lines of one thread kind (the stamp's /k) form their own
-lookups: the loader thread's probes interleave with the main thread's. A load line takes the frame of its lookup's
-first probe and its place in the log. Two kinds of open are no lookup and are reported, never dropped silently:
-  mount    an archive open (`..\\data\\client\\mixfiles\\*.mix|*.th6`) with no failed probe series before it (the
-           start-up opens of global.th6): left out of the translated log, counted in the report;
-  direct   an R open that is neither a probe of the current lookup nor a `.\\` probe (`tutorial.dat`, the creator's
-           Avatar<N>.dat, the options writer's existence check of `..\\data\\client\\output\\X` after a full
-           series): translated as a lookup of its own with NAME the path as opened.
-translate() returns [(frame, kind, line)]; the Report says what each CreateFileA line became.
+The re-open rule: an open of the path a lookup has just resolved (its loose file, `.\\NAME` for an exe-folder hit,
+or its archive again), on the same thread and before any other open there, is part of that lookup (retail's ini
+readers open a file 3 to 5 times, an archive is opened 3 to 5 times per entry). Any other open on the thread, and
+any write, ends the lookup. An archive open that does not follow exactly 14 failed probes, or follows a finished mix
+lookup's opens of another archive, is no lookup's: a `.th6` (a texture-header cache, the start-up `global.th6`) is a
+mount, left out and counted; a `.mix` is reported (`!archive-outside-lookup`).
 
-compare: per frame (a real-time kind's lines at no frame), the multiset of (NAME casefolded, ok or missing, SIZE,
-HASH) of the load lines and (TARGET casefolded, ok or failed) of the write lines; --src adds SRC (within a client:
-another client may serve a name from another place).
+SRC and TAG: paths are normalised (`art\\..\\X` is `X`) and relative to the exe folder (`exe:`), the data root
+`..\\data` (`data:`) or the Character and Starship Creator's folder (`creator:NAME`, wherever the host puts it);
+`abs:` is the fallback for anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
+the resource's whole content, 16 lowercase hex, computed offline from the game data (machine.py client_data: Data
+and release), never from the run: `?` `?` when the content is not there (and with --no-content). A write is one per
+open with W or RW access.
+
+Other opens are no factory lookup and are reported, never dropped silently:
+  mount       see above;
+  re-request  an R open, `= ok`, of a path a lookup of the same thread resolved, outside that lookup's fold (after
+              another open): no line (contract 1.2 section 9.1: a re-request of a resolved name is no lookup, and a
+              direct open of a path a lookup resolved is no load of its own);
+  direct      any other R open that is neither a probe or re-open of the current lookup nor a `.\\` probe
+              (`tutorial.dat`, the Creator's Avatar<N>.dat, the heightfields' .pgm / .pld, the options writer's
+              existence check of `..\\data\\client\\output\\X` after a full series): a lookup of its own, NAME
+              the path as opened (`creator:NAME` for the Creator's files: no absolute host path in a NAME).
+Every open and every file request on a thread (a mount, a write, a re-request, an unparsed CreateFile line) ends
+that thread's fold.
+Lines that are not CreateFileA pass through unchanged, per thread kind (the stamp's /k: the loader thread's probes
+interleave with the main thread's). A load line takes the frame of its lookup's first probe and its place in the
+log. A client's own logged `load:` / `write:` lines (EnB-Next's) pass through (`--logged keep`, the default) or are
+left out (`drop`); translate() returns [(frame, kind, line)], the Report says what each CreateFileA line became.
+
+compare: per frame (a real-time kind's lines at no frame), the multiset of each load's (NAME, ok or missing, SIZE,
+HASH) and each write's (TARGET, ok or failed), casefolded. Across clients (the default) a writable root's load
+(`data:client\\output\\...`, `creator:`) is (NAME, ok or missing) only: what the run wrote is not the data's;
+an `abs:` SRC or TARGET, and an absolute NAME, count by their last component. --src (within one client) adds SRC and
+compares SIZE and HASH for the writable roots too. --use picks what a run contributes: its translated probes
+(`translated`), its own logged lines (`logged`), or `auto` (translated when it has CreateFileA lines). The exit status
+is 1 when a frame differs or a run has an anomaly (a `!` class).
 """
 import argparse
 import collections
@@ -48,6 +71,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 CACHE = os.path.join(REPO, '.work', 'loadevents', 'content.json')
+CACHE_VERSION = 2                               # 2: the key holds the entry's size (0-byte entries share offsets)
 STAMPS = 'd3d8shot_stamps.log'
 
 # retail's search list (the probes of a missing name, in order; three output entries)
@@ -56,15 +80,19 @@ SEARCH = ('.\\', '..\\data\\client\\art\\', '..\\data\\client\\avatar\\', '..\\d
           '..\\data\\client\\sound\\', '..\\data\\client\\sound\\talktree\\eng\\', '..\\data\\common\\',
           '..\\data\\common\\heightfields\\', '..\\data\\client\\', '..\\data\\client\\output\\',
           '..\\data\\client\\output\\', '..\\data\\client\\output\\')
+MIX_PROBES = len(SEARCH) - 1                    # the probes before a lookup's archive opens
 _SEARCH_LOW = tuple(sorted({p.lower() for p in SEARCH}, key=len, reverse=True))
 DATA_ROOT = '..\\data\\'
+CREATOR = '\\character and starship creator\\'
+WRITABLE = ('data:client\\output\\', 'creator:')
 REALTIME = ('t',)
+INFO = ('mount', 'direct-ok', 'direct-missing', 'spans-frames', 'writable-content-unknown', 'logged', 're-request')
 
 _STAMP = re.compile(r'^\s*\d+ @(\d+)(?:/([a-z]))? (.*)$')
 _OPEN = re.compile(r'^CreateFileA\("([^"]*)", (R|W|RW), disposition (\d+)\) = (ok|failed)$')
 _ARCHIVE = re.compile(r'^\.\.\\data\\client\\mixfiles\\[^\\]+\.(?:mix|th6)$', re.I)
 _MIX = re.compile(r'\.mix$', re.I)
-_LOAD = re.compile(r'^load: (.*) = (?:(ok) (\S+) (\S+) (\S+)|(missing))$')
+_LOAD = re.compile(r'^load: (.*?) = (?:ok (.+) (\S+) (\S+)|missing)$')
 _WRITE = re.compile(r'^write: (.*) = (ok|failed)$')
 
 
@@ -75,7 +103,10 @@ def fnv64(data, x=0xcbf29ce484222325):
 
 
 def src_of(path):
-    """A probed path (relative to the exe folder) as SRC: exe:, data: or abs:, normalised."""
+    """A probed path (relative to the exe folder) as SRC: creator:, exe:, data: or abs:, normalised."""
+    i = path.lower().find(CREATOR)
+    if i >= 0:
+        return 'creator:' + ntpath.normpath(path[i + len(CREATOR):])
     if ntpath.isabs(path):
         return 'abs:' + ntpath.normpath(path)
     p = ntpath.normpath(path)
@@ -84,8 +115,24 @@ def src_of(path):
     return 'exe:' + p
 
 
+def writable(src):
+    return (src or '').lower().startswith(WRITABLE)
+
+
 def basename(name):
     return ntpath.basename(name.replace('/', '\\'))
+
+
+def parse_event(text):
+    """{'ev': 'load', name, ok, src, size, hash} / {'ev': 'write', target, ok} of a load / write line, or None."""
+    m = _LOAD.match(text)
+    if m:
+        name, src, size, h = m.groups()
+        return {'ev': 'load', 'name': name, 'ok': src is not None, 'src': src, 'size': size, 'hash': h}
+    m = _WRITE.match(text)
+    if m:
+        return {'ev': 'write', 'target': m.group(1), 'ok': m.group(2) == 'ok'}
+    return None
 
 
 class Content:
@@ -95,21 +142,27 @@ class Content:
     def __init__(self, exe_dir=None, data_root=None, cache=CACHE):
         self.exe_dir, self.data_root, self.cache_path = exe_dir, data_root, cache
         self._index = {}
+        self.cache = {}
         try:
-            self.cache = json.load(open(cache, encoding='utf-8')) if cache else {}
-        except (OSError, ValueError):
-            self.cache = {}
+            d = {}
+            if cache:
+                with open(cache, encoding='utf-8') as f:
+                    d = json.load(f)
+            if d.get('version') == CACHE_VERSION:
+                self.cache = d['hashes']
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
         self.dirty = False
 
     def _file(self, src):
-        """The host path of a SRC (exe:, data: or mix:), or None: an abs: path is the host's, not the game data's."""
+        """The host path of a SRC (exe:, data: or mix:), or None: creator: and abs: are not the game data."""
         kind, _, rel = src.partition(':')
         base = {'exe': self.exe_dir, 'data': self.data_root, 'mix': self.data_root}.get(kind)
         return os.path.join(base, rel) if base else None
 
     def _hash(self, path, off=None, size=None):
         st = os.stat(path)
-        key = f'{os.path.normcase(os.path.abspath(path))}|{st.st_size}|{st.st_mtime_ns}|{off}'
+        key = f'{os.path.normcase(os.path.abspath(path))}|{st.st_size}|{st.st_mtime_ns}|{off}|{size}'
         if key not in self.cache:
             x = 0xcbf29ce484222325
             with open(path, 'rb') as f:
@@ -138,6 +191,8 @@ class Content:
             p = self._file(archive_src)
             ents = {}
             if p and os.path.isfile(p):
+                if HERE not in sys.path:
+                    sys.path.insert(0, HERE)
                 from audiolog import _mix_entries
                 try:
                     for nm, off, sz in _mix_entries(p):
@@ -171,7 +226,7 @@ class Content:
             os.makedirs(os.path.dirname(self.cache_path), exist_ok=True)
             tmp = self.cache_path + '.tmp'
             with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.cache, f)
+                json.dump({'version': CACHE_VERSION, 'hashes': self.cache}, f)
             os.replace(tmp, self.cache_path)
             self.dirty = False
 
@@ -204,7 +259,7 @@ class Lookup:
 
 
 class Report:
-    """What every CreateFileA line became: counts by class, examples, anomalies (never silent)."""
+    """What every CreateFileA line became: counts by class, examples, anomalies (`!`, never silent)."""
 
     def __init__(self):
         self.counts = collections.Counter()     # class -> lookups (or lines, for mount / write)
@@ -218,6 +273,13 @@ class Report:
         if example is not None and len(self.examples[cls]) < 5:
             self.examples[cls].append(example)
 
+    def merge(self, other):
+        for k, v in other.counts.items():
+            self.counts[k] += v
+            self.lines[k] += other.lines[k]
+        for k, v in other.examples.items():
+            self.examples[k] += v[:5 - len(self.examples[k])]
+
     def anomalies(self):
         return {k: v for k, v in self.counts.items() if k.startswith('!')}
 
@@ -226,7 +288,7 @@ class Report:
         for k in sorted(self.counts):
             out.append(f'{k:<26} {self.counts[k]:8} {self.lines[k]:6}')
         for k in sorted(self.examples):
-            if k.startswith('!') or k in ('mount', 'direct-ok', 'direct-missing'):
+            if k.startswith('!') or k in INFO:
                 for e in self.examples[k]:
                     out.append(f'  {k}: {e}')
         return '\n'.join(out)
@@ -253,15 +315,21 @@ def _probe_of(path, name):
     return low.endswith(n) and low[:len(low) - len(n)] in _SEARCH_LOW
 
 
-def translate_lines(lines, content=None, report=None):
-    """[(frame, kind, text)] with the CreateFileA lines replaced by load and write lines (module doc)."""
+def translate_lines(lines, content=None, report=None, logged='keep'):
+    """[(frame, kind, text)] with the CreateFileA lines replaced by load and write lines (module doc). logged:
+    'keep' passes a client's own load / write lines through, 'drop' leaves them out (both counted)."""
     content = content or NoContent()
     report = report if report is not None else Report()
     out = []                                    # (pos, frame, kind, text)
     cur = {}                                    # kind -> open Lookup
+    resolved = collections.defaultdict(set)     # kind -> the paths its lookups resolved (casefolded)
 
     def size_hash(r):
         return f'{r[0]} {r[1]}' if r else '? ?'
+
+    def unknown(line, src):
+        if content.known:
+            report.add('writable-content-unknown' if writable(src) else '!content-unknown', 0, line)
 
     def close(kind):
         s = cur.pop(kind, None)
@@ -269,40 +337,38 @@ def translate_lines(lines, content=None, report=None):
             return
         n = s.probes + s.reopens + len(s.archives)
         if s.loose:
+            resolved[kind].add(s.loose.lower())
             src = src_of(s.loose)
             r = content.loose(src)
             line = f'load: {s.name} = ok {src} {size_hash(r)}'
             cls = 'exe-ok' if src.startswith('exe:') else 'loose-ok'
-            if r is None and content.known:
-                report.add('!content-unknown', 0, line)
+            if r is None:
+                unknown(line, src)
         elif s.archives:
-            if s.probes != len(SEARCH) - 1:
-                report.add('!mix-probes', 0, f'{s.name} @{s.frame}: {s.probes} probes before the archive')
-            srcs = list(dict.fromkeys(src_of(a) for a in s.archives))
-            mixes = [a for a in srcs if a.lower().endswith('.mix')]
-            have = [a for a in mixes if basename(s.name).casefold() in content.index('mix:' + a[5:])]
+            first = {}
+            for a in s.archives:                # case-insensitively, the first spelling
+                first.setdefault(src_of(a).lower(), src_of(a))
+            srcs = list(first.values())
+            have = [a for a in srcs if basename(s.name).casefold() in content.index('mix:' + a[5:])]
             cls = 'mix-ok'
-            if len(have) == 1:
-                arch = have[0]
-            else:
-                arch = (mixes or srcs)[0]
-                if content.known:
-                    report.add('!mix-entry-none' if not have else '!mix-entry-several', 0,
-                               f'{s.name} in {srcs} @{s.frame}')
+            arch = have[0] if len(have) == 1 else srcs[0]
+            if len(have) != 1 and content.known:
+                report.add('!mix-entry-none' if not have else '!mix-entry-several', 0, f'{s.name} in {srcs} @{s.frame}')
             msrc = 'mix:' + arch[5:]
             line = f'load: {s.name} = ok {msrc} {size_hash(content.entry(msrc, s.name))}'
-            if len(set(a.lower() for a in srcs)) > 1:
-                report.add('mix-several-archives', 0, f'{s.name}: {srcs}')
+            if len(srcs) > 1:
+                report.add('!mix-several-archives', 0, f'{s.name}: {srcs}')
         else:
             line = f'load: {s.name} = missing'
             cls = 'missing' if s.probes == len(SEARCH) else '!missing-partial'
         if s.last_frame != s.frame:
-            report.add('!spans-frames', 0, f'{s.name} @{s.frame}-{s.last_frame}')
+            report.add('spans-frames', 0, f'{s.name} @{s.frame}-{s.last_frame}')
         report.add(cls, n, line)
         report.lookups.append((s, cls, line))
         out.append((s.pos, s.frame, s.kind, line))
 
-    def _gap(s):
+    def joined(s, frame):
+        s.last_frame = frame
         if s.gap is not None:
             report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}')
             s.gap = None
@@ -312,17 +378,36 @@ def translate_lines(lines, content=None, report=None):
         if not m:
             if text.startswith('CreateFile'):
                 report.add('!unparsed', 1, text)
-            if kind in cur and cur[kind].gap is None:
+                close(kind)                     # an open all the same: it ends a fold
+            if parse_event(text) is not None:
+                report.add('logged', 0, text)
+                if logged == 'drop':
+                    continue
+            elif kind in cur and cur[kind].gap is None:
                 cur[kind].gap = text
             out.append((pos, frame, kind, text))
             continue
         path, access, _, res = m.groups()
         ok = res == 'ok'
-        if 'W' in access:
-            out.append((pos, frame, kind, f'write: {src_of(path)} = {res}'))
-            report.add('write', 1, out[-1][3])
-            continue
         s = cur.get(kind)
+        if 'W' in access:
+            close(kind)
+            src = src_of(path)
+            out.append((pos, frame, kind, f'write: {src} = {res}'))
+            report.add('write', 1, out[-1][3])
+            if src.startswith('abs:'):
+                report.add('!abs', 0, out[-1][3])
+            continue
+        low = path.lower()
+        # the re-open rule: the path the lookup resolved, again (before the `.\` rule: an exe-folder hit's re-open)
+        if s is not None and ok and s.loose is not None and low == s.loose.lower():
+            s.reopens += 1
+            joined(s, frame)
+            continue
+        if s is not None and ok and s.archives and low == s.archives[-1].lower():
+            s.archives.append(path)
+            joined(s, frame)
+            continue
         if path.startswith('.\\'):
             close(kind)
             s = cur[kind] = Lookup(path[2:], frame, kind, pos)
@@ -332,35 +417,41 @@ def translate_lines(lines, content=None, report=None):
             continue
         if (s is not None and s.loose is None and not s.archives and s.probes < len(SEARCH)
                 and _probe_of(path, s.name)):
+            if low != (SEARCH[s.probes] + s.name).lower():
+                report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}')
             s.probes += 1
-            s.last_frame = frame
-            _gap(s)
+            joined(s, frame)
             if ok:
                 s.loose = path
             continue
-        if s is not None and s.loose is not None and ok and path.lower() == s.loose.lower():
-            s.reopens += 1
-            s.last_frame = frame
-            _gap(s)
-            continue
-        if s is not None and s.loose is None and ok and _ARCHIVE.match(path) and _MIX.search(path):
+        if (s is not None and ok and s.loose is None and not s.archives and s.probes == MIX_PROBES
+                and _MIX.search(path) and _ARCHIVE.match(path)):
             s.archives.append(path)
-            s.last_frame = frame
-            _gap(s)
+            joined(s, frame)
             continue
         close(kind)
         if _ARCHIVE.match(path):
-            report.add('mount', 1, f'@{frame} {path} = {res}')
+            if _MIX.search(path):
+                report.add('!archive-outside-lookup', 1, f'@{frame} {path} = {res}')
+            else:
+                report.add('mount', 1, f'@{frame} {path} = {res}')
             continue
-        # a direct open: a lookup of its own, NAME the path as opened
+        # a re-open of a path a lookup of this thread resolved, outside its fold: a re-request, no line
+        if ok and low in resolved[kind]:
+            report.add('re-request', 1, f'@{frame} {path}')
+            continue
+        # a direct open: a lookup of its own, NAME the path as opened (the Creator's: creator:NAME)
         src = src_of(path)
+        name = src if src.startswith('creator:') else path
         if ok:
             r = content.loose(src)
-            line = f'load: {path} = ok {src} {size_hash(r)}'
-            if r is None and content.known:
-                report.add('!content-unknown', 0, line)
+            line = f'load: {name} = ok {src} {size_hash(r)}'
+            if r is None:
+                unknown(line, src)
         else:
-            line = f'load: {path} = missing'
+            line = f'load: {name} = missing'
+        if src.startswith('abs:'):
+            report.add('!abs', 0, line)
         report.add('direct-ok' if ok else 'direct-missing', 1, line)
         out.append((pos, frame, kind, line))
     for kind in list(cur):
@@ -374,22 +465,61 @@ def stamps_path(run):
     return os.path.join(run, STAMPS) if os.path.isdir(run) else run
 
 
-def translate(stamps, content=None, report=None):
+def translate(stamps, content=None, report=None, logged='keep'):
     """The translated event log of a stamps file (or run folder): [(frame, kind, line)]."""
-    return translate_lines(read_stamps(stamps_path(stamps)), content, report)
+    return translate_lines(read_stamps(stamps_path(stamps)), content, report, logged)
+
+
+def logged_lines(lines, report=None):
+    """A client's own view: its logged load / write lines and every other line, its CreateFileA lines left out."""
+    out = []
+    for f, k, t in lines:
+        if _OPEN.match(t):
+            if report is not None:
+                report.add('probe-line-left-out', 1)
+            continue
+        out.append((f, k, t))
+    return out
+
+
+def events_of(stamps, content=None, report=None, use='auto'):
+    """What a run contributes to a comparison: 'translated' (its CreateFileA lines, its own load / write lines left
+    out), 'logged' (its own lines), 'auto' (translated when it has CreateFileA lines, else logged)."""
+    lines = read_stamps(stamps_path(stamps))
+    if use == 'auto':
+        use = 'translated' if any(_OPEN.match(t) for _, _, t in lines) else 'logged'
+    if use == 'logged':
+        return logged_lines(lines, report)
+    return translate_lines(lines, content, report, logged='drop')
+
+
+def _norm_name(name):
+    """A NAME or path compared across hosts: a creator: / abs: path by its tagged / last component."""
+    src = src_of(name) if ntpath.isabs(name) else None
+    if src and src.startswith('creator:'):
+        return src.casefold()
+    if src:
+        return 'abs:' + basename(name).casefold()
+    return name.casefold()
+
+
+def _norm_src(src):
+    if src and src.startswith('abs:'):
+        return 'abs:' + basename(src[4:]).casefold()
+    return (src or '').casefold()
 
 
 def event_key(text, src=False):
-    """The compared tuple of a load or write line, or None for any other line."""
-    m = _LOAD.match(text)
-    if m:
-        name, ok, s, size, h, missing = m.groups()
-        t = ('load', name.casefold(), 'ok' if ok else 'missing', size, h)
-        return t + ((s or '').casefold(),) if src else t
-    m = _WRITE.match(text)
-    if m:
-        return ('write', m.group(1).casefold(), m.group(2))
-    return None
+    """The compared tuple of a load or write line, or None for any other line (module doc: compare)."""
+    e = parse_event(text)
+    if e is None:
+        return None
+    if e['ev'] == 'write':
+        return ('write', _norm_src(e['target']), 'ok' if e['ok'] else 'failed')
+    t = ('load', _norm_name(e['name']), 'ok' if e['ok'] else 'missing')
+    content = e['ok'] and (src or not writable(e['src']))
+    t += (e['size'], e['hash']) if content else (None, None)
+    return t + (_norm_src(e['src']),) if src else t
 
 
 def per_frame(events, src=False):
@@ -403,7 +533,7 @@ def per_frame(events, src=False):
 
 
 def compare(a, b, src=False):
-    """[(frame, only in a, only in b)] of two translated logs, the frames that differ."""
+    """[(frame, only in a, only in b)] of two event logs, the frames that differ."""
     fa, fb = per_frame(a, src), per_frame(b, src)
     diffs = []
     for f in sorted(set(fa) | set(fb), key=lambda x: -1 if x is None else x):
@@ -418,7 +548,8 @@ def default_content(args):
         return NoContent()
     data, exe = args.data, args.exe
     if not data or not exe:
-        sys.path.insert(0, HERE)
+        if HERE not in sys.path:
+            sys.path.insert(0, HERE)
         import machine
         root = machine.get('client_data')
         data = data or os.path.join(root, 'Data')
@@ -431,33 +562,50 @@ def main(argv=None):
     sub = ap.add_subparsers(dest='cmd', required=True)
     for name in ('translate', 'compare'):
         p = sub.add_parser(name)
-        p.add_argument('runs', nargs=1 if name == 'translate' else 2)
+        p.add_argument('runs', nargs=1 if name == 'translate' else '+')
         p.add_argument('--data', help='the data root (default machine.py client_data\\Data)')
         p.add_argument('--exe', help='the exe folder (default machine.py client_data\\release)')
         p.add_argument('--no-content', action='store_true', help='SIZE and HASH `?`: no game data read')
         if name == 'translate':
             p.add_argument('--loads', action='store_true', help='only the load and write lines')
+            p.add_argument('--logged', choices=('keep', 'drop'), default='keep',
+                           help="the run's own load / write lines: passed through (default) or left out")
         else:
-            p.add_argument('--src', action='store_true', help='compare SRC too (within one client)')
+            p.add_argument('--src', action='store_true', help='compare SRC, and SIZE / HASH of writable roots too')
+            p.add_argument('--use', choices=('auto', 'logged', 'translated'), default='auto')
+            p.add_argument('--logged-vs-translated', action='store_true',
+                           help="one RUN: its own logged lines against the translation of its CreateFileA lines")
     args = ap.parse_args(argv)
     content = default_content(args)
     if args.cmd == 'translate':
         rep = Report()
-        for frame, kind, text in translate(args.runs[0], content, rep):
+        for frame, kind, text in translate(args.runs[0], content, rep, args.logged):
             if args.loads and event_key(text) is None:
                 continue
             print(f'@{frame}{"/" + kind if kind else ""} {text}')
         print(rep.text(), file=sys.stderr)
         return 0
+    if args.logged_vs_translated:
+        if len(args.runs) != 1:
+            ap.error('--logged-vs-translated takes one RUN')
+        runs, uses = [args.runs[0]] * 2, ('logged', 'translated')
+    else:
+        if len(args.runs) != 2:
+            ap.error('compare takes two runs A B')
+        runs, uses = args.runs, (args.use, args.use)
     reps = [Report(), Report()]
-    a, b = (translate(r, content, rep) for r, rep in zip(args.runs, reps))
-    for r, rep in zip(args.runs, reps):
-        print(f'{r}:\n{rep.text()}')
+    a, b = (events_of(r, content, rep, u) for r, rep, u in zip(runs, reps, uses))
+    bad = False
+    for r, rep, u in zip(runs, reps, uses):
+        print(f'{r} ({u}):\n{rep.text()}')
+        bad |= bool(rep.anomalies())
     diffs = compare(a, b, args.src)
     for f, x, y in diffs:
-        print(f'frame {f}: only A {sorted(x.elements())} only B {sorted(y.elements())}')
+        print(f'frame {f}: only A {sorted(x.elements(), key=str)} only B {sorted(y.elements(), key=str)}')
     print(f'{len(diffs)} frames differ' if diffs else 'load events equal per frame' + (' (with SRC)' if args.src else ''))
-    return 1 if diffs else 0
+    if bad:
+        print('anomalies (! classes) above')
+    return 1 if diffs or bad else 0
 
 
 if __name__ == '__main__':

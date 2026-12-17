@@ -1,4 +1,5 @@
 """loadevents.py: retail's probe lines as load events, on synthetic stamps text (no game data)."""
+import json
 import os
 import struct
 import sys
@@ -100,8 +101,22 @@ class TestTranslate(unittest.TestCase):
         self.assertEqual(out, [(5, None, 'load: ABANIM00-46.w3d = ok mix:client\\mixfiles\\mixfile_art_13.mix 4 '
                                          f'{le.fnv64(b"w3d!"):016x}')])
         self.assertEqual(rep.anomalies(), {})
-        _, rep = run(probes('y.w3d', n=15) + [opn('..\\data\\client\\mixfiles\\mixfile_art_13.mix')], c)
-        self.assertEqual(rep.counts['!mix-probes'], 1)
+
+    def test_archive_open_not_after_14_probes(self):
+        arch = opn('..\\data\\client\\mixfiles\\mixfile_art_13.mix')
+        c = FakeContent(mixes={'mix:client\\mixfiles\\mixfile_art_13.mix': {'y.w3d': b'y'}})
+        for n in (15, 13):                      # a full missing series, a partial one: the open is no lookup's
+            out, rep = run(probes('y.w3d', n=n) + [arch], c)
+            self.assertEqual([t for _, _, t in out], ['load: y.w3d = missing'])
+            self.assertEqual(rep.counts['!archive-outside-lookup'], 1)
+        # after a finished mix lookup: its own archive again is a re-open, another archive is no lookup's
+        other = opn('..\\data\\client\\mixfiles\\mixfile_art_14.mix')
+        out, rep = run(probes('y.w3d', n=14) + [arch, opn('..\\DATA\\CLIENT\\MIXFILES\\MIXFILE_ART_13.MIX'), other], c)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0][2].startswith('load: y.w3d = ok mix:client\\mixfiles\\mixfile_art_13.mix 1 '))
+        self.assertEqual(rep.lines['mix-ok'], 16)
+        self.assertEqual(rep.counts['!archive-outside-lookup'], 1)
+        self.assertEqual(rep.counts['!mix-several-archives'], 0)
 
     def test_mix_entry_missing_reported(self):
         lines = probes('x.w3d', n=14) + [opn('..\\data\\client\\mixfiles\\a.mix')]
@@ -140,13 +155,58 @@ class TestTranslate(unittest.TestCase):
     def test_writes_and_direct(self):
         lines = [opn('enb_client.log', access='W'), opn('chat.log', access='RW'),
                  opn('..\\data\\client\\output\\login.ini', access='W', res='failed'), opn('tutorial.dat'),
-                 opn('C:\\ProgramData\\x\\Avatar4.dat', res='failed')]
+                 opn('C:\\ProgramData\\x\\Avatar4.dat', res='failed'),
+                 opn('C:\\ProgramData\\Westwood Studios\\Earth and Beyond\\Character and Starship Creator\\Avatar4.dat'),
+                 opn('C:\\Data\\Character and Starship Creator\\Avatar5.dat', access='RW')]
         out, rep = run(lines)
         self.assertEqual([t for _, _, t in out], [
             'write: exe:enb_client.log = ok', 'write: exe:chat.log = ok',
             'write: data:client\\output\\login.ini = failed', 'load: tutorial.dat = ok exe:tutorial.dat ? ?',
-            'load: C:\\ProgramData\\x\\Avatar4.dat = missing'])
-        self.assertEqual(rep.counts['direct-ok'] + rep.counts['direct-missing'], 2)
+            'load: C:\\ProgramData\\x\\Avatar4.dat = missing',
+            'load: creator:Avatar4.dat = ok creator:Avatar4.dat ? ?',
+            'write: creator:Avatar5.dat = ok'])
+        self.assertEqual(rep.counts['direct-ok'] + rep.counts['direct-missing'], 3)
+        self.assertEqual(rep.counts['!abs'], 1)             # only the path outside every known root
+
+    def test_exe_hit_reopens(self):
+        lines = probes('a.ini', found=0) + [opn('.\\a.ini')] * 2 + [opn('tutorial.dat')] + probes('a.ini', found=0)
+        out, rep = run(lines)
+        self.assertEqual([t for _, _, t in out], ['load: a.ini = ok exe:a.ini ? ?',
+                                                  'load: tutorial.dat = ok exe:tutorial.dat ? ?',
+                                                  'load: a.ini = ok exe:a.ini ? ?'])
+        self.assertEqual(rep.lines['exe-ok'], 4)
+
+    def test_write_ends_fold(self):
+        path = '..\\data\\client\\output\\login.ini'
+        lines = probes('login.ini', found=12) + [opn(path), opn(path, access='W'), opn(path)]
+        out, rep = run(lines)
+        self.assertEqual([t for _, _, t in out], [
+            'load: login.ini = ok data:client\\output\\login.ini ? ?', 'write: data:client\\output\\login.ini = ok'])
+        self.assertEqual(rep.lines['loose-ok'], 14)          # the probes and the one re-open before the write
+        self.assertEqual(rep.counts['re-request'], 1)        # after it: a re-request of the resolved path, no line
+
+    def test_mount_ends_fold(self):
+        path = '..\\data\\client\\ini\\a.ini'
+        th6 = opn('..\\data\\client\\mixfiles\\global.th6')
+        out, rep = run(probes('a.ini', found=5) + [opn(path), th6, opn(path)])
+        self.assertEqual([t for _, _, t in out], ['load: a.ini = ok data:client\\ini\\a.ini ? ?'])
+        self.assertEqual(rep.lines['loose-ok'], 7)
+        self.assertEqual((rep.counts['mount'], rep.counts['re-request']), (1, 1))
+
+    def test_re_request_per_thread(self):
+        path = '..\\data\\client\\ini\\a.ini'
+        out, rep = run(probes('a.ini', found=5) + [opn('tutorial.dat'), opn(path), opn(path, kind='l')])
+        self.assertEqual([t for _, _, t in out], ['load: a.ini = ok data:client\\ini\\a.ini ? ?',
+                                                  'load: tutorial.dat = ok exe:tutorial.dat ? ?',
+                                                  'load: ..\\data\\client\\ini\\a.ini = ok data:client\\ini\\a.ini ? ?'])
+        self.assertEqual(rep.counts['re-request'], 1)        # the main thread's; the loader's is a direct load
+
+    def test_probe_order(self):
+        lines = probes('a.ini', n=3)
+        lines[1], lines[2] = lines[2], lines[1]
+        out, rep = run(lines + probes('a.ini')[3:])
+        self.assertEqual([t for _, _, t in out], ['load: a.ini = missing'])
+        self.assertEqual(rep.counts['!probe-order'], 2)
 
     def test_existence_check_after_full_series(self):
         lines = probes('player1_options.ini') + [opn('..\\data\\client\\output\\player1_options.ini', res='failed'),
@@ -161,7 +221,7 @@ class TestTranslate(unittest.TestCase):
             [l.replace('@5', '@6') for l in probes('c.dds')[4:]]
         out, rep = run(lines)
         self.assertEqual(rep.counts['!missing-partial'], 1)
-        self.assertEqual(rep.counts['!spans-frames'], 1)
+        self.assertEqual(rep.counts['spans-frames'], 1)
         self.assertEqual(out[0][2], 'load: a.dds = missing')
         self.assertEqual(out[1][2], 'x')
         self.assertEqual(out[2][:2], (5, None))
@@ -182,10 +242,47 @@ class TestCompare(unittest.TestCase):
         c = [(6, None, 'load: a.ini = ok exe:a.ini 3 00')]
         self.assertEqual([f for f, _, _ in le.compare(a, c)], [None, 5, 6])
 
+    def test_src_with_spaces(self):
+        line = 'load: C:\\P D\\Character and Starship Creator\\Avatar4.dat = ok creator:My Avatar4.dat 12 00ab'
+        self.assertEqual(le.parse_event(line)['src'], 'creator:My Avatar4.dat')
+        self.assertEqual(le.event_key(line, src=True),
+                         ('load', 'creator:avatar4.dat', 'ok', '12', '00ab', 'creator:my avatar4.dat'))
+        self.assertEqual(le.event_key('load: x = ok abs:C:\\a b\\x.dat 1 00')[3:], ('1', '00'))
+
+    def test_writable_roots_and_abs(self):
+        a = [(5, None, 'load: o.ini = ok data:client\\output\\o.ini 3 aa'), (5, None, 'load: z = ok abs:C:\\x\\z 1 0'),
+             (5, None, 'write: abs:C:\\x\\w.log = ok')]
+        b = [(5, None, 'load: o.ini = ok data:client\\output\\o.ini 9 bb'), (5, None, 'load: z = ok abs:D:\\y\\Z 1 0'),
+             (5, None, 'write: abs:D:\\w.LOG = ok')]
+        self.assertEqual(le.compare(a, b), [])
+        d = le.compare(a, b, src=True)
+        self.assertEqual(len(d), 1)
+        self.assertEqual([k[1] for k in d[0][1]], ['o.ini'])
+
     def test_event_key(self):
         self.assertEqual(le.event_key('load: X = missing'), ('load', 'x', 'missing', None, None))
         self.assertEqual(le.event_key('write: exe:Chat.log = ok'), ('write', 'exe:chat.log', 'ok'))
         self.assertIsNone(le.event_key('CreateFileA("x", R, disposition 3) = ok'))
+
+
+class TestLogged(unittest.TestCase):
+    def test_logged_lines(self):
+        lines = ['  1 @5 load: a.ini = ok data:client\\ini\\a.ini ? ?'] + probes('a.ini', found=5) + ['  1 @5 hi']
+        parsed = [(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in lines)]
+        rep = le.Report()
+        keep = le.translate_lines(parsed, None, rep)
+        self.assertEqual([t for _, _, t in keep], ['load: a.ini = ok data:client\\ini\\a.ini ? ?'] * 2 + ['hi'])
+        self.assertEqual(rep.counts['logged'], 1)
+        self.assertEqual(rep.anomalies(), {})
+        drop = le.translate_lines(parsed, None, None, logged='drop')
+        own = le.logged_lines(parsed)
+        self.assertEqual(le.compare(own, drop), [])
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, le.STAMPS)
+            with open(p, 'w') as f:
+                f.write('\n'.join(lines) + '\n')
+            self.assertEqual(le.main(['compare', '--logged-vs-translated', d, '--no-content']), 0)
+            self.assertEqual(le.events_of(d, use='auto'), drop)
 
 
 class TestContent(unittest.TestCase):
@@ -197,7 +294,10 @@ class TestContent(unittest.TestCase):
             os.makedirs(exe)
             with open(os.path.join(data, 'client', 'ini', 'a.ini'), 'wb') as f:
                 f.write(b'hello')
-            write_mix(os.path.join(data, 'client', 'mixfiles', 'm.mix'), {'One.w3d': b'1111', 'two.dds': b'22'})
+            write_mix(os.path.join(data, 'client', 'mixfiles', 'm.mix'),
+                      {'zero.w3d': b'', 'One.w3d': b'1111', 'two.dds': b'22'})   # zero shares One's offset
+            with open(os.path.join(d, 'cache.json'), 'w') as f:
+                json.dump({'stale|key': '0'}, f)                                # an old, unversioned cache
             c = le.Content(exe, data, cache=os.path.join(d, 'cache.json'))
             lines = probes('a.ini', found=5) + probes('ONE.W3D', n=14) + [opn('..\\data\\client\\mixfiles\\m.mix')]
             out, rep = run(lines, c)
@@ -205,6 +305,9 @@ class TestContent(unittest.TestCase):
                 f'load: a.ini = ok data:client\\ini\\a.ini 5 {le.fnv64(b"hello"):016x}',
                 f'load: ONE.W3D = ok mix:client\\mixfiles\\m.mix 4 {le.fnv64(b"1111"):016x}'])
             self.assertEqual(c.find('two.DDS'), ['mix:client\\mixfiles\\m.mix'])
+            self.assertEqual(c.entry('mix:client\\mixfiles\\m.mix', 'zero.w3d'), (0, f'{le.fnv64(b""):016x}'))
+            self.assertEqual(c.entry('mix:client\\mixfiles\\m.mix', 'one.w3d'), (4, f'{le.fnv64(b"1111"):016x}'))
+            self.assertNotIn('stale|key', c.cache)
             c.save()
             self.assertTrue(os.path.isfile(os.path.join(d, 'cache.json')))
 

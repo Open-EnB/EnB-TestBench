@@ -15,6 +15,10 @@ for SIZE, HASH and the archive indexes.
   d. every lookup with no open (`= missing`), classified.
   e. the scenarios' proxy patterns that match CreateFileA lines: each one's load / write rewrite matches at the
      same frames in every stored run.
+
+The exit status is 1 when a check fails: no runs, an empty group (a unit with fewer than 2 runs, no transitional or
+retail default run), no scenario folder, a changed active frame, a self-exact difference, a `!` anomaly, a missing
+lookup whose name the data has (in-archive, loose-exists), or a scenario rewrite matching at other frames.
 """
 import argparse
 import collections
@@ -128,6 +132,10 @@ def main(argv=None):
     runs = sorted(r for r in glob.glob(os.path.join(args.store, 'runs', '*', '*', '*', '*'))
                   if os.path.isfile(os.path.join(r, le.STAMPS)))
     print(f'{len(runs)} runs')
+    failed = []
+    if not runs:
+        print('FAIL: no runs')
+        return 1
     orig, trans, reps = {}, {}, {}
     total = le.Report()
     for r in runs:
@@ -135,11 +143,7 @@ def main(argv=None):
         rep = le.Report()
         t = le.translate_lines(lines, content, rep)
         orig[r], trans[r], reps[r] = lines, t, rep
-        for k, v in rep.counts.items():
-            total.counts[k] += v
-            total.lines[k] += rep.lines[k]
-        for k, v in rep.examples.items():
-            total.examples[k] += v[:5 - len(total.examples[k])]
+        total.merge(rep)
         rel = os.path.relpath(r, os.path.join(args.store, 'runs')).replace(os.sep, '__')
         with open(os.path.join(args.out, rel + '.loads.txt'), 'w', encoding='utf-8') as f:
             for fr, k, text in t:
@@ -148,6 +152,8 @@ def main(argv=None):
     content.save()
     nopen = sum(1 for r in runs for _, _, t in orig[r] if t.startswith('CreateFileA('))
     print(f'\n## translation: {nopen} CreateFileA lines\n{total.text()}')
+    if total.anomalies():
+        failed.append(f'anomalies {total.anomalies()}')
 
     # a. wait-quiet's active frames
     print('\n## a. wait-quiet active frames')
@@ -158,6 +164,8 @@ def main(argv=None):
             bad += 1
             print(f'  DIFF {os.path.relpath(r, args.store)}: only before {sorted(a - b)[:10]} only after {sorted(b - a)[:10]}')
     print(f'  {len(runs) - bad} of {len(runs)} runs: the same active frames')
+    if bad:
+        failed.append(f'{bad} runs with other active frames')
 
     # b. self-exact
     print('\n## b. self-exact load events')
@@ -167,12 +175,15 @@ def main(argv=None):
     nb = collections.Counter()
     for u, rs in sorted(units.items()):
         name = os.path.relpath(u, os.path.join(args.store, 'runs'))
+        if len(rs) < 2:
+            failed.append(f'{name}: {len(rs)} run')
         for i in range(len(rs)):
             for j in range(i + 1, len(rs)):
                 for src in (False, True):
                     d = le.compare(trans[rs[i]], trans[rs[j]], src)
                     nb[(src, not d)] += 1
                     if d:
+                        failed.append(f'self-exact {name}')
                         print(f'  DIFF {name} {os.path.basename(rs[i])} {os.path.basename(rs[j])}'
                               f'{" (SRC)" if src else ""}: {len(d)} frames, first {d[0][0]}: '
                               f'-{sorted(d[0][1].elements())[:3]} +{sorted(d[0][2].elements())[:3]}')
@@ -180,6 +191,8 @@ def main(argv=None):
           f'{nb[(True, True)]} of {nb[(True, True)] + nb[(True, False)]}')
     trs = [r for r in runs if os.sep + 'next-transitional' in r and os.sep + 'default' + os.sep in r]
     rds = [r for r in runs if os.sep + 'retail-' in r and os.sep + 'default' + os.sep in r]
+    if not trs or not rds:
+        failed.append(f'default: {len(trs)} transitional, {len(rds)} retail runs')
     for t in trs:
         for r in rds:
             for src in (False, True):
@@ -198,7 +211,7 @@ def main(argv=None):
             if cls != 'mix-ok':
                 continue
             nmix += 1
-            arch = line.split(' = ok ')[1].split(' ')[0]
+            arch = le.parse_event(line)['src']
             ents = content.index(arch)
             e = ents.get(le.basename(s.name).casefold())
             if e and e[0] == le.basename(s.name):
@@ -213,8 +226,8 @@ def main(argv=None):
     # d. lookups with no open
     print('\n## d. lookups with no open')
     exts = data_extensions(content)
-    written = {r: {le.basename(t.split(': ', 1)[1].rsplit(' = ', 1)[0].split(':', 1)[1]).casefold()
-                   for _, _, t in trans[r] if t.startswith('write: ')} for r in runs}
+    written = {r: {le.basename(e['target'].split(':', 1)[1]).casefold()
+                   for e in (le.parse_event(t) for _, _, t in trans[r]) if e and e['ev'] == 'write'} for r in runs}
     dc, dn, ex = collections.Counter(), collections.defaultdict(set), collections.defaultdict(list)
     for r in runs:
         for s, cls, line in reps[r].lookups:
@@ -227,24 +240,29 @@ def main(argv=None):
                 ex[c].append(s.name)
     for c in sorted(dc):
         print(f'  {c}: {dc[c]} lookups, {len(dn[c])} names; e.g. {ex[c]}')
+    if dc['in-archive'] or dc['loose-exists']:
+        failed.append(f'missing names the data has: {dc["in-archive"]} in an archive, {dc["loose-exists"]} loose')
     # the content caveat: loose files of the instance's own output folder, hashed from client_data's copy
     out_loads, raw = 0, 0
     for r in runs:
         seen = set()
         for _, _, t in trans[r]:
-            if t.startswith('write: '):
-                seen.add(le.basename(t[7:].rsplit(' = ', 1)[0]).casefold())
-            elif t.startswith('load: ') and ' = ok data:client\\output\\' in t:
+            e = le.parse_event(t)
+            if e and e['ev'] == 'write':
+                seen.add(le.basename(e['target']).casefold())
+            elif e and e['ok'] and e['src'].lower().startswith('data:client\\output\\'):
                 out_loads += 1
-                raw += le.basename(t.split(' = ok ', 1)[1].split(' ')[0]).casefold() in seen
+                raw += le.basename(e['src']).casefold() in seen
     print(f'  loads from data:client\\output\\: {out_loads}, of them after the same run wrote the file: {raw}')
     with open(os.path.join(args.out, 'missing-names.json'), 'w', encoding='utf-8') as f:
         json.dump({c: sorted(v) for c, v in dn.items()}, f, indent=1)
 
     # e. scenario patterns
     print('\n## e. scenario patterns')
+    if not os.path.isdir(os.path.join(HERE, 'e2e')):
+        failed.append('no scenario folder')
     pats = scenario_patterns()
-    nsteps = 0
+    nsteps, npats = 0, 0
     for pat, where in sorted(pats.items()):
         rx = re.compile(pat)
         hits = [r for r in runs if any(rx.search(t) for _, _, t in orig[r] if t.startswith('CreateFileA('))]
@@ -252,6 +270,7 @@ def main(argv=None):
             continue
         new = rewrite(pat)
         nsteps += len(where)
+        npats += 1
         same, differ = 0, []
         if new:
             nx = re.compile(new)
@@ -269,8 +288,14 @@ def main(argv=None):
               f'differ {len(differ)}' + (f', also matches {other} non-CreateFileA lines' if other else ''))
         for d in differ[:5]:
             print(f'      {d}')
-    print(f'  {nsteps} steps')
-    return 0
+        if differ or not new:
+            failed.append(f'scenario pattern {pat!r}')
+    print(f'  {npats} patterns, {nsteps} steps')
+    print('\n## verdict')
+    for f in failed:
+        print(f'  FAIL: {f}')
+    print('  FAIL' if failed else '  every check holds')
+    return 1 if failed else 0
 
 
 def per_frame_count(events):
