@@ -245,7 +245,8 @@ Commands:
 - What still differs in gated retail runs comes from the client: GLOBAL_CREATE_CHARACTER's bytes after the names'
   NULs (its buffers), LOGIN bytes 96-102, and the EA-UDP handshake's length by a byte (the session key from
   `SecureRandomClass::Generate_Seed` 0x9E36E0, which mixes GetDiskFreeSpaceA, GetComputerNameA, GetUserNameA and
-  time()); detnet_gate.txt's port numbers and the window handle in the input lines are the OS's.
+  time()); detnet_gate.txt's port numbers and the window handle in the input lines are the OS's. GLOBAL_CREATE_CHARACTER's
+  padding behind the ship (bytes 512-538) is garbage too, masked since (section 10).
 - **The Program Compatibility Assistant relaunches a client it thinks failed** (2026-12-16, §11): a client.exe that
   exits soon after it starts (killed at start-up, or WinMain's "already running" exit) can get a PCA resolver
   (`Microsoft-Windows-Application-Experience/Program-Compatibility-Assistant`, event 17 ResolverFiredEvent,
@@ -402,7 +403,8 @@ What still differs, each attributed (section 10: what the exact comparison has s
 - **Client bytes, not time**: GLOBAL_CREATE_CHARACTER bytes 87-103 (after the first and last names' NULs: what the
   client's buffers held; the server echoes them in GLOBAL_AVATAR_LIST 891-907), LOGIN bytes 96-103 (two heap
   pointers, the same value twice) and, ours only, LOGIN byte 128 (0x60 against retail's 0xB8 in every run) and
-  GLOBAL_CREATE_CHARACTER bytes 528-538 (garbage in one run of three, zero in the others and in every retail run).
+  GLOBAL_CREATE_CHARACTER bytes 528-538 (garbage in one run of three, zero in the others and in these retail runs;
+  later retail runs send garbage there too, and the padding is masked now: section 10).
   Every `t=` is equal: the server answered every message at the same virtual ms in all runs.
 - **The client's random keys** (fixed the same morning): the global server's RSA-wrapped RC4 key and the EA-UDP
   handshake's session key were one byte longer or shorter from run to run (detnet_gate.txt's `in=`: 80 / 81,
@@ -472,10 +474,18 @@ the payload. `logcmp.py` masks none of them.
 |---|---|---|---|---|---|
 | LOGIN (received, 137 bytes) | `Name[28..35]` (96-103) | `pointer_pair`: only while `Name[0]` is NUL and the two halves are equal | `ClientTaskClass::Redirect_To` builds the packet on the stack with no `-GM_NAME`; `LoginPacketClass` then writes `Name[0]` and `Name[64]` only (`app/packets/pklogin.cpp`). The 8 bytes are one heap pointer twice, left on the stack | reads the ticket, TimeSent and the name up to its NUL (`main.cpp`; `playback.cpp` `on_login` bytes 64-67) | `Connection::HandleLogin` and `Player::HandleLogin` read `join_data` and `TimeSent`; nothing reads `login_data` (bytes 68-132) |
 | GLOBAL_CREATE_CHARACTER (received, 539) | `first_name[20]` (77-96), `last_name[20]` (97-116) | `after_nul` | the creation screen writes the names with `Safe_Strncpy` / a NUL (`AvatarDescriptionClass`), which leaves what the buffer held; `Encode` sends all 20 bytes | keeps the 20 bytes and echoes them in the avatar list; reads up to the NUL (its log) | `AccountManager::CreateCharacter` reads them as C strings (`strlen`, the name checks, the SQL `AddData`); the avatar list is built from the database over a zeroed struct |
+| GLOBAL_CREATE_CHARACTER (received, 539) | the padding behind the ship (512-538) | `unwritten_tail`: from 512 plus the length of the skeleton name at 277 (empty at creation) | `Get_Data_Size` is the ship's 194 plus 345, 27 bytes for a skeleton name, and `Encode` writes only what the name fills (client 0x864720, 0x864610; EnB-Next `legacy/enb/app/packets/pkglobalcreatecharacter.cpp`): the new packet buffer's old contents | `GlobalCreateCharacterPacket::read` takes and drops the remainder (EnB-Next `src/packets/session_packets.cpp`); `main.cpp` uses the galaxy, the slot, the name and the avatar | `GlobalCreateCharacter.unknown[27]` (`PacketStructures.h`, `Net7` and `Net7SSL`) is never accessed: `AccountManager::CreateCharacter`, reached from `HandleCreateCharacter` and `HandleAvatarCreateRequest` (UDP), copies `avatar` and `ship_data` and reads none of it |
 | GLOBAL_AVATAR_LIST (sent, 1958) | the same two fields of each of the 5 slots (133 + 374 i, 153 + 374 i) | `after_nul` | the test server's echo of the row above | (writes it) | (builds the list from its database: `strcpy_s` into a zeroed struct) |
 
-The `after_nul` rule compares the text and its NUL; a field with no NUL is compared whole. A message of another size is
-not masked at all.
+The `after_nul` rule compares the text and its NUL; a field with no NUL is compared whole. `unwritten_tail` compares
+everything before the written data's end, the skeleton name and its NUL included; with no NUL in the 28 bytes from 277
+nothing is masked. A message of another size is not masked at all.
+
+**The padding behind the ship** in the 38 `ts_charcreate` runs saved by 2026-12-16 (30 retail, 8 client-exact), by
+bytes: 512-523 the same in every run (`d4 43 b1 00` and zeros); 524-527 `00 44 c9 00`, and zero in five earlier runs of
+both clients; 528-538 zero except in 5 retail and 2 client-exact runs, which hold the same shape of leftovers (two
+equal 16-bit values among constants), no two retail runs alike. None of it is written, so the whole field is masked,
+the part that has been constant too.
 
 **Differences left compared** (every other payload byte that differed between two retail runs of 2026-12-16, in
 `.work/detrun/final-gate` and in the det/gate, det/seed, det/tsrv and det/defset runs):
@@ -489,19 +499,18 @@ not masked at all.
 | VERB_REQUEST 4-7, STARBASE_AVATAR_CHANGE 12-23 | the object acted on, the avatar's position: behaviour | playback timing, wall-clock runs |
 | MASTER_JOIN, GLOBAL_TICKET, SERVER_HANDOFF 16-23, GLOBAL_AVATAR_LIST sector (slot 2) | the server's own ticket and scenario | two builds of the test server |
 
-**Ours' two differences stay DIFFs** (`test_pktmask.py` holds both), and neither looks like a field the
+**Ours' one difference stays a DIFF** (`test_pktmask.py` holds it), and it does not look like a field the
 reconstruction forgot:
 
 - **LOGIN 128** (0x60, retail 0xB8, every run). Bytes 128-131 are a pointer left on the stack, to the client's UDP message
   buffer (`udpconn.cpp`'s `Buffer`): 0x00BE96B8 in retail and 0x00BE9660 in client-exact, where the same five
   instructions (0x82D5E5, 0x82D9B2, 0x82DA79, 0x82DC06, 0x82DC34) refer to it. The difference is where client-exact's
   data lands.
-- **GLOBAL_CREATE_CHARACTER 528-538** (ours nonzero in one run of three, retail zero in every run): the padding
-  behind the ship, sized for a 27-byte skeleton name, which `Encode` never writes (EnB-Next's
-  `GlobalCreateCharacterPacket` says the same of the retail sender): the packet buffer's old contents in both
-  clients.
 
-**Measured** (2026-12-16's runs compared again, no new client runs):
+GLOBAL_CREATE_CHARACTER 528-538 was listed here as ours' alone, with retail zero in every run. That came from too few
+runs: retail sends leftovers there too (above), and the field is masked (EnB #705, closed as not planned).
+
+**Measured** (2026-12-16's runs compared again, no new client runs; before the padding's row):
 
 | Compared | Before | After |
 |---|---|---|
@@ -510,6 +519,9 @@ reconstruction forgot:
 | `ts_charcreate`, retail / retail (det/seed S1 against S2, T1, T2; det/gate R c1 against c2, c3) | 0 of 5 SAME | 5 of 5 SAME |
 | `ts_charcreate`, retail / ours (det/gate R c1 against O c1, c2, c3) | 0 of 3 | 0 of 3: 528-538 (c1), LOGIN 128 (c2, c3) |
 | `ts_account`, retail / retail, one path of the slot click (det/gate R a1 / a3) | DIFF (LOGIN) | SAME |
+
+With the padding's row (2026-12-16): the store's two retail `ts_charcreate` runs are SAME, and client-exact x2 against
+them differs in LOGIN byte 128 alone, every shot, draw log and audio item equal.
 
 The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
 logs or audio (section 11 of the test plan, items 1 and 2).
