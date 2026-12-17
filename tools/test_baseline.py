@@ -2209,6 +2209,74 @@ class DetStore(unittest.TestCase):
         self.assertIn('old method', out)
 
 
+class CaptureExe(unittest.TestCase):
+    """capture --exe: a build other than retail is stored as <kind>-<sha8> with the exe's record, and is compared
+    with only when named."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.exe = self.write(os.path.join('bin', 'enb_transitional_client.exe'), b'MZ freeze')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, rel, data):
+        p = os.path.join(self.tmp.name, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'wb') as f:
+            f.write(data)
+        return p
+
+    def test_client_name_and_record(self):
+        sha = baseline.sha256_file(self.exe)
+        client, exe, exe_sha, info = baseline.capture_client(self.exe)
+        self.assertEqual((client, exe, exe_sha), (f'next-transitional-{sha[:8]}', self.exe, sha))
+        self.assertEqual(info, {'file': 'enb_transitional_client.exe', 'revision': None, 'map_sha256': None})
+        self.write(os.path.join('bin', 'REVISION.txt'), b'\xef\xbb\xbf8d16e046\r\n')
+        m = self.write(os.path.join('bin', 'enb_transitional_client.map'), b'map')
+        info = baseline.capture_client(self.exe)[3]
+        self.assertEqual((info['revision'], info['map_sha256']), ('8d16e046', baseline.sha256_file(m)))
+
+    def test_refused(self):
+        other = self.write(os.path.join('bin', 'something.exe'), b'MZ')
+        for bad, why in ((other, 'cannot name'), ('', 'no such file'), (other + 'x', 'no such file')):
+            with self.assertRaises(SystemExit) as e:
+                baseline.capture_client(bad)
+            self.assertIn(why.replace('cannot', 'can'), str(e.exception))
+
+    def test_stored_run_names_the_exe_and_declares_against_retail(self):
+        client, _, sha, info = baseline.capture_client(self.exe)
+        session = make_run(os.path.join(self.tmp.name, 'sessions'), 'r', scenario='_det_idle')
+        os.remove(os.path.join(session, 'manifest.json'))
+        open(os.path.join(session, 'events.log'), 'w').close()
+        with open(os.path.join(session, 'e2e.log'), 'w') as f:
+            f.write(f'00:00:00 session of 1: _det_idle; exe {self.exe}, instance x\n'
+                    '00:00:01 antprox pid 1, client pid 2, window tag next-transitional\n')
+        common = {'method': 'det', 'exe_sha256': sha, 'client_exe': info, 'data': {}, 'registry': {}, 'machine': {},
+                  'proxy': {}, 'enb': {}, 'server': {}, 'contract': {}, 'builds': {}}
+        dest = baseline.store_run(os.path.join(self.tmp.name, 'store'), client, 'box', '_det_idle', session,
+                                  baseline.read_json(os.path.join(session, 'result-_det_idle.json')), 0, common, {}, None,
+                                  lambda s: None, extra={'reruns': ['_det_idle-1: e2e exit 1']})
+        man = baseline.read_json(os.path.join(dest, 'manifest.json'))
+        self.assertEqual(os.path.relpath(dest, self.tmp.name).split(os.sep)[:3], ['store', 'runs', client])
+        self.assertEqual(man['client'], dict(info, name=client, exe_sha256=sha))
+        self.assertEqual(man['reruns'], ['_det_idle-1: e2e exit 1'])
+        build = baseline._load_run_exact(os.path.join(dest, 'manifest.json'))['build']
+        self.assertEqual(build.kind, 'next-transitional')
+        retail = baseline.deviations.stored_build('retail-00000000')
+        self.assertTrue(baseline.deviations.active(build, retail))
+        self.assertEqual(baseline.deviations.active(build, build), [])          # a self-comparison declares nothing
+
+    def test_compare_without_client_is_with_retail(self):
+        holders = [('next-transitional-1', 'e', 's', 'd', ['a']), ('retail-2', 'e', 's', 'd', ['a'])]
+        self.assertEqual(baseline.oracle_only(holders, None), holders[1:])
+        self.assertEqual(baseline.oracle_only(holders, 'next-transitional-1'), holders)
+        self.assertEqual(baseline.oracle_only(holders[:1], None), holders[:1])
+
+    def test_exe_is_not_for_live_capture(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            baseline.main(['capture', '--live', 'localhost', '--exe', self.exe, 'scn'])
+
+
 class DetCapture(unittest.TestCase):
     def test_units_and_servers(self):
         args = argparse.Namespace(set='default', names=['play1', 'sb_emote_dock'], alone=['_det_idle', 'ts_account'])
