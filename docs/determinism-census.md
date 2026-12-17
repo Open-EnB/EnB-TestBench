@@ -904,6 +904,7 @@ hair 09, ear 03, every head weight 0: the bad head scale), not a creation page's
 | cause: ts_charselect retail, and the same with `creator-avatar: 3 -1 Elanor` (a scratch scenario), one run each | slots of a full host | with the file in the run's folder: `Avatar4.dat ... = ok`, `AFTBEARD00.w3d` 30 more lines at character select (785), three bad-head-scale messages; without: `Avatar4.dat ... = failed`, none. The machine's folder was empty meanwhile, so the client read the run's |
 | full: sb_talk retail x10 at `--parallel 10` | all 10 slots (`ENB_CLIENT_SLOTS=10`, others' runs among them), 16 CPU burners while they ran | every run's health clean; **45 of 45 pairs SAME**; every run 120 `AFTBEARD00.w3d` lines, no bad-head-scale message; each `verify --exact` against the store: SAME (52 packets, 3 shots, 3 draw logs, 651 audio items) |
 | ts_charselect (cause's run without the file) | | `verify --exact`: SAME |
+| smoke, the one mechanism (ddb9156: phase8b's `D3D8SHOT_CREATOR_DIR` and the DeleteFileA redirect): the cause pair again | slots | with the file: `Avatar4.dat ... = ok`, `AFTBEARD00.w3d` 120 lines (90 + 30), three messages; without: `failed`, 90, none, and `verify --exact` SAME; the proxy hooked the program's DeleteFileA in both |
 
 What a stored unit's event log holds of these opens differs from a new run's (`Avatar4.dat ... = ok` against
 `failed`, the machine's empty file against the run's empty folder): `verify` compares no file opens, and the G2a
