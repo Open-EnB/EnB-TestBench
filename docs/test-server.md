@@ -816,3 +816,50 @@ included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the pro
    the `warped` shot (draw 7's world matrix, 0.70161 against 0.70182) and a music `pause` event (frame 11538, 11539,
    11547) differ. Candidate: Miles' status and end-of-sound callbacks, still on real time (C-AUD-6, test-plan
    section 2.2). Not proven.
+4. **sp_land, sp_land_pld: unread texture-matrix garbage.** Draw 42 (the launch pad's and the surface's effect) sets
+   stage 1's texture transform with D3DTTFF_COUNT2 and camera-space-position texgen, so the device reads the matrix's
+   first two columns only. The unwritten elements m[2], m[6], m[10], m[11], m[14], m[15] hold pointer-like stack values
+   (0x07xxxxxx, 0x0cxxxxxx) that change from run to run; the pixels are equal. That is garbage the client never reads.
+   A draw-log rule for the unread columns of a COUNT2 texture matrix would need review (section 10's rule for masks):
+   not added.
+5. **A comparison fault, fixed (logcmp.py).** The server's own loopback address was masked in every payload, and a
+   recorded ITEM_BASE (sb_vendor) holds `04 00 00 7f` by chance: masked in the run whose server sat at 127.0.0.4 and
+   not in the other, it read as a difference in a message the server sent. The address is now masked only in
+   GLOBAL_AVATAR_LIST and CLIENT_REDIRECT, byte-aligned. Stored runs are unaffected (none held such bytes).
+
+Not moved, each for its own reason:
+- **sb_vault_ops**: the vault's withdraw drag (`down`, a quiet wait, `up` 90 frames later) sends no INVENTORY_MOVE
+  under `--det`, in every run; the deposit drag before it does. The drag's input timing under the frame schedule is to
+  be looked at; written, not stored before either.
+- **sp_land_cam7, sp_land_pld_all**: their recordings failed on Net-7 (a CAMERA_CONTROL payload and a
+  SERVER_HANDOFF that need a Net-7 change, test-plan section 4.11).
+- **ui_chardecal_secret**: every client crashes in the decal library (its expected result); no exact baseline is
+  stored for a crash.
+- **ui_charcreate, ui_charname, ui_charcreator**: character creation needs the global server's answers recorded
+  (Net-7's name refusals), the created character's entry, and the Creator's `Avatar<N>.dat`; `ts_charcreate` covers
+  UI-01's path. Not started.
+
+### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
+
+Recordings: 34 runs against Net-7 (one each, `--db-snapshot` 6 or 7, Net-7 restarted after each space run). Stored:
+`baseline.py capture` (two retail runs each, compared exactly), store commit d76f33d. client-exact: one run each,
+`baseline.py verify --exact --run` against the stored runs.
+
+| Scenario | Retail x2 | client-exact against the store | Stored |
+|---|---|---|---|
+| sb_talk, sb_dismantle, sb_emote, sb_jobs, sb_jobs_fixed, sb_manufacture, sb_manufacture_make, _sb_manufacture_exit, sb_refinery, sb_vault | SAME | SAME | yes |
+| sb_emote_dock | SAME | LOGIN byte 128 only (EnB#703; its second LOGIN, after undocking, falls in its own steps) | yes |
+| sb_rooms | SAME (after one retry: the first pair diverged in the walk, item 2 above) | not run | yes |
+| sb_buysell, sb_jobs_accept, sb_vendor | DIFF: the avatars' skin draw order (item 1); within one order SAME | SAME within the same order (sb_buysell, detrun) | no |
+| sb_vault_ops | the scenario fails (the withdraw drag) | - | no |
+| sp_warp, sp_flight, sp_chat_private, sp_galaxymap | SAME | SAME | yes |
+| sp_dock, sp_gate, sp_starmap | SAME | LOGIN byte 128 only | yes |
+| sp_land, sp_land_pld | DIFF: unread texture-matrix garbage (item 4) | - | no |
+| sp_nexttarget, sp_combat | not usable: a late step after a shot, every run (below) | - | no |
+| ui_account | SAME | LOGIN byte 128 only | yes |
+| ui_chat_rejoin, ui_cargo_equip, ui_chardecal_swatch | SAME | SAME (ui_chat_rejoin not run) | yes |
+
+**The late step** (sp_nexttarget, sp_combat): `shot mob_targeted` at frame 2322, then `click ... until` targets 2325
+and the client is already at 2325 in every run, so detrun counts a late step and no verdict is drawn. A click-until
+directly after a shot (GAP 3 frames) meets the until-loop's wait lease before its first post; it is the harness's
+schedule, not the server. Open.
