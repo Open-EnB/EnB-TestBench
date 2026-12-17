@@ -68,7 +68,8 @@
 **                   rewritten every 2 frames was created, scanned and renamed by Defender's on-access scanner each time
 **                   (2026-12-16, README "Defender and file churn")
 **   D3D8SHOT_QUEUE  frame-scheduled input and shots (test-plan section 11, phase 4; e2e.py under the clock layer):
-**                   a file e2e appends to, read at every Present, one entry a line, released in file order:
+**                   a file e2e appends to, read on at every Present through one handle (no open a frame), one entry a
+**                   line, released in file order:
 **                   "m FRAME HWND MSG WPARAM LPARAM" (hex but FRAME): the message posted to HWND at the Present
 **                   before frame FRAME is drawn (frames numbered as the shots are); "s FRAME NAME": shot_NAME_FRAME.
 **                   An entry read after its frame is released at once and logged "schedule: LATE"
@@ -236,6 +237,7 @@ typedef struct {
 #define QUEUE_MAX 512
 static char				Queue[MAX_PATH];		/* D3D8SHOT_QUEUE, empty: none */
 static long				QueuePos = 0;			/* the bytes of it read */
+static FILE *			QueueFile = NULL;		/* open from the first Present that finds it */
 static QueueEntry		Pending[QUEUE_MAX];
 static int				PendingHead = 0, PendingCount = 0;
 static FILE *			StampFile = NULL;		/* D3D8SHOT_STAMPS */
@@ -2344,21 +2346,21 @@ static void Frame_Present(void *dev)
 }
 
 /* The queue's new lines into Pending: complete lines only (e2e appends while this reads); a full Pending leaves the
-   rest for a later frame, so nothing is lost or reordered */
+   rest for a later frame, so nothing is lost or reordered. The file stays open: opened and closed at every Present it
+   was a file open a frame for the host's on-access scanner. The seek drops the stream's buffer and end-of-file mark,
+   so what was appended since (and a line that was half written) is read from the file */
 static void Schedule_Read(void)
 {
 	char line[256], name[64];
-	FILE *f;
 	if (PendingCount >= QUEUE_MAX) return;
-	f = fopen(Queue, "rb");
-	if (!f) return;
-	fseek(f, QueuePos, SEEK_SET);
-	while (PendingCount < QUEUE_MAX && fgets(line, sizeof(line), f)) {
+	if (!QueueFile && !(QueueFile = fopen(Queue, "rb"))) return;
+	fseek(QueueFile, QueuePos, SEEK_SET);
+	while (PendingCount < QUEUE_MAX && fgets(line, sizeof(line), QueueFile)) {
 		QueueEntry *e = &Pending[(PendingHead + PendingCount) % QUEUE_MAX];
 		unsigned long w = 0, m = 0, wp = 0, lp = 0;
 		int frame = 0;
 		if (!strchr(line, '\n')) break;		/* still being written */
-		QueuePos = ftell(f);
+		QueuePos = ftell(QueueFile);
 		if (line[0] == 'm' && sscanf(line + 1, "%d %lx %lx %lx %lx", &frame, &w, &m, &wp, &lp) == 5) {
 			e->Shot = 0;
 			e->Window = (HWND)w;
@@ -2375,7 +2377,6 @@ static void Schedule_Read(void)
 		e->Frame = frame;
 		PendingCount++;
 	}
-	fclose(f);
 }
 
 /* At the end of each Present (Presented: the frames drawn): the due entries, head first. Presented + 1 is the frame

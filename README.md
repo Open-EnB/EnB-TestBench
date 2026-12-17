@@ -59,8 +59,9 @@ round without folder exclusions:
 
 Measured (2026-12-17, 16 logical processors, run folders where Defender scans them; the default set, 6 clients at
 once): `MsMpEng` fell from 237% of one core (15% of the machine) to 19% (1%), and the harness's Python `open()` calls
-from 1,661,506 to 38,936 over that batch and the two pilot scenarios; the run time was the same. Still opened by the
-client at every frame: `input.queue` (d3d8shot.c `Schedule_Read`).
+from 1,661,506 to 38,936 over that batch and the two pilot scenarios; the run time was the same. Not in those figures
+(changed after): the client opened `input.queue` at every frame (now one handle, d3d8shot.c `Schedule_Read`) and wrote
+`detclock.json.tmp` every 300 frames (now rewritten in place, detclock.c).
 
 ## Exact baseline comparison (deterministic layer)
 
