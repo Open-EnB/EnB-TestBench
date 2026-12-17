@@ -21,6 +21,7 @@
 // served at once in every mode.
 #include "clock.h"
 #include "conv_controller.h"
+#include "galaxy_patch.h"
 #include "cord_service.h"
 #include "msglog.h"
 #include "playback.h"
@@ -237,10 +238,23 @@ public:
         conv_script_.set_lookahead(static_cast<std::size_t>(std::max(0, scenario_.lookahead)));
         set_opcode_names(conv_script_.names());
         conv_.emplace(clock_, log_, sector_, conv_script_);
+        if (conv_script_.has_global()) {
+            // the recording's login connections answer the global side (character creation's name checks and
+            // results, docs/test-server.md section 12); without them the global side is the script below
+            conv_script_.make_global_script(global_script_);
+            global_script_.set_lookahead(static_cast<std::size_t>(std::max(0, scenario_.lookahead)));
+            const auto start = global_script_.begin_session({});
+            if (!start.replies.empty()) {
+                error = scenario_.conversation + ": the global session has server messages before the client's first";
+                return false;
+            }
+            global_recorded_ = true;
+        }
         return true;
     }
 
     [[nodiscard]] std::size_t conversation_sessions() const { return conv_ ? conv_script_.sessions().size() : 0; }
+    [[nodiscard]] bool conversation_global() const { return global_recorded_; }
 
     ~Server() {
         close_socket(auth_);
@@ -575,7 +589,11 @@ private:
         }
         while (auto frame = g.tcp->read_frame()) {
             log_.message(g.name_, "<-", log_.label(frame->opcode, frame->payload.size()), frame->payload);
-            handle_global(g, *frame);
+            if (global_recorded_) {
+                handle_global_recorded(g, *frame);
+            } else {
+                handle_global(g, *frame);
+            }
         }
     }
 
@@ -603,6 +621,58 @@ private:
         }
         send_global(g, list, "(slots" + (who.empty() ? std::string(" none") : who) + "; galaxy " +
                                  std::to_string(scenario_.galaxy.id) + " at " + dotted(address_) + ")");
+    }
+
+    // The global side from the recording (its `session global`): each client message matched to the recorded
+    // login connections' triggers in order, as the sector's are (conversation.h), and the server messages that
+    // followed it sent at once, as the scripted global side answers (the recording's delays are Net-7's database
+    // work on the real clock). GLOBAL_AVATAR_LIST gets this server's address; anything else goes as recorded.
+    void handle_global_recorded(GlobalConnection &g, const enb::TcpFrame &frame) {
+        using K = ConversationScript::Outcome::Kind;
+        const std::string name = opcode_name(frame.opcode);
+        const auto out = global_script_.on_client(frame.opcode, frame.payload);
+        if (out.kind == K::repeat) {
+            log_.event(g.name_, "conversation: " + name + " again, the same as global trigger " +
+                                    std::to_string(out.trigger) + ": answered once in the recording");
+            return;
+        }
+        if (out.kind != K::matched) {
+            log_.event(g.name_, "conversation: " + name + " not in the recording's global session (" +
+                                    std::to_string(global_script_.triggers_left()) + " recorded triggers left)");
+            return;
+        }
+        std::string text = "conversation: " + name + " is global trigger " + std::to_string(out.trigger) + ": " +
+                           std::to_string(out.replies.size()) + " replies";
+        if (out.skipped) {
+            text += "; passed over " + std::to_string(out.skipped) + " recorded:";
+            for (const auto &n : out.skipped_names) {
+                text += " " + n;
+            }
+        }
+        if (!out.payload_same) {
+            text += "; " + out.payload_note;
+        }
+        log_.event(g.name_, text);
+        for (const auto &r : out.replies) {
+            std::vector<std::uint8_t> payload = r.message->payload;
+            std::string what = "(recorded, global trigger " + std::to_string(out.trigger) + ")";
+            if (r.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::global_avatar_list)) {
+                // never the recording's address: under --parallel it can be another run's server
+                const std::string why = patch_avatar_list_address(payload, address_);
+                if (!why.empty()) {
+                    log_.event(g.name_, "ERROR: the recorded GLOBAL_AVATAR_LIST (global trigger " +
+                                            std::to_string(out.trigger) + ") cannot take this server's address: " +
+                                            why + "; not sent");
+                    continue;
+                }
+                what = "(recorded, global trigger " + std::to_string(out.trigger) + "; galaxy at " + dotted(address_) +
+                       ")";
+            }
+            const bool queued = g.tcp->send_frame(r.message->opcode, payload);
+            log_.message(g.name_, "->", log_.label(r.message->opcode, payload.size()) + " " + what +
+                                            (queued ? "" : " NOT SENT"),
+                         payload);
+        }
     }
 
     void handle_global(GlobalConnection &g, const enb::TcpFrame &frame) {
@@ -895,6 +965,8 @@ private:
     CordService sector_;
     ReplayController replay_;
     ConversationScript conv_script_;
+    ConversationScript global_script_; // the recording's global session, when it has one
+    bool global_recorded_ = false;
     std::optional<ConversationController> conv_;
     SOCKET control_ = INVALID_SOCKET;
     std::vector<TextConnection> http_;
@@ -1044,7 +1116,8 @@ int run(int argc, char **argv) {
                             ", pace " + o.pace +
                             (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages") +
                             (server.conversation_sessions() ? ", a recorded conversation of " +
-                                                                  std::to_string(server.conversation_sessions()) + " sector session(s)"
+                                                                  std::to_string(server.conversation_sessions()) + " sector session(s)" +
+                                                                  (server.conversation_global() ? " and the login connections" : "")
                                                             : std::string()));
     if (!o.ready.empty()) {
         std::ofstream ready(o.ready, std::ios::binary);

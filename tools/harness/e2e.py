@@ -35,8 +35,12 @@ The format (one step a line, '#' comments, shell-style quoting):
     frames: F,F,...               header: shots at these frames, draw-logged (D3D8SHOT_FRAMES, unless the environment
                                   sets it): every run of the scenario takes the same ones
     creator-avatar: SLOT DECAL NAME   header: a Character and Starship Creator file for character select's empty
-                                  slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts,
-                                  the old file put back at the end (UI-01: a Creator character's creation)
+                                  slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts, in
+                                  the run's own Creator folder (D3D8SHOT_CREATOR_DIR; UI-01: a Creator character)
+    expect-crash: PATTERN         header: the client is to crash (a known crash, ui_chardecal_secret's B-42): the
+                                  always-on CRASH check passes the scenario at the first CRASH: line matching PATTERN,
+                                  wherever it comes (the steps after it are not run), and fails it on any other CRASH:
+                                  line or when the steps end with no crash
     db-sql: STATEMENT             header (repeatable; --live --db-snapshot only): one SQL statement on net7_user
                                   after the snapshot's dump, so its restore undoes it (UI-01: a ship's decal)
     include NAME                  NAME.scn's steps here (its headers are not taken)
@@ -546,7 +550,7 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     first own step (after the includes before it)}. loader(NAME) -> text, for include."""
     gadgets = gadgets if gadgets is not None else {}
     sc = {'name': name, 'expected_fail': None, 'timeout': 300, 'messages': False, 'tutorial_fresh': False,
-          'creator_avatar': None, 'db_sql': [], 'frames': [], 'steps': [], 'own': 0}
+          'creator_avatar': None, 'db_sql': [], 'frames': [], 'expect_crash': None, 'steps': [], 'own': 0}
     seen_step = False
     for n, raw in enumerate(text.splitlines(), 1):
         where = f'{name}:{n}'
@@ -575,6 +579,10 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
                 sc['creator_avatar'] = (int(parts[0]), int(parts[1]), parts[2])
             elif key == 'db-sql':
                 sc['db_sql'].append(val.rstrip(';'))
+            elif key == 'expect-crash':
+                if not val:
+                    raise ScenarioError(f'{where}: expect-crash: PATTERN (the CRASH: line the client is to end on)')
+                sc['expect_crash'] = _regex(val, where)
             elif key == 'frames':
                 if not re.fullmatch(r'\d+(\s*,\s*\d+)*', val):
                     raise ScenarioError(f'{where}: frames: F,F,...')
@@ -1234,17 +1242,21 @@ class Session:
             if self.inst.name and os.path.exists(tut):
                 os.remove(tut)
                 self.note(f'tutorial: fresh: {tut} removed')
-        # 'creator-avatar': AvatarFileClass (0x78CEE0) reads the Creator's Avatar<N>.dat for an empty slot of the
-        # server's list; the file is the machine's (Common AppData), so close() puts the old one back
-        self.creator_slots = []
+        # The Creator's Avatar<N>.dat (AvatarFileClass 0x78CEE0 reads one for every empty slot of the server's list;
+        # the creation pages write one) live in the machine's Common AppData, shared by every client on the host: a
+        # file one run left showed as a character in another run's character select (EnB-TestBench #41). The
+        # d3d8shot proxy opens them in the run's own folder instead (D3D8SHOT_CREATOR_DIR), empty at the start;
+        # 'creator-avatar' writes its file there.
+        self.creator_dir = os.path.abspath(os.path.join(self.out, 'creator'))   # the client's cwd is not ours
+        os.makedirs(self.creator_dir, exist_ok=True)
         for sc in scs:
             if sc.get('creator_avatar'):
                 import avatarfile
                 slot, decal, cname = sc['creator_avatar']
-                avatarfile.write(slot, decal, cname)
-                self.creator_slots.append(slot)
-                self.note(f'creator-avatar: {avatarfile.path_of(slot)}: {cname}, decal {decal}')
+                avatarfile.write(slot, decal, cname, self.creator_dir)
+                self.note(f'creator-avatar: {avatarfile.path_of(slot, self.creator_dir)}: {cname}, decal {decal}')
         env = dict(os.environ)
+        env['D3D8SHOT_CREATOR_DIR'] = self.creator_dir
         if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
             detswitches.turn_on(env)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
@@ -1511,6 +1523,7 @@ class Session:
         matched = []                # the lines this scenario's waits and expects matched, (t, source, text) (wait-since)
         own_from = 0
         seen = {'stubs': [], 'human': 0, 'marker': False}
+        crashed = {'hit': None}     # expect-crash: the expected CRASH: line, once seen
 
         def on_event(t, src, text):
             if src == 'stubs':
@@ -1542,14 +1555,16 @@ class Session:
             ev.add('e2e', f'scenario {sc["name"]}')
 
             def tick(lease=True):
-                """lease=False: a wait that checks its condition first and leases after (framesched.release(seen))"""
+                """lease=False: a wait that checks its condition first and leases after (framesched.release(seen));
+                wait-quiet also sets its cap from the poll before it leases (framesched.wait_cap)"""
                 ev.poll()
                 if sched and lease:
                     sched.release()     # the hold's limit (framesched.py): inside a wait, the client's frame + lease
-                for s in standing:
-                    hit = s['watch'].hit
-                    if hit is not None:
-                        return f'{s["line"]}: expect-no {s["source"]} {s["pattern"].pattern!r} matched: {hit[2][:160]}'
+                text, hit = standing_check(standing, sc['expect_crash'])
+                if hit is not None:
+                    crashed['hit'] = hit                # the crash the scenario expects: it ends here, passed
+                if text:
+                    return text
                 if not self.alive():
                     self.dead = 'the client exited'
                     return self.dead
@@ -1747,18 +1762,31 @@ class Session:
                 elif op == 'wait-quiet' and sched:
                     end = time.time() + st['within']
                     src, n = st['source'], framesched.frames_of(st['quiet'])
-                    sched.enter_wait()
-                    while True:
-                        now = sched.frame()             # before the poll: every line up to it is then read
-                        fail = tick(lease=False)        # the quiet decided first, the lease after (below)
-                        if fail:
-                            break
+
+                    def quiet_so_far():
+                        """(the quiet frame from the lines read so far, whether it is drawn)"""
                         at = sched.quiet_frame(ev.src_frames.get(src, ()), n)
                         drawn = src != 'proxy' or not ev.stable_on
                         if not drawn and ev.stable_n >= self.drawn_after:
                             first = next((f for f in ev.stable_frames if f > sched.end), None)
                             if first is not None:
                                 drawn, at = True, max(at, first)
+                        return at, drawn
+                    # drawn: the quiet frame can only move later, so the lease stops short of the step after it
+                    # (not before: the draws-stable line needs the client to run on). Each poll decides the quiet
+                    # first and sets the cap from it, then leases from the frame decided on (#36's order, leaks):
+                    # the limit only rises, so a lease given ahead of the cap could not be taken back
+                    ev.poll()
+                    at, drawn = quiet_so_far()
+                    sched.wait_cap(at if drawn else None)
+                    sched.enter_wait()
+                    while True:
+                        now = sched.frame()             # before the poll: every line up to it is then read
+                        fail = tick(lease=False)        # the quiet decided first, the lease after (below)
+                        if fail:
+                            break
+                        at, drawn = quiet_so_far()
+                        sched.wait_cap(at if drawn else None)
                         if drawn and now > at:
                             sched.waited(at)
                             note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
@@ -1859,10 +1887,31 @@ class Session:
                             while True:
                                 due = last_click + step
                                 if sched.hold:      # held at the frame before the next click: the line seen or not by then
-                                    sched.allow(due - 1)
-                                    while w_until.hit is None and sched.frame() < due - 1 and not fail:
-                                        fail = tick()
-                                        time.sleep(0.01)
+                                    # The client runs as in a wait, at most LEASE frames past the frame e2e has
+                                    # seen, and never past that frame. Allowing due - 1 at once let it run on to
+                                    # there when the line came at once, and the limit only rises: past the targets
+                                    # of the steps after the match (the anchor is the click, + OFFSET, then + GAP),
+                                    # so a step after a shot went out a frame late in every run (sp_nexttarget,
+                                    # sp_combat; EnB-TestBench #39). The frames the client draws and gets its input
+                                    # at do not change, only how far it may run ahead of e2e.
+                                    # The lease alone is not enough under load: the line comes some frames after the
+                                    # click and e2e reads it later still, so the client could be 30 past a frame
+                                    # well beyond the click + OFFSET the next steps go to (sp_combat's hulk_targeted
+                                    # with 10 clients on the host). So the client first stops at the frame before
+                                    # those steps (framesched.until_cap) and e2e reads what the frames up to it
+                                    # logged (the server is gated on the client's frames: nothing comes while it is
+                                    # held) before it lets the client on towards the next click.
+                                    cap = min(due - 1, framesched.until_cap(last_click, sched.offset))
+                                    for upto in (cap, due - 1):
+                                        while w_until.hit is None and sched.frame() < upto and not fail:
+                                            sched.lease_to(upto)
+                                            fail = tick()
+                                            time.sleep(0.01)
+                                        if upto == cap < due - 1 and w_until.hit is None and not fail:
+                                            settle = time.time() + framesched.SETTLE
+                                            while w_until.hit is None and time.time() < settle and not fail:
+                                                fail = tick()
+                                                time.sleep(0.01)
                                 while w_until.hit is None and sched.frame() < due - framesched.LEAD and not fail:
                                     fail = tick()
                                     time.sleep(0.01)
@@ -2147,6 +2196,9 @@ class Session:
                 fail = reach(max(sched.anchor, sched.end), 120)
             if not fail:
                 fail = tick()
+            if crashed['hit'] is not None:              # expect-crash: wherever it came, the scenario ends passed
+                note(f'  crashed as expected (expect-crash {sc["expect_crash"].pattern!r}): {crashed["hit"][2][:200]}')
+            fail = crash_end(sc['expect_crash'], crashed['hit'], fail)
             if not fail:
                 for s in standins:
                     hit = s['watch'].hit
@@ -2173,6 +2225,8 @@ class Session:
                 if self.sched:
                     res.update(frame_start=frame_start, frame_input=self.sched.first,
                                frame_end=max(self.sched.anchor, self.sched.end))
+            if sc['expect_crash']:
+                res['expect_crash'] = sc['expect_crash'].pattern
             if crash and self.inst.map and os.path.exists(self.inst.map):
                 import symbolize
                 syms = symbolize.load(self.inst.map)
@@ -2207,9 +2261,6 @@ class Session:
         time.sleep(1)
         while self.pid and _alive(self.pid) and time.time() < end:
             time.sleep(0.25)
-        for slot in getattr(self, 'creator_slots', []):
-            import avatarfile
-            avatarfile.restore(slot)
         while os.path.exists(self.proxy):
             try:
                 os.remove(self.proxy)
@@ -2860,6 +2911,34 @@ def keeps_session(res):
     """Whether the next scenario may run in this client: only after a PASS. An XFAIL's stand-in left its goal unmet
     (browser_credits: the pop-up browser is never destroyed), so the world is not as the scenario found it."""
     return verdict(res) == 'PASS'
+
+
+def standing_check(standing, expect_crash):
+    """The standing watches (expect-no, and the always-on CRASH check) -> (failure text or None, the expected crash's
+    line or None). The scenario's own expect-no watches come first: a line one of them forbids fails the scenario
+    even when it is the crash expect-crash expects. The always-on CRASH check passes the scenario at a CRASH line
+    matching EXPECT_CRASH ('expect-crash: LINE', with the line) and fails it at any other."""
+    own = [s for s in standing if s['line'] != '(always)']
+    always = [s for s in standing if s['line'] == '(always)']
+    for s in own + always:
+        hit = s['watch'].hit
+        if hit is None:
+            continue
+        if s['line'] == '(always)' and expect_crash is not None and expect_crash.search(hit[2]):
+            return f'expect-crash: {hit[2][:160]}', hit
+        return f'{s["line"]}: expect-no {s["source"]} {s["pattern"].pattern!r} matched: {hit[2][:160]}', None
+    return None, None
+
+
+def crash_end(expect_crash, crashed, fail):
+    """A scenario's failure once its steps are over, under expect-crash: None when the expected crash came (CRASHED,
+    its line), the steps' own failure otherwise, and with expect-crash and no failure 'the steps ended with no
+    crash'. Without expect-crash FAIL as it is."""
+    if crashed is not None:
+        return None
+    if expect_crash is not None and not fail:
+        return f'expect-crash {expect_crash.pattern!r}: the steps ended with no crash'
+    return fail
 
 
 def verdict(res):

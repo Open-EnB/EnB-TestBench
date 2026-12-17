@@ -52,6 +52,11 @@
 **                   a shot on an event, not at a frame number). A first line 'mark NAME' is a marker instead:
 **                   logged, and passed to the program's exported Stub_Log_Mark when it has one. A first line
 **                   'gadgets ...' is the UI layout query (d3d8shot_ui.c, test-plan C7): its answer file, no shot
+**   D3D8SHOT_CREATOR_DIR a folder: the Character and Starship Creator's Avatar<N>.dat are opened there instead of in
+**                   the machine's Common AppData folder (one per run: the machine's is shared by every client on the
+**                   host); the CreateFileA log line keeps the client's own path. CreateFileW, DeleteFileA and
+**                   DeleteFileW of such a path too (the Creator's Delete_Avatar, RawFileClass::Delete; #45). A
+**                   value that does not fit fails every open of a Creator file (logged), never the machine's
 **   D3D8SHOT_DRAWLOG 1: a trigger shot is taken one frame later, and that frame's draw calls, textures and view
 **                   and projection matrices go to shot_<name>_NNNNN.json beside it (the draw log, below
 **                   Log_Draw; test-plan C3). Off: nothing changes
@@ -2660,12 +2665,88 @@ static void Log_Open(const char *name, DWORD access, DWORD disposition, HANDLE h
 		h == INVALID_HANDLE_VALUE ? "failed" : "ok");
 }
 
+/* D3D8SHOT_CREATOR_DIR: the Character and Starship Creator's files (<Common AppData>\Westwood Studios\Earth and
+   Beyond\Character and Starship Creator\Avatar<N>.dat, read for every empty slot of character select and written by
+   the creation pages) are opened in this folder instead, one per run: the machine's folder is shared by every client
+   on the host, and a file one run leaves there (a creation's, a creator-avatar header's) shows as a character in
+   another's character select (EnB-TestBench #41). The log line keeps the client's own path. It fails closed: a
+   folder name that does not fit (CreatorBad, Init logs it) or a redirected path that does not fit makes every open of
+   a Creator file fail (an empty path), never fall back to the machine's folder. */
+static char CreatorDir[MAX_PATH];
+static int CreatorBad = 0;
+#include "creator_path.h"
+static const char *Creator_Path(const char *name, char *out, size_t size)
+{
+	int r;
+	if (!name || (!CreatorDir[0] && !CreatorBad)) return name;
+	r = Creator_Map(CreatorBad ? "" : CreatorDir, name, out, size);
+	if (r == CREATOR_NOT) return name;
+	if (r == CREATOR_REFUSED) Log("D3D8SHOT_CREATOR_DIR: %s refused (a leaf that is not a flat file name, a path that "
+		"does not fit, or no usable folder): the call fails\n", name);
+	return out;
+}
+/* a wide path that holds the Creator folder (matched in WCHAR, so a name WideCharToMultiByte cannot convert, a long
+   \\?\ path, still fails closed rather than going to the machine's folder) */
+static int Creator_InW(LPCWSTR name)
+{
+	static const WCHAR key[] = L"\\character and starship creator\\";
+	size_t n = sizeof(key) / sizeof(key[0]) - 1, i;
+	if (!name || (!CreatorDir[0] && !CreatorBad)) return 0;
+	for (i = 0; name[i]; i++) if (_wcsnicmp(name + i, key, n) == 0) return 1;
+	return 0;
+}
+
+/* The Creator's Delete_Avatar (0x78DAF0) ends in RawFileClass::Delete (wwlib rawfile.cpp): Is_Available opens the
+   file (CreateFileA, redirected), then DeleteFile(Filename) with the client's path. Without this the run's file would
+   stay and the machine's be deleted (or the call fail into RawFileClass::Error) (#45; builder split's ddb9156). */
+typedef BOOL (WINAPI *DeleteFileAType)(LPCSTR);
+typedef BOOL (WINAPI *DeleteFileWType)(LPCWSTR);
+static DeleteFileAType RealDeleteFileA = NULL;
+static DeleteFileWType RealDeleteFileW = NULL;
+static BOOL WINAPI Hook_DeleteFileA(LPCSTR name)
+{
+	char moved[2 * MAX_PATH];
+	const char *path = Creator_Path(name, moved, sizeof(moved));
+	BOOL ok = RealDeleteFileA(path);
+	if (path != name) {
+		DWORD err = GetLastError();
+		Log("DeleteFileA(\"%s\") = %s (in D3D8SHOT_CREATOR_DIR)\n", name, ok ? "ok" : "failed");
+		SetLastError(err);
+	}
+	return ok;
+}
+static BOOL WINAPI Hook_DeleteFileW(LPCWSTR name)
+{
+	char ansi[1024], moved[2 * MAX_PATH];
+	WCHAR wide[2 * MAX_PATH];
+	const char *to;
+	BOOL ok;
+	DWORD err;
+	if (!name || !WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL)) {
+		if (Creator_InW(name)) {	/* a Creator path we cannot map: fail closed */
+			Log("DeleteFileW: an unconvertible Creator path refused\n");
+			SetLastError(ERROR_ACCESS_DENIED);
+			return FALSE;
+		}
+		return RealDeleteFileW(name);
+	}
+	to = Creator_Path(ansi, moved, sizeof(moved));
+	if (to == ansi) return RealDeleteFileW(name);
+	if (!to[0] || !MultiByteToWideChar(CP_ACP, 0, to, -1, wide, sizeof(wide) / sizeof(wide[0]))) wide[0] = 0;
+	ok = RealDeleteFileW(wide);
+	err = GetLastError();
+	Log("DeleteFileW(\"%s\") = %s (in D3D8SHOT_CREATOR_DIR)\n", ansi, ok ? "ok" : "failed");
+	SetLastError(err);
+	return ok;
+}
+
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
 	HANDLE h;
+	char moved[2 * MAX_PATH];
 	FPUWATCH_HOOK("CreateFileA");
-	h = RealCreateFileA(name, access, share, sa, disposition, flags, templ);
+	h = RealCreateFileA(Creator_Path(name, moved, sizeof(moved)), access, share, sa, disposition, flags, templ);
 	Log_Open(name ? name : "(null)", access, disposition, h);
 	return h;
 }
@@ -2674,13 +2755,29 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LP
 static HANDLE WINAPI Hook_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
-	HANDLE h = RealCreateFileW(name, access, share, sa, disposition, flags, templ);
-	DWORD err = GetLastError();
-	char ansi[1024];
-	const char *path = "(null)";
+	HANDLE h;
+	DWORD err;
+	char ansi[1024], moved[2 * MAX_PATH];
+	WCHAR wide[2 * MAX_PATH];
+	const char *path = "(null)", *to;
+	LPCWSTR open = name;
 	if (name) {
 		path = WideCharToMultiByte(CP_ACP, 0, name, -1, ansi, sizeof(ansi), NULL, NULL) ? ansi : "(unconvertible)";
+		/* the same redirect as CreateFileA's, for a build whose CRT opens files wide (EnB-Next's transitional
+		   client): a Creator path goes to the run's folder, or fails */
+		to = path == ansi ? Creator_Path(ansi, moved, sizeof(moved)) : ansi;
+		if (path != ansi && Creator_InW(name)) {	/* a Creator path we cannot map: fail closed */
+			Log("CreateFileW: an unconvertible Creator path refused\n");
+			wide[0] = 0;
+			open = wide;
+		} else if (to != ansi) {
+			wide[0] = 0;
+			if (!to[0] || !MultiByteToWideChar(CP_ACP, 0, to, -1, wide, sizeof(wide) / sizeof(wide[0]))) wide[0] = 0;
+			open = wide;
+		}
 	}
+	h = RealCreateFileW(open, access, share, sa, disposition, flags, templ);
+	err = GetLastError();
 	Log_Open(path, access, disposition, h);
 	SetLastError(err);
 	return h;
@@ -2715,6 +2812,16 @@ static void Hook_Imports(void)
 				RealCreateFileW = (CreateFileWType)funcs->u1.Function;
 				Patch((void **)&funcs->u1.Function, (void *)Hook_CreateFileW);
 				Log("hooked the program's CreateFileW import\n");
+			}
+			if (strcmp((const char *)ibn->Name, "DeleteFileA") == 0) {
+				RealDeleteFileA = (DeleteFileAType)funcs->u1.Function;
+				Patch((void **)&funcs->u1.Function, (void *)Hook_DeleteFileA);
+				Log("hooked the program's DeleteFileA import (D3D8SHOT_CREATOR_DIR's deletes)\n");
+			}
+			if (strcmp((const char *)ibn->Name, "DeleteFileW") == 0) {
+				RealDeleteFileW = (DeleteFileWType)funcs->u1.Function;
+				Patch((void **)&funcs->u1.Function, (void *)Hook_DeleteFileW);
+				Log("hooked the program's DeleteFileW import (D3D8SHOT_CREATOR_DIR's deletes)\n");
 			}
 			if (noregister && strcmp((const char *)ibn->Name, "GetProcAddress") == 0) {
 				RealGetProcAddress = (GetProcAddressType)funcs->u1.Function;
@@ -3129,6 +3236,17 @@ static void Init(void)
 		}
 	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_TRIGGER", Trigger, sizeof(Trigger))) Trigger[0] = 0;
+	{
+		DWORD got = GetEnvironmentVariableA("D3D8SHOT_CREATOR_DIR", CreatorDir, sizeof(CreatorDir));
+		if (got >= sizeof(CreatorDir)) {	/* too long: the buffer holds nothing usable; fail closed */
+			CreatorDir[0] = 0;
+			CreatorBad = 1;
+			Log("D3D8SHOT_CREATOR_DIR: %lu characters, more than %u: the Creator's files are NOT redirected and every "
+				"open of one fails\n", (unsigned long)got, (unsigned)sizeof(CreatorDir) - 1);
+		} else if (!got) {
+			CreatorDir[0] = 0;
+		}	/* (no line when it works: the proxy's log stays as the stored runs' have it) */
+	}
 	{
 		DWORD got = GetEnvironmentVariableW(L"D3D8SHOT_TITLE_TAG", TitleTag, 64);
 		if (got == 0 || got >= 64) TitleTag[0] = 0;

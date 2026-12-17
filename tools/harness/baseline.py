@@ -85,6 +85,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import machine                                  # noqa: E402
 import pktmask                                  # noqa: E402  (the client's garbage bytes in messages)
+import drawmask                                 # noqa: E402  (the draw-log values the device never reads)
 import deviations                               # noqa: E402  (what a build declares it sends differently)
 import builds as buildinfo                      # noqa: E402  (the proxies' and the test server's builds, the contract)
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
@@ -834,7 +835,8 @@ def write_exact(folder):
     pairs = exact_pairs([(r, _load_run_exact(os.path.join(folder, r, 'manifest.json'))) for r in stored_runs(folder)])
     write_json(os.path.join(folder, EXACT_FILE), {
         'schema': SCHEMA, 'rule': 'every pair of stored runs compared with zero tolerance (baseline.py compare-runs; '
-                                  'pktmask.py masks the bytes retail never wrote)',
+                                  'pktmask.py masks the bytes retail never wrote, drawmask.py the draw-log values the '
+                                  'device never reads; each pair\'s line counts what they masked)',
         'runs': stored_runs(folder),
         'pairs': [{'a': a, 'b': b, 'scenarios': {n: {'same': s, 'what': t} for n, (s, t) in res.items()}}
                   for a, b, res in pairs]})
@@ -1284,9 +1286,9 @@ def _matrix_diff(va, vb, ba, bb):
     return f'[{i}]: {va[i]} vs {vb[i]}'
 
 
-def _texm_diff(ta, tb, both_logged, ba=None, bb=None):
+def _texm_diff(ta, tb, both_logged, ba=None, bb=None, report=None):
     """First difference between two draws' texture-stage matrices ({stage: (flags, index, matrix)}, and their bits
-    {stage: bits} when the logs have them), or None."""
+    {stage: bits} when the logs have them), or None. REPORT (drawmask.new_report): what drawmask's rule masked."""
     for s in sorted(set(ta) | set(tb)):
         if s not in ta or s not in tb:
             why = 'the other stage has it off' if both_logged else 'the other log was written without texture matrices'
@@ -1294,7 +1296,12 @@ def _texm_diff(ta, tb, both_logged, ba=None, bb=None):
         for name, va, vb in zip(('ttf', 'tci'), ta[s], tb[s]):
             if va != vb:
                 return f'texm stage {s} {name}: {va} vs {vb}'
-        d = _matrix_diff(ta[s][2], tb[s][2], (ba or {}).get(s), (bb or {}).get(s))
+        # the columns the device never reads under these flags (drawmask.py, reviewed like pktmask's rows)
+        unread = drawmask.texm_unread(ta[s][0])
+        both = (ba or {}).get(s) is not None and (bb or {}).get(s) is not None
+        drawmask.count(report, unread, (ba or {}).get(s) if both else ta[s][2], (bb or {}).get(s) if both else tb[s][2])
+        d = _matrix_diff(drawmask.mark(ta[s][2], unread), drawmask.mark(tb[s][2], unread),
+                         drawmask.mark((ba or {}).get(s), unread), drawmask.mark((bb or {}).get(s), unread))
         if d:
             return f'texm stage {s} m{d}' if d.startswith('[') else f'texm stage {s}{d}'
     return None
@@ -1400,15 +1407,26 @@ def skin_block_reorder(a, b):
     return (dict(b, draws=out), moved) if moved else (b, 0)
 
 
-def drawlog_exact_diff(a, b, notes=None):
+def drawlog_exact_diff(a, b, notes=None, report=None):
     """First difference between two loaded draw logs (load_drawlog), or None when equal.
     No tolerance, no multiset fallback: draw order, flat fields, textures, matrices (the texture stages' too) and
     sets must match. Floats compare as bits when both logs have them (_matrix_diff). The one exception is the skin
     renderer's block (skin_block_reorder, #37): its draws may come in another order; NOTES gets 'N skin draws in
-    another order' when that was used."""
+    another order' when that was used. REPORT (drawmask.new_report): counts what drawmask's rule masked (its 'logs'
+    once for this pair when any record was masked)."""
     b, moved = skin_block_reorder(a, b)
     if moved and notes is not None:
         notes.append(f'{moved} skin draws in another order')
+    mine = drawmask.new_report()
+    try:
+        return _drawlog_exact_diff(a, b, mine)
+    finally:
+        if report is not None:
+            mine['logs'] = 1 if mine['records'] else 0
+            drawmask.add(report, mine)
+
+
+def _drawlog_exact_diff(a, b, report):
     tex_keys = [f'tex{s}.{f}' for s in (0, 1) for f in TEX_FIELDS]
     head_set = set(DRAW_FIELDS) | set(tex_keys)
     for i, ((fa, ma), (fb, mb)) in enumerate(zip(a['draws'], b['draws'])):
@@ -1426,7 +1444,8 @@ def drawlog_exact_diff(a, b, notes=None):
             if d:
                 return f'draw {i} {k}{d}'
         d = _texm_diff(ma.get('texm', {}), mb.get('texm', {}),
-                       a.get('texm_logged', False) and b.get('texm_logged', False), xa.get('texm'), xb.get('texm'))
+                       a.get('texm_logged', False) and b.get('texm_logged', False), xa.get('texm'), xb.get('texm'),
+                       report)
         if d:
             return f'draw {i} {d}'
     na, nb = len(a['draws']), len(b['draws'])
@@ -3522,6 +3541,7 @@ def _load_run_exact(run_arg, cut=None):
         has_ev = bool(own_dir and os.path.isfile(os.path.join(own_dir, 'events.log')))
         scenarios[name] = {
             'verdict': e2e.verdict(results[name]),
+            'crash': crash_record(results[name]),
             'shots': shots,
             'drawlogs': drawlogs,
             'packets_2way': packets_2way.get(name, []) if has_ev else None,
@@ -3545,18 +3565,41 @@ def _load_run_exact(run_arg, cut=None):
             else deviations.run_build(dirs)}
 
 
-def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None):
+_CRASH = re.compile(r'CRASH: code ([0-9A-Fa-f]+) at ([0-9A-Fa-f]+) \(address ([0-9A-Fa-f]+)\)')
+
+
+def crash_record(res):
+    """A result's crash as the exact comparison reads it: 'code C at EIP (address A)', None without one (and the
+    line itself when it does not parse), and the scenario's expect-crash pattern, or None. (Stack words are left
+    out: the code, the faulting instruction and the address it touched name the crash.)"""
+    lines = (res or {}).get('crash') or []
+    rec = None
+    if lines:
+        m = _CRASH.search(lines[0])
+        rec = f'code {m.group(1)} at {m.group(2)} (address {m.group(3)})' if m else lines[0][:120]
+    return rec, (res or {}).get('expect_crash')
+
+
+def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
     with garbage (pktmask.MASKS), counted into MASKED when given. A difference one side's build declares
     (deviations.py; a['build'], b['build']) is not a DIFF either: it is counted into DEVIATED (deviations.add), which
     makes a same scenario's verdict deviations.verdict(DEVIATED) in place of SAME.
+    The draw logs' values the device never reads (drawmask.MASKS) are left out the same way, counted into DRAW_MASKED
+    when given and named on the line.
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     if mask is None:
         mask = e2e.load_shot_mask()
-    diffs = []
+    diffs, crash_note = [], None
     if a['verdict'] != b['verdict']:
         diffs.append(f'verdict {a["verdict"]} vs {b["verdict"]}')
+    if 'crash' in a and 'crash' in b:           # (crash record, expect-crash pattern) of each: crash_record
+        (ca, ea), (cb, eb) = a['crash'], b['crash']
+        if ca != cb:
+            diffs.append(f'crash: {ca or "none"} vs {cb or "none"}')
+        elif ca:
+            crash_note = (f'crashed as expected (expect-crash): {ca}' if ea and eb else f'crash: {ca}')
     for side, run in (('first', a), ('second', b)):
         diffs.extend(f'{text} in {side} run' for text in run.get('unread', ()))
     use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
@@ -3569,7 +3612,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     pa, pb, declared = deviations.apply(raw_a, raw_b, pa, pb, deviations.active(a.get('build'), b.get('build')))
     if deviated is not None:
         deviations.add(deviated, declared)
-    notes = [x for x in (pktmask.report_text(report), deviations.report_text(declared)) if x]
+    notes = [x for x in (crash_note, pktmask.report_text(report), deviations.report_text(declared)) if x]
     pdiff = packet_exact_diff(pa, pb)
     if pdiff:
         diffs.append(pdiff)
@@ -3592,7 +3635,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     shot_diffs.append(f'shot {key}: {r["differ"]} pixel(s) differ, box {bx}')
     if shot_diffs:
         diffs.append(shot_diffs[0] + (f' (+{len(shot_diffs) - 1} more shots)' if len(shot_diffs) > 1 else ''))
-    dl_diffs, skin_notes = [], []
+    dl_diffs, skin_notes, dreport = [], [], drawmask.new_report()
     for key in sorted(set(a['drawlogs']) | set(b['drawlogs'])):
         if key not in a['drawlogs']:
             dl_diffs.append(f'draw log {key}: missing in first run')
@@ -3602,13 +3645,18 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             dl_diffs.append(f'draw log {key}: Git LFS pointer: run git lfs pull')
         else:
             skin = []
-            d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]), skin)
+            d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]), skin,
+                                   dreport)
             if d:
                 dl_diffs.append(f'draw log {key}: {d}')
             if skin:
                 skin_notes.append(f'{key}: {skin[0]}')
     if dl_diffs:
         diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
+    if draw_masked is not None:
+        drawmask.add(draw_masked, dreport)
+    if drawmask.report_text(dreport):
+        notes.append(drawmask.report_text(dreport))
     aa = a['audio_by_cut'].get('stored') if 'stored' in a['audio_by_cut'] else a['audio_by_cut'].get(audio_cut)
     ab = b['audio_by_cut'].get('stored') if 'stored' in b['audio_by_cut'] else b['audio_by_cut'].get(audio_cut)
     if (aa is None) != (ab is None):
@@ -3706,6 +3754,8 @@ def verify_exact_run(args):
             b_has_ev = os.path.isfile(os.path.join(en['dir'], 'events.log'))
             other = {
                 'verdict': en['verdict'],
+                'crash': crash_record(read_json(os.path.join(en['dir'], f'result-{name}.json'))
+                                      if os.path.isfile(os.path.join(en['dir'], f'result-{name}.json')) else None),
                 'shots': b_shots,
                 'drawlogs': b_drawlogs,
                 'packets_2way': exact_packets_dir(en['dir']).get(name, []) if b_has_ev else None,
@@ -3765,7 +3815,7 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad, masked = 0, {}
+    bad, masked, draw_masked = 0, {}, {}
     with_declared, total_declared = 0, {}
     for side, run in (('first', la), ('second', lb)):
         for p in run['build'].problems:
@@ -3782,7 +3832,8 @@ def compare_runs_cmd(args):
         declared = {}
         same, diffs, summary = exact_compare_scenario(dict(la['scenarios'][name], build=la['build']),
                                                       dict(lb['scenarios'][name], build=lb['build']),
-                                                      mask=mask, audio_cut=cut, masked=masked, deviated=declared)
+                                                      mask=mask, audio_cut=cut, masked=masked, deviated=declared,
+                                                      draw_masked=draw_masked)
         deviations.add(total_declared, declared)
         if same:
             print(f'{name}: {deviations.verdict(declared)} {summary}')
@@ -3792,6 +3843,8 @@ def compare_runs_cmd(args):
             bad += 1
     if masked:
         print(f'baseline compare-runs: client garbage, all scenarios: {pktmask.report_text(masked)}')
+    if drawmask.report_text(draw_masked):
+        print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
         print(f'baseline compare-runs: all scenarios: {deviations.report_text(total_declared)}')
     print(f'baseline compare-runs: {len(names) - bad - with_declared} of {len(names)} scenarios the same'

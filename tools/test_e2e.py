@@ -94,6 +94,50 @@ class ParserTest(unittest.TestCase):
             with self.assertRaises(e2e.ScenarioError, msg=bad):
                 P(bad)
 
+    def test_expect_crash_header(self):
+        sc = P("expect-crash: ^CRASH: code C0000005 at 0075CC75\nalive 2\n")
+        self.assertTrue(sc['expect_crash'].search('CRASH: code C0000005 at 0075CC75 (address 00000005) stack: 1'))
+        self.assertFalse(sc['expect_crash'].search('CRASH: code C0000005 at 00400000'))
+        self.assertIsNone(P("alive 2\n")['expect_crash'])
+        with self.assertRaises(e2e.ScenarioError):
+            P("expect-crash:\nalive 2\n")
+
+    def test_expect_crash_at_run_time(self):
+        """standing_check and crash_end as a scenario's tick() and end use them (#48's review): the expected crash,
+        another crash, no crash, the session ending without a crash line, and an own expect-no watch first."""
+        import re
+        from types import SimpleNamespace as W
+        pat = re.compile(r'^CRASH: code C0000005 at 0075CC75')
+        right = (12.0, 'proxy', 'CRASH: code C0000005 at 0075CC75 (address 00000005) stack: 00ACD0B3')
+        wrong = (12.0, 'proxy', 'CRASH: code C0000005 at 00401000 (address 00000000) stack: 1')
+
+        def always(hit):
+            return {'source': 'proxy', 'pattern': re.compile('^CRASH:'), 'line': '(always)', 'watch': W(hit=hit)}
+        # the expected crash: passed, wherever it comes
+        text, hit = e2e.standing_check([always(None), always(right)], pat)
+        self.assertEqual((text.startswith('expect-crash: CRASH'), hit), (True, right))
+        self.assertIsNone(e2e.crash_end(pat, hit, text))
+        # another crash: failed, as without the header
+        text, hit = e2e.standing_check([always(wrong)], pat)
+        self.assertIsNone(hit)
+        self.assertIn("(always): expect-no proxy '^CRASH:' matched: CRASH: code C0000005 at 00401000", text)
+        self.assertEqual(e2e.crash_end(pat, hit, text), text)
+        # no crash: the steps end, and that is the failure
+        text, hit = e2e.standing_check([always(None)], pat)
+        self.assertEqual((text, hit), (None, None))
+        self.assertIn('the steps ended with no crash', e2e.crash_end(pat, None, None))
+        # the session ends (the client gone) with no crash line: that failure stands
+        self.assertEqual(e2e.crash_end(pat, None, 'the client exited'), 'the client exited')
+        # an own expect-no comes before the always-on check, even on the expected crash's line
+        own = {'source': 'any', 'pattern': re.compile('^CRASH:'), 'line': 'x:9', 'watch': W(hit=right)}
+        text, hit = e2e.standing_check([always(right), own], pat)
+        self.assertIsNone(hit)
+        self.assertTrue(text.startswith('x:9: expect-no any'))
+        # without expect-crash nothing changes
+        self.assertTrue(e2e.standing_check([always(right)], None)[0].startswith('(always): expect-no'))
+        self.assertIsNone(e2e.crash_end(None, None, None))
+        self.assertEqual(e2e.crash_end(None, None, 'x'), 'x')
+
     def test_stand_in_step(self):
         sc = P("stand-in '^STUB first call: POC Unknown5CE240Class'\n")
         st = sc['steps'][0]

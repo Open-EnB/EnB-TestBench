@@ -213,6 +213,23 @@ class ConvFromAntproxTest(unittest.TestCase):
         self.assertTrue(text.startswith('conv 1\nsource log\nsession antprox#1 0\n0 c>s 0x0002 LOGIN 010203\n'))
         self.assertIn('2500 s>c 0x0005 START -\n', text)
 
+    def test_login_connections(self):
+        # RS28's login connection lines: the file's first session, 'global', its times from the first of them
+        import conv_from_antprox
+        log = ('16/12/26 18:04:40.000 [ 1] Global #1 [0x0000] from the client, 1 bytes: 01\n'
+               '16/12/26 18:04:40.004 [ 1] Global #1 [0x0001] for the client, 1 bytes: 00\n'
+               '16/12/26 18:04:45.000 [ 1] Global #3 [0x0072] from the client, 2 bytes: 0a0b\n'
+               '16/12/26 18:04:45.020 [ 1] Global #3 [0x0075] for the client, 1 bytes: 08\n') + self.LOG
+        sessions = conv_from_antprox.parse(io.StringIO(log), {0x72: 'GLOBAL_CREATE_CHARACTER'})
+        self.assertEqual([s['label'] for s in sessions], ['global', 'antprox#1', 'antprox#2'])
+        self.assertEqual(sessions[0]['messages'], [(0, 'c>s', 0, 'OP_0000', '01'), (4, 's>c', 1, 'OP_0001', '00'),
+                                                   (5000, 'c>s', 0x72, 'GLOBAL_CREATE_CHARACTER', '0a0b'),
+                                                   (5020, 's>c', 0x75, 'OP_0075', '08')])
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'x.conv')
+            conv_from_antprox.write(sessions, out, 'log')
+            self.assertTrue(open(out).read().startswith('conv 1\nsource log\nsession global 0\n0 c>s 0x0000 OP_0000 01\n'))
+
     def test_size_mismatch_refused(self):
         import conv_from_antprox
         with self.assertRaises(ValueError):
@@ -249,6 +266,17 @@ class ConversationScriptTest(unittest.TestCase):
 
     def test_conv_test_binary(self):
         exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_conv_test.exe')
+        if not os.path.isfile(exe):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class CreatorPathTest(unittest.TestCase):
+    """The d3d8shot proxy's Creator path mapping (tools/harness/creator_path.h: testserver_creator_test), when built."""
+
+    def test_creator_test_binary(self):
+        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_creator_test.exe')
         if not os.path.isfile(exe):
             self.skipTest('not built (python tools/testserver/run.py build)')
         r = subprocess.run([exe], capture_output=True, text=True, timeout=60)

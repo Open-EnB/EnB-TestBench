@@ -32,7 +32,11 @@ key `, play1_windows' tabs). So e2e also writes the last frame the client may dr
     (2026-12-16, #36's loaded host) waited() took the lease again, from the frame the client had run on to while e2e
     decided (the old limit): with quiet at 509 the client was held at 542, the new limit 572 let it pass the next
     click's 569, and the step went out LATE (2 of 8 runs with 16 CPU burners beside 10 clients);
-  - allow(F): reach() lets it draw up to F (a frame the step itself waits for).
+  - allow(F): reach() lets it draw up to F (a frame the step itself waits for);
+  - wait_cap(A): a wait that knows the earliest frame it can be satisfied at caps its lease at A + OFFSET - 1;
+  - lease_to(F): a click-until waiting for its line, the client's frame + LEASE but at most F: first until_cap (the
+    frame before the steps after a match, held there SETTLE seconds while e2e reads on), then the frame before its
+    next click (EnB-TestBench #39: allow(F) at once let the client run past the steps after the match).
 The limit only rises. Held, the client's virtual clock stands (nothing the client reads moves); only real time passes.
 """
 import contextlib
@@ -46,6 +50,7 @@ FPS = 60
 GAP = 3             # frames between two steps with no wait between them (clientrun's 0.05 s between messages)
 LEAD = 15           # a click-until queues its next click this many frames before it is due (without the hold)
 LEASE = 30          # the hold: frames the client may run past the frame e2e last saw, while e2e waits
+SETTLE = 0.25       # seconds e2e reads on with the client held at a click-until's cap (until_cap) before going on
 EXCLUDED = ('gadgets', 'mark', 'trigger')   # 'frame N: <word>' lines e2e's own requests cause at any frame
 
 
@@ -70,6 +75,13 @@ def frame_at_ms(frame, t_ms, target_ms):
     return frame + max(1, k)
 
 
+def until_cap(click, offset):
+    """A click-until's first stop: the frame before the steps after a match go (their anchor is the click: click +
+    OFFSET). Held there until e2e has read the frames up to it, the client cannot be past those steps when its line
+    turns up late in e2e's reading (EnB-TestBench #39, under load)."""
+    return click + offset - 1
+
+
 class Schedule:
     def __init__(self, out, env=os.environ):
         self.offset = int(env.get('ENB_E2E_FRAME_OFFSET') or 60)
@@ -88,6 +100,7 @@ class Schedule:
         self.first = None           # the first input frame since e2e reset it (a result's frame_input)
         self.exact = False          # the next step's target is the anchor itself (wait-since)
         self.locked = False         # manual(): the limit moves only by allow() (framepilot.py's lock-step)
+        self.cap = None             # a wait's own bound on the lease (wait_cap), None: the lease alone
         self.settled = False        # the wait being polled is satisfied (waited()): no lease until it is left
 
     def env(self):
@@ -122,12 +135,28 @@ class Schedule:
             return
         lim = self.due() - 1
         if self.waits and not self.settled and lease:
-            lim = max(lim, (self.frame() if seen is None else seen) + self.lease)
+            ahead = (self.frame() if seen is None else seen) + self.lease
+            if self.cap is not None:        # wait_cap: never past the step after the wait's earliest frame
+                ahead = min(ahead, self.cap)
+            lim = max(lim, ahead)
         self._limit(lim)
+
+    def wait_cap(self, anchor):
+        """A wait that already knows the earliest frame it can be satisfied at (wait-quiet's quiet frame so far): the
+        lease stops at the frame before the next step's target from there, anchor + OFFSET - 1, so the client cannot
+        be past that step when e2e decides late (its lines read late under load: sp_land_pld's key after a shot,
+        EnB-TestBench #39). None: the lease alone. Cleared when the wait ends."""
+        self.cap = None if anchor is None else anchor + self.offset - 1
 
     def allow(self, frame):
         """Let the client draw up to FRAME (a step waits for it)."""
         self._limit(frame)
+
+    def lease_to(self, frame):
+        """A click-until waiting for its line: the client runs LEASE frames past the frame e2e has seen, as in a wait,
+        but not past FRAME (the frame before its next click). Allowing FRAME at once let it run there however early
+        the line came; the limit only rises, so the steps after the match were late (EnB-TestBench #39)."""
+        self._limit(min(frame, self.frame() + self.lease))
 
     def enter_wait(self):
         """A wait for something the client has yet to do starts: the client runs while e2e polls (release() each
@@ -139,6 +168,7 @@ class Schedule:
     def leave_wait(self):
         self.waits -= 1
         if not self.waits:
+            self.cap = None
             self.settled = False
         self.release()
 

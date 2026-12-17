@@ -117,6 +117,107 @@ class HoldTest(unittest.TestCase):
         self.assertGreater(self.s.due(), self.limit())       # the next target (250) ahead of the client
         self.assertEqual(self.limit(), 249)
 
+    def test_a_click_until_then_a_shot_then_a_click_is_never_late(self):
+        """sp_nexttarget 2026-12-16 (#39): a key until its line (every 1.5 s, the click at 2236), the line at once, a
+        wait anchored at 2262, the shot at 2322 and a click-until at 2325, with the client already at 2325: allow(due
+        - 1) had let it run to the frame before the next key, 2325. Leased, it runs 30 past what e2e saw."""
+        self.s.waited(2176)
+        self.s.input(0x1234, clientrun.plan_step('key', '69', True), 2236)
+        due = 2236 + framesched.frames_of(1.5)
+        for at in (2236, 2240, 2245):                       # the line comes at 2245: seen there
+            self.client_at(at)
+            self.s.lease_to(due - 1)
+        self.assertEqual(self.limit(), 2275)
+        self.s.waited(2236)                                 # the until's anchor: the key
+        with self.s.waiting():                              # the wait-event, seen at 2262
+            self.client_at(2262)
+            self.s.release()
+            self.s.waited(2262)
+        self.s.shot('mob_targeted', self.s.due())
+        self.assertEqual(self.s.end, 2322)
+        self.client_at(2323)                                # the shot's reach(target + 1)
+        self.assertFalse(self.s.late(self.s.due()))         # 2325, past the limit (2324): in time
+        self.client_at(2240)
+        self.s.lease_to(2400)
+        self.assertLessEqual(self.limit(), 2400)
+
+    def test_until_cap_then_the_next_click(self):
+        """sp_combat with 10 clients on the host (#39): the key at 4711, its line read with the client 30 past a
+        frame beyond 4740, the shot at 4771 and the next click at 4774 with the client at 4776. Capped first at the
+        frame before the steps after a match, the client stops at 4770 until e2e has read the frames up to it."""
+        self.s.waited(4645)
+        self.s.input(0x1234, clientrun.plan_step('key', '78', True), 4708)
+        last_click = self.s.end
+        cap = framesched.until_cap(last_click, self.s.offset)
+        self.assertEqual(cap, 4770)
+        for at in (4711, 4730, 4745, 4760, 4770):            # e2e slow: each poll 15 frames on
+            self.client_at(at)
+            self.s.lease_to(min(last_click + 90 - 1, cap))
+        self.assertEqual(self.limit(), 4770)
+        self.s.waited(last_click)                           # the line read at last: the anchor is the click
+        self.s.shot('hulk_targeted', self.s.due())
+        self.assertEqual(self.s.end, 4771)
+        self.client_at(4772)                                # the shot's reach(target + 1)
+        self.assertFalse(self.s.late(self.s.due()))         # 4774, past the limit: in time
+
+    def test_wait_cap(self):
+        """sp_land_pld with 10 clients (#39): a wait-quiet whose quiet frame (3363) e2e read with the client far past
+        it let the client run to 3427, past the key after the next shot (3426). Capped at the quiet frame so far."""
+        with self.s.waiting():
+            self.client_at(3340)
+            self.s.release()
+            self.assertEqual(self.limit(), 3370)
+            self.s.wait_cap(3363)                           # drawn, quiet from 3363 unless a line comes
+            for at in (3380, 3400, 3420):
+                self.client_at(at)
+                self.s.release()
+            self.assertEqual(self.limit(), 3422)            # 3363 + 60 - 1: not 3450
+            self.s.waited(3363)
+        self.assertIsNone(self.s.cap)                       # cleared with the wait
+        self.s.shot('planet_target', self.s.due())
+        self.assertEqual(self.s.end, 3423)
+        self.client_at(3422)
+        self.assertFalse(self.s.late(self.s.due()))
+        with self.s.waiting():
+            self.s.wait_cap(None)                           # not drawn yet: the lease alone
+            self.client_at(3500)
+            self.s.release()
+            self.assertEqual(self.limit(), 3530)
+
+    def test_wait_cap_set_before_the_lease_moves(self):
+        """The poll where the quiet frame turns drawn (#48's review): the cap must be set from that poll before the
+        lease is given, or the limit (which only rises) passes quiet + OFFSET - 1 for good. e2e's wait-quiet polls
+        with tick(lease=False), sets the cap, then leases (release(now)); a quiet frame already drawn caps the wait's first
+        lease (wait_cap before enter_wait)."""
+        with self.s.waiting():
+            self.client_at(3340)
+            self.s.release()                                # not drawn yet: the lease alone
+            self.assertEqual(self.limit(), 3370)
+            self.client_at(3400)                            # the transition poll: drawn, quiet at 3363
+            self.s.wait_cap(3363)
+            self.s.release()
+            self.assertEqual(self.limit(), 3422)            # released first, it would have been 3430
+            self.s.waited(3363)
+        self.assertLess(self.limit(), self.s.due() + 3)     # the step after the next shot (3426) still ahead
+
+        s = framesched.Schedule(self.dir.name, {})
+        s.map[0:4] = struct.pack('<i', 3400)
+        s.wait_cap(3363)                                    # drawn before the wait begins
+        s.enter_wait()                                      # (#36: no lease at the entry, due() - 1 only)
+        self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 59)
+        s.release(seen=3400)                                # the first check failed: its lease, capped
+        self.assertEqual(struct.unpack('<i', s.map[4:8])[0], 3422)     # not 3430
+        s.leave_wait()
+        self.assertIsNone(s.cap)
+        del s.map
+
+    def test_lease_to_stops_at_its_frame(self):
+        self.client_at(100)
+        self.s.lease_to(110)
+        self.assertEqual(self.limit(), 110)
+        self.s.lease_to(500)
+        self.assertEqual(self.limit(), 130)
+
     def test_no_lease_once_the_wait_is_satisfied(self):
         """sb_talk under a loaded host (2026-12-16, #36): quiet at 509 decided with the client at 511; e2e slow, the
         client ran on to the limit 542 before waited(); the lease from there (572) let it pass the click's 569"""

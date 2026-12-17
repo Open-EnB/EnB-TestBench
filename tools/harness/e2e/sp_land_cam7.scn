@@ -9,7 +9,9 @@
 # scatter, then request 14 (state 1). Stock Net-7 sends the gate-arrival camera 2 there; the B-01 server
 # (Net7\bin_local_b01\Net7.exe, `landing_camera=1` in Net7Config.cfg; swapped in by .work/b01/swap_server.py) sends
 # CAMERA_CONTROL 1 (payload 00000001 00000000) at the START_ACK after a landing. The dump line (antprox /DUMP:0092)
-# shows which Message came. Shots: pland_1s and pland_2s5 during the flight (their draw logs hold the ship's place
+# shows which Message came (on the test server its own line: 'sent CAMERA_CONTROL 0x0092, 8 bytes: ... | HEX').
+# Recorded for the test server with the B-01 build swapped in (docs/test-server.md section 12, "The remainder").
+# Shots: pland_1s and pland_2s5 during the flight (their draw logs hold the ship's place
 # along the spline), surface after it. Restart Net-7 before every run of either client (sp_land's note: the
 # server's time moves the planets).
 #   e2e.py --live [--retail] --db-snapshot 7 --camera-track --antprox-arg=/DUMP:0092 --instance NAME run sp_land_cam7
@@ -41,7 +43,7 @@ shot land_1s
 wait-event antprox 'sent SERVER_HANDOFF' within 30
 move 1000,880
 wait-event antprox 'received START_ACK\b' within 180
-expect-event antprox 'Received \[0x0092\] for the client, 8 bytes: 0000000100000000' within 30
+expect-event antprox '(Received \[0x0092\] for the client, 8 bytes: |sent CAMERA_CONTROL 0x0092, 8 bytes: .*\| )0000000100000000' within 30
 wait-since antprox 'sent CAMERA_CONTROL\b' 1
 shot pland_1s
 wait-since antprox 'sent CAMERA_CONTROL\b' 2.5

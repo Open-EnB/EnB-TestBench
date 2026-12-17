@@ -60,15 +60,18 @@ def checksum(data):
     return (n * data[0] + n * (n - 1) // 2) & 0xFFFFFFFF
 
 
-def path_of(slot):
-    return os.path.join(FOLDER, 'Avatar%d.dat' % (slot + 1))
+def path_of(slot, folder=None):
+    return os.path.join(folder or FOLDER, 'Avatar%d.dat' % (slot + 1))
 
 
-def write(slot, decal, name):
-    if not os.path.isdir(FOLDER):
-        raise SystemExit(f'avatarfile: no {FOLDER} (the Creator key and folder are needed)')
+def write(slot, decal, name, folder=None):
+    """The file for SLOT in FOLDER (default the machine's; e2e passes the run's own, the d3d8shot proxy's
+    D3D8SHOT_CREATOR_DIR, where nothing needs putting back)."""
+    folder = folder or FOLDER
+    if not os.path.isdir(folder):
+        raise SystemExit(f'avatarfile: no {folder} (the Creator key and folder are needed)')
     data = avatar_short(name) + ship_short(decal) + b''.ljust(0x80, b'\0')
-    path = path_of(slot)
+    path = path_of(slot, folder)
     saved = path + '.enb-saved'
     if os.path.exists(path) and not os.path.exists(saved):
         os.replace(path, saved)

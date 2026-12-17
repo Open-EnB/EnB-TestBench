@@ -38,7 +38,8 @@ INSTALL = os.path.join(machine.get('retail_install'), 'EBCONFIG')
 OUT = machine.enb('build', 'programs', 'vidtest')     # the reconstruction's vidtest folder
 DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 
-SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h')
+SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
+           'creator_path.h')
 DEF = 'LIBRARY d3d8\r\nEXPORTS\r\n    Direct3DCreate8=_Direct3DCreate8@4\r\n    D3d8shot_Frame=_D3d8shot_Frame@0\r\n'
 
 

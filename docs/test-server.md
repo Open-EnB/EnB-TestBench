@@ -526,6 +526,28 @@ them differs in LOGIN byte 128 alone, every shot, draw log and audio item equal.
 The final-gate counts do not move because every scenario with a LOGIN difference there also differs in pictures, draw
 logs or audio (section 11 of the test plan, items 1 and 2).
 
+### The texture matrices' unread columns (draw logs, `drawmask.py`)
+
+The draw logs have one such rule, `tools/harness/drawmask.py` (`MASKS`), applied by the exact comparison
+(`baseline.py drawlog_exact_diff`: `verify --exact`, `compare-runs`, detrun) to retail and ours alike, under the same
+review as `pktmask.MASKS`.
+
+| Field | Rule | When | Why the device never reads it |
+|---|---|---|---|
+| a draw's `texm` `m` / `m_bits` (a stage's `D3DTS_TEXTUREn`, in `D3DMATRIX` order `_11 _12 _13 _14 _21 ... _44`) | `unread_columns`: the columns from COUNT on, elements `4r + c` for `c >= COUNT` | the stage's `TEXTURETRANSFORMFLAGS` is `COUNT1`, `COUNT2` or `COUNT3` (1-3), without `PROJECTED`; the flags and `TEXCOORDINDEX` are compared before any element | the fixed-function texture transform multiplies the stage's input, a row vector (the texture coordinates, or with `TCI_CAMERASPACEPOSITION` the generated camera-space position `x y z 1`), by the matrix and hands the rasterizer the first COUNT components of the result; component `c` is the input dotted with column `c` (`m[c]`, `m[4+c]`, `m[8+c]`, `m[12+c]`). So under `COUNT2` columns 2 and 3 (`m[2,3,6,7,10,11,14,15]`) are never read, whatever the input. `COUNT4`, `PROJECTED` (it divides by the last component passed on) and any other flags mask nothing |
+
+**Evidence** (EnB-TestBench #38; `sp_land`, `sp_land_pld`, retail x2 each under `--det --testserver live/NAME`,
+2026-12-16, `.work/p8b/det1`, `.work/p8b/texm_evidence.py`): 920 texm records compared (696 and 224). Every one has
+`ttf` 2 (`COUNT2`); stages 0 and 1, `tci` 0, 1, 2, `0x10000` (camera-space normal), `0x20000` (camera-space position),
+`0x30000` (reflection vector), FVFs `0x12`, `0x112`, `0x152`, `0x212`, `0x252`, `0x312`. One differs between the two
+runs, in every pair and in both scenarios: draw 42's stage 1 (the launch pad's and the surface's effect: FVF `0x252`,
+`XYZ | NORMAL | DIFFUSE | TEX2`, `tci 0x20000`, the camera-space position), at `m[2]`, `m[6]`, `m[10]`, `m[11]`,
+`m[14]`, `m[15]`: bit patterns `0x04cf5c10` against `0x0104d1b0`, `0x04bd0050` against `0x04d30050` and the like, heap
+and stack addresses read as floats (1e-36 and smaller), never written by the client. All six lie in columns 2 and 3; the
+same draw's columns 0 and 1 and every other draw's whole matrix are equal, and the shots are pixel-equal (9 and 4).
+With the rule both scenarios are SAME, retail against retail (`unread_columns` is the only rule; `test_baseline.py`
+`TextureMatrices` holds it: an unread element differing is equal, a read one or other flags is not).
+
 ### Declared deviations (not masks)
 
 A mask says a byte is garbage in both clients. A **deviation** says one build sends something else on purpose, and it
@@ -566,7 +588,7 @@ under the virtual clock and the network gate, with results byte-equal to serial 
 | The debug-message port (`-ENABLE_MESSAGES`) | The client listens on the first free TCP port of 9999-10009 without SO_REUSEADDR; `msglisten.py --pid` finds each client's by its pid. |
 | The frame counter, schedule and stamps (framesched) | A named mapping per run (`enb-frame-<pid>-<ns>`), files in the run folder. |
 | The output folders | detrun's batch folder has one folder per run label; e2e's session folders are made with `makedirs` and a counter, so two sessions in one second do not share one. |
-| Not separable | The Creator's `Avatar<N>.dat` (`creator-avatar:` scenarios, Common AppData) and a live Net-7 database (battery.py, `--live`): such runs stay exclusive. |
+| Not separable | A live Net-7 database (battery.py, `--live`): such runs stay exclusive. (The Creator's `Avatar<N>.dat`, Common AppData, was here until 2026-12-17: the d3d8shot proxy now opens them in each run's own folder, `D3D8SHOT_CREATOR_DIR`, section 12.) |
 
 **The lock** (`tools/harness/clientlock.py`, installed over the coordinator's copy 2026-12-16; the old one kept as
 `clientlock.py.bak-20261216-exclusive`): `clientlock.py ID -- CMD` holds the machine alone as before; `clientlock.py ID
@@ -829,24 +851,22 @@ included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the pro
    stage 1's texture transform with D3DTTFF_COUNT2 and camera-space-position texgen, so the device reads the matrix's
    first two columns only. The unwritten elements m[2], m[6], m[10], m[11], m[14], m[15] hold pointer-like stack values
    (0x07xxxxxx, 0x0cxxxxxx) that change from run to run; the pixels are equal. That is garbage the client never reads.
-   A draw-log rule for the unread columns of a COUNT2 texture matrix would need review (section 10's rule for masks):
-   not added.
+   Since 2026-12-17 a reviewed draw-log rule leaves them out (`drawmask.py`, section 10's "The texture matrices'
+   unread columns", EnB-TestBench #38): both scenarios SAME.
 5. **A comparison fault, fixed (logcmp.py).** The server's own loopback address was masked in every payload, and a
    recorded ITEM_BASE (sb_vendor) holds `04 00 00 7f` by chance: masked in the run whose server sat at 127.0.0.4 and
    not in the other, it read as a difference in a message the server sent. The address is now masked only in
    GLOBAL_AVATAR_LIST and CLIENT_REDIRECT, byte-aligned. Stored runs are unaffected (none held such bytes).
 
-Not moved, each for its own reason:
+Not moved on 2026-12-16, each for its own reason (all taken up on 2026-12-17: "The remainder" below):
 - **sb_vault_ops**: the vault's withdraw drag (`down`, a quiet wait, `up` 90 frames later) sends no INVENTORY_MOVE
-  under `--det`, in every run; the deposit drag before it does. The drag's input timing under the frame schedule is to
-  be looked at; written, not stored before either.
-- **sp_land_cam7, sp_land_pld_all**: their recordings failed on Net-7 (a CAMERA_CONTROL payload and a
-  SERVER_HANDOFF that need a Net-7 change, test-plan section 4.11).
+  under `--det`, in every run; the deposit drag before it does.
+- **sp_land_cam7, sp_land_pld_all**: their recordings failed on Net-7.
 - **ui_chardecal_secret**: every client crashes in the decal library (its expected result); no exact baseline is
   stored for a crash.
 - **ui_charcreate, ui_charname, ui_charcreator**: character creation needs the global server's answers recorded
   (Net-7's name refusals), the created character's entry, and the Creator's `Avatar<N>.dat`; `ts_charcreate` covers
-  UI-01's path. Not started.
+  UI-01's path.
 
 ### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
 
@@ -871,4 +891,141 @@ Recordings: 34 runs against Net-7 (one each, `--db-snapshot` 6 or 7, Net-7 resta
 **The late step** (sp_nexttarget, sp_combat): `shot mob_targeted` at frame 2322, then `click ... until` targets 2325
 and the client is already at 2325 in every run, so detrun counts a late step and no verdict is drawn. A click-until
 directly after a shot (GAP 3 frames) meets the until-loop's wait lease before its first post; it is the harness's
-schedule, not the server. Open.
+schedule, not the server. Fixed 2026-12-17 (below, EnB-TestBench #39).
+
+### The remainder (2026-12-17, builder phase8b: EnB-TestBench #38, #39, #40, #41)
+
+**The global side recorded** (#41: ui_charcreate, ui_charname, ui_charcreator). Character creation talks to the
+global server: GLOBAL_CREATE_CHARACTER is answered with GLOBAL_ERROR (Net-7's name checks: too short 10, a letter
+three times 12, no vowel 11, taken 8) or a new GLOBAL_AVATAR_LIST, then GLOBAL_TICKET_REQUEST, GLOBAL_DELETE_CHARACTER
+and the reconnects at the quit to character select. antprox-rs's `/DUMP` logged the sector link only, so:
+- **antprox-rs RS28** (AntaresProxy-Rust, branch `rs28-global-dump`, d6ddc93, on 6a5fe60, the store's build): `/DUMP`
+  logs the login connections too, `Global #N [0xOPCODE] from the client, N bytes: HEX` as the client sent it and
+  `... for the client ...` as the client got it (after the GLOBAL_LOGIN stand-in and the galaxy address rewrite).
+  The recordings of 2026-12-17 ran it (`ANTPROX_EXE`); the store's `tools/antprox` keeps RS27 (nothing else changed).
+- **`conv_from_antprox.py`** writes those lines as the file's first session, `session global 0`: every login
+  connection in order, its times from the first.
+- **The test server** (`conversation.{h,cpp}`, `main.cpp handle_global_recorded`): a conversation with a global
+  session answers the global side from it, a second script over that one session matched as the sector's are (in
+  order by opcode, repeats, the look-ahead; payload differences noted). The replies go at once (the scripted global
+  side answers at once too; the recorded delays are Net-7's database work on the real clock). A recorded
+  GLOBAL_AVATAR_LIST gets this server's address in place, every other byte the recording's: the entries are read from
+  the front (the five slots, the count, 84 bytes a galaxy, its address 68 bytes in, a loopback in the recording).
+  Net-7 sends its one galaxy in room for two, the second zeroed (2042 bytes, the scripted list 1958), which the strict
+  decoder refuses; read from the end, as first written, the address stayed antprox's and the client dialled another
+  server's master after its ticket (ui_charcreator's first runs). A conversation without a global session keeps the
+  scripted global side, so every recording before these plays as it did. `testserver_conv_test` and
+  `test_testserver.py` hold both.
+
+**The Creator's files, one folder per run.** The client reads `<Common AppData>\Westwood Studios\Earth and
+Beyond\Character and Starship Creator\Avatar<N>.dat` for every slot the server's list leaves empty, and the creation
+pages write one (`Avatar4.dat`, `OPEN_ALWAYS`, in ui_charname's and ui_charcreate's runs); ui_charcreator's header wrote
+its file there too. The folder is the machine's, shared by every client on the host, so with runs side by side one
+run's file showed as a character in another's character select: client-exact's ui_charname of 2026-12-17 00:49 read a
+0-byte `Avatar4.dat` a creation run had left at 00:45, saw slot 3 taken and never reached the class page (removed by
+hand at 00:53; runs by any builder between 00:45 and 00:53 whose character select shows slot 3 may have seen it). The
+d3d8shot proxy now opens these files in the run's own folder, `D3D8SHOT_CREATOR_DIR` (e2e: `<session>/creator`, empty
+at the start; `creator-avatar` writes there), and its log line keeps the client's path. The program's CreateFileA,
+CreateFileW, DeleteFileA and DeleteFileW of a Creator path all go there (the deletes from builder split, #45:
+Delete_Avatar ends in wwlib's `RawFileClass::Delete`, which checks through the redirected open and then deletes the
+client's path), and it fails closed: a folder value that does not fit, or a path that does not, makes the open fail
+(logged), never the machine's folder. This is the one Creator-isolation mechanism (split's own was dropped for it);
+#45's phantom fourth avatar was this leak. ui_charname and ui_charcreator
+side by side are then SAME, retail against retail and against the stored runs (made with the machine's folder empty
+at each start), and the machine's folder stays empty.
+
+ui_charname's recording: 11 client and 13 server messages on the login connections in 105 s (VERSION_REQUEST,
+GLOBAL_CONNECT, four refused names, the accepted one, the ticket, the reconnect, the delete), then the new
+character's sector entry. ui_charcreate: 7 and 9; ui_charcreator: 6 and 8. `db-avatars` is skipped on the test server
+(e2e says so): its rows were Net-7's, compared once when recorded.
+
+**sp_land_cam7** (#41) needs the B-01 Net-7 build (Net-7 sends CAMERA_CONTROL 1 after a landing only with
+`landing_camera=1`); the first recording ran stock Net-7, so its `expect-event` for that message failed. `bin_local`'s
+Net7.exe is the B-01 build already (the same SHA-256, 493bef892051, as `bin_local_b01`'s); only the config line was
+missing. The recording run (`.work/p8b/record.py`) copies the B-01 files in, adds `landing_camera=1`, restarts Net-7
+and puts the three files back after the run. The scenario's check also matches the test server's own line (`sent
+CAMERA_CONTROL 0x0092, 8 bytes: ... | 0000000100000000`).
+
+**sp_land_pld_all** (#41): Net-7 refuses `/wormhole` out of a surface unless the avatar's admin level is exactly 90
+(`Player::HandleWormholeRequest`), and the store's rows have 100: the first recording stopped at the second hop. The
+recording run sets 90 first and 100 after (`pldcheck.admin_level`, as `pldcheck.py --admin-level 90` does); the
+recorded session holds the level-90 avatar's entries, nine sector sessions in all.
+
+**ui_chardecal_secret** (#41, B-42, Open-EnB/EnB#717): a scenario header `expect-crash: PATTERN` makes a known crash the
+expected result: the always-on CRASH check passes the scenario at the first CRASH line matching PATTERN (the steps
+after it are not run) and fails it on any other crash, or when the steps end with none. The scenario expects
+`^CRASH: code C0000005 at 0075CC75 \(address 00000005\)`, retail's and client-exact's address; on the test server the
+recording's DECAL packet carries 1000, so the stored runs are the crash's: the messages and frames up to it, the
+crash record itself (code, faulting instruction, address: `baseline.crash_record`, compared and named on the verdict
+line), and the audio up to the last step's frame (the scenario's audio cut ends there, as every scenario's does; what
+plays between that frame and the crash is not compared). The scenario's own `expect-no` watches are checked before
+the expected crash, so one of them still fails it.
+
+**The click-until's lease** (#39, sp_nexttarget, sp_combat). Under the hold, a click-until waiting for its line let
+the client run at once to the frame before its next click (`allow(due - 1)`, 1.5-2 s of frames). When the line came
+at once the limit stayed there (it only rises), past the steps after the match: their anchor is the click itself, so
+`shot mob_targeted` went to 2322 and the next click-until to 2325, with the client already at 2325. The loop now
+leases the client as a wait does (`framesched.lease_to`: the client's frame + LEASE, at most the frame before the next
+click). Only how far the client may run ahead of e2e changes, not the frames it draws or gets its input at, so stored
+runs stand. `test_framesched.py` replays the numbers. sp_combat then ran on to a second, unrelated fault: its hulk
+check waited for a 24-byte VERB_UPDATE on the test server's line, which gives the payload's 20 (antprox's `[0018]`
+counts the 4-byte head); fixed.
+
+Under load (10 clients on the host, 2026-12-17's first capture) the lease alone was not enough: a click-until's anchor
+is its click, its line comes some frames later and e2e reads it later still, so the client could be 30 frames past a
+frame well beyond the click + OFFSET the next steps go to (sp_combat: the key at 4711, `shot hulk_targeted` at 4771,
+the next click-until at 4774 with the client at 4776, in both runs of a pair). A wait-quiet's quiet frame is the same
+kind of anchor, fixed after the fact (sp_land_pld: quiet at 3363, read with the client at 3371, the key after the next
+shot at 3426 with the client at 3427). So both now stop the lease short of the steps after them:
+- a click-until first leases the client only to `until_cap`, the click + OFFSET - 1, and reads on there for SETTLE
+  (0.25 s; the server is gated on the client's frames, so nothing more comes while it is held) before it lets the
+  client on towards the next click;
+- a wait-quiet whose quiet frame is known so far (drawn) caps the lease at that frame + OFFSET - 1 (`wait_cap`; the
+  frame can only move later, and before the draws-stable line the lease alone, as the line needs the client to run).
+Neither changes an anchor, a target or a decision (the line seen by the frame before the next click or not), so the
+stored runs stand; `test_framesched.py` replays both cases. (The wait-quiet change is in the lease only, beside builder
+leaks' change to the quiet signature, #36.)
+
+**The vault withdraw** (#40, sb_vault_ops). The withdraw press came 3 frames after the `vault_deposited` shot (GAP), as
+the deposit's press comes 3 frames after `vault_open`, with the same input shape (move, press 3 frames later, move and
+release 91 frames on). The deposit's drag sends INVENTORY_MOVE; the withdraw's picks up nothing and sends none, in
+every run. Three variants, retail, `--det --testserver live/sb_vault_ops`: unchanged, fails; the pointer moved onto
+the vault slot and a quiet spell (0.5 s) before the press, passes; `alive 3` before the press, passes. So the vault slot
+the deposit filled does not take a drag at that point; given time, with or without the pointer on it, it does. The
+client-side cause (the slot's or the drag's state after the AUX_DATA) is not pinned. The scenario now rests on the
+vault slot first, as a person's drag would; under the real clock e2e's own pace gave it that time.
+
+### Runs (2026-12-17, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
+
+Recordings against Net-7 (one each, the store's database state applied first, Net-7 restarted): ui_charname,
+ui_charcreate, ui_charcreator (`--db-snapshot schema`), sp_land_pld_all (avatar 7, admin level 90), sp_land_cam7 (avatar
+7, the B-01 build's `landing_camera=1`); antprox-rs RS28. Stored: `baseline.py capture` (two retail runs each, compared
+exactly), store commits 76cde8e and 79370e4 (Open-EnB/baselines-det). client-exact (linked 2026-12-16 14:08, sha256
+9b102ff9): one run each, `baseline.py verify --exact --run` against the stored runs.
+
+| Scenario | Retail x2 | client-exact against the store | Stored |
+|---|---|---|---|
+| sp_nexttarget | SAME | SAME (a first run differed in the pixels of three shots from the explosion on, `mob_destroyed`, `next_target_1`, `next_target_2`, 11-21 thousand pixels, with packets, draw logs, inputs and the server's log equal; a second run SAME: an unattributed one-off, not filed) | 76cde8e |
+| sp_land | SAME (with drawmask) | LOGIN byte 128 only | 76cde8e |
+| sp_land_pld | SAME (with drawmask) | LOGIN byte 128 only | 79370e4 |
+| sp_combat | SAME | SAME | 79370e4 |
+| sb_vault_ops | SAME | SAME | 79370e4 |
+| ui_chardecal_secret | SAME (the expected crash, `expect-crash`) | LOGIN byte 128 only (the same crash, at retail's address) | 79370e4 |
+| ui_charname, ui_charcreate | SAME | LOGIN byte 128 only | 79370e4 |
+| ui_charcreator | SAME | LOGIN byte 128 only | 79370e4 |
+| sp_land_pld_all | SAME | LOGIN byte 128 only | 79370e4 |
+| sp_land_cam7 | SAME | LOGIN byte 128 only | 79370e4 |
+| sb_rooms, ui_chat_rejoin (stored by builder live, d76f33d) | - | LOGIN byte 128 only | - |
+
+The first capture (2026-12-16 22:49, with 10 clients on the host) stored sp_nexttarget and sp_land; sp_land_pld,
+sb_vault_ops and ui_chardecal_secret were left out because their retail pair differed from the login screen on by one
+frame (`sfx_mouse_over_21` at 1467 against 1468, the quiet wait's anchor of item 2 above, builder leaks' #36), and
+sp_combat because of its late steps and its 20-byte line (above). The second capture (2026-12-17 00:34) stored the other
+nine. The first client-exact runs of six of them, beside 9 other clients, showed the same one-frame drift at the
+login screen and no other attribution; run again with fewer clients they read as the table says.
+
+Retired from the old store (`Open-EnB/baselines`, real clock): sp_combat, sp_land, ui_charcreate, ui_charcreator and
+ui_charname now have `--det` runs. What still needs it: sb_buysell, sb_jobs_accept and sb_vendor (the station's two
+avatars' skin order, item 1, builder leaks' #37); the old store's `station` set holds them.
+
+
