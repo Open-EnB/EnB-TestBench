@@ -1,0 +1,156 @@
+"""statelog.py on synthetic state.jsonl lines: C-STA-1's shape, f and ms in order, C-STA-2's ms against
+detclock_frames.txt, the frames asked for."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import statelog  # noqa: E402
+
+ONE = '3f800000'
+
+
+def obj(f, ms, **over):
+    d = {'f': f, 'ms': ms, 'task': 'client', 'view': 'SpaceView',
+         'ship': {'pos': [ONE] * 3, 'rot': ['00000000'] * 9, 'vel': ['00000000'] * 3},
+         'target': None, 'ui': {'windows': ['HUD'], 'focus': None, 'cursor': [320, 240]}, 'audio': 0}
+    d.update(over)
+    return d
+
+
+def ms_at(frame_point):
+    """the virtual ms after frame point N's step: N frames of 1000 units (1/60000 s), floor to ms"""
+    return frame_point * 1000 // 60
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def write(self, name, text):
+        p = os.path.join(self.dir, name)
+        with open(p, 'w', encoding='utf-8', newline='') as f:
+            f.write(text)
+        return p
+
+    def jsonl(self, objs):
+        return self.write('state.jsonl', ''.join(json.dumps(o, separators=(',', ':')) + '\n' for o in objs))
+
+    def clock(self, n):
+        return self.write('detclock_frames.txt', ''.join(
+            f'{i} {i * 1000 / 60:.3f} 10 0badf00d 0 0 0 0 0\n' for i in range(1, n + 1)))
+
+    def probs(self, objs, **kw):
+        return [p for _, p in statelog.check(statelog.read(self.jsonl(objs)), **kw)]
+
+
+class Shape(Files):
+    def test_good_lines(self):
+        objs = [obj(1, 0), obj(2, ms_at(1)), obj(5, ms_at(4), ship=None, target=12345, rng={'RandomClass': 3})]
+        steps = statelog.clock_steps(self.clock(10))
+        self.assertEqual(self.probs(objs, steps=steps, allowed={1, 2, 5}), [])
+
+    def test_f_and_ms_first(self):
+        d = obj(1, 0)
+        moved = {'task': d.pop('task')}
+        moved.update(d)
+        self.assertIn('"f" and "ms" are not first', ' '.join(self.probs([moved])))
+
+    def test_missing_and_extra_keys(self):
+        d = obj(1, 0, extra=1)
+        del d['ui']
+        p = ' '.join(self.probs([d]))
+        self.assertIn('missing: ui', p)
+        self.assertIn('not in C-STA-1: extra', p)
+
+    def test_duplicate_key(self):
+        path = self.write('state.jsonl', '{"f":1,"ms":0,"f":1,"task":"none","view":"","ship":null,"target":null,'
+                          '"ui":{"windows":[],"focus":null,"cursor":[0,0]},"audio":0}\n')
+        self.assertIn('key given twice: f', ' '.join(p for _, p in statelog.check(statelog.read(path))))
+
+    def test_hex_floats(self):
+        self.assertTrue(statelog.is_hex_float('3F800000'))
+        for bad in ('3f80000', '3f8000000', 1.0, '0x3f8000', 'zzzzzzzz'):
+            self.assertFalse(statelog.is_hex_float(bad), bad)
+        p = self.probs([obj(1, 0, ship={'pos': [1.0, 2.0, 3.0], 'rot': [ONE] * 9, 'vel': [ONE] * 3})])
+        self.assertIn('"ship.pos" is not 3 hex floats', ' '.join(p))
+        p = self.probs([obj(1, 0, ship={'pos': [ONE] * 3, 'rot': [ONE] * 8, 'vel': [ONE] * 3})])
+        self.assertIn('"ship.rot" is not 9 hex floats', ' '.join(p))
+
+    def test_field_types(self):
+        p = ' '.join(self.probs([obj(1, 0, task='game', view=3, target='x', audio=-1,
+                                     ui={'windows': [1], 'focus': 2, 'cursor': [1]}, rng={'R': -1})]))
+        for want in ('"task"', '"view"', '"target"', '"audio"', '"ui.windows"', '"ui.focus"', '"ui.cursor"', '"rng"'):
+            self.assertIn(want, p)
+
+    def test_not_json(self):
+        path = self.write('state.jsonl', '{"f":1,\n[1]\n\n')
+        errs = [p for _, p in statelog.check(statelog.read(path))]
+        self.assertTrue(errs[0].startswith('not JSON'))
+        self.assertEqual(errs[1:], ['not a JSON object', 'empty line'])
+
+
+class Order(Files):
+    def test_f_increases(self):
+        p = self.probs([obj(3, 33), obj(3, 33), obj(2, 33)])
+        self.assertEqual(sum('does not increase' in x for x in p), 2)
+
+    def test_ms_never_back(self):
+        self.assertIn('goes back', ' '.join(self.probs([obj(2, 50), obj(3, 40)])))
+
+    def test_frame_1_is_activation(self):
+        self.assertIn("frame 1's \"ms\" is 16", ' '.join(self.probs([obj(1, 16)])))
+
+
+class Clock(Files):
+    def test_ms_is_the_previous_frame_points_step(self):
+        steps = statelog.clock_steps(self.clock(5))
+        self.assertEqual(steps[1], 16)
+        self.assertEqual(steps[3], 50)
+        self.assertEqual(statelog.expected_ms(1, steps), 0)
+        self.assertEqual(statelog.expected_ms(4, steps), 50)
+        self.assertEqual(self.probs([obj(4, 50)], steps=steps), [])
+
+    def test_the_clock_at_the_call_is_wrong(self):
+        # a sleep of 5 ms in frame 4 moved the clock to 55: the line still carries 50
+        steps = statelog.clock_steps(self.clock(5))
+        self.assertIn('"ms" 55, not 50', ' '.join(self.probs([obj(4, 55)], steps=steps)))
+
+    def test_no_record(self):
+        steps = statelog.clock_steps(self.clock(2))
+        self.assertIn('no clock record of frame point 6', ' '.join(self.probs([obj(7, 100)], steps=steps)))
+
+    def test_a_load_present_that_did_not_step(self):
+        # frame point 2 was a load present: no step, the clock where frame 2's sleeps left it
+        path = self.write('detclock_frames.txt', '1 16.667 1 0 0 0 0 0 0\n2 21.667 1 0 5 0 0 0 1\n')
+        steps = statelog.clock_steps(path)
+        self.assertEqual(self.probs([obj(3, 21)], steps=steps), [])
+
+
+class Frames(Files):
+    def test_range_and_list(self):
+        lo, hi = statelog.parse_range('10-12')
+        allowed = lambda f: lo <= f <= hi or f in {20}  # noqa: E731
+        p = self.probs([obj(10, 150), obj(12, 183), obj(13, 200), obj(20, 316)], allowed=allowed)
+        self.assertEqual(p, ['frame 13 was not asked for'])
+
+    def test_parse_range(self):
+        self.assertEqual(statelog.parse_range(' 1-1 '), (1, 1))
+        for bad in ('0-3', '5-4', '7', 'a-b', ''):
+            with self.assertRaises(ValueError):
+                statelog.parse_range(bad)
+
+
+class Cli(Files):
+    def test_exit_codes(self):
+        good = self.jsonl([obj(1, 0), obj(2, 16)])
+        clock = self.clock(3)
+        self.assertEqual(statelog.main(['check', good, '--clock', clock, '--range', '1-2']), 0)
+        self.assertEqual(statelog.main(['check', good, '--frames', '1']), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

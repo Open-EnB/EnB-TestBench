@@ -26,6 +26,9 @@ void Detclock_Exit(void);
 int Detclock_Mode(void);
 /* The virtual clock in whole ms since Init (0 unless Detclock_Mode() is 2) */
 unsigned long Detclock_Now_Ms(void);
+/* The virtual ms as the last frame point's clock step left it (0 before the first Present, and unless the clock is
+   virtual): C-STA-2's "ms" for the frame being drawn (d3d8shot.c D3D8Shot_State) */
+unsigned long Detclock_Step_Ms(void);
 /* The harness holds the program at a Present (d3d8shot.c Hold_Wait): 1 at its start, 0 at its end. The watchdog
    does not count a held stretch as the program hung */
 void Detclock_Hold(int on);

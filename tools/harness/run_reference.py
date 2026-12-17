@@ -40,10 +40,10 @@ DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 
 SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
            'creator_path.h')
-# the exports by name: the __stdcall ones mapped to their decorated names, the __cdecl D3D8Shot_Event by its plain
-# name (LINK adds the underscore; '=_D3D8Shot_Event' fails, LNK2001)
+# the exports by name: the __stdcall ones mapped to their decorated names, the __cdecl D3D8Shot_Event and D3D8Shot_State
+# by their plain names (LINK adds the underscore; '=_D3D8Shot_Event' fails, LNK2001)
 DEF = ('LIBRARY d3d8\r\nEXPORTS\r\n    Direct3DCreate8=_Direct3DCreate8@4\r\n    D3d8shot_Frame=_D3d8shot_Frame@0\r\n'
-       '    D3D8Shot_Event\r\n')
+       '    D3D8Shot_Event\r\n    D3D8Shot_State\r\n')
 
 
 def build(pool):
@@ -83,7 +83,7 @@ def build(pool):
     if os.path.exists(os.path.join(DLL_DIR, 'exports.txt')):
         ex = open(os.path.join(DLL_DIR, 'exports.txt'), encoding='latin1').read()
         print('exports Direct3DCreate8:', 'Direct3DCreate8' in ex, ' D3d8shot_Frame:', 'D3d8shot_Frame' in ex,
-              ' D3D8Shot_Event:', 'D3D8Shot_Event' in ex)
+              ' D3D8Shot_Event:', 'D3D8Shot_Event' in ex, ' D3D8Shot_State:', 'D3D8Shot_State' in ex)
 
 
 def run(a):

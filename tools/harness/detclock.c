@@ -228,6 +228,7 @@ static DWORD			MainTid = 0;
 static int				MainChecked = 0;
 static DWORD			Presents = 0;
 static unsigned __int64	Now = 0;			/* units of 1/60000 s since Init */
+static volatile unsigned long StepMs = 0;	/* Now in whole ms as the last frame point's step left it (Detclock_Step_Ms) */
 static unsigned __int64	Epoch = 0;			/* FILETIME of 2004-03-16 12:00:00 UTC */
 static DWORD			SpinReads = 0;
 static DWORD			SpinAdvances = 0, SpinTotal = 0;
@@ -1619,6 +1620,14 @@ unsigned long Detclock_Now_Ms(void)
 	return (unsigned long)(Now / U_PER_MS);
 }
 
+/* the virtual ms the last frame point's clock step left (0 before the first, and with the layer off): the state log's
+   "ms" for the frame after it (d3d8shot.c D3D8Shot_State; docs/client-contract.md C-STA-2), recorded at the step
+   under the lock, so a sleep or wait of the next frame does not move it */
+unsigned long Detclock_Step_Ms(void)
+{
+	return StepMs;
+}
+
 void Detclock_Init(HMODULE self)
 {
 	char v[32], p[MAX_PATH + 32];
@@ -1834,6 +1843,7 @@ void Detclock_Present(void)
 		PresentAdvance += Now - before;
 		SpinReads = 0;
 	}
+	StepMs = (unsigned long)(Now / U_PER_MS);
 	if (FrameFile) {
 		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu %d\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
 			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits, load);

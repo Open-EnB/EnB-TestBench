@@ -34,6 +34,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `ssim.py`, `test_ssim.py` | RD-02: every shot of a run against the store's runs of its scenario by SSIM (luma at every 2nd pixel, 8 x 8 windows), the thresholds per window from retail's own runs by leave-one-out: `compare RUN [--json OUT]` (SAME / DIFF per shot, the low windows' box), `pair A B`. Its noise needs 3 stored runs; with 3 it is thin (a stored run's own leave-one-out against 4 others: station 28 / 33 SAME, the job board's server content and 3 more; space 13 / 14; sp_combat 15 / 15) | the store |
 | `audio3d.py` | AU-02: each 3D sample start's position, volume, distances and the listener's place and facing (`spatial` in audio-NAME.json, written by `baseline.audio_summary` since 2026-11-27); `compare RUN` matches starts by (sound, k-th start) against the stored runs that carry it, within retail's spread per start; `show LOG` | the store, runs captured after 2026-11-27 |
 | `loadevents.py`, `test_loadevents.py`, `loadevents_proof.py` | the event log's CreateFileA probe lines as one `load: NAME = ok SRC SIZE HASH` / `= missing` line per file-factory lookup and `write:` lines (contract 1.2 section 9.1): `translate RUN [--loads]`, `compare A B [--src] [--use auto|logged|translated]` (per-frame multisets), `compare --logged-vs-translated RUN` (a client's own load lines against its probes' translation); exit 1 on a difference or a `!` anomaly; `loadevents_proof.py` measures it on the store (docs/determinism-census.md, "Load events from retail's probes") | the game data (client_data) for SIZE / HASH; the store for the proof |
+| `statelog.py`, `test_statelog.py`, `test_shim_state.py` | the state log, `state.jsonl` (contract C-STA-1, C-STA-2; written through the proxy's `D3D8Shot_State` export, C-STA-4): `check FILE [--clock detclock_frames.txt] [--range A-B] [--frames LIST]` (keys, hex floats, `f`/`ms` order, `ms` per C-STA-2, the frames asked for); exit 1 on a problem | nothing |
 | `pldcheck.py`, `test_pldcheck.py` | the land's horizon tables as the client writes them (.pld, Save_PLD 0x46ECF0; test-plan SP-12, B-29): `run` deletes an instance's .pld files and runs `sp_land_pld` / `sp_land_pld_all` live, `compare` retail run to run, then ours, table by table outside retail's spread (`--table normal_index_1E4`: B-29's verdict) (below, "The land's horizon tables") | the local Net-7 server, the live lock |
 | `antprox_frames_patch.py` | **retired 2026-12-14 (D322)**: antprox-rs RS25 places every build's inputs from the wire and RS27's `/DUMP:` logs payloads, so the patch's three switches have no use; kept as the record of B-31's runs. It was a diagnostic antprox-rs for live runs (SP-13, B-31; local build only, never committed to AntaresProxy-Rust): patches a clone at the store's antprox-rs commit. `ANTPROX_DUMP_OPCODES=0012,003e,...` appends each listed opcode's payload hex to the verbose send and receive lines; `ANTPROX_NO_CLIENT_FRAMES=1` places retail's inputs by the wire's estimate as for an unknown build; `ANTPROX_OURS_FRAMES=1` reads our one client build's frame tick and MovementID (RS21) at the addresses `--map` gives, so its inputs are placed as retail's (good for that client.exe only). The docstring says how to build and run it | a clone of AntaresProxy-Rust, cargo, our `client.map` |
 | `run_reference.py`, `d3d8shot.c`, `d3d8shot_ui.c`, `drawdump.py`, `dumpcmp.py`, `symbolize.py`, `bmp2png.py` | the d3d8 proxy (`run_reference.py build`: VC6 through the EnB tree's tools/vc6), an original D3D8 program run through it, its draw dumps, crash-log naming and BMP to PNG; EnB's vidtest runners use them (EnB `tools/tests/README.md`, "vidtest") | VC6 (the EnB tree) |
@@ -253,6 +254,35 @@ C-EVT-6 vocabulary); trailing CR/LF is stripped and one newline added (an inner 
 Any thread may call it; before the proxy's Init, or with no log open, it does nothing. The client looks it up once at
 start-up, `GetProcAddress(GetModuleHandleA("d3d8.dll"), "D3D8Shot_Event")`, and logs nothing when it is absent
 (retail's d3d8.dll, a proxy built before this export). `run_reference.py build` prints whether the export is there.
+
+**Client state log (`D3D8Shot_State`, 2026-12-17; contract C-STA-1, C-STA-2, C-STA-4):** the proxy also exports
+`void __cdecl D3D8Shot_State(const char *json)`, looked up the same way. The client calls it once a frame, after its
+update and before its Present, with one JSON object of C-STA-1's fields other than `f` and `ms`. The proxy writes one
+line of `state.jsonl` in the run folder (`D3D8SHOT_DIR`): `{"f":N,"ms":M,` then the client's text after its `{`
+(`{"f":N,"ms":M}` for `{}`). N is the frame being drawn at the call (the stamps file's `@F`); M is the virtual ms the
+clock step of frame point N - 1 left (detclock.c records it at the step, `Detclock_Step_Ms`), not the clock at the
+call: a sleep in frame N does not change it. Frame 1 has 0; without the clock layer every M is 0.
+- **Which frames:** `ENB_STATE_LOG=A-B` (inclusive, read once at Init; absent or malformed: no range),
+  `D3D8SHOT_FRAMES`, and the queue's shot frames (`s F NAME`) read by frame point F - 1. The proxy decides at each
+  frame point whether the next frame's call is written. Any other call reads two ints and returns: no lock, no
+  allocation, nothing read of its text. A trigger shot's frame gets a line only inside the range.
+- **What is refused:** NULL; more than 16384 characters after leading whitespace; text that does not start with `{`
+  and end with `}` once trailing whitespace is dropped; a second call in a frame (the first line stands). Nothing
+  else is parsed. Inner CR and LF become spaces, so each frame is one line. A refusal is counted and noted in
+  `state_diag.txt`, which is opened at the first refusal; it holds at most 200 notes and the counts at detach.
+- **Never the event log:** nothing goes to `d3d8shot.log` or the stamps file, because `wait-quiet` counts every line
+  there as activity (C-EVT-1).
+- **The file:** opened at the first accepted call (LF line ends), held through one handle, flushed after each line,
+  and closed under its lock at detach (the top-level README, "Defender and file churn": no reopen per write). A run
+  whose client never calls the export, such as retail, writes no `state.jsonl`. Before Init and after detach the call
+  does nothing.
+
+`python tools/harness/statelog.py check RUN\state.jsonl [--clock RUN\detclock_frames.txt] [--range A-B]
+[--frames 1,2]` reads the file. It checks C-STA-1's keys (and no others), hex floats (8 hex digits, C-DRW-3), that
+`f` and `ms` come first, that `f` increases strictly and `ms` never decreases, and that frame 1's `ms` is 0. With
+`--clock` it checks each `ms` against C-STA-2 (floor of frame point f - 1's record). With a range or list it checks
+that no line is for a frame nobody asked for. Tests: `test_statelog.py` (synthetic lines) and `test_shim_state.py`
+(the proxy's source, as `test_shim_event.py` does).
 
 **Shots on events:** `shot NAME` writes the proxy's trigger file (`D3D8SHOT_TRIGGER`, d3d8shot.c: looked at every
 8th Present); the next frame is saved as `shot_NAME_NNNNN.png` from the client's own back buffer (D69). The proxy
