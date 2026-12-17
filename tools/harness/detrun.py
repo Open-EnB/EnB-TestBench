@@ -106,6 +106,13 @@ def wrap_with_lock(cmd, lock_id, lock_path, wait_min=60, slot=False):
     return list(cmd)
 
 
+def default_instance(out_dir):
+    """A batch's own instance name: dr-<4 hex of its out folder>. A fixed default ('detrun') let two batches started
+    at once share instances, and clientrun's kill of an instance's leftover clients then killed the other batch's."""
+    import hashlib
+    return 'dr-' + hashlib.sha1(os.path.normcase(os.path.abspath(out_dir)).encode()).hexdigest()[:4]
+
+
 def run_instance(instance, label, parallel):
     """The e2e instance of one run: the shared NAME serially (one client at a time), NAME-LABEL in parallel."""
     return instance if parallel <= 1 else f'{instance}-{label}'
@@ -348,7 +355,9 @@ def parse_args(argv=None):
     ap.add_argument('--testserver', metavar='SCN', help='passed through to e2e.py --testserver')
     ap.add_argument('--out', metavar='DIR', help='root folder for this batch (default .work/detrun/<timestamp>)')
     ap.add_argument('--exe', metavar='PATH', help='ours client exe (default enb_root client-exact.exe)')
-    ap.add_argument('--instance', default='detrun', help='clientrun.py instance name (default detrun)')
+    ap.add_argument('--instance', default=None,
+                    help='clientrun.py instance name (default: dr-XXXX, a hash of this batch\'s --out folder, so two batches'
+                         ' started at once never share an instance and kill each other\'s clients)')
     ap.add_argument('--tag', metavar='TEXT',
                     help='e2e.py --tag for every run: the window title\'s build tag ("" for none)')
     ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='clientlock.py wait limit in minutes (default 60)')
@@ -420,7 +429,7 @@ def main(argv=None):
         run_dirs[label] = run_out
         env = build_run_env(os.environ)
         e2e_cmd = build_e2e_cmd(
-            args.scenarios, kind, run_out, run_instance(args.instance, label, args.parallel),
+            args.scenarios, kind, run_out, run_instance(args.instance or default_instance(out_dir), label, args.parallel),
             exe_path=exe_path if kind == 'ours' else None,
             testserver=args.testserver, extra_args=args.extra_e2e,
         )
