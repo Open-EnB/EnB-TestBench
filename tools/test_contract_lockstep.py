@@ -46,6 +46,12 @@ def text(v):
     return f'{v[0]}.{v[1]}'
 
 
+def is_ancestor(a, b):
+    """git merge-base --is-ancestor A B."""
+    return subprocess.run(['git', '-C', ROOT, 'merge-base', '--is-ancestor', a, b],
+                          capture_output=True).returncode == 0
+
+
 def contract_tags():
     """Every contract-vX.Y tag as (major, minor), sorted."""
     out = git('tag', '-l', 'contract-v*') or ''
@@ -76,22 +82,34 @@ class ContractLockstep(unittest.TestCase):
     def test_document_is_the_tagged_one_or_a_bump(self):
         tags = contract_tags()
         if not tags:
+            if os.environ.get('GITHUB_ACTIONS'):
+                self.fail('no contract-v* tags in the CI checkout: unit-tests.yml must fetch them (fetch-depth: 0)')
             self.skipTest('no contract-v* tags in this clone (shallow? fetch-depth 0 fetches them): '
                           'the document-against-tag check did not run')
         v = doc_version()
         tag = 'contract-v' + text(v)
+        latest = tags[-1]
         if v in tags:
+            # a checkout that contains the latest tag must not name an older version (a rollback); an old commit
+            # checked out on its own (before the latest tag) may
+            if v != latest and is_ancestor('contract-v' + text(latest), 'HEAD'):
+                self.fail(f'version {text(v)} is older than contract-v{text(latest)}, which this commit contains')
             tagged = git('rev-parse', f'{tag}:docs/client-contract.md')
             here = git('hash-object', DOC)
             self.assertTrue(tagged and tagged == here,
                             f'docs/client-contract.md differs from {tag}\'s: a change to the contract needs a new '
                             f'version (section 15), and builds.py, the G0 row and the tag with it')
-        else:
-            latest = tags[-1]
-            self.assertEqual(v, (latest[0], latest[1] + 1),
-                             f'version {text(v)} is not tagged and is not one minor step above the latest tag '
-                             f'contract-v{text(latest)}')
-
+            return
+        bumps = ((latest[0], latest[1] + 1), (latest[0] + 1, 0))     # minor or major (section 15)
+        self.assertIn(v, bumps, f'version {text(v)} is not tagged and is not one minor or major step above the '
+                                f'latest tag contract-v{text(latest)}')
+        # untagged is right only on the branch that bumps it, and on main for the merge commit itself (the tag is
+        # made on that commit): any later commit on main with the version still untagged means the tag was forgotten
+        if os.environ.get('GITHUB_EVENT_NAME') == 'push':
+            changed = git('diff', 'HEAD^1', 'HEAD', '--', 'docs/client-contract.md') or ''
+            self.assertRegex(changed, r'(?m)^\+\*\*Version ' + re.escape(text(v)) + r'\b',
+                             f'{tag} is not tagged, and this push to main is not the commit that bumped it: tag the '
+                             f'bump\'s merge commit')
 
 if __name__ == '__main__':
     unittest.main()
