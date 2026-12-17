@@ -27,7 +27,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `texname.py` | names a drawn texture: the .dds (loose or in a MIX1 mix) whose mip level has the content hash a draw trace or draw log gives, a DXT1 file also as the client's DXT2 (`texname.py HASH... --trace RUN`; "Naming a drawn texture" below) | the client's Data |
 | `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
 | `machine.py`, `machine.example.json` | the per-machine config: every path outside the tree (below, "Machine config and the baseline store") | nothing |
-| `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines-det`: capture retail runs under `--det` with manifests, verify them (no game needed), compare a run (below) | the store's checkout; capture: retail, the builds below |
+| `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines-det`: capture runs under `--det` with manifests (retail, or with `--exe` another build), verify them (no game needed), compare a run (below) | the store's checkout; capture: retail or `--exe`'s build, the builds below |
 | `builds.py` | the d3d8 proxy's, mss32log's and the test server's SHA-256 and whether each is current with its sources (issue #21) | the builds |
 | `deviations.py`, `deviations.json` | declared deviations in the exact comparison: a build's `contract.json`, or its entry in the table, says where it differs from retail on purpose; `SAME (N declared deviation(s))`, only between that build and retail or client-exact (docs/test-server.md §10). A table entry is reviewed like a `pktmask.MASKS` row | none |
 | `msglisten.py` | listens to a running client's debug-message server (the client's `-ENABLE_MESSAGES`: app/shared/message/msgserv.cpp's MsgServer on the first free TCP port of 9999-10009, bound to every interface by the client's own code, so run it on this host only). `msglisten.py [--pid PID | --port P] [--port-file F] [--out FILE] [--seconds N] [--levels MASK] [--modules A,B] [--files F,G] [--prefix TEXT] [--raw]`: `--pid` finds that client's port with netstat (several clients each get their own) and waits for it; it sends one filter record (`S` name `` ` `` levels `` ` `` modules `` ` `` files `` ` `` prefix, `\0`-ended, empty fields as ' ') and prints each `M` record (level `` ` `` [sender,]category `` ` `` file `` ` `` line `` ` `` x `` ` `` y `` ` `` sec.usec `` ` `` text, `\0`-ended) as `HH:MM:SS.uuuuuu LEVEL category: text  file(line)`. The client drops messages while no listener is connected and accepts one at most once a second in the server's run (the kernel task, every 200 ms, and after each error report), so start-up asserts before WinMain's 'adding message server to kernel' never arrive. `clientrun.py run|replay --messages` starts the client with `-ENABLE_MESSAGES` (replay: antprox `/CLIENTOP:`) and msglisten beside it into `<shots dir>\messages.log`. The harness gives each launch a port of its own (`clientrun.message_port`, the d3d8shot proxy's `detnet.c` section 5) and `--port-file` names the run's `msgport.txt`; the client's splash waits for the listener, so no start-up report is lost on a loaded host. | a client started with `-ENABLE_MESSAGES` |
@@ -782,7 +782,7 @@ followed to it). `python tools/harness/machine.py` prints each resolved path, it
 clientrun.py, e2e.py and run_reference.py take their paths from it. (`tools/re/roots.py` still names the
 build-side roots: EA, SDK, references.)
 
-**`baseline.py`** keeps retail runs in the private store `Open-EnB/baselines-det` (README there: layout, LFS, the
+**`baseline.py`** keeps retail runs (the oracle), and frozen builds of a reimplementation beside them, in the private store `Open-EnB/baselines-det` (README there: layout, LFS, the
 rule: observations and run inputs only, never the game's files). Its runs are taken under `--det` against the test
 server and are exact. The older `Open-EnB/baselines` holds real-clock runs (Net-7, antprox), which are not comparable
 with them; no tool reads it unless `--store` or `ENB_BASELINES` names it.
@@ -790,6 +790,7 @@ with them; no tool reads it unless `--store` or `ENB_BASELINES` names it.
 ```
 python tools/harness/baseline.py capture --set default --alone _det_idle _det_login _det_input ts_charselect ts_charcreate ts_account --parallel 10
 python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--retries 1] [--instance bl] [--allow-dirty]
+python tools/harness/baseline.py capture --exe PATH NAME... | --set SET      # another build, in ours-mode
 python tools/harness/baseline.py verify [NAME...]            # every stored file against its SHA-256; exact.json
 python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E]    # a run against the store
 python tools/harness/baseline.py list
@@ -799,27 +800,36 @@ python tools/harness/baseline.py inputs [SET...] [--write] [--save-db] [--apply-
 **`capture` (the deterministic method, gate G1).** Build first (`run_reference.py build`, `audiolog.py build`,
 `tools/testserver/run.py build`) and commit the harness: `capture` refuses a build that is older than its sources or
 missing (`builds.py`, which `python tools/harness/builds.py` prints; issue #21) and an uncommitted `tools/`. It runs
-`e2e.py --det --audio --retail --testserver S` for every run, S from `DET_SERVERS` (the default set and `_det_*`:
+`e2e.py --det --audio --retail --testserver S` (with `capture --exe PATH`: `--exe PATH` in place of `--retail`) for every run, S from `DET_SERVERS` (the default set and `_det_*`:
 `replay`; `ts_charselect`, `ts_charcreate`: `charselect_two`; `ts_account`: `jupiter_karen`), and the fixed frames of
 a scenario's `frames:` header. A unit is one scenario, or with `--set` a set's scenarios in one client session a run
 (none named: e2e's default set without the `ts_*` scenarios, the 26 the recorded playback serves;
 `SESSION_OWN` scenarios are units of their own). Up to `--parallel` runs go at once,
 each in a slot of the client lock with an instance and a test server of its own. A run that did not PASS in one
 session, or that let real time in (detrun's health counts), or whose draw logs are not format 2, is not used and is run
-again (`--retries`). The runs of a unit are compared with zero tolerance, every pair; only when all are SAME are they
+again (`--retries`; the manifest's `reruns` names each). The runs of a unit are compared with zero tolerance, every pair; only when all are SAME are they
 stored, and the stored copies are compared again. **A difference is reported and nothing of that unit is stored**; the
 runs stay in `<store>/.staging/` to be read.
 
-A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `retail-<8 hex of the exe's
-SHA-256>`, `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
+**`capture --exe PATH`** stores a build other than retail, under the same rules: the build is compared with itself,
+so no declared deviation applies. The exe must be one `clientrun.window_tag` names (client-exact, next-transitional,
+next-portable; not retail), its det switches must derive (`detswitches.py`, from the `.map` beside it), and a
+`REVISION.txt` beside it is recorded. **Comparing:** without `--client`, `verify` compares with the retail baselines
+only (none: `no stored retail baseline; give --client`); a stored build is compared with when named
+(`--client next-transitional-<8 hex>`). Declared deviations (`deviations.py`) apply between a stored build of ours
+and retail or client-exact as between two runs, never between a build and itself.
+
+A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `<kind>-<8 hex of the
+exe's SHA-256>`, kind `retail`, `client-exact`, `next-transitional` or `next-portable`; `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
 d3d8shot_stamps.log (each proxy line with its frame), detclock.json, detclock.log, detclock_frames.txt, detnet.log,
-camera.txt, messages.log, audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
+camera.txt, messages.log, contract.json (a client that writes one), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
 `manifest.json`:
 
 | Key | What |
 |---|---|
 | `method` | `det` |
-| `client` | the tag and the exe's SHA-256 |
+| `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256` and `revision` (REVISION.txt's text, null without one or when it is blank) |
+| `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
 | `contract` | `version` (1.0), `tag` (`contract-v1.0`), `tag_commit`, `document_matches_tag` |
 | `testbench` | the harness commit and dirty flag |

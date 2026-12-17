@@ -109,7 +109,8 @@ DET_SERVERS = {'ts_charselect': 'charselect_two', 'ts_charcreate': 'charselect_t
 # what a --det run keeps besides LOGS: the server's messages (verify reads them), the frame each proxy line was logged
 # in, and the clock's and the network gate's records (the run's health)
 DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock.json', 'detclock_frames.txt',
-            'detclock.log', 'detnet.log', 'early_dialogs.log')
+            'detclock.log', 'detnet.log', 'early_dialogs.log',
+            'contract.json')   # a native client's own declarations (deviations.py): a stored run keeps them
 DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
 EXACT_FILE = 'exact.json'
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
@@ -803,18 +804,32 @@ def capture_client(exe=None):
     text = None
     if os.path.isfile(revision):
         with open(revision, encoding='utf-8-sig', errors='replace') as f:
-            text = f.read().strip()
+            text = f.read().strip() or None
     mapfile = os.path.splitext(path)[0] + '.map'
     return f'{kind}-{sha[:8]}', path, sha, {'file': os.path.basename(path), 'revision': text,
                                              'map_sha256': sha256_file(mapfile) if os.path.isfile(mapfile) else None}
 
 
 def oracle_only(holders, client):
-    """Without --client a run is compared with the retail baselines only: a stored build (capture --exe) is a
-    reference of its own, compared with when named. A store without retail runs: all of HOLDERS."""
+    """Without --client a run is compared with the retail baselines only, none when there is none: a stored build
+    (capture --exe) is a reference of its own, compared with when named."""
     if client:
         return holders
-    return [h for h in holders if h[0].startswith('retail-')] or holders
+    return [h for h in holders if h[0].startswith('retail-')]
+
+
+def no_baseline(client):
+    """Why a scenario has nothing to be compared with."""
+    return 'no stored baseline' if client else 'no stored retail baseline; give --client'
+
+
+def build_of(client, dirs):
+    """The Build (deviations.py) of the run in DIRS, stored under CLIENT (None: an e2e run). A stored retail run
+    declares nothing; any other run, stored or not, is read from its own folder (contract.json, else deviations.json
+    by its e2e.log), so a stored build of ours declares against retail and client-exact what it declares when run."""
+    if (client or '').startswith('retail-'):
+        return deviations.stored_build(client)
+    return deviations.run_build(dirs)
 
 
 def det_run_check(job):
@@ -970,7 +985,8 @@ def capture(args):
         print(f'baseline: {tag}: starting', flush=True)
         rc, secs = detrun._run_one(job['cmd'], env, log_path, prefix=f'  [{tag}] ')
         started = detrun.TAKEN.get(log_path, t0)
-        ini = ini_settings(os.path.join(clientrun.Inst(job['instance'], retail=True).base, 'Data', 'client', 'ini'))
+        ini = ini_settings(os.path.join(clientrun.Inst(job['instance'], retail=not ours).base,
+                                        'Data', 'client', 'ini'))
         clientrun.clean(job['instance'])
         job.update(rc=rc, secs=t0 + secs - started, ini=ini, t0=started)
         print(f'baseline: {tag}: exit {rc} in {secs:.0f} s', flush=True)
@@ -3217,8 +3233,13 @@ def verify_run(args):
             return 2
     client = args.client or (man and man['client']['name'])
     env = args.env or (man and man['env'])
-    if any(is_det_folder(d) for c, e, _s, d in scenario_dirs(store)
-           if (not client or c == client) and (not env or e == env)):
+    found = [(c, e, s, d) for c, e, s, d in scenario_dirs(store)
+             if (not client or c == client) and (not env or e == env)]
+    oracle = oracle_only(found, client)
+    if found and not oracle:
+        print(f'baseline: {no_baseline(client)}')
+        return 1
+    if any(is_det_folder(d) for _c, _e, _s, d in oracle):
         # exact runs have no spread to judge by: a --det run is compared exactly, another is not comparable
         if man.get('method') == 'det' if man is not None else det_session(dirs):
             print('baseline: a --det store: comparing exactly (verify --exact)')
@@ -3262,7 +3283,7 @@ def verify_run(args):
             pref = [h for h in cands if (len(h[4]) > 1) == (len(results) > 1)]
             cands = pref or cands
         if len(cands) != 1:
-            print(f'{name}: DIFF ' + ('no stored baseline' if not cands else
+            print(f'{name}: DIFF ' + (no_baseline(client) if not cands else
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
@@ -3613,11 +3634,7 @@ def _load_run_exact(run_arg, cut=None):
             s['unread'] = unread
     return {'dirs': dirs, 'man': man, 'results': results, 'order': order, 'sessions': sessions,
             'audio_cut': e2e_cut, 'scenarios': scenarios,
-            # a stored build of ours is read from its e2e.log like any run, so it declares against retail what it
-            # declares when run; a stored retail run declares nothing
-            'build': deviations.stored_build(man['client']['name'])
-            if man is not None and man.get('client', {}).get('name', '').startswith('retail-')
-            else deviations.run_build(dirs)}
+            'build': build_of(man.get('client', {}).get('name') if man is not None else None, dirs)}
 
 
 _CRASH = re.compile(r'CRASH: code ([0-9A-Fa-f]+) at ([0-9A-Fa-f]+) \(address ([0-9A-Fa-f]+)\)')
@@ -3773,6 +3790,7 @@ def verify_exact_run(args):
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
     with_declared, total_declared = 0, {}
+    told = set()                                # the stored runs' declaration problems, printed once
     for p in loaded['build'].problems:
         print(f'baseline verify --exact: {p}')
     for name in names:
@@ -3781,7 +3799,7 @@ def verify_exact_run(args):
             pref = [h for h in cands if (len(h[4]) > 1) == (len(results) > 1)]
             cands = pref or cands
         if len(cands) != 1:
-            print(f'{name}: DIFF ' + ('no stored baseline' if not cands else
+            print(f'{name}: DIFF ' + (no_baseline(client) if not cands else
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
@@ -3817,8 +3835,12 @@ def verify_exact_run(args):
                 'packets_1way': en['packets'],
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
                 'db': db_dumps_in(en['dir']),
-                'build': deviations.stored_build(c),
+                'build': build_of(c, [en['dir']]),
             }
+            for p in other['build'].problems:
+                if (en['dir'], p) not in told:
+                    told.add((en['dir'], p))
+                    print(f'baseline verify --exact: stored run {c}/{en["run"]}: {p}')
             declared = {}
             same, diffs, summary = exact_compare_scenario(dict(mine, build=loaded['build']), other, mask=mask,
                                                           audio_cut=cut, deviated=declared)
@@ -4017,7 +4039,8 @@ def main(argv=None):
     ap.add_argument('--add', nargs='+', metavar='EXE', help='tools: copy EXE into tools/antprox and record it')
     ap.add_argument('--instance', default='bl', help='capture: the clientrun.py instance (default bl)')
     ap.add_argument('--run', help='verify: an e2e run (folder, folders joined by ",", e2e manifest) or a stored manifest')
-    ap.add_argument('--client', help='verify --run: the stored client (retail-XXXXXXXX)')
+    ap.add_argument('--client', help='verify --run: the stored client, <kind>-<sha8> (retail-, client-exact-, '
+                    'next-transitional-, next-portable-); default: retail')
     ap.add_argument('--env', help='verify --run: the stored env (<label>-<W>x<H>)')
     ap.add_argument('--audio-only', action='store_true',
                     help='verify --run: the audio verdict alone (test-plan AU-01: streams and 3D sounds in order, '

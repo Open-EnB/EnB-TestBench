@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'harness'))
@@ -2270,7 +2271,24 @@ class CaptureExe(unittest.TestCase):
         holders = [('next-transitional-1', 'e', 's', 'd', ['a']), ('retail-2', 'e', 's', 'd', ['a'])]
         self.assertEqual(baseline.oracle_only(holders, None), holders[1:])
         self.assertEqual(baseline.oracle_only(holders, 'next-transitional-1'), holders)
-        self.assertEqual(baseline.oracle_only(holders[:1], None), holders[:1])
+        self.assertEqual(baseline.oracle_only(holders[:1], None), [])           # no fallback to a build of ours
+
+    def test_retail_exe_refused_and_client_exact_accepted(self):
+        import clientrun
+        copy = self.write(os.path.join('bin', 'client.exe'), b'MZ retail')
+        with mock.patch.object(clientrun, '_sha256_file', return_value=clientrun.RETAIL_SHA + '0' * 56):
+            with self.assertRaises(SystemExit) as e:
+                baseline.capture_client(copy)
+        self.assertIn('retail client', str(e.exception))
+        ours = self.write(os.path.join('build', 'client-exact.exe'), b'MZ exact')
+        self.assertEqual(baseline.capture_client(ours)[0], f'client-exact-{baseline.sha256_file(ours)[:8]}')
+
+    def test_blank_revision_is_none(self):
+        self.write(os.path.join('bin', 'REVISION.txt'), b'\r\n  \r\n')
+        self.assertIsNone(baseline.capture_client(self.exe)[3]['revision'])
+
+    def test_stored_contract_json_is_kept(self):
+        self.assertIn('contract.json', baseline.DET_LOGS)
 
     def test_exe_is_not_for_live_capture(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

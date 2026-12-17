@@ -265,5 +265,114 @@ class VerifyExact(Runs):
                               out.getvalue())
 
 
+class Stored(Runs):
+    """verify --exact --run and compare-runs over runs in the store: retail, client-exact and next-transitional,
+    each stored as capture stores it (store_run), both directions."""
+    CLIENTS = {'retail': 'retail-249f8524', 'client-exact': 'client-exact-11111111',
+               'next-transitional': 'next-transitional-22222222'}
+
+    def setUp(self):
+        super().setUp()
+        self.store = os.path.join(self.tmp.name, 'store')
+        self.made = {}
+
+    def session(self, kind, payload, contract=None):
+        return self.run_dir(kind, payload, contract=contract, scenario='_det_idle')
+
+    def stored(self, kind, payload, client=None, contract=None):
+        """A stored run of KIND sending PAYLOAD -> its folder."""
+        d = self.session(kind, payload, contract)
+        client = client or self.CLIENTS[kind]
+        common = {'method': 'det', 'exe_sha256': '0' * 64, 'data': {}, 'registry': {}, 'machine': {}, 'proxy': {},
+                  'enb': {}, 'server': {}, 'contract': {}, 'builds': {}}
+        with open(os.path.join(d, 'result-_det_idle.json'), encoding='utf-8') as f:
+            res = json.load(f)
+        return baseline.store_run(self.store, client, 'box', '_det_idle', d, res, 0, common, {}, None,
+                                  lambda s: None)
+
+    def verify(self, run, client=None, command=('verify', '--exact')):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main([*command, '--store', self.store, '--run', run, '--allow-stale']
+                               + (['--client', client] if client else []))
+        return rc, out.getvalue()
+
+    def check_declared(self, rc, out, verb):
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'_det_idle: {ONE} ', out)
+        self.assertIn(f'{verb}: all {"SAME " if verb.startswith("verify") else ""}scenarios: declared: LOGIN Name', out)
+        self.assertIn(f'{verb}: 0 of 1 scenarios the same', out)
+
+    def check_plain(self, rc, out):
+        self.assertEqual(rc, 0, out)
+        self.assertIn('_det_idle: SAME ', out)
+        self.assertNotIn('declared', out)
+
+    def check_diff(self, rc, out):
+        self.assertEqual(rc, 1, out)
+        self.assertIn('_det_idle: DIFF ', out)
+        self.assertNotIn('declared:', out)
+
+    def test_next_against_retail_and_client_exact_both_ways(self):
+        mine = self.stored('next-transitional', NEXT)
+        for kind in ('retail', 'client-exact'):
+            other = self.stored(kind, RETAIL)
+            for run, client in ((mine, self.CLIENTS[kind]), (other, self.CLIENTS['next-transitional'])):
+                self.check_declared(*self.verify(run, client), 'verify --exact --run')
+            for a, b in ((mine, other), (other, mine)):
+                self.check_declared(*self.compare(a, b), 'compare-runs')
+
+    def test_a_session_against_a_stored_next_run(self):
+        self.stored('next-transitional', NEXT)
+        for kind in ('retail', 'client-exact'):
+            rc, out = self.verify(self.session(kind, RETAIL), self.CLIENTS['next-transitional'])
+            self.check_declared(rc, out, 'verify --exact --run')
+
+    def test_next_against_itself(self):
+        mine = self.stored('next-transitional', NEXT)
+        stale = self.stored('next-transitional', RETAIL, client='next-transitional-33333333')
+        self.check_plain(*self.verify(self.session('next-transitional', NEXT), self.CLIENTS['next-transitional']))
+        self.check_diff(*self.verify(mine, 'next-transitional-33333333'))        # a build declares nothing to itself
+        self.check_diff(*self.verify(stale, self.CLIENTS['next-transitional']))
+        for a, b in ((mine, stale), (stale, mine)):
+            self.check_diff(*self.compare(a, b))
+        self.check_plain(*self.compare(mine, mine))
+
+    def test_client_exact_against_retail_declares_nothing(self):
+        exact = self.stored('client-exact', NEXT)
+        retail = self.stored('retail', RETAIL)
+        self.check_diff(*self.verify(exact, self.CLIENTS['retail']))
+        self.check_diff(*self.verify(retail, self.CLIENTS['client-exact']))
+        self.check_diff(*self.compare(exact, retail))
+        self.check_diff(*self.compare(retail, exact))
+
+    def test_a_stored_contract_json_is_what_the_stored_run_declares(self):
+        entry = {'message': 'LOGIN', 'opcode': '0x0002', 'size': 137, 'field': 'Name', 'bytes': [68, 65],
+                 'rule': 'zeroed_after_nul', 'against': ['retail'], 'reference': 'own record'}
+        mine = self.stored('next-transitional', NEXT, contract={'client': 'next-transitional',
+                                                               'deviations': [entry]})
+        self.assertTrue(os.path.isfile(os.path.join(mine, 'contract.json')))
+        self.stored('retail', RETAIL)
+        rc, out = self.verify(mine, self.CLIENTS['retail'])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('[contract.json: own record]', out)
+
+    def test_a_refused_declaration_of_a_stored_run_is_reported(self):
+        self.stored('next-transitional', NEXT, contract={'client': 'next-transitional',
+                                                         'deviations': [{'message': 'LOGIN'}]})
+        rc, out = self.verify(self.session('retail', RETAIL), self.CLIENTS['next-transitional'])
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.count('stored run next-transitional-22222222/'), 1, out)
+        self.assertIn('contract.json: entry 1 refused', out)
+
+    def test_without_client_only_retail(self):
+        self.stored('next-transitional', NEXT)
+        for command in (('verify', '--exact'), ('verify',)):
+            rc, out = self.verify(self.session('next-transitional', NEXT), command=command)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('no stored retail baseline; give --client', out)
+            self.assertNotIn(': SAME', out)
+
+
 if __name__ == '__main__':
     unittest.main()
