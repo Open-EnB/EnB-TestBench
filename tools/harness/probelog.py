@@ -5,7 +5,7 @@ x87 registers and stack scan as fields, every float as its bits.
         one line per hit (and per ':R' return): frame, probe address, the chosen fields (default all) as
         NAME=BITS (decimal); an x87 register as its 80 bits and its exact value
     python tools/harness/probelog.py fields LOG|RUN [--at ADDR]
-        the fields each probe logged, and how many hits
+        the fields each probe logged, and how many hits (a ':C' probe: frames and their summed hits)
 
 RUN: a run folder (its fpuwatch.log is found below it). A probe line is
     frame N at ADDR ecx E args A1 A2 [s1 "T"] [f2 H H H (...)] [m EXPR=BITS (D)]... [z EXPR="T"]...
@@ -82,9 +82,12 @@ def _round_f32(x):
 
 
 def parse_line(line):
-    """A dict for a probe or return line of fpuwatch.log, else None. Keys: frame, kind ('at' / 'ret'), addr, ecx /
-    eax / edx, args, mem {EXPR: bits or None}, str {EXPR: text}, st {stN: 80-bit hex}, fsw, top, cw, ra, stack
-    [(addr, off, target or None)]."""
+    """A dict for a probe, return or ':C' line of fpuwatch.log, else None. Keys: frame, kind ('at' / 'ret' /
+    'count'), addr, ecx / eax / edx, args, mem {EXPR: bits or None}, str {EXPR: text}, st {stN: 80-bit hex}, fsw, top,
+    cw, ra, stack [(addr, off, target or None)]. A 'count' record (a ':C' probe's line for one frame) has frame,
+    kind, addr, count (hits that frame), callers (the FNV-1a hex of the hits' return words), line, mem / str / st
+    empty and stack [], and when the probe has a ':M': expr (its text), first and last (its bits at the frame's first
+    and last hit)."""
     line = line.rstrip('\r\n')
     c = COUNT.match(line)
     if c:
@@ -140,6 +143,14 @@ def read(path):
 def say(rec, fields=None):
     """'frame addr kind: name=bits (value) ...' for show."""
     out = [f"{rec['frame']} {rec['kind']} {rec['addr']:08X}"]
+    if rec['kind'] == 'count':
+        if not fields or 'count' in fields:
+            out.append(f"count={rec['count']}")
+        if 'expr' in rec and (not fields or rec['expr'] in fields):
+            out.append(f"{rec['expr']} first={rec['first']} last={rec['last']}")
+        if not fields or 'callers' in fields:
+            out.append(f"callers={rec['callers']}")
+        return ' '.join(out)
     for k in ('ecx', 'eax', 'edx'):
         if k in rec and (not fields or k in fields):
             out.append(f'{k}={rec[k]:08X}')
@@ -176,13 +187,21 @@ def main(argv=None):
     if a.cmd == 'fields':
         seen = {}
         for r in recs:
-            d = seen.setdefault((r['addr'], r['kind']), [0, []])
+            d = seen.setdefault((r['addr'], r['kind']), [0, [], 0])
             d[0] += 1
-            for k in list(r['mem']) + list(r['str']) + list(r['st']):
+            if r['kind'] == 'count':
+                d[2] += r['count']
+                keys = ['count'] + ([r['expr']] if 'expr' in r else []) + ['callers']
+            else:
+                keys = list(r['mem']) + list(r['str']) + list(r['st'])
+            for k in keys:
                 if k not in d[1]:
                     d[1].append(k)
-        for (addr, kind), (n, ks) in sorted(seen.items()):
-            print(f'{addr:08X} {kind}: {n} hit(s); {" ".join(ks)}')
+        for (addr, kind), (n, ks, hits) in sorted(seen.items()):
+            if kind == 'count':
+                print(f'{addr:08X} count: {n} frame(s), {hits} hit(s); {" ".join(ks)}')
+            else:
+                print(f'{addr:08X} {kind}: {n} hit(s); {" ".join(ks)}')
         return 0
     lo, hi = 0, 1 << 32
     if a.frames:

@@ -91,6 +91,30 @@ class ShowTests(unittest.TestCase):
                 probelog.main(['fields', d])
             self.assertIn('0072AFF0 at: 1 hit(s); edi ebp-34 edi+60 ecx+99 st0', out.getvalue())
 
+    def test_show_and_fields_on_count_lines(self):
+        count = ('frame 19621 count 2181 at 00A28A36 first m eax+14=b0344819 last m eax+14=61c4f53c callers 9fbadf2d\n'
+                 'frame 19622 count 6 at 00A28A36 first m eax+14=61c4f53c last m eax+14=0029e2c0 callers 00000001\n'
+                 'frame 19623 count 3 at 00401000 callers 0badf00d\n')
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'fpuwatch.log'), 'w', encoding='latin1') as f:
+                f.write('probe 00A28A36: patched\n' + count)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                probelog.main(['show', d, '--frames', '19621-19623'])
+            lines = out.getvalue().splitlines()
+            self.assertEqual(lines[0], '19621 count 00A28A36 count=2181 eax+14 first=b0344819 last=61c4f53c callers=9fbadf2d')
+            self.assertEqual(lines[2], '19623 count 00401000 count=3 callers=0badf00d')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                probelog.main(['show', d, '--at', 'A28A36', '--field', 'count'])
+            self.assertEqual(out.getvalue().splitlines(), ['19621 count 00A28A36 count=2181', '19622 count 00A28A36 count=6'])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                probelog.main(['fields', d])
+            text = out.getvalue()
+            self.assertIn('00A28A36 count: 2 frame(s), 2187 hit(s); count eax+14 callers', text)
+            self.assertIn('00401000 count: 1 frame(s), 3 hit(s); count callers', text)
+
 
 if __name__ == '__main__':
     unittest.main()

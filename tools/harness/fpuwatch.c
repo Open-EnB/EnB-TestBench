@@ -57,9 +57,13 @@
 **                                            first ':M' expression's value at the frame's first and last hit (e.g. the
 **                                            CRT rand() seed: retail A28A36=8b481469c9fd430300:C:Meax+14) and an FNV-1a
 **                                            of the words at esp in hit order (exe-specific: callers, not comparable
-**                                            across exes). Written when a later frame hits, and at exit
+**                                            across exes). Written at the main thread's Present of that frame (so a
+**                                            ':W' window's last frame too, and a client killed with taskkill /F loses
+**                                            nothing), else at the next hit or at exit; within the 20000-line cap
 **                                            ':QEXPR=HEX' (up to 4): only the hits where the DWORD EXPR reads equals HEX
-**                                            (e.g. one colour's input bits inside a function called 10000 times)
+**                                            (e.g. one colour's input bits inside a function called 10000 times). HEX
+**                                            is one or more hex digits up to the option's end; anything else is
+**                                            logged as 'is not EXPR=HEX: ignored'
 **                                            A probe's BYTES must be whole, position-independent instructions (no
 **                                            relative jump or call: they run from a copy) and no other code may jump
 **                                            into them past ADDR (the bytes after the first 5 become int3).
@@ -309,6 +313,8 @@ void Fpuwatch_Device(const char *what, DWORD flags, HRESULT hr, DWORD ra, WORD b
 	Fpuwatch_Check(what, ra);
 }
 
+static void Count_Flush_Done(unsigned long frame);
+
 void Fpuwatch_Present(unsigned long frame, DWORD ra)
 {
 	char a[48];
@@ -324,6 +330,7 @@ void Fpuwatch_Present(unsigned long frame, DWORD ra)
 		}
 	}
 	Fpuwatch_Check("Present", ra);
+	if (tid == MainTid) Count_Flush_Done(frame);
 	if (tid == MainTid && (frame == 1 || frame % 50 == 0)) Line("frame %lu %s\n", frame, Say_Word(a, Fpuwatch_Word()));
 }
 
@@ -458,10 +465,26 @@ static int Say_Stack(char *out, const DWORD *sp)
 	return n;
 }
 
-/* ':C': the summary line of the frame counted so far */
+static void Count_Flush(Probe *p);
+
+/* ':C' probes, at the main thread's Present of frame (whose own code has run): each completed frame's line now, not at
+   the next hit (a ':W' window's last frame) or at exit (taskkill /F skips DLL_PROCESS_DETACH) */
+static void Count_Flush_Done(unsigned long frame)
+{
+	int k;
+	for (k = 0; k < ProbeCount; k++)
+		if (Probes[k].count && Probes[k].chits && Probes[k].cframe <= frame) Count_Flush(&Probes[k]);
+}
+
+/* ':C': the summary line of the frame counted so far (the count's, capped at PROBE_DEREF_LINES lines) */
 static void Count_Flush(Probe *p)
 {
 	if (!p->chits) return;
+	if (p->lines >= PROBE_DEREF_LINES) {	/* capped: nothing more, also not at exit or Present */
+		p->chits = 0;
+		return;
+	}
+	p->lines++;
 	if (p->mems && p->cvalid)
 		Line("frame %lu count %lu at %08lX first m %s=%08lx last m %s=%08lx callers %08lx\n", p->cframe, p->chits, p->addr,
 			p->mem[0].text, p->cfirst, p->mem[0].text, p->clast, p->ccallers);
@@ -493,10 +516,8 @@ static void __cdecl Probe_Hit(int i, DWORD *regs, unsigned char *fx)
 		int k, ok;
 		if (tid != MainTid) { SetLastError(err); return; }		/* the main thread's hits only */
 		ok = p->mems ? Mem_Read(&p->mem[0], regs, &v) : 0;
-		if (p->chits && frame != p->cframe) {
-			if (p->lines < PROBE_DEREF_LINES) { p->lines++; Count_Flush(p); }
-			else p->chits = 0;
-		}
+		if (p->chits && frame != p->cframe) Count_Flush(p);
+		if (p->lines >= PROBE_DEREF_LINES) { SetLastError(err); return; }		/* capped: stop counting */
 		if (!p->chits) { p->cframe = frame; p->cfirst = v; p->ccallers = 2166136261UL; p->cvalid = ok; }
 		p->chits++;
 		p->clast = v;
@@ -738,10 +759,13 @@ void Fpuwatch_Patch(void)
 				else if (p && kind == 'K') p->scan = 1, p->every = 1;
 				else if (p && kind == 'C') p->count = 1, p->every = 1;
 				else if (p && kind == 'Q' && p->conds < 4) {
-					char *eq = q + 2;
+					char *eq = q + 2, *vend = NULL;
+					DWORD val = 0;
 					while (eq < e && *eq != '=') eq++;
-					if (eq < e && Mem_Parse(&p->cond[p->conds], q + 2, (int)(eq - (q + 2)))) {
-						p->condval[p->conds++] = strtoul(eq + 1, NULL, 16);
+					if (eq < e && eq + 1 < e && isxdigit((unsigned char)eq[1])) val = strtoul(eq + 1, &vend, 16);
+					if (vend == e && Mem_Parse(&p->cond[p->conds], q + 2, (int)(eq - (q + 2)))) {
+						p->condval[p->conds] = val;		/* the value first, then the count that makes it live */
+						p->conds++;
 						p->every = 1;
 					}
 					else Line("probe %08lX: ':Q%.*s' is not EXPR=HEX: ignored\n", at, (int)(e - (q + 2)), q + 2);
