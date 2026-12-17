@@ -83,6 +83,7 @@ class Schedule:
         self.end = 0                # the last scheduled frame
         self.first = None           # the first input frame since e2e reset it (a result's frame_input)
         self.exact = False          # the next step's target is the anchor itself (wait-since)
+        self.locked = False         # manual(): the limit moves only by allow() (framepilot.py's lock-step)
 
     def env(self):
         return {'D3D8SHOT_QUEUE': self.queue, 'D3D8SHOT_STAMPS': self.stamps, 'D3D8SHOT_FRAMEMAP': self.name}
@@ -107,7 +108,7 @@ class Schedule:
 
     def release(self):
         """The hold's limit for the schedule as it stands: due() - 1, and inside a wait the client's frame + lease."""
-        if not self.hold:
+        if not self.hold or self.locked:
             return
         lim = self.due() - 1
         if self.waits:
@@ -126,6 +127,27 @@ class Schedule:
 
     def leave_wait(self):
         self.waits -= 1
+        self.release()
+
+    @contextlib.contextmanager
+    def manual(self):
+        """The limit moves only by allow() meanwhile: framepilot.py holds the client frame by frame (a step that steers
+        by the camera). Afterwards the schedule's own limit again."""
+        self.locked = True
+        try:
+            yield
+        finally:
+            self.locked = False
+            self.release()
+
+    def queue_lines(self, lines, last):
+        """Queue lines ('m FRAME HWND MSG WPARAM LPARAM') already made, LAST their last frame (framepilot.py)."""
+        if lines:
+            self._write(lines)
+            self.end = max(self.end, last)
+            if self.first is None:
+                self.first = int(lines[0].split()[1])
+        self.exact = False
         self.release()
 
     @contextlib.contextmanager

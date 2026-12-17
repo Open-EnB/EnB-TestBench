@@ -678,3 +678,188 @@ went in at a later frame, a different one in every run. Serially the client was 
 never showed; any load spike could have shown it.
 
 The hold closes it. This branch first had its own (the client held at the frame e2e had read up to, plus the offset); main's hold (builder jitter, merged 2026-12-16: `framesched.py`, d3d8shot.c `Hold_Wait`, the limit `due() - 1` outside a wait and the client's frame + 30 inside one) solves the same lateness for the serial runs' one-frame jitter and is the one kept: the parallel proofs below ran on it. detrun's health line counts e2e's late steps and the holds given up (`schedule: hold after frame N given up` in d3d8shot.log) with the barrier timeouts and lost gate bytes; each is 0 in a sound run.
+
+## 12. The live sets on the test server (phase 8)
+
+The live sets (test-plan section 4.11: the station sets sb_*, the space sets sp_*, the creation and account screens
+ui_*) ran on the real clock against the local Net-7 through antprox. Phase 8 moves them here, under `--det`, so that
+retail against retail is exact and another client is compared byte for byte. Two things stood between them and
+`--det`, and both are changed:
+
+1. **The server.** Net-7 is not deterministic and its state drifts (B-08: the database between runs, the job board,
+   mob death distance, tick timing, server-side randomness in loot and combat).
+2. **The pilot steps.** `walk-to`, `face`, `hold`, `rdrag`, `pose-mark` and `expect-pose` steer by the proxy's camera
+   file on the real clock and post their input at once (`e2e.Pilot`), so where each input lands depends on the host's
+   pace (test-plan section 2.3). Every station set walks (`_sb_home`), and sp_flight steers. B-31 was the same kind of
+   fault one level down: antprox placed ours' inputs by the wire's estimate and retail's at its own frames.
+
+### The choice: recorded conversations, keyed on the client's messages (the plan's option (c), mostly (a))
+
+The server side of a live scenario is a **recording of one run against Net-7, played back keyed on the client's
+messages**; the test server's own scripts answer only what a recording cannot hold (the login and character select,
+the master's redirect, the clock, the log-off). Not an emulation of Net-7's features.
+
+Why, from the old store's live runs (`C:\EnBDevelopment\baselines`, retail-249f8524, station and space sets of
+2026-12-14 / 15, their antprox logs):
+
+- **Station sets are request and answer.** sb_talk: STARBASE_REQUEST -> TALK_TREE; SELECT_TALK_TREE -> TALK_TREE_ACTION
+  (and TALK_TREE, AUX_DATA). sb_buysell: the vendor's TALK_TREE_ACTION brings 46 ITEM_BASE and AUX_DATA; each
+  INVENTORY_MOVE brings AUX_DATA, MESSAGE_STRING, PRIORITY_MESSAGE, CLIENT_SOUND. Room changes and the avatar's
+  position reports (STARBASE_AVATAR_CHANGE, 54-119 a scenario) get no answer. Net-7 says nothing by itself in a
+  starbase but for its time sync.
+- **Space sets are not.** sp_warp's 10 s: 70 ADVANCED_POSITIONAL_UPDATE, 20 OBJECT_EFFECT, 19 OBJECT_TO_OBJECT_EFFECT,
+  17 CLIENT_DAMAGE, 17 linked effects, 21 AUX_DATA: a mob attacking on Net-7's own ticks, the warp's positions on
+  its clock, combat rolls. Emulating that (b) means rewriting Net-7's combat, effects, movement and item logic per
+  set, with its randomness, and every set has some (vendors' item tables, jobs, refining and manufacturing results,
+  talk trees, gates, docking, landing): months, and a second implementation whose differences from Net-7 would show
+  as differences in what the client draws. A recording holds all of it as Net-7 sent it once, randomness included:
+  the roll is pinned by being recorded.
+- **What the client sends under `--det` repeats.** The control runs of phases 3S-6 give the same client messages
+  every run (test-server.md section 10: every byte but the masked garbage); a recording keyed on them is answered
+  the same way every run.
+
+**How the recording is keyed.** The client's messages in the recording are sorted into:
+- *triggers*, every client message but the ones below: each one in the replay is matched to the next recorded
+  trigger with its opcode, and releases the server messages that followed that trigger in the recording (up to the
+  next trigger), each at its recorded delay after it on TestClock (so under the gate: at a fixed virtual time after
+  the client's message, whatever the host's pace);
+- *chatter*, never matched: STARBASE_AVATAR_CHANGE (the avatar's position, 0x9D / 0x9E) and DEBUG by default, more by
+  a recording's `chatter` line;
+- *scripted*: REQUEST_TIME (answered with the recorded server clock plus TestClock since LOGIN, as section 5's
+  world does; the recording's own answers are dropped) and LOGOFF_REQUEST (LOGOFF_CONFIRMATION). The session's first
+  CLIENT_SET_TIME carries this client's LOGIN time, as section 5's.
+- LOGIN begins the next recorded sector session; what followed the recorded LOGIN is the entry.
+
+**A client message the recording does not have.** Matching is in order, by opcode; the payload is compared and a
+difference only noted in the server's log (`conversation: SELECT_TALK_TREE is trigger 3: 4 replies; 2 of 12 bytes
+differ from the recording's, the first at 4`). A trigger with the next recorded trigger's opcode takes it. One that
+repeats the last matched trigger with the same payload (a click repeated until its answer came) is a *repeat* and
+gets nothing, as Net-7 answered it once in the recording. Otherwise up to `lookahead` (8) recorded triggers may be
+passed over to reach one of its opcode (the recording had a repeat this run does not), preferring the one whose
+payload is the client's; the passed ones' answers are never sent, and the log names them. Anything else is *not in
+the recording* and gets no answer: the scenario then fails at its next wait, or the comparison shows it. So:
+- **retail against retail** under `--det`: the same messages, the same matches, the same answers at the same virtual
+  times: exact, or a determinism leak to attribute (test-plan section 2.4);
+- **client-exact or the transitional client**: a message it sends differently is matched by opcode all the same and
+  its difference is in the packet comparison (the client's message is compared both ways, as for every scenario on
+  this server); a message retail never sent, or one missing, shows as a passed or unexpected trigger in the server's
+  log and as a DIFF. The recording is retail's: it is the oracle for what the server says, as retail is for what the
+  client does. A client that leaves the recorded path is a finding, not a recording to make again.
+- **the old verdicts' faults**: Net-7's drift (B-08) and its timing are out (the recording is fixed; Net-7 runs only
+  to make a recording, from the store's database state, put back before each recording run as e2e's `--db-snapshot`
+  does); antprox's input placement (B-31) is out (no antprox in the replayed run; the input is by frame).
+
+**What the recording is made from.** `e2e.py --live --retail --db-snapshot N --antprox-arg=/DUMP:0000,...,00ed run
+SCN` against Net-7 as the old runs were (the real clock, the old live Pilot): antprox-rs's `/DUMP` (RS27) logs every
+message's payload on the sector link both ways, the server's as the client received them (after antprox's
+mitigations). `conv_from_antprox.py` writes the conversation: `conv 1`, `session LABEL SECTOR`, `MS c>s|s>c 0xOP NAME
+HEX` (ms since the session's LOGIN, antprox's clock), antprox's own Net-7 messages (0x2000 up) left out. One
+recording per scenario: each scenario is its own session on the test server (`--testserver live/SCN`), so no
+scenario's state depends on another's (the old sets chained them: sb_refinery made the Iron sb_buysell sold).
+Recorded on the real clock, the client's chatter and the timing of its requests differ from a `--det` run's; the
+triggers and their order do not, which is what the keying needs (a client message whose count varied with the
+real clock, the click-untils, is what the repeat and pass-over rules are for).
+
+**The database-state inputs** (`inputs/db` in the store) stay: they are what a recording is made from, and
+`slots_from_db.py` makes character select's slots (`scenarios/live.ini`) from them as Net-7's AccountManager builds
+its avatar list. The conversations go to the store as inputs (`inputs/conversations/SCN.conv`, hashed in its
+manifest as `baseline.py inputs` does for the rest); until then they are under `.work/testserver/conv/`.
+
+**The pilot steps by frame** (`framepilot.py`). Under the frame schedule the pilot steps run in lock-step with the
+client: the client is held at an even frame F (the hold, `framesched.Schedule.manual`: the limit moves only by the
+pilot), the camera file then holds F's view (d3d8shot.c writes it at every even Present, before the hold), the loop
+decides from that pose, its input is queued for F + 1 and the client let go to the next even frame it must see. The
+loops are `e2e.Pilot`'s with every duration a count of frames; `face`'s shortest pulse is 4 frames with a smaller
+offset (Pilot's 0.04 s at the full offset would be 2 frames and 8 degrees). The step's end is the anchor of the next
+step. `hold VK until SOURCE PATTERN` on the client's messages (no frame stamp) checks with the client held after
+50 ms of real time. `ENB_E2E_FRAMEPILOT=0` keeps the live loops. `test_framepilot.py` drives it against a simulated
+avatar (arrival, the same input in two runs).
+
+**Pieces**: `src/conversation.{h,cpp}` (the script: loading, trigger groups, matching; `testserver_conv_test`),
+`src/conv_controller.{h,cpp}` (the sector's side: matches, replies on TestClock, the scripted answers, a log line per
+match, pass, repeat and surprise), `scenarios/live.ini` + `run.py`'s `live/NAME`, `conv_from_antprox.py`,
+`slots_from_db.py`, `tools/harness/framepilot.py`. The server's log is in the antreplay format ('received NAME' /
+'sent NAME'), so the live scenarios' steps match it as they matched antprox's named lines.
+
+**Two corrections from the first runs.**
+- *The entry goes at once.* Replayed at their recorded delays, LOGIN's replies arrived on the virtual clock later
+  than the client's load wanted them (their pacing was Net-7's packet pump on the real clock). The recorded entry, up
+  to START, is now sent at once, as section 5's world is; what follows START keeps its delays from START.
+- *The ticket is Net-7's bytes.* The client names its options file by the id it reads from its ticket
+  (`player117440576_options.ini`: Net-7 writes 0x40000007 big-endian, the client reads 0x07000040). `_login_space`
+  waits for that file, so the live account's tickets carry Net-7's bytes (`TicketCharacterId`, slots_from_db.py).
+  Before that, every sp_* run read `player73741831_options.ini` and failed at the login.
+
+### What is still not exact, attributed (2026-12-16)
+
+None of these comes from the test server: in each pair the server's log is the same line for line, time column
+included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the proxy's `input:` lines) are the same.
+
+1. **The station's avatars draw in one of two orders** (sb_buysell; 2 of 4 retail runs each way in the first runs,
+   client-exact too). In the shots where Zanor and an NPC both show, five draws (the two avatars' skins,
+   `ambodytex0000` / `ambodytex0400` from mixfile_art_14, and an environment map) come in another order. The pixels
+   are equal. The order is the skin renderer's visible texture categories
+   (`DX8SkinFVFCategoryContainer::Render`, ww3d2/dx8renderer.cpp: `Add_Render_Task` appends a category as its first
+   mesh renders), so it follows the order in which the scene visits the two avatars. That order varies between runs
+   with nothing outside the client varying. This is the census's open question ("scenes with many objects of one
+   kind ... stations with NPCs, where a sort by pointer would first show"), now shown. Not yet found: which container
+   orders the station's avatars.
+2. **Quiet waits anchored on the loader thread's file opens** (sb_talk, sp_warp's login under a loaded host). At the
+   login screen (frame 195/196) and when the talk window opens (frame 5040), the texture loader thread's
+   `CreateFileA` lines are stamped a frame apart from run to run (it runs on real time; the loader barrier gates
+   its *results*, not its file opens). `wait-quiet proxy` counts those lines, so its anchor moves (316 against 330;
+   5126 against 5132) and every step after it moves too. It shows mostly under load: in 96 runs with 9 clients on
+   the host, the login shot was at frame 967 in 95; with 13 clients (another builder's 4 beside these 9) it fell
+   anywhere from 899 to 976. A fix belongs in the proxy's quiet signature (main-thread lines only). It would move
+   the anchors of stored runs too, so it is left for review.
+3. **sp_flight's warp end**: the server's log (with time) and every input and anchor are equal in three runs, but
+   the `warped` shot (draw 7's world matrix, 0.70161 against 0.70182) and a music `pause` event (frame 11538, 11539,
+   11547) differ. Candidate: Miles' status and end-of-sound callbacks, still on real time (C-AUD-6, test-plan
+   section 2.2). Not proven.
+4. **sp_land, sp_land_pld: unread texture-matrix garbage.** Draw 42 (the launch pad's and the surface's effect) sets
+   stage 1's texture transform with D3DTTFF_COUNT2 and camera-space-position texgen, so the device reads the matrix's
+   first two columns only. The unwritten elements m[2], m[6], m[10], m[11], m[14], m[15] hold pointer-like stack values
+   (0x07xxxxxx, 0x0cxxxxxx) that change from run to run; the pixels are equal. That is garbage the client never reads.
+   A draw-log rule for the unread columns of a COUNT2 texture matrix would need review (section 10's rule for masks):
+   not added.
+5. **A comparison fault, fixed (logcmp.py).** The server's own loopback address was masked in every payload, and a
+   recorded ITEM_BASE (sb_vendor) holds `04 00 00 7f` by chance: masked in the run whose server sat at 127.0.0.4 and
+   not in the other, it read as a difference in a message the server sent. The address is now masked only in
+   GLOBAL_AVATAR_LIST and CLIENT_REDIRECT, byte-aligned. Stored runs are unaffected (none held such bytes).
+
+Not moved, each for its own reason:
+- **sb_vault_ops**: the vault's withdraw drag (`down`, a quiet wait, `up` 90 frames later) sends no INVENTORY_MOVE
+  under `--det`, in every run; the deposit drag before it does. The drag's input timing under the frame schedule is to
+  be looked at; written, not stored before either.
+- **sp_land_cam7, sp_land_pld_all**: their recordings failed on Net-7 (a CAMERA_CONTROL payload and a
+  SERVER_HANDOFF that need a Net-7 change, test-plan section 4.11).
+- **ui_chardecal_secret**: every client crashes in the decal library (its expected result); no exact baseline is
+  stored for a crash.
+- **ui_charcreate, ui_charname, ui_charcreator**: character creation needs the global server's answers recorded
+  (Net-7's name refusals), the created character's entry, and the Creator's `Avatar<N>.dat`; `ts_charcreate` covers
+  UI-01's path. Not started.
+
+### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
+
+Recordings: 34 runs against Net-7 (one each, `--db-snapshot` 6 or 7, Net-7 restarted after each space run). Stored:
+`baseline.py capture` (two retail runs each, compared exactly), store commit d76f33d. client-exact: one run each,
+`baseline.py verify --exact --run` against the stored runs.
+
+| Scenario | Retail x2 | client-exact against the store | Stored |
+|---|---|---|---|
+| sb_talk, sb_dismantle, sb_emote, sb_jobs, sb_jobs_fixed, sb_manufacture, sb_manufacture_make, _sb_manufacture_exit, sb_refinery, sb_vault | SAME | SAME | yes |
+| sb_emote_dock | SAME | LOGIN byte 128 only (EnB#703; its second LOGIN, after undocking, falls in its own steps) | yes |
+| sb_rooms | SAME (after one retry: the first pair diverged in the walk, item 2 above) | not run | yes |
+| sb_buysell, sb_jobs_accept, sb_vendor | DIFF: the avatars' skin draw order (item 1); within one order SAME | SAME within the same order (sb_buysell, detrun) | no |
+| sb_vault_ops | the scenario fails (the withdraw drag) | - | no |
+| sp_warp, sp_flight, sp_chat_private, sp_galaxymap | SAME | SAME | yes |
+| sp_dock, sp_gate, sp_starmap | SAME | LOGIN byte 128 only | yes |
+| sp_land, sp_land_pld | DIFF: unread texture-matrix garbage (item 4) | - | no |
+| sp_nexttarget, sp_combat | not usable: a late step after a shot, every run (below) | - | no |
+| ui_account | SAME | LOGIN byte 128 only | yes |
+| ui_chat_rejoin, ui_cargo_equip, ui_chardecal_swatch | SAME | SAME (ui_chat_rejoin not run) | yes |
+
+**The late step** (sp_nexttarget, sp_combat): `shot mob_targeted` at frame 2322, then `click ... until` targets 2325
+and the client is already at 2325 in every run, so detrun counts a late step and no verdict is drawn. A click-until
+directly after a shot (GAP 3 frames) meets the until-loop's wait lease before its first post; it is the harness's
+schedule, not the server. Open.

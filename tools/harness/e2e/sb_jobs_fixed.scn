@@ -15,7 +15,7 @@ key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/testjobs'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
 wait-quiet proxy 1.0 within 20
 # room 1: the door to room 3 at -44,80
 walk-to -47,40
@@ -78,7 +78,7 @@ key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/testjobs off'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
 wait-quiet proxy 1.0 within 20
 # back to room 3's door, then home
 walk-to -40.9,-6.5

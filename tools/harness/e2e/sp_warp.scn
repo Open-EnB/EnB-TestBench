@@ -18,33 +18,33 @@ key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/createmob 1993'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
-wait-event antprox 'sent CREATE$' within 15
-wait-event antprox 'sent RELATIONSHIP$' within 15
-key 0x45 until antprox 'received REQUEST_TARGET$' every 1.5 within 20
-wait-event antprox 'sent SET_TARGET$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
+wait-event antprox 'sent CREATE\b' within 15
+wait-event antprox 'sent RELATIONSHIP\b' within 15
+key 0x45 until antprox 'received REQUEST_TARGET\b' every 1.5 within 20
+wait-event antprox 'sent SET_TARGET\b' within 10
 click 865,960
-expect-event antprox 'received SKILL_ABILITY$' within 10
+expect-event antprox 'received SKILL_ABILITY\b' within 10
 alive 1
 shot skill_1s
 alive 2
 shot skill_3s
 # the nearest nav point, the next one twice (Nav Group Shrine, about 55k), then the warp
-key 0x57 until antprox 'sent SET_TARGET$' every 1.5 within 15
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 shot nav_target
 pose-mark
 key 0x51
-expect-event antprox 'received WARP$' within 10
+expect-event antprox 'received WARP\b' within 10
 alive 3
 shot warping_3s
 alive 5
 shot warping_8s
-wait-event antprox 'sent WARP_INDEX$' within 90
+wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 shot warped
 expect-no CRASH

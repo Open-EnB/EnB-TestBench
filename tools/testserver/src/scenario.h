@@ -31,6 +31,9 @@ struct Scenario {
     bool replay_log_format = false;  // [Replay] LogFormat=antreplay: log lines match antreplay's events
     int auto_play = 0;               // [Replay] AutoPlay=N: start recording N on first LOGIN
     std::vector<RecordingSpec> recordings;
+    std::string conversation;                 // [Conversation] File: a recorded conversation (conversation.h)
+    std::vector<std::uint16_t> chatter;        // [Conversation] Chatter: more client opcodes that trigger nothing
+    int lookahead = 8;                         // [Conversation] Lookahead: recorded triggers a match may pass over
     enb::GlobalLoginPacket login;
     enb::GalaxyInfo galaxy; // address filled from the server's bind address
     std::array<enb::AvatarSlot, enb::avatar_list_slots> slots{};

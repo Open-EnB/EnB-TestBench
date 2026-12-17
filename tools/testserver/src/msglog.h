@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -38,6 +39,8 @@ private:
 [[nodiscard]] std::string hex(std::span<const std::uint8_t> bytes);
 // A message's name in the log (the names the server's own messages and the client's answers use; OPCODE_N else)
 [[nodiscard]] std::string opcode_name(std::uint16_t opcode);
+// Names to use first (a recorded conversation's, which come from Net-7's table through the recording's tools)
+void set_opcode_names(const std::map<std::uint16_t, std::string> &names);
 // "NAME (0xOPCODE) N bytes"
 [[nodiscard]] std::string frame_label(std::uint16_t opcode, std::size_t size);
 } // namespace testserver

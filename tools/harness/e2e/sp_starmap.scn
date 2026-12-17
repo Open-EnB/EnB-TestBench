@@ -20,11 +20,11 @@
 name: space: the navigation map and the galaxy map: zoom, pan, pick, the route; open / close cycles and a sector change (SP-05)
 timeout: 600
 include _login_space
-key 0x57 until antprox 'sent SET_TARGET$' every 1.5 within 15
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 click gadget hud.navmap
 expect-event proxy '^input: replayed mouse 0x202 at 140, 946'
@@ -107,7 +107,7 @@ wait-quiet proxy 0.5 within 10
 text '/wormhole 2210'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
-wait-event antprox 'received START_ACK$' within 120
+wait-event antprox 'received START_ACK\b' within 120
 wait-quiet proxy 1.5 within 60
 click gadget hud.navmap
 wait-quiet proxy 1.0 within 15

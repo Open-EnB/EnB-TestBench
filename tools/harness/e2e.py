@@ -169,6 +169,7 @@ import sys
 import time
 
 import detswitches
+import framepilot
 import framesched
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -186,6 +187,8 @@ SOURCES = ('antprox', 'stubs', 'msg', 'proxy', 'files', 'audio', 'any')
 ACTIONS = ('click', 'rclick', 'move', 'down', 'up', 'key', 'keydown', 'keyup', 'text', 'stray')
 # the steps that give the client input (a stray one is dropped by the proxy): a result's tick_input is the first one's
 INPUT_OPS = tuple(op for op in ACTIONS if op != 'stray') + ('walk-to', 'face', 'hold', 'rdrag')
+# the pilot steps in lock-step with the client under the frame schedule (framepilot.py); 0: posted live as before
+FRAME_PILOT = os.environ.get('ENB_E2E_FRAMEPILOT', '1') != '0'
 WALK_KEY = 0x41         # 'A': the starbase's walk key (the user's recording of 2026-11-15)
 
 
@@ -1332,8 +1335,16 @@ class Session:
             self.db_start = set(db_account_avatars(DB_TEST_ACCOUNT))
             self.note(f'db-avatars: account {DB_TEST_ACCOUNT} has avatars {sorted(self.db_start)}')
 
+    def _frame_pilot(self, tick, note):
+        import clientrun
+        client = framepilot.Client(self.sched, self.hwnd, self.camera, tick, self.held, clientrun.key_message)
+        return framepilot.FramePilot(client, note, WALK_KEY)
+
     def _db_avatars(self, name, st):
         """db-avatars: the new characters' rows to db-NAME.sql; the failure text, or None."""
+        if self.db_start is None and getattr(self.args, 'testserver', None):
+            self.note('  db-avatars: skipped on the test server (its characters are the scenario\'s and the recording\'s)')
+            return None
         if self.db_start is None:
             return f'{name}:{st["line"]}: db-avatars needs --live'
         new = sorted(set(db_account_avatars(DB_TEST_ACCOUNT)) - self.db_start)
@@ -1889,6 +1900,30 @@ class Session:
                             ev.unwatch(w_until)
                     else:
                         post(op, st, at=at)
+                elif op in ('pose-mark', 'expect-pose') and sched and FRAME_PILOT:
+                    fail = drain()
+                    if fail:
+                        break
+                    fp = self._frame_pilot(tick, note)
+                    with sched.manual():
+                        fail = fp.start() or fp.still(3.0)
+                    if not fail:
+                        sched.waited(fp.f)
+                        p = fp.pose
+                        if op == 'pose-mark':
+                            self.pose_mark, self.pose_samples = p, []
+                            note(f'  marked at {fp.say(p)} z {p["z"]:.1f} (frame {fp.f})')
+                        elif getattr(self, 'pose_mark', None) is None:
+                            fail = f'{st["line"]}: expect-pose before any pose-mark'
+                        else:
+                            v, at = Pilot.change(self.pose_mark, self.pose_samples + [p], st['kind'])
+                            note(f'  {st["kind"]} {v:.1f} (min {st["min"]:g}; best at {fp.say(at)} z {at["z"]:.1f}; '
+                                 f'now {fp.say(p)} z {p["z"]:.1f}, frame {fp.f})')
+                            if v < st['min']:
+                                fail = (f'{st["line"]}: expect-pose {st["kind"]} {st["min"]:g}: {v:.1f} '
+                                        f'(from {fp.say(self.pose_mark)} to {fp.say(p)})')
+                    else:
+                        fail = f'{st["line"]}: {op}: {fail}'
                 elif op in ('pose-mark', 'expect-pose'):
                     pilot = Pilot(self.hwnd, self.camera, tick, note, self.held)
                     if sched:
@@ -1910,6 +1945,51 @@ class Session:
                         if v < st['min']:
                             fail = (f'{st["line"]}: expect-pose {st["kind"]} {st["min"]:g}: {v:.1f} '
                                     f'(from {pilot.say(self.pose_mark)} to {pilot.say(p)})')
+                elif op in ('walk-to', 'face', 'hold', 'pose', 'rdrag') and sched and FRAME_PILOT:
+                    fail = drain()              # camera feedback loops, in lock-step with the client (framepilot.py)
+                    if fail:
+                        break
+                    ev.poll()
+                    self.mark = ev.total
+                    ev.mark_epoch()
+                    fp = self._frame_pilot(tick, note)
+                    samples = getattr(self, 'pose_samples', None)
+                    sample = (lambda p: p is not None and samples is not None and samples.append(p))
+                    with sched.manual():
+                        fail = fp.start()
+                        if not fail and op not in ('hold', 'rdrag', 'pose'):
+                            fail = fp.still()
+                        if fail:
+                            pass
+                        elif op == 'rdrag':
+                            fail = fp.rdrag(st['x'], st['y'], st['secs'], sample)
+                        elif op == 'hold' and 'secs' in st:
+                            fail = fp.hold_for(st['vk'], st['secs'], sample)
+                        elif op == 'walk-to':
+                            fail = fp.walk_to(st['to'][0], st['to'][1], st['tol'], st['within'])
+                        elif op == 'face':
+                            fail = fp.face(st['to'][0], st['tol'], st['within'])
+                        elif op == 'pose':
+                            note(f'  pose: {fp.say()} (frame {fp.f})')
+                        else:
+                            w = ev.watch(st['source'], st['pattern'], self.mark)
+                            try:
+                                def line_seen(w=w):
+                                    ev.poll()
+                                    return w.hit is not None
+                                fail = fp.hold_until(st['vk'], line_seen, st['within'])
+                                if fail:
+                                    fail = (f'hold 0x{st["vk"]:X}: no {st["source"]} line {st["pattern"].pattern!r}: '
+                                            + fail)
+                            finally:
+                                ev.unwatch(w)
+                    if fail and not fail.startswith(('hold ', 'walk-to', 'face')):
+                        fail = f'{st["line"]}: {op}: {fail}'
+                    if fp.f is not None:
+                        sched.waited(fp.f)
+                    self.mark_time = ev.now()
+                    ev.poll()
+                    self.drawn_after = max(self.mark, ev.input_n + 1)
                 elif op in ('walk-to', 'face', 'hold', 'pose', 'rdrag'):
                     fail = drain()              # camera feedback loops: posted live, not by frame
                     if fail:
@@ -3295,6 +3375,10 @@ def main(argv=None):
         print(f'e2e: --db-snapshot: ' + ('the schema' if args.db_snapshot == DB_SNAPSHOT_SCHEMA else
                                           f'avatar {args.db_snapshot}') + f' saved to {snap}', flush=True)
     sqls = [q for sc in scs for q in sc.get('db_sql', [])]
+    if sqls and args.testserver:
+        # the database state a db-sql line sets was the recording's (docs/test-server.md section 12)
+        print(f'e2e: {len(sqls)} db-sql line(s) not run: the test server plays what Net-7 sent with them', flush=True)
+        sqls = []
     if sqls and snap is None:
         print('e2e: a db-sql header needs --live --db-snapshot (its restore undoes the statement)')
         return 2

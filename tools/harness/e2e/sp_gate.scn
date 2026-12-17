@@ -13,33 +13,33 @@
 name: space: fly to the Saturn gate and jump (SP-01)
 timeout: 420
 include _login_space
-key 0x57 until antprox 'sent SET_TARGET$' every 1.5 within 15
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 shot gate_target
 key 0x51
-expect-event antprox 'received WARP$' within 10
-wait-event antprox 'sent WARP_INDEX$' within 120
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 120
 wait-quiet proxy 1.0 within 20
 shot at_gate
-click 1238,672 until antprox 'received ACTION$' every 3 within 60
-expect-event antprox 'sent ACTIVATE_NEXT_RENDER_STATE$' within 10
-wait-since antprox 'sent ACTIVATE_NEXT_RENDER_STATE$' 3
+click 1238,672 until antprox 'received ACTION\b' every 3 within 60
+expect-event antprox 'sent ACTIVATE_NEXT_RENDER_STATE\b' within 10
+wait-since antprox 'sent ACTIVATE_NEXT_RENDER_STATE\b' 3
 shot gate_open
-wait-event antprox 'sent CAMERA_CONTROL$' within 30
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
 wait-event antprox 'sent SERVER_HANDOFF' within 30
 move 1000,880
-wait-event antprox 'received START_ACK$' within 120
-wait-event antprox 'sent CAMERA_CONTROL$' within 30
-wait-since antprox 'sent CAMERA_CONTROL$' 1
+wait-event antprox 'received START_ACK\b' within 120
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
+wait-since antprox 'sent CAMERA_CONTROL\b' 1
 shot saturn_entry
-wait-since antprox 'sent CAMERA_CONTROL$' 6
+wait-since antprox 'sent CAMERA_CONTROL\b' 6
 shot saturn
 expect-no CRASH

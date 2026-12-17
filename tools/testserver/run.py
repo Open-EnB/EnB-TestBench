@@ -34,9 +34,39 @@ CMAKE_CANDIDATES = (
 )
 
 
+CONV_DIR = os.path.join(REPO, '.work', 'testserver', 'conv')
+
+
+def conversation_file(name):
+    """A recorded conversation (docs/test-server.md section 12): .work/testserver/conv/NAME.conv, else the store's
+    inputs/conversations/NAME.conv."""
+    local = os.path.join(CONV_DIR, name + '.conv')
+    if os.path.isfile(local):
+        return local
+    import machine
+    store = os.path.join(machine.get('baselines'), 'inputs', 'conversations', name + '.conv')
+    if os.path.isfile(store):
+        return store
+    raise SystemExit(f'{name}: no recorded conversation ({local} or {store}; conv_from_antprox.py makes one)')
+
+
 def scenario_path(s):
     if os.path.isfile(s):
         return os.path.abspath(s)
+    if '/' in s:
+        # BASE/CONV: the scenario BASE with the recorded conversation CONV on its sector, written to .work
+        base, conv = s.split('/', 1)
+        src = scenario_path(base)
+        out = os.path.join(REPO, '.work', 'testserver', 'scenarios', f'{base}-{conv}.ini')
+        with open(src, encoding='utf-8') as f:
+            text = f.read().rstrip('\n') + '\n\n[Conversation]\nFile=' + conversation_file(conv).replace('\\', '/') + '\n'
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        if not os.path.isfile(out) or open(out, encoding='utf-8').read() != text:
+            tmp = f'{out}.{os.getpid()}.tmp'
+            with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(text)
+            os.replace(tmp, out)
+        return out
     p = os.path.join(HERE, 'scenarios', s if s.endswith('.ini') else s + '.ini')
     if not os.path.isfile(p):
         raise SystemExit(f'{s}: no such scenario (a file, or a name in {os.path.join(HERE, "scenarios")})')
