@@ -52,6 +52,9 @@
 **                   a shot on an event, not at a frame number). A first line 'mark NAME' is a marker instead:
 **                   logged, and passed to the program's exported Stub_Log_Mark when it has one. A first line
 **                   'gadgets ...' is the UI layout query (d3d8shot_ui.c, test-plan C7): its answer file, no shot
+**   D3D8SHOT_CREATOR_DIR a folder: the Character and Starship Creator's Avatar<N>.dat are opened there instead of in
+**                   the machine's Common AppData folder (one per run: the machine's is shared by every client on the
+**                   host); the CreateFileA log line keeps the client's own path
 **   D3D8SHOT_DRAWLOG 1: a trigger shot is taken one frame later, and that frame's draw calls, textures and view
 **                   and projection matrices go to shot_<name>_NNNNN.json beside it (the draw log, below
 **                   Log_Draw; test-plan C3). Off: nothing changes
@@ -2541,12 +2544,34 @@ static void Log_Open(const char *name, DWORD access, DWORD disposition, HANDLE h
 		h == INVALID_HANDLE_VALUE ? "failed" : "ok");
 }
 
+/* D3D8SHOT_CREATOR_DIR: the Character and Starship Creator's files (<Common AppData>\Westwood Studios\Earth and
+   Beyond\Character and Starship Creator\Avatar<N>.dat, read for every empty slot of character select and written by
+   the creation pages) are opened in this folder instead, one per run: the machine's folder is shared by every client
+   on the host, and a file one run leaves there (a creation's, a creator-avatar header's) shows as a character in
+   another's character select (EnB-TestBench #41). The log line keeps the client's own path. */
+static char CreatorDir[MAX_PATH];
+static const char CreatorKey[] = "\\character and starship creator\\";
+static const char *Creator_Path(const char *name, char *out, size_t size)
+{
+	size_t n = sizeof(CreatorKey) - 1, i;
+	if (!name || !CreatorDir[0]) return name;
+	for (i = 0; name[i]; i++) {
+		if (_strnicmp(name + i, CreatorKey, n) == 0) {
+			_snprintf(out, size, "%s\\%s", CreatorDir, name + i + n);
+			out[size - 1] = 0;
+			return out;
+		}
+	}
+	return name;
+}
+
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
 	HANDLE h;
+	char moved[2 * MAX_PATH];
 	FPUWATCH_HOOK("CreateFileA");
-	h = RealCreateFileA(name, access, share, sa, disposition, flags, templ);
+	h = RealCreateFileA(Creator_Path(name, moved, sizeof(moved)), access, share, sa, disposition, flags, templ);
 	Log_Open(name ? name : "(null)", access, disposition, h);
 	return h;
 }
@@ -2999,6 +3024,7 @@ static void Init(void)
 		}
 	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_TRIGGER", Trigger, sizeof(Trigger))) Trigger[0] = 0;
+	if (!GetEnvironmentVariableA("D3D8SHOT_CREATOR_DIR", CreatorDir, sizeof(CreatorDir))) CreatorDir[0] = 0;
 	{
 		DWORD got = GetEnvironmentVariableW(L"D3D8SHOT_TITLE_TAG", TitleTag, 64);
 		if (got == 0 || got >= 64) TitleTag[0] = 0;

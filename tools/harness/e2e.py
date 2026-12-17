@@ -35,8 +35,8 @@ The format (one step a line, '#' comments, shell-style quoting):
     frames: F,F,...               header: shots at these frames, draw-logged (D3D8SHOT_FRAMES, unless the environment
                                   sets it): every run of the scenario takes the same ones
     creator-avatar: SLOT DECAL NAME   header: a Character and Starship Creator file for character select's empty
-                                  slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts,
-                                  the old file put back at the end (UI-01: a Creator character's creation)
+                                  slot SLOT (avatarfile.py: NAME, the ship's decal DECAL) before the client starts, in
+                                  the run's own Creator folder (D3D8SHOT_CREATOR_DIR; UI-01: a Creator character)
     expect-crash: PATTERN         header: the client is to crash (a known crash, ui_chardecal_secret's B-42): the
                                   always-on CRASH check passes the scenario at the first CRASH: line matching PATTERN,
                                   wherever it comes (the steps after it are not run), and fails it on any other CRASH:
@@ -1234,17 +1234,22 @@ class Session:
             if self.inst.name and os.path.exists(tut):
                 os.remove(tut)
                 self.note(f'tutorial: fresh: {tut} removed')
-        # 'creator-avatar': AvatarFileClass (0x78CEE0) reads the Creator's Avatar<N>.dat for an empty slot of the
-        # server's list; the file is the machine's (Common AppData), so close() puts the old one back
+        # The Creator's Avatar<N>.dat (AvatarFileClass 0x78CEE0 reads one for every empty slot of the server's list;
+        # the creation pages write one) live in the machine's Common AppData, shared by every client on the host: a
+        # file one run left showed as a character in another run's character select (EnB-TestBench #41). The
+        # d3d8shot proxy opens them in the run's own folder instead (D3D8SHOT_CREATOR_DIR), empty at the start;
+        # 'creator-avatar' writes its file there.
+        self.creator_dir = os.path.join(self.out, 'creator')
+        os.makedirs(self.creator_dir, exist_ok=True)
         self.creator_slots = []
         for sc in scs:
             if sc.get('creator_avatar'):
                 import avatarfile
                 slot, decal, cname = sc['creator_avatar']
-                avatarfile.write(slot, decal, cname)
-                self.creator_slots.append(slot)
-                self.note(f'creator-avatar: {avatarfile.path_of(slot)}: {cname}, decal {decal}')
+                avatarfile.write(slot, decal, cname, self.creator_dir)
+                self.note(f'creator-avatar: {avatarfile.path_of(slot, self.creator_dir)}: {cname}, decal {decal}')
         env = dict(os.environ)
+        env['D3D8SHOT_CREATOR_DIR'] = self.creator_dir
         if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
             detswitches.turn_on(env)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
