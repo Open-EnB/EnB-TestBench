@@ -37,7 +37,7 @@ plan's section numbers moved: appendix A maps them.
 - **One contract for every client.** Every client under test exposes the same observations through the harness-client
   contract: the shim (the proxies) for binaries we cannot change, a native test layer for EnB-Next. Every oracle states
   how it is observed under the contract, so it survives the port.
-- **Capture once, keep the baseline.** Baselines live in the private store `Open-EnB/baselines` with a manifest that
+- **Capture once, keep the baseline.** Baselines live in the private store `Open-EnB/baselines-det` with a manifest that
   names the client's image, the data, the settings, the machine, the harness commit, the proxies' builds and the
   contract version. Each baseline is three runs, exact against each other.
 - **Usable on any device.** No tool holds a machine's paths (`machine.py`'s config). Comparing a run against the store
@@ -46,8 +46,8 @@ plan's section numbers moved: appendix A maps them.
 - **Target the risk.** A P0 or P1 case names the risky code it reaches (`docs/data/not-exact.md` in EnB: the functions
   that are field-offset, functional or shape).
 - **Two repositories, both in git.** Tools, scenarios, the test server and this plan live here (public). Everything
-  that comes from running the game lives in `Open-EnB/baselines` (private): baselines, manifests, recordings, database
-  snapshots. The game's files go in neither: each device supplies its install and the tools check it by SHA-256.
+  that comes from running the game lives in `Open-EnB/baselines-det` (private): baselines, manifests, recordings,
+  database snapshots. (The older `Open-EnB/baselines` holds the real-clock runs and is to be deleted.) The game's files go in neither: each device supplies its install and the tools check it by SHA-256.
 
 ### The layers of evidence
 
@@ -188,7 +188,7 @@ Built means usable today and covered by `tools/test_*.py`. What is left is named
 
 | ID | Tool | State | What is left |
 |---|---|---|---|
-| C1 | **Baseline store and manifest** (`baseline.py capture / verify / list / compare-runs / verify --exact`, `machine.py`, `battery.py`) | built for the old method; exact comparison built | capture under `--det` (phase 6); the manifest to record the harness commit, the contract version, every proxy's and the test server's build (mss32log and the test server are not recorded today), whether the event log's probe lines were captured (gate G1) |
+| C1 | **Baseline store and manifest** (`baseline.py capture / verify / list / compare-runs / verify --exact`, `builds.py`, `machine.py`) | built: `capture` runs `--det` against the test server, stores only runs that are exact against each other, and records the contract version, the harness commit, every build and the event log's probe lines; no noise.json (`exact.json`); stale builds refused | a second retail data set (EA's); the live sets as they reach the test server |
 | C2 | **Audio log**: the MSS32.DLL proxy (`mss32log.c`, `audiolog.py`) | built; positions, lengths and loops on the virtual clock | status queries and end-of-sound callbacks from the virtual clock, delivered at frame points (C-AUD-6) |
 | C3 | **Draw and camera log per shot** (`D3D8SHOT_DRAWLOG`) | built, with texture matrices | hex floats beside the decimals; the `rgba8` texture hash for converted formats; the semantic draw log (C-DRW-2) |
 | C4 | **Settings and output files** | partly: the settings are read into each manifest | the before / after diff of the instance's output files and settings at a scenario's end (gate G2a, advisory) |
@@ -213,7 +213,7 @@ The old method's tools stay for the old store and become reference-data tools fo
 
 ### 3.3 Still to build, in the order the gates need it
 
-1. The manifest additions and the store captured under `--det` (C1; gate G1).
+1. The third run of each stored retail scenario, and EA's data set as its own reference (gate G1).
 2. The event log's file lines compared per frame (C11; gate G2a); the output-files diff (C4).
 3. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (C8, C11, C18; gate G4).
 4. Test-server scripts for authentication faults and reconnect (C10; gate G3).
@@ -483,9 +483,9 @@ and its image's SHA-256 (the run's manifest); the title bar shows the tag (C13).
 ### 7.2 Baselines
 
 - **Retail** is captured under `--det` into the store (phase 6, gate G1): three runs of every scenario that runs on
-  the test server, exact against each other, for each retail data set kept as its own reference. The store's
-  real-clock runs stay as read-only history for the scenarios not yet moved, and are dropped from a scenario when its
-  `--det` baseline lands.
+  the test server, exact against each other, for each retail data set kept as its own reference. The real-clock runs
+  are in the old store, `Open-EnB/baselines`, not comparable with exact runs; it is to be deleted, and no tool reads it
+  unless named.
 - **client-exact** is compared against retail's baseline, never stored as a baseline itself; every difference is an
   EnB issue.
 - **next-transitional** gets its own baseline under `--det` (gate G2): three runs exact against each other, each

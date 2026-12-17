@@ -1,61 +1,65 @@
-"""The baseline store (docs/test-plan.md C1): retail runs of e2e scenarios kept with a manifest and their measured
-noise in the private repository Open-EnB/baselines, checked out at machine.py's `baselines`.
+"""The baseline store (docs/test-plan.md C1, gate G1): retail runs of e2e scenarios under the deterministic method,
+kept with a manifest in the private repository Open-EnB/baselines-det, checked out at machine.py's `baselines`.
 
-    python tools/harness/baseline.py capture NAME... [--runs 3] [--live [SERVER]] [--db-snapshot [AVATAR]]
-                                     [--instance bl] [--store DIR]
-    python tools/harness/baseline.py capture --set SET [NAME...] [--runs 3] ...     one e2e session a run (a set)
+    python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--store DIR]
+    python tools/harness/baseline.py capture --set SET [NAME...] [--alone NAME...]     SET: one session a run
     python tools/harness/baseline.py verify [NAME...] [--store DIR]
-    python tools/harness/baseline.py verify --run RUN [--client C] [--env E] [--store DIR]
     python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
+    python tools/harness/baseline.py verify --run RUN ...       (of a --det store: the same as --exact)
     python tools/harness/baseline.py compare-runs A B
     python tools/harness/baseline.py list [--store DIR]
     python tools/harness/baseline.py inputs [SET...] [--write] [--save-db] [--apply-db] [--store DIR]
     python tools/harness/baseline.py tools [--add EXE...] [--store DIR]
+    python tools/harness/baseline.py capture --live [SERVER] NAME... --store DIR      the old method (real clock)
 
-Layout of the store:  runs/<client>/<env>/<scenario>/<YYYYMMDD-HHMMSS>/   one stored run (UTC start time):
-    manifest.json, e2e.log, events.log, antprox.out, d3d8shot.log, camera.txt, camera-track.txt (capture
-    --camera-track), messages.log (if any; filtered
-    above MESSAGES_RAW_MAX, the manifest's messages_log),
-    result-<scenario>.json, shot_*.png, packets.json ({scenario: [packets the client sent]}, e2e.sent_packets)
-runs/<client>/<env>/<scenario>/noise.json: every stored run of the scenario against every other (raw shot_diff).
+Layout of the store:  runs/<client>/<env>/<scenario or set>/<YYYYMMDD-HHMMSS>/   one stored run (UTC start time):
+    manifest.json, e2e.log, events.log, testserver.log, d3d8shot.log, d3d8shot_stamps.log (each line with its
+    frame), detclock.json, detclock_frames.txt, detnet.log, camera.txt, messages.log (if any; filtered above
+    MESSAGES_RAW_MAX, the manifest's messages_log), audio-NAME.json, result-<scenario>.json, shot_*.png and .json
+    (the draw logs), packets.json ({scenario: [packets the client sent]}, e2e.sent_packets)
+runs/<client>/<env>/<scenario or set>/exact.json: every stored run of the folder against every other, exactly.
 <client> is retail-<first 8 hex of the exe's SHA-256>; <env> is <machine label>-<W>x<H> (the shots' size).
-.staging/ (git-ignored) holds e2e's session folders while capturing (e2e --out); a failed run stays there.
+.staging/ (git-ignored) holds the session folders while capturing; a run that was not stored stays there.
 
-capture runs the retail client (a copy, D190) through `e2e.py --retail` once per run, one client each, until --runs
-runs passed or one extra attempt failed; only a PASS is stored. With --set the scenarios (none named: e2e's default
-set) run as one e2e session a run, stored as runs/<client>/<env>/<SET>/<run>/ when all passed in that one session
-(manifest: set, order, scenarios; noise.json keyed by scenario, then shot). Each shot's draw log
-(shot_NAME_<frame>.json, d3d8shot D3D8SHOT_DRAWLOG) is kept and compared structurally (the draw-log section). verify checks every stored file against its
-manifest's SHA-256 (a Git LFS pointer is reported as "run git lfs pull"); it needs neither the game nor Windows.
-verify --run compares an e2e run (a session folder, the e2e --out folder: its newest run's session folders, several
-joined by ',', an e2e --manifest file, or a stored run's manifest.json) with the stored runs of the same client and
-env: the verdict, the packets (equal to at least one stored run's) and each shot (its differing cells against the
-best-matching stored run at most noise.json's max for that shot). One line per scenario, SAME, DIFF, NOT COMPARABLE
-or RETAIL-UNSTABLE (the only differences are audio streams / 3D sounds or draw logs the stored retail runs disagree
-on among themselves, leave one out); then every scenario not compared, and why: the run's left out by NAME
-arguments, a stored set's the run has no result for (SKIP under --set). Exit 1 on any DIFF or problem, or a SKIP;
-2 a stale build; 4 RETAIL-UNSTABLE (no DIFF); 3 not comparable (neither); 0 all SAME.
+capture runs the retail client (copies, D190) with e2e.py --det against the test server (DET_SERVERS: the server
+scenario of each e2e scenario; D3D8SHOT_FRAMES from a scenario's frames: header), --runs runs of each unit, up to
+--parallel at once, each in a slot of the client lock with an instance of its own. A unit is one scenario, or with
+--set a set's scenarios in one session a run (none named: e2e's default set
+but the ts_* ones). A run that failed, or let real time in
+(detrun.run_health), is run again (--retries). The runs of a unit are then compared with zero tolerance; only when
+every pair is SAME are they stored (and compared again as stored). A DIFF is reported and nothing of that unit is
+stored. capture refuses a stale or missing proxy, audio log or test server build (builds.py) and an uncommitted
+harness (--allow-dirty). The manifest names the method, the contract version, the harness commit, every build's
+SHA-256, the server scenario, the det switches, the run's health and whether the event log holds the file-probe lines
+(the proxy's CreateFileA lines, contract C-EVT-2).
+
+Exact runs have no spread, so a --det folder has no noise.json: exact.json records that its stored runs are
+identical, and verify checks it covers them. verify checks every stored file against its manifest's SHA-256 (a Git
+LFS pointer is reported as "run git lfs pull"); it needs neither the game nor Windows.
 verify --exact and compare-runs take no tolerance: every shot, draw log, audio item and message must be equal, but
 for the message bytes the client fills with garbage (pktmask.py's table, by message and field, counted on each line;
 docs/test-server.md section 10).
 A build may declare that it differs from retail on purpose (deviations.py: its contract.json, or deviations.json):
 between that build and retail or client-exact, and nowhere else, such a difference reads 'SAME (N declared
 deviation(s))' with the bytes and the client's reference, counted apart from SAME.
-A stored run given as RUN (retail against retail) is left out of the stored runs it is compared with, and its noise
-is measured over the others (scenario_noise, noise.json's rule).
+A stored run given as RUN (retail against retail) is left out of the stored runs it is compared with.
 
-inputs/ holds what a second device needs to repeat a run: captures/ (the replay set antprox /REPLAY reads, machine.py
-`recordings`), records/<YYYYMMDD-HHMMSS>/ (e2e record's tracks), db/ (the test account's row and its avatars'
-restore scripts, content/ scripts; README.md there). inputs/manifest.json: every file's SHA-256 and size, the
-captures' replay ids and the scenarios that use them, a hash per set. `inputs` checks it (verify does too), with
+The old method (capture --live: the local Net-7 server through antprox, on the real clock) writes runs judged by
+their spread (noise.json; verify --run without --exact: SAME, DIFF, NOT COMPARABLE, RETAIL-UNSTABLE). Those are never
+mixed into a --det store, so it needs --store. With --set the scenarios run as one e2e session a run. capture --live
+restores the database state (inputs/db) before each run (--no-db-restore: not), in place through Net7.exe's control
+port, or with a restart (--restart; the default when a scenario is sp_*).
+
+inputs/ holds what a second device needs to repeat a run: captures/ (the replay set, machine.py `recordings`: the test
+server's replays are built from it), records/<YYYYMMDD-HHMMSS>/ (e2e record's tracks), db/ (the test account's row and
+its avatars' restore scripts, content/ scripts; README.md there). inputs/manifest.json: every file's SHA-256 and size,
+the captures' replay ids and the scenarios that use them, a hash per set. `inputs` checks it (verify does too), with
 SET names lists their files; --write rewrites it; --save-db dumps the database state; --apply-db restores it.
-capture --live restores that state before each run (--no-db-restore: not), in place through Net7.exe's control
-port, or with a restart (--restart; the default when a scenario is sp_*); the manifest's server says which.
-capture keeps the audio log (e2e --audio; --no-audio: not) as audio-NAME.json per scenario (the audio section).
-tools/antprox/ holds the proxy pair the harness runs (antprox-rs.exe, antreplay.exe; machine.py antprox_dir) with a
+tools/antprox/ holds the proxy pair the live runs use (antprox-rs.exe, antreplay.exe; machine.py antprox_dir) with a
 manifest.json (version, SHA-256, size, source path and its repo's HEAD); `tools --add EXE` copies and records one;
 verify checks it.
 """
+
 import argparse
 import datetime
 import difflib
@@ -82,11 +86,22 @@ sys.path.insert(0, HERE)
 import machine                                  # noqa: E402
 import pktmask                                  # noqa: E402  (the client's garbage bytes in messages)
 import deviations                               # noqa: E402  (what a build declares it sends differently)
+import builds as buildinfo                      # noqa: E402  (the proxies' and the test server's builds, the contract)
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
 import logcmp                                   # noqa: E402  (the test server's log: masking, byte ranges)
 
 SCHEMA = 1
 LOGS = ('e2e.log', 'events.log', 'antprox.out', 'd3d8shot.log', 'camera.txt', 'camera-track.txt', 'messages.log')
+# The deterministic method (capture, gate G1). The test server scenario each e2e scenario runs against:
+DET_SERVER = 'replay'           # the default set and the _det_* controls
+DET_SERVERS = {'ts_charselect': 'charselect_two', 'ts_charcreate': 'charselect_two', 'ts_enter': 'charselect_two',
+               'ts_account': 'jupiter_karen', 'ts_world': 'jupiter_karen', 'ts_station': 'station_karen'}
+# what a --det run keeps besides LOGS: the server's messages (verify reads them), the frame each proxy line was logged
+# in, and the clock's and the network gate's records (the run's health)
+DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock.json', 'detclock_frames.txt',
+            'detclock.log', 'detnet.log', 'early_dialogs.log')
+DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
+EXACT_FILE = 'exact.json'
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
 # space session's: 49-58 MB, 99 % effect_description.cpp's three asserts a frame and frameint.cpp's frame-rate line)
 # is stored filtered (filter_messages: the frame-rate lines dropped, an assert repeated since the last other line
@@ -403,16 +418,18 @@ def store_messages(session, dest):
 
 
 def store_run(store, client, label, name, session, result, start_utc, common, ini, db, log, set_scens=None,
-              srv=None, secs=None):
+              srv=None, secs=None, extra=None):
     """Copies one PASS run from an e2e session folder into the store; returns the run folder. set_scens: a set's run
     ([(scenario, its result)] in the order run, all in this one session), stored under runs/<client>/<env>/<name>/
     with the scenarios listed in the manifest; else name is the one scenario and result its result. SRV: what was
-    done to the server before the run (db_apply's 'server', or {'restore': 'none'}); SECS: the session's seconds."""
+    done to the server before the run (db_apply's 'server', or {'restore': 'none'}); SECS: the session's seconds.
+    EXTRA: more manifest keys; with common's method 'det' the deterministic run's logs are kept too."""
     import e2e
     names = [n for n, _ in set_scens] if set_scens else [name]
     all_shots = indexed_shots([session])
     first = next((s for n in names for s in all_shots.get(n, [])), None)
-    size = png_size(first[1]) if first else None
+    shot = first[1] if first else next((p for p in fixed_frames(session)[0].values() if p.endswith('.png')), None)
+    size = png_size(shot) if shot else None
     env = f'{label}-{size[0]}x{size[1]}' if size else f'{label}-noshots'
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(start_utc))
     dest = os.path.join(store, 'runs', client, env, name, stamp)
@@ -421,7 +438,8 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         n += 1
         dest = os.path.join(store, 'runs', client, env, name, f'{stamp}-{n}')
     os.makedirs(dest)
-    for f in LOGS + tuple(f'result-{x}.json' for x in names):
+    det = common.get('method') == 'det'
+    for f in LOGS + (DET_LOGS if det else ()) + tuple(f'result-{x}.json' for x in names):
         if f != 'messages.log' and os.path.exists(os.path.join(session, f)):
             shutil.copy2(os.path.join(session, f), os.path.join(dest, f))
     for f in sorted(os.listdir(session)):   # e2e db-avatars dumps (UI-01: the created character as stored)
@@ -468,11 +486,14 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
            'client': {'name': client, 'exe_sha256': common['exe_sha256']},
            'env': env, 'resolution': size,
            'data': common['data'], 'settings': {'registry': common['registry'], 'ini': ini},
-           'machine': common['machine'], 'proxy': common['proxy'], 'antprox': common['antprox'],
-           'antreplay': common.get('antreplay'),
+           'machine': common['machine'], 'proxy': common['proxy'],
+           **{k: common[k] for k in ('antprox', 'antreplay', 'testbench') if k in common},
            'enb': common['enb'], 'scenario_files': dict(sorted(sfiles.items())),
-           'server': dict(common['server'], db=db, **(srv or {'restore': 'none'})),
+           'server': common['server'] if det else dict(common['server'], db=db, **(srv or {'restore': 'none'})),
            'e2e_session': os.path.basename(session), 'audio_log': alog}
+    if det:
+        man.update(method='det', contract=common['contract'], builds=common['builds'])
+    man.update(extra or {})
     if mlog:
         man['messages_log'] = mlog
     if secs is not None:
@@ -490,17 +511,24 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         man.update(verdict=e2e.verdict(result), failure=result.get('failure'), shots=entries[0]['shots'],
                    drawlogs=entries[0]['drawlogs'],
                    **{k: entries[0][k] for k in ('audio', 'frame_shots', 'frame_drawlogs') if k in entries[0]})
-        what = f'{len(entries[0]["shots"])} shots, {len(entries[0]["drawlogs"])} draw logs'
+        what = f'{len(entries[0]["shots"])} shots, {len(entries[0]["drawlogs"])} draw logs' \
+            + (f', {len(entries[0]["frame_shots"])} fixed frames' if 'frame_shots' in entries[0] else '')
     man['files'] = files
     write_json(os.path.join(dest, 'manifest.json'), man)
     log(f'baseline: stored {os.path.relpath(dest, store)} ({what})')
     return dest
 
 
-def capture(args):
+def capture_live(args):
+    """capture --live: the old method (the local Net-7 server through antprox, the real clock), into a store of its own."""
     import clientrun
     import e2e
     store = store_root(args)
+    if not args.store or det_runs(store):
+        print('baseline: capture --live is the old method (real clock): give --store a store of its own, not the '
+              '--det store')
+        return 2
+    args.runs = args.runs or 3
     if not os.path.isdir(os.path.join(store, '.git')):
         print(f'baseline: {store} is not a checkout of the store (git clone it there first)')
         return 2
@@ -645,6 +673,304 @@ def capture(args):
         print(f'baseline: fewer than {args.runs} PASS runs stored for {", ".join(short)}')
         return 1
     return 0
+
+
+# ---------------------------------------------------------------- capture under the deterministic method (gate G1)
+
+def det_server(names):
+    """The test server scenario the e2e scenarios NAMES run against (one session, one server)."""
+    servers = sorted({DET_SERVERS.get(n, DET_SERVER) for n in names})
+    if len(servers) != 1:
+        raise SystemExit(f'baseline: {", ".join(names)}: more than one test server scenario ({", ".join(servers)}): '
+                         'they cannot run in one session')
+    return servers[0]
+
+
+def det_units(args):
+    """[(unit, [scenario])] of a capture: a set (one session a run) and / or scenarios each alone."""
+    import e2e
+    units = []
+    if args.set:
+        # none named: e2e's default set as the recorded playback serves it (the ts_* ones have server scripts of
+        # their own, and each is a unit of its own)
+        names = args.names or [n for n in e2e.scenario_names(False) if n not in DET_SERVERS]
+        own = [n for n in names if n in SESSION_OWN]
+        units.append((args.set, [n for n in names if n not in own]))
+        units += [(n, [n]) for n in own]
+    else:
+        units += [(n, [n]) for n in args.names]
+    units += [(n, [n]) for n in args.alone or []]
+    seen = [u for u, _ in units]
+    if len(set(seen)) != len(seen):
+        raise SystemExit(f'baseline: a unit named twice: {", ".join(seen)}')
+    return units
+
+
+def harness_changes():
+    """The uncommitted files under tools/ (untracked ones too): a run could not be repeated from the commit."""
+    r = subprocess.run(['git', '-C', ROOT, 'status', '--porcelain', '--', 'tools'], capture_output=True, text=True)
+    return [line[3:] for line in r.stdout.splitlines()]
+
+
+def event_log_probes(session):
+    """What the run's proxy log holds of the client's file opens and probes (client contract C-EVT-2)."""
+    hooked, lines, failed = False, 0, 0
+    path = os.path.join(session, 'd3d8shot.log')
+    if os.path.isfile(path):
+        with open(path, encoding='latin-1') as f:
+            for line in f:
+                if "hooked the program's CreateFileA import" in line:
+                    hooked = True
+                elif 'CreateFileA("' in line:
+                    lines += 1
+                    failed += line.rstrip().endswith('= failed')
+    return {'file_probes': hooked and failed > 0, 'createfile_lines': lines, 'failed': failed,
+            'files': ['d3d8shot.log', 'd3d8shot_stamps.log']}
+
+
+def drawlog_formats(session):
+    """The formats of the session's draw logs."""
+    out = set()
+    for f in os.listdir(session):
+        if f.startswith('shot_') and f.endswith('.json'):
+            out.add(read_json(os.path.join(session, f)).get('format', 'd3d8shot-drawlog 1'))
+    return sorted(out)
+
+
+def session_note(session, start):
+    """The first e2e.log note that starts with START, without its time; None without one."""
+    path = os.path.join(session, 'e2e.log')
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                i = line.find(start)
+                if i >= 0:
+                    return line[i:].strip()
+    return None
+
+
+def det_run_check(job):
+    """(session folder, None) of a run that may be stored, or (None, why not)."""
+    import detrun
+    if job['rc'] != 0:
+        return None, f'e2e exit {job["rc"]}'
+    if not os.path.exists(job['manifest']):
+        return None, 'no run manifest'
+    rows = read_json(job['manifest'])['scenarios']
+    bad = [r for r in rows if r['verdict'] != 'PASS'
+           or not os.path.exists(os.path.join(r['out'] or '', f'result-{r["name"]}.json'))]
+    if bad:
+        return None, '; '.join(f'{r["name"]} {r["verdict"]} ({(r.get("failure") or "")[:80]})' for r in bad[:3])
+    outs = sorted({r['out'] for r in rows})
+    if len(outs) != 1 or [r['name'] for r in rows] != job['names']:
+        return None, f'{len(outs)} sessions, not one with {len(job["names"])} scenarios'
+    health = detrun.run_health(job['out'])
+    leaked = {k: v for k, v in health.items() if k != 'sessions' and v}
+    if leaked:
+        return None, 'real time leaked: ' + ', '.join(f'{k} {v}' for k, v in leaked.items())
+    job['health'] = health
+    formats = drawlog_formats(outs[0])
+    if formats not in ([], [DET_DRAWLOG]):
+        return None, f'draw logs {", ".join(formats)}, not {DET_DRAWLOG}'
+    return outs[0], None
+
+
+def exact_pairs(runs):
+    """[(label a, label b, {scenario: (same, text)})] of every pair of runs [(label, _load_run_exact)]."""
+    import e2e
+    mask = e2e.load_shot_mask()
+    out = []
+    for (la, a), (lb, b) in itertools.combinations(runs, 2):
+        res = {}
+        for name in list(a['scenarios']) + [n for n in b['scenarios'] if n not in a['scenarios']]:
+            if name not in a['scenarios'] or name not in b['scenarios']:
+                res[name] = (False, 'missing in one run')
+                continue
+            same, diffs, summary = exact_compare_scenario(dict(a['scenarios'][name], build=a['build']),
+                                                          dict(b['scenarios'][name], build=b['build']),
+                                                          mask=mask, audio_cut=a['audio_cut'])
+            res[name] = (same, summary if same else '; '.join(diffs))
+        out.append((la, lb, res))
+    return out
+
+
+def print_diffs(unit, pairs):
+    n = 0
+    for a, b, res in pairs:
+        for name, (same, text) in res.items():
+            if not same:
+                print(f'baseline: DIFF {unit} {a} vs {b}: {name}: {text}', flush=True)
+                n += 1
+    return n
+
+
+def write_exact(folder):
+    """exact.json of a --det folder: every stored run against every other (no pair with one run). -> exact_pairs."""
+    pairs = exact_pairs([(r, _load_run_exact(os.path.join(folder, r, 'manifest.json'))) for r in stored_runs(folder)])
+    write_json(os.path.join(folder, EXACT_FILE), {
+        'schema': SCHEMA, 'rule': 'every pair of stored runs compared with zero tolerance (baseline.py compare-runs; '
+                                  'pktmask.py masks the bytes retail never wrote)',
+        'runs': stored_runs(folder),
+        'pairs': [{'a': a, 'b': b, 'scenarios': {n: {'same': s, 'what': t} for n, (s, t) in res.items()}}
+                  for a, b, res in pairs]})
+    return pairs
+
+
+def is_det_folder(folder):
+    return any(read_json(os.path.join(folder, r, 'manifest.json')).get('method') == 'det' for r in stored_runs(folder))
+
+
+def det_runs(store):
+    """Whether the store holds a run taken under --det."""
+    return any(is_det_folder(d) for _c, _e, _s, d in scenario_dirs(store))
+
+
+def capture(args):
+    """capture under the deterministic method: see the module's docstring."""
+    import clientrun
+    import detrun
+    import e2e
+    store = store_root(args)
+    args.runs = args.runs or 2
+    if not os.path.isdir(os.path.join(store, '.git')):
+        print(f'baseline: {store} is not a checkout of the store (git clone it there first)')
+        return 2
+    builds = buildinfo.all_builds()
+    stale = buildinfo.stale(builds)
+    if stale:
+        print('baseline: not capturing over a stale or missing build:\n  ' + '\n  '.join(stale))
+        return 2
+    changes = harness_changes()
+    if changes and not args.allow_dirty:
+        print(f'baseline: the harness has uncommitted changes ({", ".join(changes[:6])}): commit them, or --allow-dirty')
+        return 2
+    contract = buildinfo.contract()
+    if not contract['document_matches_tag']:
+        print(f'baseline: note: docs/client-contract.md is not the one tagged {contract["tag"]}')
+    units = det_units(args)
+    scenarios = {u: [e2e.load(n) for n in names] for u, names in units}     # an error before any client starts
+    servers = {u: det_server(names) for u, names in units}
+    exe_sha = sha256_file(clientrun.RETAIL)
+    client = 'retail-' + exe_sha[:8]
+    gpu = machine.gpu_info()
+    label = machine.get('label')
+    recs = clientrun.recordings_folder()
+    common = {
+        'method': 'det',
+        'exe_sha256': exe_sha,
+        'data': data_id(clientrun.CLIENT_DATA_ROOT, clientrun.EA_DATA_ROOT),
+        'registry': registry_settings(),
+        'machine': {'label': label, 'gpu': gpu and gpu['name'], 'driver': gpu and gpu['driver'],
+                    'os': machine.os_version()},
+        'contract': contract,
+        'builds': {k: {f: v for f, v in b.items() if f != 'stale'} for k, b in builds.items()},
+        'proxy': {f'{k}_sha256': b['sha256'] for k, b in builds.items()},
+        'enb': git_state(),
+        'testbench': git_state(ROOT),
+    }
+    recordings = {'folder': recs, 'sha256': recs and folder_set_hash(recs),
+                  'store_copy': bool(recs) and os.path.normcase(os.path.abspath(recs)) ==
+                  os.path.normcase(os.path.join(store, INPUTS, 'captures'))}
+    staging = os.path.join(store, '.staging', time.strftime('%Y%m%d-%H%M%S'))
+    os.makedirs(staging)
+    lock_path = detrun.default_clientlock()
+    print(f'baseline: {len(units)} unit(s) x {args.runs} runs of {client} under --det, at most {args.parallel} at '
+          f'once; staging {staging}', flush=True)
+
+    def make_job(unit, names, i, attempt):
+        tag = f'{unit}-{i}' + (f'-retry{attempt}' if attempt else '')
+        out = os.path.join(staging, tag)
+        os.makedirs(out)
+        instance = detrun.run_instance(args.instance, tag, args.parallel)
+        manifest = out + '.manifest.json'
+        cmd = detrun.build_e2e_cmd(names, 'retail', out, instance, testserver=servers[unit],
+                                   extra_args=['--keep', '--manifest', manifest])
+        cmd = detrun.wrap_with_lock(cmd, f'baseline-{tag}', lock_path, wait_min=args.wait, slot=args.parallel > 1)
+        return {'names': names, 'label': tag, 'out': out, 'manifest': manifest, 'instance': instance, 'cmd': cmd}
+
+    def run_job(tag, job, env, log_path):
+        t0 = time.time()
+        print(f'baseline: {tag}: starting', flush=True)
+        rc, secs = detrun._run_one(job['cmd'], env, log_path, prefix=f'  [{tag}] ')
+        started = detrun.TAKEN.get(log_path, t0)
+        ini = ini_settings(os.path.join(clientrun.Inst(job['instance'], retail=True).base, 'Data', 'client', 'ini'))
+        clientrun.clean(job['instance'])
+        job.update(rc=rc, secs=t0 + secs - started, ini=ini, t0=started)
+        print(f'baseline: {tag}: exit {rc} in {secs:.0f} s', flush=True)
+        return rc, secs
+
+    import hostload
+    load = hostload.Sample(2.0, os.path.join(staging, 'hostload.csv')).start()
+    spans, t_all = [], time.time()
+    good = {}                                   # (unit, i) -> job
+    todo = [(u, names, i, 0) for u, names in units for i in range(1, args.runs + 1)]
+    rejected = []
+    while todo:
+        jobs = [make_job(*t) for t in todo]
+        detrun.run_all([(j['label'], j, detrun.build_run_env(os.environ), j['out'] + '.out') for j in jobs],
+                       args.parallel, run_job)
+        again = []
+        for (unit, names, i, attempt), job in zip(todo, jobs):
+            spans.append((job['t0'], job['t0'] + job['secs']))
+            print(detrun.health_line(job['label'], detrun.run_health(job['out'])), flush=True)
+            session, why = det_run_check(job)
+            if session:
+                job['session'] = session
+                good[unit, i] = job
+            else:
+                rejected.append(f'{job["label"]}: {why} (in {job["out"]})')
+                print(f'baseline: {job["label"]}: not usable: {why}', flush=True)
+                if attempt < args.retries:
+                    again.append((unit, names, i, attempt + 1))
+        todo = again
+    load.stop()
+    print(f'baseline: {load.summary_line()}', flush=True)
+    print(f'baseline: {len(spans)} runs, at most {args.parallel} at once, in {time.time() - t_all:.0f} s wall time, '
+          f'{detrun.busy_seconds(spans):.0f} s of it with a client running; the runs\' own times add up to '
+          f'{sum(e - b for b, e in spans):.0f} s', flush=True)
+
+    stored, not_stored = [], []
+    for unit, names in units:
+        mine = [good[unit, i] for i in range(1, args.runs + 1) if (unit, i) in good]
+        if len(mine) != args.runs:
+            not_stored.append(f'{unit}: {len(mine)} of {args.runs} usable runs')
+            continue
+        if print_diffs(unit, exact_pairs([(j['label'], _load_run_exact(j['out'])) for j in mine])):
+            not_stored.append(f'{unit}: retail against retail differs (runs kept in {staging})')
+            continue
+        is_set = bool(args.set) and unit == args.set
+        frames = sorted({f for sc in scenarios[unit] for f in sc.get('frames') or []})
+        server_ini = os.path.join(ROOT, 'tools', 'testserver', 'scenarios', servers[unit] + '.ini')
+        run_common = dict(common, server={'mode': 'testserver', 'scenario': servers[unit],
+                                          'scenario_sha256': sha256_file(server_ini), 'recordings': recordings})
+        dests = []
+        for j in mine:
+            session = j['session']
+            results = [(n, read_json(os.path.join(session, f'result-{n}.json'))) for n in names]
+            extra = {'det': {'switches': session_note(session, 'D3D8SHOT_CLOCK='), 'frames': frames or None,
+                             'drawlog_format': DET_DRAWLOG, 'health': j['health'], 'parallel': args.parallel},
+                     'event_log': event_log_probes(session)}
+            dests.append(store_run(store, client, label, unit, session, None if is_set else results[0][1], j['t0'],
+                                   run_common, j['ini'], None, lambda m: print(m, flush=True),
+                                   set_scens=results if is_set else None, secs=j['secs'], extra=extra))
+        folder = os.path.dirname(dests[0])
+        if print_diffs(unit, write_exact(folder)):
+            for d in dests:
+                shutil.rmtree(d)
+            if stored_runs(folder):
+                write_exact(folder)
+            else:
+                shutil.rmtree(folder)
+            not_stored.append(f'{unit}: the stored copies differ (removed again; runs kept in {staging})')
+            continue
+        stored.append(f'{unit}: {len(dests)} runs, every pair exact')
+    for line in rejected:
+        print('baseline: rejected run ' + line)
+    for line in stored:
+        print('baseline: stored ' + line)
+    for line in not_stored:
+        print('baseline: NOT STORED ' + line)
+    return 1 if not_stored else 0
 
 
 # ---------------------------------------------------------------- draw logs (d3d8shot D3D8SHOT_DRAWLOG; test-plan C3)
@@ -2518,7 +2844,17 @@ def verify_store(args):
             n_runs += 1
             n_files += len(read_json(os.path.join(d, r, 'manifest.json')).get('files', {}))
             probs += [f'{r}/{p}' for p in check_run_folder(os.path.join(d, r))]
-        if not os.path.isfile(os.path.join(d, 'noise.json')):
+        if is_det_folder(d):
+            x = os.path.join(d, EXACT_FILE)
+            data = read_json(x) if os.path.isfile(x) else None
+            if data is None:
+                probs.append(f'{EXACT_FILE} missing')
+            else:
+                if data.get('runs') != runs:
+                    probs.append(f'{EXACT_FILE} covers {data.get("runs")}, the stored runs are {runs}')
+                probs += [f'{EXACT_FILE}: {p["a"]} vs {p["b"]}: {n} differs' for p in data['pairs']
+                          for n, v in p['scenarios'].items() if not v['same']]
+        elif not os.path.isfile(os.path.join(d, 'noise.json')):
             probs.append('noise.json missing')
         else:
             nz = read_json(os.path.join(d, 'noise.json'))
@@ -2662,6 +2998,11 @@ def build_guard(exe, retail, allow_stale, times=None, out=print):
     return not newer or bool(allow_stale)
 
 
+def det_session(dirs):
+    """Whether every session of an e2e run was on the virtual clock (e2e.log's note)."""
+    return bool(dirs) and all(session_note(d, 'D3D8SHOT_CLOCK=virtual') for d in dirs)
+
+
 def verify_run(args):
     import e2e
     store = store_root(args)
@@ -2672,6 +3013,14 @@ def verify_run(args):
             return 2
     client = args.client or (man and man['client']['name'])
     env = args.env or (man and man['env'])
+    if any(is_det_folder(d) for c, e, _s, d in scenario_dirs(store)
+           if (not client or c == client) and (not env or e == env)):
+        # exact runs have no spread to judge by: a --det run is compared exactly, another is not comparable
+        if man.get('method') == 'det' if man is not None else det_session(dirs):
+            print('baseline: a --det store: comparing exactly (verify --exact)')
+            return verify_exact_run(args)
+        print(f'baseline: NOT COMPARABLE: {args.run} was not run under --det, and the stored runs were')
+        return 3
     results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), indexed_shots(dirs)
     for d in dirs:                      # a stored run's packets.json is the same reading, kept
         if os.path.isfile(os.path.join(d, 'packets.json')):
@@ -3151,6 +3500,9 @@ def verify_exact_run(args):
     """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs."""
     import e2e
     store = store_root(args)
+    if getattr(args, 'audio_only', False):
+        print('baseline: --audio-only is for the old method\'s stores; an exact compare holds the audio')
+        return 2
     loaded = _load_run_exact(args.run)
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     if man is None:
@@ -3355,7 +3707,13 @@ def list_store(args):
     for c, e, s, d in rows:
         runs = stored_runs(d)
         nzp = os.path.join(d, 'noise.json')
-        summ = noise_summary(read_json(nzp)) if os.path.exists(nzp) else 'no noise.json'
+        if is_det_folder(d):
+            exp = os.path.join(d, EXACT_FILE)
+            x = read_json(exp) if os.path.exists(exp) else None
+            summ = ('no exact.json' if x is None else 'det, every pair exact'
+                    if all(v['same'] for p in x['pairs'] for v in p['scenarios'].values()) else 'det, RUNS DIFFER')
+        else:
+            summ = noise_summary(read_json(nzp)) if os.path.exists(nzp) else 'no noise.json'
         print(f'{c}  {e}  {s}: {len(runs)} runs ({runs[0]} .. {runs[-1]}); {summ}' if runs else f'{c} {e} {s}: 0 runs')
     return 0
 
@@ -3370,8 +3728,13 @@ def main(argv=None):
     ap.add_argument('command', choices=['capture', 'verify', 'list', 'inputs', 'tools', 'compare-runs'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--store', help="the store's checkout (default machine.py baselines)")
-    ap.add_argument('--runs', type=int, default=3, help='capture: PASS runs to store per scenario (default 3)')
+    ap.add_argument('--runs', type=int, help='capture: runs to store per scenario or set (default 2; --live: 3)')
     ap.add_argument('--retries', type=int, default=1, help='capture: failed attempts allowed before giving up (1)')
+    ap.add_argument('--det', action='store_true', help='capture: the deterministic method (the default without --live)')
+    ap.add_argument('--parallel', type=int, default=1, help='capture: at most N clients at once, each in a lock slot')
+    ap.add_argument('--alone', nargs='+', metavar='NAME', help='capture: scenarios each run alone, beside --set')
+    ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='capture: clientlock.py wait limit (60)')
+    ap.add_argument('--allow-dirty', action='store_true', help='capture: with uncommitted harness changes')
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER', help='capture: e2e --live [SERVER]')
     ap.add_argument('--db-snapshot', nargs='?', const=6, type=_db_snapshot_arg, metavar='AVATAR',
                     help="capture: e2e --db-snapshot (an avatar id, or 'schema': the whole net7_user schema)")
@@ -3407,8 +3770,15 @@ def main(argv=None):
                                   "e2e's default set); verify --run: compare with this stored set")
     args = ap.parse_intermixed_args(argv)   # names after an option too (capture --set SET NAME...)
     if args.command == 'capture':
-        if not args.names and not args.set:
-            ap.error('capture NAME... | capture --set SET [NAME...]')
+        if not args.names and not args.set and not args.alone:
+            ap.error('capture NAME... | capture --set SET [NAME...] [--alone NAME...]')
+        if args.live:
+            if args.det or args.alone:
+                ap.error('capture --live is the old method: no --det, no --alone')
+            return capture_live(args)
+        for name in ('antprox_arg', 'db_snapshot', 'camera_track', 'no_audio', 'no_db_restore', 'restart'):
+            if getattr(args, name) not in (None, False):
+                ap.error(f'capture --{name.replace("_", "-")} is for capture --live (the old method)')
         return capture(args)
     if args.command == 'compare-runs':
         if len(args.names) != 2:

@@ -19,14 +19,15 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 
 | Script | What | Needs |
 |---|---|---|
-| `battery.py` | the e2e battery: every stored retail baseline set on one client (`retail`, `ours`, `exact`: the two-stage exact image through `e2e.py --retail --exe`), each from the stored database state, then `baseline.py verify --run` against the stored retail runs; `.work/e2e/TAG` | the local Net-7 server, the store |
+| `battery.py` | (the old method: real clock, Net-7; run it with `ENB_BASELINES` naming a store of such runs) the e2e battery: every stored retail baseline set on one client (`retail`, `ours`, `exact`: the two-stage exact image through `e2e.py --retail --exe`), each from the stored database state, then `baseline.py verify --run` against the stored retail runs; `.work/e2e/TAG` | the local Net-7 server, the store |
 | `clientrun.py` | runs our client, the one client build (`build/programs/client/client.exe`, `client.map` beside it, linked from every library with no stand-in: `tools/vc6/build.py link --program client`; a worktree's own `build/` in a worktree; `--exe PATH` another), or a copy of retail. The runtime data stays outside git in `CLIENT_DATA_ROOT`, `C:\EnBDevelopment\ClientPOC` (the user's folder, its name kept): `run` copies the exe and its map into its `release` folder and starts it there (windowed or full screen is the registry's; `--fullscreen` has no effect), kills it by PID after `--seconds`, and digests `_except.txt` (and a `stubs.log` when an older stand-in exe wrote one: repeats folded, the first `CRASH:` line named from `client.map`); `log` digests the last run. `run --shots N,M` saves the client's own back buffer at those Present calls through the d3d8shot proxy (`build/d3d8shot/d3d8.dll`, copied beside the exe for the run and deleted after it; never a screen grab, D69) as `.work/poc/shots/HHMMSS/frame_NNNNN.png` with the proxy's `d3d8shot.log`. The login screen presents thousands of frames a second (frame 120000 is about 25 s in), so pick large numbers. Each run's first failure goes in `.work/poc/runs.md`. **Several at once:** `--instance NAME` runs in `CLIENT_DATA_ROOT\inst\NAME\release` beside its own `inst\NAME\Data` (`client\ini` and `client\output` copied once, every other folder a junction to `CLIENT_DATA_ROOT\Data`'s: antprox `/REPLAY` rewrites `auth.ini`'s AAIUrl / LKeyUrl at each start, and with one shared `auth.ini` the first-started client sent its account login to the other replay server; own `_except.txt`, proxy, shots `.work/poc/shots/NAME-HHMMSS`; prints `client pid N`), `--exe PATH` runs another tree's link output, e.g. `<worktree>\build\programs\client\client.exe` (must exist), `replay --input FILE [--seconds N] [--shots N,M]` runs the same against antprox `/REPLAY` (antprox is machine.py's `antprox`, the Rust port `AntaresProxy-Rust\target\release\antprox-rs.exe` since 2026-11-24, the C# 1.0.0 release before; `ANTPROX_EXE` overrides it with another build; the client is the child of that antprox; its output goes in the shot folder; CLIENT ARGS after `--` become `/CLIENTOP:` switches); `--messages` (run, replay) adds `-ENABLE_MESSAGES` and `msglisten.py` (`<shots dir>\messages.log`); the instance's copy of the exe gets its own mutex name and the proxy's `D3D8SHOT_CURSOR=off` stops the cursor warp (below). `clean --instance NAME | --all | --older HOURS` deletes instances (junctions into `CLIENT_DATA_ROOT\Data` unlinked, never followed; a running client's instance kept): each builder its own before reporting, the coordinator `--all` at handoff. **`replay` also prints the client's exit** (D191: antprox.out's "Client exited" against the last input's time, or "still running when this run killed it"). **`--ea`** (with `--instance`, D200) runs the instance in `EA_DATA_ROOT\inst\NAME` (`C:\EnBDevelopment\ClientPOC_EA`) over that folder's `Data` and DLLs, EA's final data (P-EA1-1; local, never committed); the exe stays the tree's client, `--exe`'s or `--retail`'s, and `clean` covers both folders' instances. **`replay --retail`** (D190; needs `--instance` and `--shots`) runs a copy of `INSTALL\release\client.exe` in the instance folder under the d3d8shot proxy with `D3D8SHOT_INPUT=1` (`Hook_Input` in d3d8shot.c patches the client's user32 imports to read the posted messages, as it does for ours; rebuild the proxy with `run_reference.py build` for it) and posts BM_CLICK to the terms box's "I Agree"; the same `--input` file as ours; character select needs frames in the hundreds to few thousands (`--shots 300,1000,3000`), not the login screen's 100000s. `dumpcmp.py A B` compares two draw dumps (`D3D8SHOT_DUMP=N` in the environment) draw by draw. A dump on an event: with `D3D8SHOT_DUMP=0` in the environment (buffers shadowed from the start, no frame listed), an e2e `shot dump_NAME` step also dumps the frame after the shot (`draws_NNNNN.bin` and its `tex_*` in the run folder; e2e/sp_galaxymap.scn). It writes `*.th6` thumbnails beside the mixes in `CLIENT_DATA_ROOT\Data\client\mixfiles` (as the client does) | every library built, `mkauthlogin.py`, pool VM for the link |
 | `e2e.py` | end-to-end scenarios for client builds (D237): `tools/harness/e2e/*.scn`, one client session for all of them, event-driven steps, tagged input through the proxy, shots on events, the gen stand-ins per scenario (section below) | the linked client (`build.py link --program client`, every library and binkmovie built at that tree's head), antprox, a current proxy |
 | `gadgetkeys.py` | the `@KEY`s of `e2e/gadgets.txt` from runs with `ENB_E2E_GADGETS=check`: per entry the keys its clicks found, a verdict (`key`, `same`, `differs`, `several`, `generic`, `none`) and the entries whose point lies outside the found gadget's box; `--apply` writes the single-key ones (section below, "The UI layout query") | run folders |
 | `dumpquads.py` | lists the WW3D point-group quads (FVF 0x252, camera space) of draw dumps: each quad's half size and colour, the draws with a quad of `--min` (1e6) or more, a count per folder (`dumpquads.py DIR... [--all]`). 2026-12-14: `_play3`'s tinted p120 shots are one 3-particle emitter's quad of size 1e21-1e29 drawn over the screen, retail included (`_play3_dump.scn` reproduces it with `D3D8SHOT_DUMP=0`) | a dump (`shot dump_*`) |
 | `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
 | `machine.py`, `machine.example.json` | the per-machine config: every path outside the tree (below, "Machine config and the baseline store") | nothing |
-| `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines`: capture retail runs with manifests and noise, verify them (no game needed), compare a run (below) | the store's checkout; capture: retail, the local Net-7 server |
+| `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines-det`: capture retail runs under `--det` with manifests, verify them (no game needed), compare a run (below) | the store's checkout; capture: retail, the builds below |
+| `builds.py` | the d3d8 proxy's, mss32log's and the test server's SHA-256 and whether each is current with its sources (issue #21) | the builds |
 | `deviations.py`, `deviations.json` | declared deviations in the exact comparison: a build's `contract.json`, or its entry in the table, says where it differs from retail on purpose; `SAME (N declared deviation(s))`, only between that build and retail or client-exact (docs/test-server.md §10). A table entry is reviewed like a `pktmask.MASKS` row | none |
 | `msglisten.py` | listens to a running client's debug-message server (the client's `-ENABLE_MESSAGES`: app/shared/message/msgserv.cpp's MsgServer on the first free TCP port of 9999-10009, bound to every interface by the client's own code, so run it on this host only). `msglisten.py [--pid PID | --port P] [--out FILE] [--seconds N] [--levels MASK] [--modules A,B] [--files F,G] [--prefix TEXT] [--raw]`: `--pid` finds that client's port with netstat (several clients each get their own) and waits for it; it sends one filter record (`S` name `` ` `` levels `` ` `` modules `` ` `` files `` ` `` prefix, `\0`-ended, empty fields as ' ') and prints each `M` record (level `` ` `` [sender,]category `` ` `` file `` ` `` line `` ` `` x `` ` `` y `` ` `` sec.usec `` ` `` text, `\0`-ended) as `HH:MM:SS.uuuuuu LEVEL category: text  file(line)`. The client drops messages while no listener is connected and accepts one at most once a second in the server's run (the kernel task, every 200 ms, and after each error report), so start-up asserts before WinMain's 'adding message server to kernel' never arrive. `clientrun.py run|replay --messages` starts the client with `-ENABLE_MESSAGES` (replay: antprox `/CLIENTOP:`) and msglisten beside it into `<shots dir>\messages.log` | a client started with `-ENABLE_MESSAGES` |
 | `ssim.py`, `test_ssim.py` | RD-02: every shot of a run against the store's runs of its scenario by SSIM (luma at every 2nd pixel, 8 x 8 windows), the thresholds per window from retail's own runs by leave-one-out: `compare RUN [--json OUT]` (SAME / DIFF per shot, the low windows' box), `pair A B`. Its noise needs 3 stored runs; with 3 it is thin (a stored run's own leave-one-out against 4 others: station 28 / 33 SAME, the job board's server content and 3 more; space 13 / 14; sp_combat 15 / 15) | the store |
@@ -708,19 +709,74 @@ followed to it). `python tools/harness/machine.py` prints each resolved path, it
 clientrun.py, e2e.py and run_reference.py take their paths from it. (`tools/re/roots.py` still names the
 build-side roots: EA, SDK, references.)
 
-**`baseline.py`** keeps retail runs in the private store `Open-EnB/baselines` (README there: layout, LFS, the
-rule: observations and run inputs only, never the game's files):
+**`baseline.py`** keeps retail runs in the private store `Open-EnB/baselines-det` (README there: layout, LFS, the
+rule: observations and run inputs only, never the game's files). Its runs are taken under `--det` against the test
+server and are exact. The older `Open-EnB/baselines` holds real-clock runs (Net-7, antprox), which are not comparable
+with them; no tool reads it unless `--store` or `ENB_BASELINES` names it.
 
 ```
-python tools/harness/baseline.py capture NAME... [--runs 3] [--live [SERVER]] [--restart | --no-restart] [--no-db-restore] [--no-audio] [--db-snapshot [AVATAR|schema]] [--antprox-arg=ARG] [--instance bl]
-python tools/harness/baseline.py capture --set SET [NAME...] [--runs 3] [--live [SERVER]] [--restart | --no-restart]   # one session a run
-python tools/harness/baseline.py verify [NAME...]            # every stored file against its manifest's SHA-256
-python tools/harness/baseline.py verify --run RUN [--client C] [--env E]    # an e2e run against the baseline
+python tools/harness/baseline.py capture --set default --alone _det_idle _det_login _det_input ts_charselect ts_charcreate ts_account --parallel 10
+python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--retries 1] [--instance bl] [--allow-dirty]
+python tools/harness/baseline.py verify [NAME...]            # every stored file against its SHA-256; exact.json
+python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E]    # a run against the store
 python tools/harness/baseline.py list
 python tools/harness/baseline.py inputs [SET...] [--write] [--save-db] [--apply-db]   # the run inputs
 ```
 
-`capture` runs `e2e.py --retail --keep --out <store>/.staging` once per run and scenario (each scenario its own
+**`capture` (the deterministic method, gate G1).** Build first (`run_reference.py build`, `audiolog.py build`,
+`tools/testserver/run.py build`) and commit the harness: `capture` refuses a build that is older than its sources or
+missing (`builds.py`, which `python tools/harness/builds.py` prints; issue #21) and an uncommitted `tools/`. It runs
+`e2e.py --det --audio --retail --testserver S` for every run, S from `DET_SERVERS` (the default set and `_det_*`:
+`replay`; `ts_charselect`, `ts_charcreate`: `charselect_two`; `ts_account`: `jupiter_karen`), and the fixed frames of
+a scenario's `frames:` header. A unit is one scenario, or with `--set` a set's scenarios in one client session a run
+(none named: e2e's default set without the `ts_*` scenarios, the 26 the recorded playback serves;
+`SESSION_OWN` scenarios are units of their own). Up to `--parallel` runs go at once,
+each in a slot of the client lock with an instance and a test server of its own. A run that did not PASS in one
+session, or that let real time in (detrun's health counts), or whose draw logs are not format 2, is not used and is run
+again (`--retries`). The runs of a unit are compared with zero tolerance, every pair; only when all are SAME are they
+stored, and the stored copies are compared again. **A difference is reported and nothing of that unit is stored**; the
+runs stay in `<store>/.staging/` to be read.
+
+A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `retail-<8 hex of the exe's
+SHA-256>`, `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
+d3d8shot_stamps.log (each proxy line with its frame), detclock.json, detclock.log, detclock_frames.txt, detnet.log,
+camera.txt, messages.log, audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
+`manifest.json`:
+
+| Key | What |
+|---|---|
+| `method` | `det` |
+| `client` | the tag and the exe's SHA-256 |
+| `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
+| `contract` | `version` (1.0), `tag` (`contract-v1.0`), `tag_commit`, `document_matches_tag` |
+| `testbench` | the harness commit and dirty flag |
+| `builds` | `d3d8`, `mss32log`, `testserver`: the binary's and its sources' SHA-256 (the test server's also the EnB-Next commit) |
+| `proxy` | `d3d8_sha256`, `mss32log_sha256`, `testserver_sha256` |
+| `server` | `mode` testserver, the server `scenario` and its file's SHA-256, the recordings set's hash |
+| `det` | the switches line, the fixed `frames`, `drawlog_format`, the run's `health` counts (all 0), `parallel` |
+| `event_log` | `file_probes`: whether the log holds the proxy's `CreateFileA` probe lines, with their count and the failed ones |
+| `settings`, `machine`, `resolution`, `enb` | the registry and ini hashes, the GPU, driver and OS, the EnB commit |
+| `scenario_files`, `files` | SHA-256 of the scenario's files and of every stored file |
+
+**How many at once: 10** on the development machine (RTX 3060 Ti, measured 2026-12-16). The lock's default is 4
+slots, so set `ENB_CLIENT_SLOTS=10` in the environment of every process that takes the lock (all holders must agree
+on N) and pass `--parallel 10`. At N=8 and N=10, 14 runs (the default set twice and twelve short ones) took 599 s of
+wall time, the length of the longest run; the clients' working sets together stayed under 1.2 GB with 10 GB or more
+free, the machine's CPU averaged 21-29 % (peaks to 100 %), and no run had a barrier timeout, a lost gate byte, a late
+step or a given-up hold. Nothing above 10 was tried. Watch detrun's and capture's health lines: a count above 0 means
+real time got in, so go back to the last N that was clean.
+
+**No noise.json.** An exact run has no spread to learn, so a tolerance over it would only hide a difference. In its
+place each `--det` folder has `exact.json`: every stored run against every other, per scenario, with the compare's
+line. `verify` fails when it is missing, does not cover the stored runs or holds a difference, so a retail run that
+stopped reproducing shows without the game. `verify --run` on a `--det` store compares exactly (`verify --exact`); a run
+that was not taken under `--det` reads NOT COMPARABLE.
+
+**The old method (`capture --live`).** The local Net-7 server through antprox on the real clock, judged by the runs'
+spread (`noise.json`): still the way to take a live set until it moves to the test server. It needs `--store` naming a
+store of its own (never the `--det` store). The rest of this paragraph and the next describe it.
+
+`capture --live` runs `e2e.py --retail --keep --out <store>/.staging` once per run and scenario (each scenario its own
 client, scenario after scenario; until `--runs` PASS runs or more than `--retries` failed ones). With `--live` it
 first puts the store's database state back (`inputs/db`, below; in place through Net7.exe's control port, under a second; restarted instead with `ENB_NET7_RESTART=1`, about 6 s)
 before every run, unless `--no-db-restore`; `--restart` restarts Net7.exe for it before every run instead (also with

@@ -1,5 +1,8 @@
 """The e2e battery: every stored retail baseline set run on one client, in the store's order, then compared.
 
+The old method (real clock, the local Net-7 server): its runs cannot be compared with the --det store that
+machine.py's `baselines` names, so set ENB_BASELINES to a checkout of real-clock runs (Open-EnB/baselines).
+
     python tools/harness/battery.py retail TAG [--only NAME ...] [--no-verify]
     python tools/harness/battery.py ours   TAG [--exe PATH]          ours: the two-stage exact image, run as retail is
                                                                     (D326; `exact` is the same); --exe another build

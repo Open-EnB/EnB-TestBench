@@ -229,6 +229,7 @@ class MainOrchestrationTest(unittest.TestCase):
                 return {sc: ('SAME', '0 packets, 0 shots equal, 0 draw logs equal, audio equal (2 items)') for sc in scenarios}
 
             with mock.patch.object(detrun, 'default_clientlock', return_value=lock_file), \
+                 mock.patch.object(detrun.buildinfo, 'all_builds', return_value=dict()), \
                  mock.patch.object(detrun, 'resolve_target', side_effect=lambda k, exe=None: (f'/{k}.exe', None)), \
                  mock.patch.object(detrun, 'get_barrier_env', return_value=(
                      {'D3D8SHOT_BARRIER_LOADER': '1,2', 'D3D8SHOT_BARRIER_EXIT': '3'}, False)), \
@@ -332,6 +333,7 @@ class ParallelTest(unittest.TestCase):
                 return 0, 1.0
             same = lambda a, b, scs, runner=None: {sc: ('SAME', 'x') for sc in scs}   # noqa: E731
             with mock.patch.object(detrun, 'default_clientlock', return_value=lock_file), \
+                 mock.patch.object(detrun.buildinfo, 'all_builds', return_value=dict()), \
                  mock.patch.object(detrun, 'resolve_target', side_effect=lambda k, exe=None: (f'/{k}.exe', None)), \
                  mock.patch.object(detrun, 'get_barrier_env', return_value=(
                      {'D3D8SHOT_BARRIER_LOADER': '1,2', 'D3D8SHOT_BARRIER_EXIT': '3'}, False)), \
@@ -357,6 +359,7 @@ class ParallelTest(unittest.TestCase):
                 f.write('# dummy\n')
             seen = []
             with mock.patch.object(detrun, 'default_clientlock', return_value=lock_file), \
+                 mock.patch.object(detrun.buildinfo, 'all_builds', return_value=dict()), \
                  mock.patch.object(detrun, 'resolve_target', side_effect=lambda k, exe=None: (f'/{k}.exe', None)), \
                  mock.patch.object(detrun, 'get_barrier_env', return_value=(
                      {'D3D8SHOT_BARRIER_LOADER': '1,2', 'D3D8SHOT_BARRIER_EXIT': '3'}, False)), \

@@ -218,6 +218,8 @@ def cmd_build(_a):
         r = subprocess.run(argv, capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(r.stdout[-3000:] + r.stderr[-3000:])
+    import builds
+    builds.write_testserver_stamp()         # what this exe was built from (builds.py: a stale one is refused)
     print(EXE)
 
 

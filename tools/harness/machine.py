@@ -22,7 +22,8 @@ Keys (docs/test-plan.md section 1, "usable on any device"):
                      for it beside itself, so clientrun.py passes /REPLAYEXE: when it is elsewhere; without the
                      folder, AntaresProxy's releases\antprox-1.1.0-win-x64\antreplay.exe
     net7_bin         the local Net-7 server's bin folder (--live)
-    baselines        the checkout of the baseline store, Open-EnB/baselines (tools/harness/baseline.py)
+    baselines        the checkout of the baseline store, Open-EnB/baselines-det (tools/harness/baseline.py), by default
+                     <base>/baselines-det; the older Open-EnB/baselines holds real-clock runs, not comparable with --det
     captures         AntaresProxy's replay captures
     recordings       the folder antprox /REPLAY reads its recordings from (/RECORDINGS:): the store's copy of the
                      replay set, <baselines>/inputs/captures by default (clientrun.py passes it when it exists)
@@ -113,7 +114,7 @@ def defaults(root=ROOT):
         'antprox_replay': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
         'antreplay': os.path.join(b, 'AntaresProxy', 'releases', 'antprox-1.1.0-win-x64', 'antreplay.exe'),
         'net7_bin': os.path.join(b, 'Net7', 'bin_local'),
-        'baselines': os.path.join(b, 'baselines'),
+        'baselines': os.path.join(b, 'baselines-det'),
         'captures': os.path.join(b, 'AntaresProxy', 'captures'),
         'recordings': None,              # <baselines>/inputs/captures when asked (baselines resolved first)
         'label': None,                   # gpu_label() when asked

@@ -1,6 +1,7 @@
 """machine.py's resolution order and baseline.py's store checks on a synthetic store (no game, any OS):
 python -m unittest discover -s tools -p "test_*.py" (or run this file). Also the draw logs' structural compare
 (d3d8shot D3D8SHOT_DRAWLOG, test-plan C3) on synthetic logs."""
+import argparse
 import contextlib
 import io
 import json
@@ -15,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'harness'))
 import baseline  # noqa: E402
 import bmp2png  # noqa: E402
+import builds as buildinfo  # noqa: E402
 import e2e  # noqa: E402
 import machine  # noqa: E402
 
@@ -40,7 +42,7 @@ class Resolution(unittest.TestCase):
         self.assertTrue(src.startswith('config '))
         self.assertEqual(machine.resolve('label', env)[0], 'box')
         v, src = machine.resolve('baselines', env)
-        self.assertEqual((v, src), (os.path.join(machine.base(), 'baselines'), 'default'))
+        self.assertEqual((v, src), (os.path.join(machine.base(), 'baselines-det'), 'default'))
 
     def test_old_env_names(self):
         env = {'ENB_MACHINE': self.cfg, 'ENB_RETAIL_INSTALL': r'Y:\EnB', 'ANTPROX_EXE': r'Y:\a.exe'}
@@ -1857,6 +1859,110 @@ class VirtualClock(unittest.TestCase):
             rc = baseline.main(['verify', '--exact', '--store', store, '--run', mine, '--allow-stale'])
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn('2 shots equal, 2 draw logs equal, audio equal (3 items)', out.getvalue())
+
+
+class DetStore(unittest.TestCase):
+    """A --det store: exact.json in place of noise.json; verify --run compares exactly or says NOT COMPARABLE."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self.tmp.name, 'store')
+        self.scen = os.path.join(self.store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stored(self, name, box=None):
+        d = make_run(self.scen, name, box=box)
+        man = baseline.read_json(os.path.join(d, 'manifest.json'))
+        baseline.write_json(os.path.join(d, 'manifest.json'), dict(man, method='det'))
+        return d
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main(list(argv) + ['--store', self.store])
+        return rc, out.getvalue()
+
+    def test_exact_json_replaces_noise(self):
+        self.stored('20261216-000001')
+        self.stored('20261216-000002')
+        rc, out = self.run_cli('verify')
+        self.assertIn('exact.json missing', out)
+        pairs = baseline.write_exact(self.scen)
+        self.assertEqual([(a, b, res['scn'][0]) for a, b, res in pairs],
+                         [('20261216-000001', '20261216-000002', True)])
+        rc, out = self.run_cli('verify')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('det, every pair exact', self.run_cli('list')[1])
+        self.stored('20261216-000003')
+        self.assertIn('covers', self.run_cli('verify')[1])
+
+    def test_differing_stored_runs_fail_verify(self):
+        self.stored('20261216-000001')
+        self.stored('20261216-000002', box=(0, 0, 8, 8))
+        baseline.write_exact(self.scen)
+        rc, out = self.run_cli('verify')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn differs', out)
+
+    def test_run_not_under_det_is_not_comparable(self):
+        self.stored('20261216-000001')
+        loose = os.path.join(self.tmp.name, 'loose')
+        make_run(loose, 'r')
+        os.remove(os.path.join(loose, 'r', 'manifest.json'))
+        rc, out = self.run_cli('verify', '--run', os.path.join(loose, 'r'))
+        self.assertEqual(rc, 3, out)
+        self.assertIn('NOT COMPARABLE', out)
+
+    def test_live_capture_refuses_the_det_store(self):
+        self.stored('20261216-000001')
+        rc, out = self.run_cli('capture', '--live', 'localhost', 'scn')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('old method', out)
+
+
+class DetCapture(unittest.TestCase):
+    def test_units_and_servers(self):
+        args = argparse.Namespace(set='default', names=['play1', 'sb_emote_dock'], alone=['_det_idle', 'ts_account'])
+        units = baseline.det_units(args)
+        self.assertEqual(units, [('default', ['play1']), ('sb_emote_dock', ['sb_emote_dock']),
+                                 ('_det_idle', ['_det_idle']), ('ts_account', ['ts_account'])])
+        self.assertEqual([baseline.det_server(n) for _, n in units], ['replay', 'replay', 'replay', 'jupiter_karen'])
+        with self.assertRaises(SystemExit):
+            baseline.det_server(['play1', 'ts_account'])
+        units = baseline.det_units(argparse.Namespace(set='default', names=[], alone=None))
+        self.assertEqual(baseline.det_server(units[0][1]), 'replay')
+        self.assertFalse([n for n in units[0][1] if n.startswith('ts_')])
+
+    def test_event_log_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'd3d8shot.log'), 'w') as f:
+                f.write(" 1 hooked the program's CreateFileA import\n"
+                        ' 2 CreateFileA(".\\a.ini", R, disposition 3) = failed\n'
+                        ' 3 CreateFileA("..\\a.ini", R, disposition 3) = ok\n')
+            self.assertEqual(baseline.event_log_probes(tmp)['createfile_lines'], 2)
+            self.assertTrue(baseline.event_log_probes(tmp)['file_probes'])
+
+    def test_frames_header(self):
+        sc = e2e.parse('frames: 30, 4650\nalive 1\n', 'x', {}, e2e.file_loader)
+        self.assertEqual(sc['frames'], [30, 4650])
+        with self.assertRaises(e2e.ScenarioError):
+            e2e.parse('frames: soon\nalive 1\n', 'x', {}, e2e.file_loader)
+
+    def test_copied_build_goes_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, 'src', 'a.c')
+            dll = os.path.join(tmp, 'build', 'a.dll')
+            for p, text in ((src, 'v1'), (dll, 'dll'), (os.path.join(tmp, 'build', 'a.c'), 'v1')):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'w') as f:
+                    f.write(text)
+            self.assertEqual(buildinfo.copied_build(dll, [src])['stale'], [])
+            with open(src, 'w') as f:
+                f.write('v2')
+            self.assertIn('built from another a.c', buildinfo.copied_build(dll, [src])['stale'][0])
+            os.remove(dll)
+            self.assertIn('not built', buildinfo.copied_build(dll, [src])['stale'][0])
 
 
 if __name__ == '__main__':
