@@ -181,6 +181,20 @@ wait, and at each Present and before each of the main thread's sleeps and timed 
 main thread until the loader is parked with the queue empty (real time; given up after 2 s then, 10 s since 2026-12-17 (`GIVEUP_MS`); never needed:
 `timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
 
+**Parked means at SITE, read between two wake counts (2026-12-17).** Until then any WaitForSingleObject of the
+loader's thread marked it parked, and the barrier read Parked before the queue. Two ways the main thread presented
+while the loader was mid-task (a lookup's probes stamped in two frames: EnB-Next de9724ac9 runs 1 and 2 of 3,
+`afbodytex0700.dds` @21449/@21450 and `jve0108.dds` @28110/@28111, play1_windows DIFF; retail sb_talk
+20261217-115710 in the store, `jbar0123.dds` @1727/@1728): (a) a FastCriticalSection spin inside a task
+(`Thread_Safe_Set_Flag`'s Switch_Thread, the no-advance return address above the wait) parked the loader with its
+task already off the queue: 1-5 such waits a run in every build (`loader_spins` in detclock.json's barrier, each
+logged `barrier: the loader waits mid-task at frame F`); (b) a loader leaving its wait between the two reads and
+taking the last task looked idle. Now only the wait whose caller's caller is SITE (the return address after `Switch_Thread` in `LoaderThreadClass::Thread_Function`) parks, and the barrier reads the loader's
+wake count before and after Parked and the queue. A main-thread no-advance wait (a lock spin) no longer waits at
+the barrier either (below, the world's residue 4): its clock does not move, and holding SimpleFileFactoryClass's
+CriticalSection in Get_File it waited 10 s for a loader blocked on that CriticalSection (the give-ups at 976 and
+28338 of de9724ac9, 26408 of EnB-Next before, 975, 2866, 24019 and 28338 of retail).
+
 Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
 `detcensus.py align`), the main thread's sleep ms and the virtual-clock step per frame after it:
 
@@ -314,8 +328,9 @@ t1 (retail, 602) has the same 601 and **one more 1 ms wait from `FastCriticalSec
 a lock (`lock bts`) held by another thread (the texture loader, busy with the sector's textures) and spun. It is a
 **thread race**, and its only effect on the frames is that the 1 ms moved the virtual clock. The layer now leaves
 such waits out of the clock (`D3D8SHOT_CLOCK_NOADVANCE`, the return address from `detcensus.py barrier`: retail
-9CF013, ours 9CF023, the function byte-identical in both): the spin still happens and still passes the barrier, but
-the clock moves only by the program's own pacing waits.
+9CF013, ours 9CF023, the function byte-identical in both): the spin still happens, but the clock moves only by the
+program's own pacing waits. Since 2026-12-17 such a wait does not wait at the barrier either (phase 2, "Parked means
+at SITE").
 
 ### 5. The extra 64x64 DXT2 texture of virtual runs, and the lag light: the time zone
 
@@ -929,6 +944,132 @@ fact: the game's float arithmetic after frame 3 runs at 53-bit precision, not D3
 divergence (proj[5] at frame 250, Open-EnB/EnB-Next#35) is not the precision state but VC6's excess precision:
 retail keeps `tan(hfov/2)` on the x87 stack in `CameraClass::Set_View_Plane`, the modern compiler (`/fp:precise`)
 rounds the float local first.
+
+## Load events from retail's probes (step 0)
+
+C-EVT-2 asks a client for every `CreateFileA` probe in retail's search order; EnB-Next's port logs one semantic
+event per file-factory lookup instead. `tools/harness/loadevents.py` turns retail's probe lines into those events,
+and `loadevents_proof.py` measures it on the store (91 runs: 44 retail units x 2, `next-transitional-7658cc59`
+default x 3; read only; detail in `.work/loadevents/`; exit status 1 when any check below fails). The grammar
+(contract 1.2, section 9.1):
+
+```
+load: NAME = ok SRC SIZE HASH        SRC exe:PATH | data:PATH | mix:ARCHIVE | creator:NAME | abs:PATH (fallback)
+load: NAME = missing                 SIZE decimal, HASH FNV-1a 64 of the whole resource, 16 lowercase hex
+write: TARGET = ok|failed            one per W or RW open, TARGET tagged as SRC
+```
+
+**The rules found.** Per thread kind (the loader's `/l` probes interleave with the main thread's), a lookup starts at
+a `.\NAME` probe and takes the probes `SEARCH-ENTRY + NAME` that follow, at most one per entry of the list (15:
+`.\`, `client\art`, `avatar`, `Font`, `htmldocs`, `ini`, `movie`, `sound`, `sound\talktree\eng`, `common`,
+`common\heightfields`, `client`, `client\output` three times; C-EVT-2's prose puts `Font` second, the logs `art`). It
+ends at the first `= ok` (a loose file, opened 3 to 5 times in all: the further opens are that load), at the
+`.mix` opens after the first 14 probes failed (every mix lookup: `client\output` twice, then 3 to 5 opens of one
+archive), or with all 15 failed (`= missing`: the third `client\output` probe comes only when no archive has the
+name). Each probe must be the next entry + NAME (a probe out of that order is reported, `!probe-order`: 0 in the
+store). The fold (section 9.1, Folds): an open of the path the thread's last lookup resolved `= ok` (`.\NAME` too,
+for an exe-folder hit; its archive again), with no other open on that thread in between, is part of it; any other
+open ends the fold, a write and a `.th6` mount included, and a later open of that path is a direct load of its own.
+An archive open that does not follow exactly 14 failed probes is no lookup's (`!archive-outside-lookup` for a
+`.mix`: 0). A load line takes the frame and the place of the lookup's resolution, the walk's last probe or its first
+archive open (where a client logs it); folds never move it, and non-open lines never end a fold. HASH is computed
+offline from the game data (client_data; the store's `data.id` and every run's `settings.ini` hash match it today),
+never from the run; its cache key holds offset and size (two archives have a 0-byte entry at the next entry's
+offset: `mixfile_art_01.mix` `bst30a-1.w3d`, `mixfile_art_18.mix` `PLogo_01_P3.w3d`).
+
+| CreateFileA lines (2,682,024) became | Lookups / lines | Lines |
+|---|---|---|
+| `mix-ok`: 14 failed probes, then archive opens | 116,447 | 2,098,993 |
+| `missing`: 15 failed probes, no open | 25,448 | 381,720 |
+| `loose-ok`: probes to the first `= ok`, its reopens | 19,206 | 199,037 |
+| `exe-ok` (`.\NAME = ok`) | 0 | 0 |
+| direct: an R open outside a series or fold (NAME the path as opened) | 220 ok, 256 missing | 476 |
+| write | 1,616 | 1,616 |
+| mount: `global.th6`, twice at frame 1 in every run, no probes before it | 182 | 182 (not translated, reported) |
+| unclassified, unparsed, any `!` anomaly | 0 | 0 |
+
+The direct opens: `tutorial.dat` (174 ok, 18 missing), the Creator's `Avatar<N>.dat` (8 ok, 218 missing; NAME
+`creator:Avatar<N>.dat`), the heightfields' `..\data\common\heightfields\X_256.pgm` and
+`..\data\client\output\X_256.pld` (38 ok: their lookups resolved the same paths earlier, but other opens came
+between, so the folds had ended), and the options writer's existence check: after a full failed series it opens `..\data\client\output\X` once more, then
+writes it (20: `player<N>_options.ini`, `cam<N>.ini`). `.th6` is a texture-header cache (`THU6`: name, size, format
+per texture); no lookup ever opened one, so a `.th6` open never joins a series.
+
+**a. wait-quiet's active frames.** The frames with a line wait-quiet counts (e2e.py `Events.poll`: not
+`_HARNESS_LINE`, not a real-time kind, not `_OWN_OPEN`, not draws-stable), before and after the replacement: **91 of
+91 runs identical**. No lookup spans two frames in the store as it stands (baselines-det 431e898). The earlier sb_talk
+run 20261217-115710 had one (the loader's second `jbar0123.dds` lookup, probes 1 to 11 at 1727, 12 to 14 and the
+archive opens at 1728): the loader barrier race, below.
+
+**b. Self-exact.** Per frame, the multiset of (NAME casefolded, ok / missing, SIZE, HASH) and (TARGET, result);
+between clients (the default) a writable root's load (`data:client\output\`, `creator:`) is (NAME, ok / missing)
+only and an `abs:` SRC or TARGET counts by its last component; with SRC (within a client) SRC and the writable
+roots' SIZE and HASH are compared too:
+
+| Pair | Result |
+|---|---|
+| 44 retail units, run 1 against run 2 | 44 equal; with SRC 44 (sb_talk as recaptured in baselines-det 431e898; see below) |
+| transitional default, 3 pairs | 3 equal; with SRC 3 |
+| transitional default (3 runs) against retail default (2 runs), 6 pairs | equal, with SRC too (4,671 load lines each): the transitional build probes the same files in the same order |
+
+`loadevents_proof.py` exits 0 on the store at 431e898. The first stored sb_talk pair (20261217-113958, 20261217-115710)
+differed at 1727 / 1728: the load above resolved at 1728 in 115710 and at 1727 in 113958, and the raw probe lines
+differed there too, the loader thread having crossed a frame point mid-lookup in one run. Placed at the first probe
+(this translator's first rule) both runs gave 1727 and the pair looked equal; placed at resolution, the rule section 9.1
+adopts, it showed. Cause: the loader barrier race (EnB-TestBench #61, detclock.c): any wait on the loader thread
+counted as parked, including a lock spin mid-task, and "parked" and "queue empty" were read separately. Fixed in #61;
+sb_talk recaptured under it (baselines-det 431e898; a scan of all 91 stored runs found no other split loader series),
+the translator unchanged.
+
+**c. Mix loads.** All 116,447 name an entry of the archive they opened, and exactly one archive in the data holds
+it. The lookup rule: NAME's basename, case-insensitive (47,954 differ in case from the entry; none has a folder
+part). The brief's example is not what happens: `..\AMTEAR00.w3d` and `AMTEAR00.w3d` are both `= missing` (the
+avatar part is in no archive), the archive opens after them belong to the next lookup.
+
+**d. Lookups with no open** (25,448; none names a file the data has: in no archive, no loose file at any entry):
+
+| Class | Lookups | Names | Examples |
+|---|---|---|---|
+| missing-file: a real extension, not in the data | 23,070 | 368 | `..\data\input.ini`, `WWAudio.ini`, `Data\WWAudio.ini`, `font_small11.dds`, `bg01.dds` then `bg01.tga`, `light_sector1309.ini`, `server_rsa_keyset.dat`, `..\AMTEAR00.w3d` |
+| variant: a generated `#base!hNsNvN` name | 1,472 | 290 | `#plt17a!0.w3d`, `..\#shld_psy02a!1H60S0V0.w3d` |
+| not-a-file: no extension any data file has | 874 | 42 | `AMDEFAULTSKEL.ABANIM00-46` (a skeleton's animation, satisfied in memory) |
+| written-by-run: a file the same run writes | 32 | 7 | `player73950665_options.ini`, `cam150995008.ini`, `river4.pld` |
+| unexplained | 0 | | |
+
+**e. Scenario patterns.** 33 patterns in 95 steps of `tools/harness/e2e/*.scn` match CreateFileA lines (the
+`^input:` ones do not). Each rewrite matches at exactly the frames the old pattern matched, in every stored run where
+either matches (0 differ); a pattern no stored run exercises keeps the same rule:
+
+| Old pattern (steps) | Rewrite |
+|---|---|
+| `NAME", R, disposition 3\) = ok` (24 patterns, 77 steps: `fc_jweb01\.ini` 12, `fa_hsi01a\.ini` 11, ...) | `^load: .*NAME = ok ` (`(?i)` kept: `fa_jweb00\.ini`) |
+| `ini.fc_map_load00[.]ini.*= ok` (6) | `^load: .*fc_map_load00[.]ini = ok data:client\\ini\\` |
+| `fa_ce02a\.ini` (3), `fa_fe01a\.ini`, `fa_opt01a\.ini` (`expect-no`), `player117440576_options\.ini` | `^load: .*NAME = ` |
+| `AMDEFAULTSKEL\.ABANIM00-46` (2), `fc_map_load00` | `^load: .*NAME` |
+| `mixfile_sound_01\.mix` (`until`) | `^load: .* = ok mix:.*mixfile_sound_01\.mix ` |
+| `player\d+_options\.ini", W` (2) | `^write: .*player\d+_options\.ini = ` |
+
+**What the derivation does not settle:**
+
+- **Content the run wrote.** 981 loads read `data:client\output\`; 207 of them come after the same run wrote the
+  file, so the offline HASH (client_data's copy) is not what the game read, and 56 loads have no content in the data
+  at all (`? ?`, reported as `writable-content-unknown`: new characters' `player<N>_options.ini` / `cam<N>.ini`, the
+  Creator's `Avatar4.dat`). Between clients these writable roots are compared by (NAME, ok / missing) only; within
+  a client both sides hash the same offline copy.
+- **Absolute paths.** The Creator's files are `creator:` (NAME and SRC). An absolute path under the run's exe folder
+  or data root (its instance's `release` and `Data`) takes that root's tag in SRC (`exe:rfull.txt`), matched
+  case-insensitively after normalising `..` and slashes; NAME stays as opened. `abs:` is left only for paths outside
+  every known root, and every one is reported (`!abs`: 0 in the store; the store has no other absolute opens, so no
+  number above changed).
+- **Direct opens.** Their NAME is the path as opened, `..\data\` prefix included: a native client must log those
+  opens with the same string, not as a factory lookup of the basename.
+- **Mounts.** `global.th6`'s two opens are not load events; they are left out and counted. wait-quiet does not notice
+  (frame 1 has other lines). If the contract wants them, they need a line of their own (`mount: mix:...`).
+- **Reopens.** A found file's further opens (3 to 5 opens in all) and an archive's 3 to 5 opens are one load.
+- **A client's own lines.** A stamps file that holds a client's logged `load:` / `write:` lines passes them through
+  (`translate --logged keep`) or leaves them out (`drop`); `compare --logged-vs-translated RUN` compares a run's own
+  lines with the translation of its CreateFileA lines, and `compare --use logged|translated` picks either side for
+  two runs. No stored run has logged lines yet.
 
 ## What is left (the census's verdicts)
 
