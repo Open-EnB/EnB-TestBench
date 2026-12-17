@@ -863,6 +863,59 @@ apart), so the walk's positions differ. sb_vendor: its two runs equal, skin rule
 path, where every live unit stored on 2026-12-16 is on the first; kept out of the store
 (`.staging/20261217-003700/sb_vendor-not-committed`). With the split attributed (#45, PR #48), builder split stored the three (store d68c1ae).
 
+## Character select's fourth avatar: the Creator's file (#45, builder split, 2026-12-17)
+
+load-c's two paths (section "Lost devices", 2) were not the client's: they were another run's file. Character select
+(`AvatarSelectionInterface::Update_Avatars`, ui_avsel.cpp 0x55E370) builds an avatar for every slot whose
+`CharacterInfoClass::ID` is not 0, and the login task fills each slot the server's `GLOBAL_AVATAR_LIST` leaves empty
+from the Character and Starship Creator's file (`LoginTaskClass::Unknown_768CB0` 0x768CB0 ->
+`AvatarFileClass::Load_Avatar` 0x78D480): `<Common AppData>\Westwood Studios\Earth and Beyond\Character and Starship
+Creator\Avatar<slot+1>.dat`, ID -1 when its checksum holds. That folder is the machine's, one for every client on the
+host, and the harness writes it: `ui_charcreator`'s `creator-avatar: 3 -1 Swatchy` (avatarfile.py) put a valid
+`Avatar4.dat` there for the length of its run (and restored the old one at its end), `ui_charcreate` /
+`ui_charname`'s Delete_Avatar (0x78DAF0) opens it read-write with OPEN_ALWAYS (an empty file where there was none).
+
+- **The paths are the file.** live/sb_talk lists three characters (Zanor, Elanor, Zinith), so slots 3 and 4 read
+  `Avatar4.dat` and `Avatar5.dat` at frame 1030 (every load-c run: `Avatar4.dat ... = ok`, `Avatar5.dat ... =
+  failed`). When `Avatar4.dat` held another run's Creator character (Elanor's look: AFT, hair 09, ear 03; no beard,
+  no head weights), `Update_Avatars` built a fourth avatar at 1227: one more `lexicon00.ini` (its NLP) and one more
+  `AFTBEARD00.w3d` search (30 lines: 150, not 120), three `Avatar Morphing: Encountered bad head scale values`
+  (avatar.cpp 1379, `Apply_Head_Morph` with zero head weights), 115 draws against 95 at 1300, its animation file at
+  1347, and the rest a frame apart. load-c: the five runs on the 150 path have the three messages, the three on the
+  120 path none (messages.log). The stored live units were captured while the file was empty or absent (their
+  stamps: `Avatar4.dat ... = ok` in most, `failed` in sp_land_cam7, ui_charcreate and some others), the 120 path.
+- **Why a full host.** With ten slots another builder's `ui_charcreator` ran beside the batch more often; nothing
+  in the client's clock or threads was involved (the opens are the main thread's, the inputs and server logs equal).
+  Issue #20 (TB-2: creator-avatar scenarios not exclusive) is the same shared file seen from the other side.
+
+**The fix (layer).** `D3D8SHOT_CREATOR_DIR=DIR` (d3d8shot.c and `creator_path.h`; one mechanism since PR #48, builder phase8b with split's delete redirect): the program's `CreateFileA`, `DeleteFileA` and
+`GetFileAttributesA` of any path with `\Character and Starship Creator\` in it go to `DIR\<name>`; the event log keeps
+the program's path (the run's opens read as before, only an empty folder's `Avatar4.dat` now `failed` where the
+machine had an empty file). clientrun.py's `use_proxy` sets it for every run to the run folder's `creator` (empty;
+`clientrun.creator_dir`), and e2e's `creator-avatar` header writes its file there (`avatarfile.write(..., folder)`),
+so no run sees another's and nothing is restored. The registry key the client checks first
+(`HKLM\SOFTWARE\Westwood Studios\Earth and Beyond\Character and Starship Creator`) and its `Make_Folder` calls on the
+machine's folder are unchanged. `avatarfile.py write/restore` without `--folder` are still the machine's (a client
+started by hand).
+
+**Measured** (the fix at 6f1ac91; `.work/split` of builder split's worktree):
+
+| Batch | Host | Result |
+|---|---|---|
+| cause: ts_charselect retail, and the same with `creator-avatar: 3 -1 Elanor` (a scratch scenario), one run each | slots of a full host | with the file in the run's folder: `Avatar4.dat ... = ok`, `AFTBEARD00.w3d` 30 more lines at character select (785), three bad-head-scale messages; without: `Avatar4.dat ... = failed`, none. The machine's folder was empty meanwhile, so the client read the run's |
+| full: sb_talk retail x10 at `--parallel 10` | all 10 slots (`ENB_CLIENT_SLOTS=10`, others' runs among them), 16 CPU burners while they ran | every run's health clean; **45 of 45 pairs SAME**; every run 120 `AFTBEARD00.w3d` lines, no bad-head-scale message; each `verify --exact` against the store: SAME (52 packets, 3 shots, 3 draw logs, 651 audio items) |
+| ts_charselect (cause's run without the file) | | `verify --exact`: SAME |
+
+What a stored unit's event log holds of these opens differs from a new run's (`Avatar4.dat ... = ok` against
+`failed`, the machine's empty file against the run's empty folder): `verify` compares no file opens, and the G2a
+per-frame multiset (`disccmp.py`) shows that line alone.
+
+**The #37 units stored** (`baseline.py capture sb_buysell sb_jobs_accept sb_vendor --runs 2 --parallel 6`, all 10 slots,
+the fix at 6f1ac91; store commit d68c1ae): sb_buysell, sb_jobs_accept and sb_vendor, 2 runs each, every pair exact,
+every run on the 120 path; the skin-order rule was not needed (each pair drew the skins in one order). One attempt
+(sb_vendor-1) failed at `Server initialized` (the startup port collision, section "Lost devices" 2) and was run
+again. The manifests' `testbench.dirty` is this section's edit, uncommitted then; tools/ was clean.
+
 ## The x87 control word (builder fpuwatch, 2026-12-16)
 
 `D3D8SHOT_FPUWATCH=1` (tools/harness/fpuwatch.c) logs the main thread's x87 control word. world_entry, retail and
