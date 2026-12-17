@@ -982,8 +982,9 @@ per texture); no lookup ever opened one, so a `.th6` open never joins a series.
 
 **a. wait-quiet's active frames.** The frames with a line wait-quiet counts (e2e.py `Events.poll`: not
 `_HARNESS_LINE`, not a real-time kind, not `_OWN_OPEN`, not draws-stable), before and after the replacement: **91 of
-91 runs identical**. One lookup spans two frames (`spans-frames`: sb_talk 20261217-115710, the loader's second
-`jbar0123.dds` lookup, probes 1 to 11 at 1727, 12 to 14 and the archive opens at 1728); 1728 has other lines.
+91 runs identical**. No lookup spans two frames in the store as it stands (baselines-det 431e898). The earlier sb_talk
+run 20261217-115710 had one (the loader's second `jbar0123.dds` lookup, probes 1 to 11 at 1727, 12 to 14 and the
+archive opens at 1728): the loader barrier race, below.
 
 **b. Self-exact.** Per frame, the multiset of (NAME casefolded, ok / missing, SIZE, HASH) and (TARGET, result);
 between clients (the default) a writable root's load (`data:client\output\`, `creator:`) is (NAME, ok / missing)
@@ -992,15 +993,18 @@ roots' SIZE and HASH are compared too:
 
 | Pair | Result |
 |---|---|
-| 44 retail units, run 1 against run 2 | 43 equal; with SRC 43. **sb_talk differs** at 1727 / 1728: the load above resolves at 1728 in 115710 and at 1727 in 113958, whose whole series is at 1727 (its loader has 74 lines at 1728, the other 88). The raw probe lines differ there too: the loader thread crossed a frame point mid-lookup in one run. Cause: a loader barrier race (fix in progress): the barrier reads "parked" and "queue empty" separately, and the loader can wake and dequeue between the two reads. Placed at the first probe (this PR's first rule) both runs gave 1727 and the pair was equal; at resolution, the rule section 9.1 adopts, it is not |
+| 44 retail units, run 1 against run 2 | 44 equal; with SRC 44 (sb_talk as recaptured in baselines-det 431e898; see below) |
 | transitional default, 3 pairs | 3 equal; with SRC 3 |
 | transitional default (3 runs) against retail default (2 runs), 6 pairs | equal, with SRC too (4,671 load lines each): the transitional build probes the same files in the same order |
 
-So `loadevents_proof.py` exits 1 today, on this pair alone (its verdict: `self-exact ... sb_talk`, without and with
-SRC). The difference is the loader barrier race's (fix in progress), not the translation's: a load line placed where the
-lookup resolves shows a frame point the raw probe lines already crossed in one run and not the other. Once the fix
-merges, sb_talk (and any unit whose stored pair shows a split loader series) is recaptured; the proof should then
-pass with the translator unchanged.
+`loadevents_proof.py` exits 0 on the store at 431e898. The first stored sb_talk pair (20261217-113958, 20261217-115710)
+differed at 1727 / 1728: the load above resolved at 1728 in 115710 and at 1727 in 113958, and the raw probe lines
+differed there too, the loader thread having crossed a frame point mid-lookup in one run. Placed at the first probe
+(this translator's first rule) both runs gave 1727 and the pair looked equal; placed at resolution, the rule section 9.1
+adopts, it showed. Cause: the loader barrier race (EnB-TestBench #61, detclock.c): any wait on the loader thread
+counted as parked, including a lock spin mid-task, and "parked" and "queue empty" were read separately. Fixed in #61;
+sb_talk recaptured under it (baselines-det 431e898; a scan of all 91 stored runs found no other split loader series),
+the translator unchanged.
 
 **c. Mix loads.** All 116,447 name an entry of the archive they opened, and exactly one archive in the data holds
 it. The lookup rule: NAME's basename, case-insensitive (47,954 differ in case from the entry; none has a folder
