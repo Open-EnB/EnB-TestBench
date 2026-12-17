@@ -813,7 +813,8 @@ def exact_pairs(runs):
             same, diffs, summary = exact_compare_scenario(dict(a['scenarios'][name], build=a['build']),
                                                           dict(b['scenarios'][name], build=b['build']),
                                                           mask=mask, audio_cut=a['audio_cut'])
-            res[name] = (same, summary if same else '; '.join(diffs))
+            # on a DIFF the notes too (masked bytes, the skin rule): never dropped because something else differs
+            res[name] = (same, summary if same else '; '.join(diffs) + (f' ({summary})' if summary else ''))
         out.append((la, lb, res))
     return out
 
@@ -3633,6 +3634,17 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     return True, [], summary
 
 
+def same_line(most, outcomes):
+    """verify --exact --run's SAME line: MOST's summary, with the skin rule's note of any other stored run's compare
+    when MOST's has none (the rule used against another stored run is said all the same). outcomes: (entry, same,
+    diffs, summary, declared)."""
+    line = most[3]
+    skin = next((o[3] for o in outcomes if SKIN_NOTE in o[3]), None)
+    if skin and SKIN_NOTE not in line:
+        line += ', ' + skin[skin.index(SKIN_NOTE):]
+    return line
+
+
 def verify_exact_run(args):
     """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs."""
     import e2e
@@ -3712,10 +3724,7 @@ def verify_exact_run(args):
         failing = [o for o in outcomes if not o[1]]
         if not failing:
             most = max(outcomes, key=lambda o: sum(n for n, _ in o[4].values()))
-            line = most[3]
-            skin = next((o[3] for o in outcomes if SKIN_NOTE in o[3]), None)
-            if skin and SKIN_NOTE not in line:      # the rule used against another stored run: said all the same
-                line += ', ' + skin[skin.index(SKIN_NOTE):]
+            line = same_line(most, outcomes)
             print(f'{name}: {deviations.verdict(most[4])} {line}{tag}')
             with_declared += bool(most[4])
             deviations.add(total_declared, most[4])

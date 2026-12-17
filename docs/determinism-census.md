@@ -773,8 +773,9 @@ load-c's two paths are not #36's: inputs (the queue and the proxy's `input:` lin
 the same up to the client's own later requests; at frame 1227 (the character select's avatars built) the second
 path looks up `AFTBEARD00.w3d` once more (150 lines against 120) and at 1347 `ABANIM04-21.w3d`, and its draws-stable
 signature at 1300 counts 115 draws against 95. Every earlier sb_talk run (the store's two, load-a, load-b, lose-*)
-took the first path. Not attributed: a client-internal choice at character select, possibly the same kind as #37
-(heap addresses), first seen with ten clients on the host. Open.
+took the first path. First seen with ten clients on the host and taken here for a possible #37 kind (heap
+addresses); attributed since by builder split (#45): the machine-wide Character Creator folder the client reads at
+character select, which other runs on the host wrote to. Per run since PR #48.
 
 ### 3. #42: sp_flight's warp end
 
@@ -860,7 +861,7 @@ a9d82a5): no unit stored. sb_buysell and sb_jobs_accept: one run of each pair to
 (section "Lost devices", load-c: `AFTBEARD00.w3d` looked up 120 / 150 times at frame 1227, then every anchor a frame
 apart), so the walk's positions differ. sb_vendor: its two runs equal, skin rule unused, but both on the second
 path, where every live unit stored on 2026-12-16 is on the first; kept out of the store
-(`.staging/20261217-003700/sb_vendor-not-committed`). The three wait for that split to be attributed.
+(`.staging/20261217-003700/sb_vendor-not-committed`). With the split attributed (#45, PR #48), builder split stored the three (store d68c1ae).
 
 ## The x87 control word (builder fpuwatch, 2026-12-16)
 

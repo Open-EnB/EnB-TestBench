@@ -1439,7 +1439,7 @@ static void Write_Census(void)
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
-/* the watchdog: no Present for 10 s, every thread's stack to the log. One thread suspended at a time; nothing that
+/* the watchdog: no Present for 20 s (a barrier's give-up, GIVEUP_MS, dumps at 10 s), every thread's stack to the log. One thread suspended at a time; nothing that
    takes a lock (heap, stdio, ours) is called while it is: the text is kept in a static buffer and written after */
 
 static char DumpText[65536];

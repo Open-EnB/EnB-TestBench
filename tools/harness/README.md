@@ -1091,7 +1091,8 @@ on the virtual clock:
    debugger. A process started under a debugger gets Windows' debug heap, which moves every allocation; if you
    must start it under one, set `_NO_DEBUG_HEAP=1`.
 2. Prefer logging breakpoints and Frida hooks that do not stop the main thread for long. A stopped main thread
-   stalls in real time: the loader barrier gives up after 2 s, and Miles' and other threads keep running.
+   stalls in real time: the loader barrier gives up after 10 s (`GIVEUP_MS`; 2 s until 2026-12-17), and Miles' and
+   other threads keep running.
 3. Frida injects its own runtime and threads, which can move the address space. Before trusting a result about
    addresses or a run's frames, compare the traced run against an untraced one (`compare-runs`).
 4. Keep scripts with the run (in its `.work` folder), so the trace can be repeated.
