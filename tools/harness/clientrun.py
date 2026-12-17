@@ -176,11 +176,6 @@ def antprox_exe(mode=None):
     return ANTPROX if mode else ANTPROX_REPLAY
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
-
-
-def creator_dir(out):
-    """The run's Character and Starship Creator folder (d3d8shot.c D3D8SHOT_CREATOR, #45): OUT's `creator`."""
-    return os.path.join(os.path.abspath(out), 'creator')
 AUDIO_PROXY = (os.environ.get('ENB_AUDIO_PROXY')                         # test-plan C2 (audiolog.py build)
                or os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll'))
 SHOTS = os.path.join(ROOT, '.work', 'poc', 'shots')
@@ -463,11 +458,6 @@ class Inst:
         shutil.copyfile(PROXY, proxy)
         env['D3D8SHOT_DIR'] = out
         env['D3D8SHOT_NOREGISTER'] = '1'     # D249: the client's DllRegisterServer call for BrowserEngine.dll does nothing
-        # #45: the Character and Starship Creator's Avatar<N>.dat are the run's own (an empty folder unless e2e's
-        # creator-avatar header wrote one); the machine's folder is every client's, and another run's
-        # ui_charcreator file there gave character select a fourth avatar
-        env['D3D8SHOT_CREATOR'] = creator_dir(out)
-        os.makedirs(env['D3D8SHOT_CREATOR'], exist_ok=True)
         title = self.window_tag
         if title:
             env['D3D8SHOT_TITLE_TAG'] = title

@@ -52,6 +52,10 @@
 **                   a shot on an event, not at a frame number). A first line 'mark NAME' is a marker instead:
 **                   logged, and passed to the program's exported Stub_Log_Mark when it has one. A first line
 **                   'gadgets ...' is the UI layout query (d3d8shot_ui.c, test-plan C7): its answer file, no shot
+**   D3D8SHOT_CREATOR_DIR a folder: the Character and Starship Creator's Avatar<N>.dat are opened there instead of in
+**                   the machine's Common AppData folder (one per run: the machine's is shared by every client on the
+**                   host); the CreateFileA log line keeps the client's own path. DeleteFileA of such a path too
+**                   (the Creator's Delete_Avatar, RawFileClass::Delete; #45)
 **   D3D8SHOT_DRAWLOG 1: a trigger shot is taken one frame later, and that frame's draw calls, textures and view
 **                   and projection matrices go to shot_<name>_NNNNN.json beside it (the draw log, below
 **                   Log_Draw; test-plan C3). Off: nothing changes
@@ -103,15 +107,6 @@
 **                   (HKCR CLSID {2B2CC8B0-2DC0-48c6-B6FD-C07820A6477E} InprocServer32 = the registering copy's
 **                   path, BrowserEngine.FEBrowserEngine2, its type library), and a test run must not write the
 **                   registry (D69, D249): the class the install registered stays as it is
-**   D3D8SHOT_CREATOR DIR: the Character and Starship Creator's files are the run's own (#45). The client reads,
-**                   for each slot the server's avatar list leaves empty, '<Common AppData>\Westwood Studios\Earth
-**                   and Beyond\Character and Starship Creator\Avatar<N>.dat' (AvatarFileClass 0x78CEE0,
-**                   Load_Avatar 0x78D480; Delete_Avatar 0x78DAF0 opens it read-write, OPEN_ALWAYS, and deletes it):
-**                   one folder for every client on the host, which another run's ui_charcreator (avatarfile.py)
-**                   fills and ui_charcreate empties, so a run's character select had a fourth avatar or none by what
-**                   the other runs were doing. With it the program's CreateFileA, DeleteFileA and GetFileAttributesA
-**                   of any path with that folder in it go to DIR\<the file's name>; the log line keeps the
-**                   program's path. Unset: the machine's folder
 **   D3D8SHOT_DIALOGS 1: the program's DialogBoxParamA and MessageBoxA are its own. Without it (always, from
 **                   DLL_PROCESS_ATTACH, before WinMain) neither opens anything: logged, IDOK returned (D69).
 **                   Always: a first-chance 'CRASH:' / 'CRASH regs:' pair of lines in this log (Hook_Safety)
@@ -2640,59 +2635,54 @@ static void Log_Open(const char *name, DWORD access, DWORD disposition, HANDLE h
 		h == INVALID_HANDLE_VALUE ? "failed" : "ok");
 }
 
-/* D3D8SHOT_CREATOR (#45): the Creator's folder of the machine, as the run's own folder */
-static char Creator_Dir[MAX_PATH];
-typedef BOOL (WINAPI *DeleteFileAType)(LPCSTR);
-typedef DWORD (WINAPI *GetFileAttributesAType)(LPCSTR);
-static DeleteFileAType RealDeleteFileA = NULL;
-static GetFileAttributesAType RealGetFileAttributesA = NULL;
-
-/* NAME with the run's creator folder for the machine's, in out; 0 when NAME is not in the Creator's folder */
-static int Creator_Path(LPCSTR name, char *out, size_t size)
+/* D3D8SHOT_CREATOR_DIR: the Character and Starship Creator's files (<Common AppData>\Westwood Studios\Earth and
+   Beyond\Character and Starship Creator\Avatar<N>.dat, read for every empty slot of character select and written by
+   the creation pages) are opened in this folder instead, one per run: the machine's folder is shared by every client
+   on the host, and a file one run leaves there (a creation's, a creator-avatar header's) shows as a character in
+   another's character select (EnB-TestBench #41). The log line keeps the client's own path. */
+static char CreatorDir[MAX_PATH];
+static const char CreatorKey[] = "\\character and starship creator\\";
+static const char *Creator_Path(const char *name, char *out, size_t size)
 {
-	static const char folder[] = "\\character and starship creator\\";
-	const char *p;
-	size_t n = sizeof(folder) - 1;
-	if (!Creator_Dir[0] || !name) return 0;
-	for (p = name; *p; p++) {
-		if (strnicmp(p, folder, n) == 0) {
-			_snprintf(out, size, "%s\\%s", Creator_Dir, p + n);
+	size_t n = sizeof(CreatorKey) - 1, i;
+	if (!name || !CreatorDir[0]) return name;
+	for (i = 0; name[i]; i++) {
+		if (_strnicmp(name + i, CreatorKey, n) == 0) {
+			_snprintf(out, size, "%s\\%s", CreatorDir, name + i + n);
 			out[size - 1] = 0;
-			return 1;
+			return out;
 		}
 	}
-	return 0;
+	return name;
+}
+
+/* The Creator's Delete_Avatar (0x78DAF0) ends in RawFileClass::Delete (wwlib rawfile.cpp): Is_Available opens the
+   file (CreateFileA, above), then DeleteFile(Filename) with the client's path. Without this the run's file would stay
+   and the machine's be deleted (or the call fail into RawFileClass::Error) (#45). */
+typedef BOOL (WINAPI *DeleteFileAType)(LPCSTR);
+static DeleteFileAType RealDeleteFileA = NULL;
+static BOOL WINAPI Hook_DeleteFileA(LPCSTR name)
+{
+	char moved[2 * MAX_PATH];
+	const char *path = Creator_Path(name, moved, sizeof(moved));
+	BOOL ok = RealDeleteFileA(path);
+	if (path != name) {
+		DWORD err = GetLastError();
+		Log("DeleteFileA(\"%s\") = %s (in D3D8SHOT_CREATOR_DIR)\n", name, ok ? "ok" : "failed");
+		SetLastError(err);
+	}
+	return ok;
 }
 
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
 	DWORD disposition, DWORD flags, HANDLE templ)
 {
 	HANDLE h;
-	char own[MAX_PATH * 2];
+	char moved[2 * MAX_PATH];
 	FPUWATCH_HOOK("CreateFileA");
-	h = RealCreateFileA(Creator_Path(name, own, sizeof(own)) ? own : name, access, share, sa, disposition, flags,
-		templ);
+	h = RealCreateFileA(Creator_Path(name, moved, sizeof(moved)), access, share, sa, disposition, flags, templ);
 	Log_Open(name ? name : "(null)", access, disposition, h);
 	return h;
-}
-
-static BOOL WINAPI Hook_DeleteFileA(LPCSTR name)
-{
-	char own[MAX_PATH * 2];
-	if (Creator_Path(name, own, sizeof(own))) {
-		BOOL ok = RealDeleteFileA(own);
-		DWORD err = GetLastError();
-		Log("DeleteFileA(\"%s\") = %s (the run's creator folder)\n", name, ok ? "ok" : "failed");
-		SetLastError(err);
-		return ok;
-	}
-	return RealDeleteFileA(name);
-}
-
-static DWORD WINAPI Hook_GetFileAttributesA(LPCSTR name)
-{
-	char own[MAX_PATH * 2];
-	return RealGetFileAttributesA(Creator_Path(name, own, sizeof(own)) ? own : name);
 }
 
 /* The UCRT reads GetLastError after CreateFileW (a failed open's errno), so it is kept across the logging */
@@ -2720,13 +2710,6 @@ static void Hook_Imports(void)
 	IMAGE_IMPORT_DESCRIPTOR *imp;
 	char v[8];
 	int noregister = GetEnvironmentVariableA("D3D8SHOT_NOREGISTER", v, sizeof(v)) && v[0] == '1';
-	DWORD cn = GetEnvironmentVariableA("D3D8SHOT_CREATOR", Creator_Dir, sizeof(Creator_Dir));
-	if (cn == 0 || cn >= sizeof(Creator_Dir)) {
-		Creator_Dir[0] = 0;
-	} else {
-		while (cn > 0 && (Creator_Dir[cn - 1] == '\\' || Creator_Dir[cn - 1] == '/')) Creator_Dir[--cn] = 0;
-		CreateDirectoryA(Creator_Dir, NULL);
-	}
 	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
@@ -2748,13 +2731,10 @@ static void Hook_Imports(void)
 				Patch((void **)&funcs->u1.Function, (void *)Hook_CreateFileW);
 				Log("hooked the program's CreateFileW import\n");
 			}
-			if (Creator_Dir[0] && strcmp((const char *)ibn->Name, "DeleteFileA") == 0) {
+			if (strcmp((const char *)ibn->Name, "DeleteFileA") == 0) {
 				RealDeleteFileA = (DeleteFileAType)funcs->u1.Function;
 				Patch((void **)&funcs->u1.Function, (void *)Hook_DeleteFileA);
-			}
-			if (Creator_Dir[0] && strcmp((const char *)ibn->Name, "GetFileAttributesA") == 0) {
-				RealGetFileAttributesA = (GetFileAttributesAType)funcs->u1.Function;
-				Patch((void **)&funcs->u1.Function, (void *)Hook_GetFileAttributesA);
+				Log("hooked the program's DeleteFileA import (D3D8SHOT_CREATOR_DIR's deletes)\n");
 			}
 			if (noregister && strcmp((const char *)ibn->Name, "GetProcAddress") == 0) {
 				RealGetProcAddress = (GetProcAddressType)funcs->u1.Function;
@@ -2762,10 +2742,6 @@ static void Hook_Imports(void)
 				Log("hooked the program's GetProcAddress import (DllRegisterServer gets a no-op)\n");
 			}
 		}
-	}	if (Creator_Dir[0]) {
-		Log("creator: the Character and Starship Creator's files from %s (D3D8SHOT_CREATOR; DeleteFileA %s, "
-			"GetFileAttributesA %s)\n", Creator_Dir, RealDeleteFileA ? "hooked" : "not imported",
-			RealGetFileAttributesA ? "hooked" : "not imported");
 	}
 }
 
@@ -3167,6 +3143,7 @@ static void Init(void)
 		}
 	}
 	if (!GetEnvironmentVariableA("D3D8SHOT_TRIGGER", Trigger, sizeof(Trigger))) Trigger[0] = 0;
+	if (!GetEnvironmentVariableA("D3D8SHOT_CREATOR_DIR", CreatorDir, sizeof(CreatorDir))) CreatorDir[0] = 0;
 	{
 		DWORD got = GetEnvironmentVariableW(L"D3D8SHOT_TITLE_TAG", TitleTag, 64);
 		if (got == 0 || got >= 64) TitleTag[0] = 0;

@@ -771,7 +771,7 @@ path looks up `AFTBEARD00.w3d` once more (150 lines against 120) and at 1347 `AB
 signature at 1300 counts 115 draws against 95. Every earlier sb_talk run (the store's two, load-a, load-b, lose-*)
 took the first path. Attributed 2026-12-17 (#45, section "Character select's fourth avatar" below): not the client's
 clock or heap but another run's file, the Character and Starship Creator's `Avatar4.dat`, which another builder's
-`ui_charcreator` had written in the machine's folder; fixed in the layer (`D3D8SHOT_CREATOR`).
+`ui_charcreator` had written in the machine's folder; fixed in the layer (`D3D8SHOT_CREATOR_DIR`).
 
 ### 3. #42: sp_flight's warp end
 
@@ -872,17 +872,32 @@ host, and the harness writes it: `ui_charcreator`'s `creator-avatar: 3 -1 Swatch
   in the client's clock or threads was involved (the opens are the main thread's, the inputs and server logs equal).
   Issue #20 (TB-2: creator-avatar scenarios not exclusive) is the same shared file seen from the other side.
 
-**The fix (layer).** `D3D8SHOT_CREATOR=DIR` (d3d8shot.c `Creator_Path`): the program's `CreateFileA`, `DeleteFileA` and
-`GetFileAttributesA` of any path with `\Character and Starship Creator\` in it go to `DIR\<name>`; the event log keeps
-the program's path (the run's opens read as before, only an empty folder's `Avatar4.dat` now `failed` where the
-machine had an empty file). clientrun.py's `use_proxy` sets it for every run to the run folder's `creator` (empty;
-`clientrun.creator_dir`), and e2e's `creator-avatar` header writes its file there (`avatarfile.write(..., folder)`),
-so no run sees another's and nothing is restored. The registry key the client checks first
-(`HKLM\SOFTWARE\Westwood Studios\Earth and Beyond\Character and Starship Creator`) and its `Make_Folder` calls on the
-machine's folder are unchanged. `avatarfile.py write/restore` without `--folder` are still the machine's (a client
-started by hand).
+**The fix (layer): one mechanism, phase8b's.** builder phase8b found the same folder from ui_charname (196db26,
+`D3D8SHOT_CREATOR_DIR`, on its branch for #48); this branch first had its own (6f1ac91, `D3D8SHOT_CREATOR`, which the
+runs below used) and now carries phase8b's with one addition. The proxy's `CreateFileA` of any path with
+`\Character and Starship Creator\` in it opens `DIR\<name>` instead (d3d8shot.c `Creator_Path`), and, added here, so
+does `DeleteFileA`: the Creator's `Delete_Avatar` (0x78DAF0) ends in wwlib's `RawFileClass::Delete`, which checks the
+file with `Is_Available` (a `CreateFileA`, redirected) and then calls `DeleteFile` with the client's path, so with the
+open alone the run's file stayed and the machine's was deleted (or the call failed into `RawFileClass::Error`). The
+event log keeps the program's path (a new run's `Avatar4.dat ... = failed` where the machine had an empty file); a
+redirected delete is a `DeleteFileA(...) = ok (in D3D8SHOT_CREATOR_DIR)` line. e2e sets `DIR` to the session folder's
+`creator` (empty) and the `creator-avatar` header writes its file there (`avatarfile.write(..., folder)`), so no run
+sees another's and nothing is restored. The registry key the client checks first (`HKLM\SOFTWARE\Westwood
+Studios\Earth and Beyond\Character and Starship Creator`) and its `Make_Folder` calls on the machine's folder are
+unchanged. The two mechanisms behave the same in every run below (none deletes a Creator file).
 
-**Measured** (the fix at 6f1ac91; `.work/split` of builder split's worktree):
+**One cause, not two.** phase8b's det3 ui_charcreator runs (`.work/p8b/det3/ui_charcreator` of its worktree) held a
+valid `Avatar4.dat` in the machine's folder from 00:09:56 to about 00:12:47 and from 00:13:19 to about 00:16:10 (the
+header's note to the run's end, when it was put back). load-c's character selects (each run's first step past frame
+1000, e2e.log): retail-2, 3, 4, 6 at 00:10:21-00:11:42 and retail-9, 10 at 00:14:05-00:15:52 took the 150 path;
+retail-1 at 00:13:03 (between the two) and retail-5, 8 at 00:18:20-00:18:24 the 120 path: 9 of 9 (retail-7 failed
+before the login). leaks' #37 capture at 00:37 (sb_buysell and sb_jobs_accept split, sb_vendor's two both on the 150
+path) ran beside phase8b's store capture of ui_charcreator (00:36:51-00:38:26). The zero-byte `Avatar4.dat` the
+machine's folder held from 00:45 to 00:53 (a creation page's Delete_Avatar, OPEN_ALWAYS) is no character: its first
+read (the checksum) fails, as for a missing file, the 120 path. The phantom's look is avatarfile.py's (female, race 0,
+hair 09, ear 03, every head weight 0: the bad head scale), not a creation page's.
+
+**Measured** (this branch at 6f1ac91, its first mechanism; `.work/split` of builder split's worktree):
 
 | Batch | Host | Result |
 |---|---|---|
