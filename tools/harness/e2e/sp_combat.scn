@@ -116,8 +116,9 @@ shot mob_destroyed
 # none, 0x10). Next Target walks the client's list by sphere distance (target_find.cpp), and the hulk and our ship
 # are both at 0 (inside their radii): which comes first follows the object list's order, so the hulk's game id
 # (run 011235: hulk first; runs 004450 / 005412: our ship first). The ITEM_BASEs come only for loot bases the
-# client has not seen yet: no event to wait on.
-key 0x4E until antprox '(?:005c \[0018\] = sent VERB_UPDATE$|sent VERB_UPDATE 0x005c, 24 bytes)' every 2 within 20
+# client has not seen yet: no event to wait on. antprox's [0018] counts the message's 4-byte head; the test server's
+# line gives the payload, 20 bytes (EnB-TestBench #39's runs: '24 bytes' never matched there).
+key 0x4E until antprox '(?:005c \[0018\] = sent VERB_UPDATE$|sent VERB_UPDATE 0x005c, 20 bytes)' every 2 within 20
 shot hulk_targeted
 click 1229,685 until antprox 'sent LOOT_HULK_PERMISSION\b' every 2 within 20
 wait-quiet proxy 1.0 within 20
