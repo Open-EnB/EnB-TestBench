@@ -25,9 +25,10 @@ plan's section numbers moved: appendix A maps them.
 - **Exact, not tolerated.** The harness controls everything the client takes from outside (its time, input, network
   and background threads), so two runs of one client are equal: every message byte, draw, audio event and pixel. A
   difference between two clients is then behaviour. No difference is settled by widening a tolerance or adding a mask.
-  A mask needs evidence that retail never wrote the bytes and no server reads them (`pktmask.py`); a tolerance exists
-  only where the implementations differ by design (another renderer, x87 against SSE arithmetic), as reviewed reference
-  data in the store, never in a scenario (contract O-0.1 to O-0.3).
+  A mask needs evidence that retail never wrote the bytes and no server reads them (`pktmask.py`). A client whose
+  arithmetic or renderer is its own (EnB-Next's) is compared with retail exactly on the discrete layers only; its
+  floats and pixels differ by design, never under a tolerance fitted to the observed deltas, and every discrete
+  difference is fixed or attributed (contract O-0.1, O-0.7, O-0.8).
 - **Never silent.** A comparison names what it did not compare: NOTHING COMPARED for a layer with no data, NOT
   DECLARED for a layer the client does not provide, NOT COMPARABLE for runs taken differently. A SAME over nothing is a
   harness bug.
@@ -78,7 +79,8 @@ advances with the frames), the recording's own pace, the frame pacing of the cap
 threads on real time, and the host's state. A tolerance learned from a few runs taken one way fails runs taken another
 way. The test bed removes the variation instead: the client's time advances only when the harness says, and everything
 from outside reaches it at a fixed frame. Retail against retail is then exactly equal, and a difference between two
-clients is behaviour.
+clients on a discrete layer is behaviour (a client with arithmetic of its own differs in floats and pixels by design:
+contract O-0.7).
 
 ### 2.2 What the harness controls
 
@@ -170,14 +172,14 @@ is exact.
 
 | Oracle | Retail source | Compared by | Against retail | Profile | State |
 |---|---|---|---|---|---|
-| Network messages, both directions | the test server's log | `compare-runs`, `verify --exact`, `logcmp.py --time`, `pktmask.py` | exact, masks only; a native client from `GLOBAL_CONNECT` on, sign-in by its fields | network | built; cross-client start to build |
+| Network messages, both directions | the test server's log | `compare-runs`, `verify --exact`, `logcmp.py --time`, `pktmask.py` | exact, masks only; float fields by reviewed per-field rules (contract O-NET-4); a native client from `GLOBAL_CONNECT` on, sign-in by its fields | network | built; float rules and cross-client start to build |
 | Frame record | `detclock_frames.txt` | `detcensus.py frames` | exact where frames are present for present | core | built |
-| Event log: file opens and probes, input lines, marks | `d3d8shot.log`, the stamps file | e2e waits; per-frame comparison to build (gate G2a) | exact, retail's search order | core | waits built; comparison to build |
-| Draw log, device form | the d3d8 proxy | `drawlog_exact_diff` | exact | draw | built (format 2: every float as its exact bits, compared by bits; format 1 files by `%.7g`) |
-| Draw log, semantic form | derived from the device form; native above SDL_GPU | to build | exact; floats within reviewed reference data | draw | to build |
-| Game state | a proxy hook reading retail's objects | to build | discrete fields exact; floats within reviewed reference data | state | to build |
+| Event log: load events, input lines, marks | `d3d8shot.log`, the stamps file; load events derived from the probe lines (`loadevents.py`) or logged by the client (contract C-EVT-6) | e2e waits; `loadevents.py compare`; per-frame comparison in `compare-runs` to build (gate G2a) | exact (writable roots by name and result) | core | waits built on probe lines; derivation built; comparison to build |
+| Draw log, device form | the d3d8 proxy | `drawlog_exact_diff` | exact for client-exact; another arithmetic: counts, states and textures exact, draw order in submission order except where the game depth-sorts (those as a multiset), floats not (contract O-0.7, O-DRW-4) | draw | built (format 2: every float as its exact bits, compared by bits; format 1 files by `%.7g`) |
+| Draw log, semantic form | derived from the device form; native above SDL_GPU | to build | discrete fields exact, order where no depth sort intervenes; floats not compared exactly (contract O-DRW-4) | draw | to build |
+| Game state | a proxy hook reading retail's objects; the transitional client through the shim's `D3D8Shot_State` (contract C-STA-4) | to build | discrete fields and random-draw counts exact; floats not compared exactly (contract O-STA-2) | state | to build |
 | Audio events | `mss32log` | `audio_exact_diff` | exact, with frames | audio | built; status and end-of-sound on the virtual clock to build |
-| Pixels | the back buffer before Present | `shot_exact_diff` | exact for retail and client-exact; another renderer within reviewed reference data (gate G6) | pixels | built |
+| Pixels | the back buffer before Present | `shot_exact_diff` | exact for retail and client-exact; another renderer or arithmetic by reviewed per-scene tolerances, never fitted (gate G6) | pixels | built |
 | Output files and settings | the instance's `Data\client\output`, the settings read-only | to build (C4) | exact | core | to build |
 | Movie frames | a binkw32 logging proxy | to build (C16) | frame index exact; pixels by PSNR for another decoder | (v1.x) | to build |
 
@@ -187,9 +189,10 @@ flip anywhere, for example a frustum test decided by one float ulp, shifts every
 #37b: a jet trail hidden for one frame at play6's frame 4714 moved the generator by 60 values). Against retail,
 particle draws after such a flip are not compared exactly and are never given a tolerance: they are compared up to
 the first attributed flip, or aligned on the generator's position (its seed and index, which the proxy's probes can
-read), and the rest is reported as attributed to that flip. Run to run and between clients of one build they stay
-exact. This matters most for a renderer or arithmetic unlike retail's (the portable client's SSE against VC6's x87,
-gate G6), which meets different knife-edges.
+read, and the state log's `rng` counts, contract C-STA-1), and the rest is reported as attributed to that flip, which
+names the function, its operands and both results (contract O-0.8). Run to run and between clients of one build they
+stay exact. This matters for every EnB-Next client once its arithmetic is its own (`enb::det`, not VC6's x87), which
+meets different knife-edges.
 
 ### 3.2 Tools and their state
 
@@ -208,11 +211,11 @@ Built means usable today and covered by `tools/test_*.py`. What is left is named
 | C8 | **The clock layer** (`detclock.c`): virtual clock, epoch, rebase, load-present, no-advance, Miles' waits, seeds, the three barriers | built | the contract declaration (`contract.json`, the `contract:` line); the frame record flushed before W0 (C-HLD-8) |
 | C9 | **Frame schedule and hold** (`framesched.py`, the proxy's queue and hold) | built | the file-backed control words for non-Windows hosts (C-HLD-7) |
 | C10 | **The test server** (`tools/testserver/`) | partly: login, character select and create, master and sector over EA-UDP, recorded playback with handoffs, the network gate, scripted INI scenarios, station and space entry from recordings | station and space content driven (terminals, vendors, jobs, manufacturing, combat, landing and gate cameras), the camera-control messages Net-7 never sends (B-01), fault answers for AUTH-01..04, reconnect; Linux and macOS builds |
-| C11 | **The exact checker** (`compare-runs`, `verify --exact`, `pktmask.py`, `logcmp.py`) | built | NOT DECLARED from `contract.json`; cross-client message comparison from `GLOBAL_CONNECT`; step-anchored pairing; the event log's file lines per frame (G2a); state and semantic-draw readers |
+| C11 | **The exact checker** (`compare-runs`, `verify --exact`, `pktmask.py`, `logcmp.py`, `loadevents.py`) | built | NOT DECLARED from `contract.json`; cross-client message comparison from `GLOBAL_CONNECT`, float fields by reviewed rules; step-anchored pairing; the load events per frame (G2a); state and semantic-draw readers |
 | C12 | **The deterministic runner** (`detrun.py`, `--parallel`, `clientlock.py`, `deskguard.py`, the kill-on-close job, per-launch mutex, relaunch guard, `hostload.py`) | built on Windows | process groups, the desktop guard and the client lock on Linux and macOS |
 | C13 | **Window title tags** (`D3D8SHOT_TITLE_TAG`) | built | |
 | C14 | **Diagnostics**: the draw trace, the LOD trace, the census, the draw dump, the texture log, `dumpquads.py`; debuggers (cdb / WinDbg, Frida) under the README's rules | built | |
-| C15 | **State log hook** for retail and client-exact (C-STA-3) | to build | the fields of C-STA-1 by per-exe addresses, as the LOD trace reads its arrays |
+| C15 | **State log** for retail and client-exact (a hook, C-STA-3) and for the transitional client (`D3D8Shot_State`, C-STA-4) | to build | the fields of C-STA-1 by per-exe addresses, as the LOD trace reads its arrays; the export and `state.jsonl` |
 | C16 | **Movie oracle**: a binkw32.dll logging proxy (frame index per Present, BinkNextFrame / BinkGoto) | to build | MV-01, MV-02 |
 | C17 | **Web panel capture**: a BrowserEngine.dll COM proxy logging each panel's name, rectangle, address and bridge calls | to build | WB-01 to WB-03, as retail reference only (EnB-Next removes the browser) |
 | C18 | **Cross-platform harness** (contract appendix C) | to build | native launch (`-HARNESS`, no proxy copy, the native keys); the runner, lock and desktop guard off Windows; the test server on Linux and macOS |
@@ -224,12 +227,14 @@ The old method's tools stay for the old store and become reference-data tools fo
 ### 3.3 Still to build, in the order the gates need it
 
 1. The third run of each stored retail scenario, and EA's data set as its own reference (gate G1).
-2. The event log's file lines compared per frame (C11; gate G2a); the output-files diff (C4).
-3. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (C8, C11, C18; gate G4).
-4. Test-server scripts for authentication faults and reconnect (C10; gate G3).
-5. Audio status and end-of-sound on the virtual clock (C2); the movie oracle (C16) (gate G5).
-6. Hex floats and the semantic draw log (C3) (gate G5 before Phase 6 starts).
-7. The state hook (C15) (gate G5, advisory until Phase 7).
+2. The load events compared per frame (C11; gate G2a), and the scenarios' file patterns on load lines; the
+   output-files diff (C4).
+3. The state hook on retail and client-exact, and the transitional client's state through the shim's
+   `D3D8Shot_State` (C15; gate G5 (b)), in Phase 2, before the first re-baseline that changes arithmetic.
+4. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (C8, C11, C18; gate G4).
+5. Test-server scripts for authentication faults and reconnect (C10; gate G3).
+6. Audio status and end-of-sound on the virtual clock (C2); the movie oracle (C16) (gate G5).
+7. Hex floats and the semantic draw log (C3) (gate G5 before Phase 6 starts).
 8. The live sets driven on the test server (C10, phase 8).
 9. The cross-platform harness and CI (C18, C19; gate G7).
 
@@ -384,7 +389,8 @@ These are EnB's (L0); EnB runs them at every landing and handoff.
 ### 4.10 Contract conformance
 
 The conformance cases are defined in the contract (section 14) and run on every client that declares a profile:
-T-CORE-0 to T-CORE-4, T-NET-1, T-NET-2, T-STA-1, T-DRW-1, T-AUD-1, T-PIX-1. Their scenarios are `_det_idle`,
+T-CORE-0 to T-CORE-4, T-NET-1, T-NET-2, T-STA-1, T-DRW-1, T-AUD-1, T-PIX-1, and T-HST-1 (one build on two of its
+platforms, exact against each other; it needs a second platform, C18). Their scenarios are `_det_idle`,
 `_det_login`, `_det_input` (D for retail and client-exact), `ts_charselect`, `ts_charcreate`, `ts_account` (D) and the
 default set (D); `_det_idle_nomovie` (T-CORE-0) is written with EnB-Next's first core run.
 
@@ -458,8 +464,7 @@ Retail's own bugs that a faithful client keeps are recorded too (label `faithful
 The harness reached retail and client-exact by impersonating two DLLs. The portable client loads neither, so the
 observations are stated at the client's boundary and met twice:
 
-- **The contract** (`client-contract.md`, v1.0, owned here, changed only by a TestBench PR that EnB-Next reviews for
-  any obligation a native client implements): the clock, frames, the hold, background work, input, the event logs,
+- **The contract** (`client-contract.md`, owned here, changed in lockstep with EnB-Next as gate G0 says): the clock, frames, the hold, background work, input, the event logs,
   captures, network, process and host rules, the oracle layers and the conformance cases. The client declares its
   profiles (core, network, state, draw, audio, pixels) and the harness compares only declared layers.
 - **The shim**: the d3d8 and Miles proxies, kept as the contract's binding for retail and client-exact (and EnB-Next's
@@ -484,7 +489,7 @@ observations are stated at the client's boundary and met twice:
 |---|---|---|---|---|
 | `retail-net7`, `retail-ea` | Retail `client.exe` over Net-7's data or EA's final data | 249f8524 (and EA's shipped image, D287) | shim | the expected result |
 | `client-exact` | EnB's two-stage exact image, "ours" (D326) | `build/programs/client-exact` | shim | the reconstruction; must equal retail in behaviour and memory layout |
-| `next-transitional` | EnB-Next's x86 MSVC client (`transitional/`) | EnB-Next builds | shim, then both (G4) | proves each step of the transition; the bit-level comparator for retail during the migration (x87) |
+| `next-transitional` | EnB-Next's x86 MSVC client (`transitional/`) | EnB-Next builds | shim, then both (G4) | proves each step of the transition; exact against its own previous baseline, against retail on the discrete layers |
 | `next-portable` | EnB-Next's portable client (SDL3, SDL_GPU, 64-bit) | EnB-Next builds | native | the port's deliverable |
 
 The one-stage link (`build/programs/client`) is a link check, not a test target. A verdict names the client by its tag
@@ -500,13 +505,20 @@ and its image's SHA-256 (the run's manifest); the title bar shows the tag (C13).
   EnB issue.
 - **next-transitional** gets its own baseline under `--det` (gate G2): three runs exact against each other, each
   difference from retail attributed in EnB-Next's migration ledger as a bug or an intended change. Each later change
-  to the transitional client is compared exactly against the previous transitional baseline and against retail.
+  to the transitional client is compared exactly against the previous transitional baseline, and against retail on
+  the discrete layers (contract O-0.7, O-0.8).
 - **next-portable** is compared against its own earlier runs exactly, and against retail and the transitional client
-  layer by layer (contract section 13): messages and discrete state exact, floats and pixels within reviewed reference
-  data (gate G6). Once it passes, its runs on lavapipe (Linux) and WARP (Windows) become self-exact baselines for
+  layer by layer (contract section 13): the discrete layers exact, float fields on the wire by reviewed per-field
+  rules, pixels by reviewed per-scene tolerances (gate G6), never a tolerance fitted to observed deltas. Once it passes, its runs on lavapipe (Linux) and WARP (Windows) become self-exact baselines for
   hosted CI, and the retail-derived logs are kept.
 
 Every case records which baseline it compares against, so a case moves to a new baseline on its own once it passes.
+
+**Deliberate re-baselines.** A change meant to move a client's results (EnB-Next's `enb::det` replacing x87 or library
+arithmetic, for example) re-baselines that client in a commit of its own. The commit names its cause, shows the
+discrete layers against retail unchanged or attributes each difference (contract O-0.8), and adds a row to the
+client's ledger. A re-baseline never carries a behaviour change with it. Before the first re-baseline that changes
+arithmetic, the client writes the state log (gate G5 (b)).
 
 ## 8. Where tests run
 
@@ -528,14 +540,14 @@ is reported at the phase's handoff. Their state is in the status doc.
 
 | Gate | What must be established | Before | Kind |
 |---|---|---|---|
-| **G0** Contract pinned | `client-contract.md` 1.0 merged and tagged `contract-v1.0`; EnB-Next's decision record pins it and lists the obligation IDs per phase | now | blocking |
+| **G0** Contract pinned | The current version, `client-contract.md` 1.2, merged and tagged `contract-v1.2`; EnB-Next's decision record 0003 pins it and lists the obligation IDs per phase. **Lockstep** (this row is the procedure's one home) applies to any change to the contract, to this plan's gate definitions (section 9) and the rules they cite (section 7.2), and to 0003's pin, phase table and rules for `src/`; other edits of this plan (scenario tables, tool state, status pointers) and 0003's history or editorial edits are ordinary single PRs. A lockstep change is a pair of PRs on one branch name in TestBench and EnB-Next, each linking the other; the contract's PR raises the version and its merge commit is tagged `contract-vX.Y`; 0003's PR pins that commit; both get an independent review (Gemini) and the owner's approval, and they merge back to back; neither merges alone. CI checks that the version, the tag, `builds.py` and this row agree (`tools/test_contract_lockstep.py`); EnB-Next's `tools/enb.py verify` checks the pin | now | blocking |
 | **G1** Retail reference under `--det` | The store captured under `--det` (phase 6): three runs per scenario that runs on the test server, retail against retail exact, each retail data set its own reference; manifests naming the image, the data, the harness commit, every proxy's and the test server's build, the contract version, and whether the event log's probe lines were captured | the first Phase 2 change to the transitional client | blocking |
-| **G2** Transitional baseline under `--det` | The transitional client three times exact against itself (the default set, `ts_*`, `_det_*`; health clean); its frame record against retail's (present for present tested on the same game loop); every difference from retail attributed in EnB-Next's migration ledger. **The swap rule:** each portable library that replaces a transitional code path is linked into the x86 transitional client, and the result stays exact against the previous transitional baseline or each difference is attributed as intended. **No blind window:** SDL clocks, input and window never merge into the transitional client before the native core layer drives that build | any Phase 2 work lands | blocking |
-| **G2a** File opens compared | `compare-runs` compares the event log's `CreateFileA ... = ok / = failed` lines in order, per frame, and the transitional baseline holds them, so the portable VFS is checked probe for probe. Advisory with it: the instance's output files (`login.ini`, `shortcut.ini`, `player*_options.ini`) diffed at a scenario's end (C4) | the portable VFS goes in (Phase 2) | blocking (the output-files diff advisory) |
+| **G2** Transitional baseline under `--det` | The transitional client three times exact against itself (the default set, `ts_*`, `_det_*`; health clean); its frame record against retail's (present for present tested on the same game loop); every difference from retail attributed in EnB-Next's migration ledger. **The swap rule:** each portable library that replaces a transitional code path is linked into the x86 transitional client, and the result stays exact against the previous transitional baseline or is re-baselined as section 7.2 says. **No blind window:** SDL clocks, input and window never merge into the transitional client before the native core layer drives that build | any Phase 2 work lands | blocking |
+| **G2a** Load events compared | `compare-runs` compares the load events (contract C-EVT-6, O-EVT-1 to O-EVT-3) per frame, derived by `loadevents.py` from the probe lines of a client that logs them; a client that logs events has its probe layer NOT COMPARED. The transitional baseline holds them, so the portable VFS is checked on what it delivers and when, not on its probes. Advisory with it: the instance's output files (`login.ini`, `shortcut.ini`, `player*_options.ini`) diffed at a scenario's end (C4) | the portable VFS goes in (Phase 2) | blocking (the output-files diff advisory) |
 | **G3** Network and authentication on the test server | Test-server scripts for AUTH-01 to AUTH-04 (rejection, timeout, renewal, drop and reconnect, registration, the LKey touch), driven; retail's behaviour recorded through its shim-only login path; the native client's test sign-in profile (C-NET-9) exercised against the same scripts; cross-client comparison from `GLOBAL_CONNECT` and the sign-in by its fields (O-NET-1) | Phase 3 exit | blocking |
 | **G4** The native core layer (M4 for core) | The native core layer lands with SDL clocks, input and window, on the x86 transitional client first, so one binary is driven by both bindings and gives the same core logs (frame record, event log, input lines, holds) on T-CORE-1 to T-CORE-4; T-CORE-0 written and passing; the harness's native launch, file-backed control words and NOT DECLARED (contract appendix C 1-3) done on Windows first. An SDL3 window hosting the D3D8 device on that build is proposed; EnB-Next confirms it in its Phase 4 design | Phase 4 replaces clocks, input or the window | blocking |
-| **G5** Per-layer oracles with a retail source | Each proven on the D3D8 transitional client while D3D8 exists (the native log equals the shim-derived one): (a) the semantic draw log with hex floats and the `rgba8` hash; (b) the state hook on retail and client-exact; (c) audio status and end-of-sound on the virtual clock; (d) the movie oracle | (a) Phase 6 starts; (c), (d) Phase 5 starts; (b) Phase 7 | blocking; (b) advisory until Phase 7 |
-| **G6** Pixel reference data for another renderer | The tolerance source is the transitional D3D8 client against the portable SDL_GPU client on the same build. Pixels are judged only once the semantic draw log is exact against the same reference, so a tolerance never absorbs a draw-level bug. Each per-scene tolerance is reviewed with its attribution (rasterization rules, filtering, gamma) and stored as reference data, never fitted to make a scene pass. Self-exact baselines on lavapipe and WARP | Phase 6 exit | blocking |
+| **G5** Per-layer oracles with a retail source | Each proven on the D3D8 transitional client while D3D8 exists, through the shim first; once a native binding of the layer exists (G4), its native log also equals the shim-derived one: (a) the semantic draw log with hex floats and the `rgba8` hash; (b) the state hook on retail and client-exact, and the transitional client's state log through the shim (contract C-STA-4); (c) audio status and end-of-sound on the virtual clock; (d) the movie oracle | (a) Phase 6 starts; (b) the first re-baseline that changes arithmetic (section 7.2); (c), (d) Phase 5 starts | blocking |
+| **G6** Pixel reference data for another renderer | The tolerance source is the transitional D3D8 client against the portable SDL_GPU client on the same build. Pixels are judged only once the semantic draw log's discrete fields are exact against the same reference (contract O-PIX-3), so a tolerance never absorbs a draw-level bug. Each per-scene tolerance is reviewed with its attribution (rasterization rules, filtering, gamma) and stored as reference data, never fitted to make a scene pass. Self-exact baselines on lavapipe and WARP | Phase 6 exit | blocking |
 | **G7** Cross-platform harness and CI | Conformance runnable on Windows, Linux and macOS (C18); hosted CI for the harness tests, the test server's self-test and T-CORE on the portable client with synthetic fixtures; the `--det` suite on retail, client-exact and the transitional client run by hand on the Windows machine with the retail install (no self-hosted runners) | Phase 7 (advisory before Phase 6 exit) | blocking |
 | **G8** The freeze | client-exact equal to retail on every `--det` scenario, or each difference an open EnB issue the user has accepted; every behaviour row in EnB's `behaviour.tsv` closed, and what stays not exact is codegen only or has a case that reaches it; no P0 issue fixed but not exercised; every P0 case under `--det` with a three-run baseline in the store; the freeze commit's byte figures recorded (exact pairs, `imagediff.py`'s summary and its differing ranges) | Phase 8, and before retiring the reference or `transitional/` | blocking |
 

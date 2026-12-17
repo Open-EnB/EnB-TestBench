@@ -1,14 +1,15 @@
 # The harness's Python unit tests, nothing else: no game, no builds, no client runs (those stay manual, the user's
 # rule). Kept lean on purpose: one Windows job (the harness uses Win32 APIs), pull requests and pushes to main only,
-# docs-only changes skipped, a superseded run on the same branch cancelled, a hard time limit.
+# docs-only changes skipped (but the contract and the test plan: test_contract_lockstep.py keeps their versions, the
+# contract-v* tags and builds.py in step), a superseded run on the same branch cancelled, a hard time limit.
 name: unit-tests
 
 on:
   pull_request:
-    paths: ['tools/**', '.github/workflows/unit-tests.yml']
+    paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md']
   push:
     branches: [main]
-    paths: ['tools/**', '.github/workflows/unit-tests.yml']
+    paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md']
   workflow_dispatch:
 
 concurrency:
@@ -26,6 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false   # tools/testserver/external/EnB-Next is private; no unit test needs it
+          fetch-depth: 0      # the contract-v* tags, for test_contract_lockstep.py (without them it fails in CI)
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
