@@ -77,6 +77,8 @@
 **                   Open-EnB/EnB-TestBench#36). Every failed Present and every Reset is logged ('frame N: Present
 **                   failed ...', 'frame N: Reset ...') with or without it; detrun counts a lost device as real time
 **                   let in (the frame it struck at is the host's)
+**   D3D8SHOT_DRAWTAG_SKIN START,END (hex): a logged draw made from inside DX8SkinFVFCategoryContainer::Render
+**                   (a return address in START..END on the stack) is tagged "skin":1 (#37; at Skin_Caller)
 **   D3D8SHOT_LOSE_AT FRAME[:MS] (a test of the above): the Present of frame FRAME answers D3DERR_DEVICELOST, and
 **                   TestCooperativeLevel answers D3DERR_DEVICELOST for MS real ms (default 0) after it, then
 **                   D3DERR_DEVICENOTRESET until the program's Reset: a host's lost device as the program sees it,
@@ -1006,6 +1008,27 @@ static void Log_Tex_Matrices(void *dev, Buf *b)
 
 static void StackAt_Log(int frame, int draw);
 
+/* D3D8SHOT_DRAWTAG_SKIN=START,END (hex; detswitches.py sets it from detcensus.py barrier): the code range of
+   DX8SkinFVFCategoryContainer::Render. A logged draw made while a return address into it is on the stack (a scan of
+   the live stack above the draw hook, at most 2048 words, to the thread's stack base) gets "skin":1 in the draw log:
+   baseline.py's skin rule (#37) relaxes the order of tagged draws only. Off: no tag, the draw log as before */
+static DWORD			SkinLo = 0, SkinHi = 0;
+static int Skin_Caller(void)
+{
+	DWORD *p, *top;
+	int i;
+	if (!SkinLo) return 0;
+	__asm {
+		mov eax, fs:[4]
+		mov top, eax
+	}
+	p = (DWORD *)&i;
+	for (i = 0; i < 2048 && p + i < top; i++) {
+		if (p[i] >= SkinLo && p[i] < SkinHi) return 1;
+	}
+	return 0;
+}
+
 static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
@@ -1049,6 +1072,7 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 	}
 	Buf_Add(&LogDraws, "]");
 	Log_Tex_Matrices(dev, &LogDraws);
+	if (Skin_Caller()) Buf_Add(&LogDraws, ",\"skin\":1");
 	Buf_Add(&LogDraws, "}");
 	LogDrawCount++;
 	LogCalls[call]++;
@@ -2501,6 +2525,10 @@ static void Present_Failed(void *dev, HRESULT hr)
 		Log("frame %d: Present failed %08lX (device lost %d; not waited out)\n", Presented, hr, LostCount);
 		return;
 	}
+	/* logged before the wait (a client killed during it still shows the loss: detrun counts '(device lost '), and
+	   after it without that pattern (counted once) */
+	Log("frame %d: Present failed %08lX (device lost %d): waiting until TestCooperativeLevel no longer says lost\n",
+		Presented, hr, LostCount);
 	Detclock_Hold(1);
 	for (;;) {
 		now = tcl(dev);
@@ -2509,8 +2537,8 @@ static void Present_Failed(void *dev, HRESULT hr)
 		Sleep(20);
 	}
 	Detclock_Hold(0);
-	Log("frame %d: Present failed %08lX (device lost %d): waited %lu ms (%lu polls) until TestCooperativeLevel = %08lX%s\n",
-		Presented, hr, LostCount, GetTickCount() - t0, polls, now,
+	Log("frame %d: lost device %d waited out: %lu ms (%lu polls) until TestCooperativeLevel = %08lX%s\n",
+		Presented, LostCount, GetTickCount() - t0, polls, now,
 		now == D3DERR_DEVICENOTRESET_ ? " (resettable)" : now == D3DERR_DEVICELOST_ ? " (given up)" : "");
 }
 
@@ -3065,6 +3093,12 @@ static void Init(void)
 	log[sizeof(log) - 1] = 0;
 	LogFile = fopen(log, "w");
 	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
+	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTAG_SKIN", path, sizeof(path))) {
+		char *comma = strchr(path, ',');
+		SkinLo = strtoul(path, NULL, 16);
+		SkinHi = comma ? strtoul(comma + 1, NULL, 16) : 0;
+		if (SkinHi <= SkinLo) SkinLo = SkinHi = 0;
+	}
 	if (GetEnvironmentVariableA("D3D8SHOT_LOSE_AT", path, sizeof(path))) {
 		char *colon = strchr(path, ':');
 		LoseFrame = atoi(path);

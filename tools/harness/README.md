@@ -335,7 +335,9 @@ only the discrete layers: packets per scenario (the test server's log), each sho
 audio.jsonl's events per frame without their float fields (volume/pan/rate apart), and the file opens per frame as
 a multiset (gate G2a, 2026-12-16: `d3d8shot_stamps.log`'s `CreateFileA("...", ...) = ok|failed` lines, the stub
 log's own left out; the order inside a frame is the texture loader's interleaving with the main thread and is not
-compared, which opens a frame has is; lines of a thread on real time, `@N/t`, are counted apart and not compared).
+compared, which opens a frame has is; lines of a thread on real time, `@N/t`, are counted apart and not compared;
+a session without `d3d8shot_stamps.log` reads NOTHING COMPARED, naming the side, never "equal"; `--against` fails
+on new frames, a missing stamps file and new real-time-thread opens).
 `disccmp.py --against RETAIL OLD NEW` is the regression check of a primitive change: what NEW newly differs in that
 OLD did not (exit 1), and what it newly matches (unit tests: `tools/harness/test_disccmp.py`).
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
@@ -830,8 +832,10 @@ step or a given-up hold. Nothing above 10 was tried. Watch detrun's and capture'
 real time got in, so go back to the last N that was clean.
 
 **One reorder the exact compare accepts (#37, 2026-12-17):** the skin renderer's block of a draw log (consecutive
-DIP draws of FVF 0x252, stride 44, the identity world) may hold its draws in another order when they are the same
-draws, each equal in every field and bit (`skin_block_reorder`): the client puts a skin mesh's polygons into a
+draws the proxy tagged `"skin":1`, made from inside `DX8SkinFVFCategoryContainer::Render`, `D3D8SHOT_DRAWTAG_SKIN`;
+each also an opaque, Z-writing DIP triangle list of FVF 0x252, stride 44, the identity world, under one 3D scene
+camera) may hold its draws in another order when they are the same draws, each equal in every field and bit
+(`skin_block_reorder`; untagged logs, every stored run among them, get no reorder): the client puts a skin mesh's polygons into a
 texture category by a material CRC that hashes heap pointers, so the station avatars' skins come in one of two
 orders. The line says so (`skin draw order (#37): bought: 5 skin draws in another order`); pixels are exact as ever.
 A change to the rule goes through the same review as `pktmask.MASKS` (docs/determinism-census.md, "The station's

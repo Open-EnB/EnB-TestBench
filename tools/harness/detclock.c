@@ -111,7 +111,7 @@
 ** and not yet parked is waited for (bounded) at the next Present, so its first deadline is known before it can pass.
 ** Each pass is logged: "release: pass N at frame F, virtual V ms (due D, timeout T ms): parked again after R ms"
 ** (detcensus.py releases compares runs).
-** Watchdog: a thread of the layer's own; when no Present has come for 10 real seconds (after the first), each
+** Watchdog: a thread of the layer's own; when no Present has come for 20 real seconds (after the first), each
 ** thread's EIP and the return addresses on its stack (those in patched modules) go to detclock.log, with the owners
 ** of the layer's lock and of the loader lock: where a hang is. Up to 3 dumps, 30 s apart. Not while the harness
 ** holds the program at a Present (Detclock_Hold, d3d8shot.c's hold).
@@ -1444,7 +1444,19 @@ static void Write_Census(void)
 
 static char DumpText[65536];
 
+/* One dump at a time: the main thread (a barrier's give-up) and the watchdog can both call it, and each suspends
+   the other threads, so two at once could suspend each other for good and would share DumpText. Interlocked, not a
+   critical section (the threads it suspends could hold one); the loser skips its dump */
+static volatile LONG	DumpBusy = 0;
+static void Dump_Threads_Locked(const char *why);
 static void Dump_Threads(const char *why)
+{
+	if (InterlockedExchange((LONG *)&DumpBusy, 1)) return;
+	Dump_Threads_Locked(why);
+	InterlockedExchange((LONG *)&DumpBusy, 0);
+}
+
+static void Dump_Threads_Locked(const char *why)
 {
 	int n = 0, i;
 	DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
@@ -1516,8 +1528,9 @@ static DWORD WINAPI Watchdog(void *unused)
 	for (;;) {
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(1000);
 		if (WatchHeld || WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
-		if (++quiet == 10 && dumps < 3) { Dump_Threads("watchdog: no Present for 10 s"); dumps++; }
-		if (quiet >= 40) quiet = 0;
+		/* 20 s: past a barrier's give-up (GIVEUP_MS), so a barrier wait is dumped by the barrier, not twice */
+		if (++quiet == 20 && dumps < 3) { Dump_Threads("watchdog: no Present for 20 s"); dumps++; }
+		if (quiet >= 50) quiet = 0;
 	}
 	return 0;
 }

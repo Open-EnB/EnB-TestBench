@@ -409,9 +409,11 @@ class HealthTest(unittest.TestCase):
                                  'device_lost': 0})
             self.assertEqual(detrun.run_health(tmp)['late_steps'], 1)
             with open(os.path.join(b, 'd3d8shot.log'), 'w') as f:
-                f.write('  410681968 frame 196: Present failed 88760868 (device lost 1): waited 2500 ms (120 polls) '
-                        'until TestCooperativeLevel = 88760869 (resettable)\n'
-                        '  410681970 frame 196: Reset = 00000000\n')
+                f.write('  410681968 frame 196: Present failed 88760868 (device lost 1): waiting until '
+                        'TestCooperativeLevel no longer says lost\n'
+                        '  410684468 frame 196: lost device 1 waited out: 2500 ms (120 polls) until '
+                        'TestCooperativeLevel = 88760869 (resettable)\n'
+                        '  410684470 frame 196: Reset = 00000000\n')
             self.assertEqual(detrun.run_health(tmp)['device_lost'], 1)
             self.assertIn('REAL TIME LEAKED', detrun.health_line('r', h))
             ok = detrun.run_health(os.path.join(tmp, 'none'))

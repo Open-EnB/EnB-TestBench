@@ -79,12 +79,12 @@ REALTIME = ('t',)
 
 def file_opens(d):
     """({frame: Counter of its open lines}, the same of the lines a thread on real time logged), from the session's
-    d3d8shot_stamps.log; ({}, {}) without one. A frame is where the line was logged: the main thread's frame, and the
+    d3d8shot_stamps.log; (None, None) without one (nothing to compare: never read as 'equal'). A frame is where the line was logged: the main thread's frame, and the
     loader's opens at the frame whose barrier waits for them (the barrier runs before the frame count moves)."""
     frames, realtime = defaultdict(Counter), defaultdict(Counter)
     path = os.path.join(d, 'd3d8shot_stamps.log')
     if not os.path.isfile(path):
-        return {}, {}
+        return None, None
     with open(path, encoding='latin1') as f:
         for line in f:
             m = OPEN.match(line.rstrip('\r\n'))
@@ -143,9 +143,18 @@ def compare(a, b):
     for label, u, v in (('events', ea, eb), ('volume_pan_rate', da, db)):
         res['audio'][label] = sorted(f for f in set(u) | set(v) if u.get(f) != v.get(f) and f is not None)
     (fa, ra), (fb, rb) = file_opens(a), file_opens(b)
+    if fa is None or fb is None:
+        res['files'] = {'missing': [side for side, x in (('ours', fa), ('theirs', fb)) if x is None]}
+        res['files_realtime'] = None
+        return res
     res['files'] = opens_diff(fa, fb)
-    res['files_realtime'] = (sum(sum(c.values()) for c in ra.values()), sum(sum(c.values()) for c in rb.values()))
+    res['files_total'] = (_total(fa), _total(fb), len(fa))
+    res['files_realtime'] = (_total(ra), _total(rb))
     return res
+
+
+def _total(frames):
+    return sum(sum(c.values()) for c in frames.values())
 
 
 def regression(old, new):
@@ -154,7 +163,10 @@ def regression(old, new):
     for kind, pick in (('new', lambda x, y: (x, y)), ('fixed', lambda x, y: (y, x))):
         n, o = pick(new, old)
         r = {'packets': sorted(set(n['packets']) - set(o['packets'])), 'draws': {}, 'audio': {},
-             'files': sorted(set((n.get('files') or {}).get('frames', {})) - set((o.get('files') or {}).get('frames', {})))}
+             'files': sorted(set((n.get('files') or {}).get('frames', {})) - set((o.get('files') or {}).get('frames', {}))),
+             'files_missing': (n.get('files') or {}).get('missing', []),
+             # opens a thread on real time made: the build's side (index 0) of each compare, new ones only
+             'files_realtime': max(0, ((n.get('files_realtime') or (0, 0))[0]) - ((o.get('files_realtime') or (0, 0))[0]))}
         for s, d in n['draws'].items():
             od = o['draws'].get(s, {'draws': {}})
             idx = sorted(int(i) for i in d['draws'] if str(i) not in {str(k) for k in od['draws']})
@@ -187,8 +199,13 @@ def main(argv=None):
             for label, frames in r['audio'].items():
                 print(f'{kind}: audio {label}: {len(frames)} frame(s) {frames[:20]}')
             print(f'{kind}: file opens: {len(r["files"])} frame(s) {r["files"][:20]}')
+            if r['files_missing']:
+                print(f'{kind}: file opens: NOTHING COMPARED (no d3d8shot_stamps.log in {" and ".join(r["files_missing"])})')
+            if r['files_realtime']:
+                print(f'{kind}: file opens on a thread on real time: {r["files_realtime"]} more')
         new = res['new']
-        return 1 if new['packets'] or new['draws'] or new['audio'].get('events') or new['files'] else 0
+        return 1 if (new['packets'] or new['draws'] or new['audio'].get('events') or new['files']
+                     or new['files_missing'] or new['files_realtime']) else 0
     res = compare(*a.runs)
     if a.json:
         print(json.dumps(res, indent=1))
@@ -209,10 +226,14 @@ def files_text(res, show=3):
     """The file opens' lines of a compare: the count of differing frames, the first SHOW with what each side alone
     opened there, and the opens of threads on real time (not compared)."""
     f = res.get('files')
+    if f and 'missing' in f:
+        return f'file opens: NOTHING COMPARED (no d3d8shot_stamps.log in {" and ".join(f["missing"])})'
     rt = res.get('files_realtime') or (0, 0)
     tail = f'; opens on real-time threads {rt[0]} / {rt[1]} (not compared)' if any(rt) else ''
     if not f:
-        return 'file opens: every frame the same multiset' + tail
+        total = res.get('files_total')
+        return ('file opens: every frame the same multiset'
+                + (f' ({total[0]} opens in {total[2]} frames)' if total else '') + tail)
     lines = [f'file opens: {len(f["frames"])} frame(s) differ (opens {f["counts"][0]} / {f["counts"][1]}): '
              f'{sorted(f["frames"])[:20]}' + tail]
     for fr in sorted(f['frames'])[:show]:

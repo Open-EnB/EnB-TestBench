@@ -1160,6 +1160,8 @@ def load_drawlog(path):
         mats = {'view': at(views, dr.get('view')), 'proj': at(projs, dr.get('proj')), 'world': dr.get('world')}
         if dr.get('texm'):
             mats['texm'] = {t['s']: (t.get('ttf'), t.get('tci'), t.get('m')) for t in dr['texm']}
+        if dr.get('skin'):
+            mats['skin'] = True     # made from DX8SkinFVFCategoryContainer::Render (#37); not a compared field
         if has_bits:
             bits = {'view': at(view_bits, dr.get('view')), 'proj': at(proj_bits, dr.get('proj')),
                     'world': check_bits(dr.get('world_bits'), f'draw {n} world_bits'),
@@ -1306,21 +1308,68 @@ def _texm_diff(ta, tb, both_logged, ba=None, bb=None):
 # client differing. So the same draws come in another order inside that block. The exact compare accepts such a
 # block when it holds the same draws, each one equal in every field and bit; the pixels are compared exactly
 # as before (a reorder that changed the picture fails there). Reviewed rule, as pktmask's masks are.
-SKIN_FVF, SKIN_STRIDE = 0x252, 44
-_IDENTITY_BITS = ('3f800000', '00000000', '00000000', '00000000', '00000000', '3f800000', '00000000', '00000000',
-                  '00000000', '00000000', '3f800000', '00000000', '00000000', '00000000', '00000000', '3f800000')
+SKIN_FVF, SKIN_STRIDE, SKIN_PRIM = 0x252, 44, 4        # D3DPT_TRIANGLELIST
+# FVF 0x252 / stride 44 / identity world is WW3D2's shared dynamic vertex buffer format: the sorting renderer, camera-
+# space particles and 2D UI draws use it too (review of PR #44). So a draw counts only when the proxy tagged it as
+# made from inside DX8SkinFVFCategoryContainer::Render ("skin":1, d3d8shot.c D3D8SHOT_DRAWTAG_SKIN: a return
+# address into that function on the stack), in both logs, and when it is also an opaque (no alpha blending),
+# Z-tested, Z-writing triangle list drawn with a 3D scene camera (a view with a rotation: not missing, not the
+# identity, not the 2D layer's pure translation); a run never spans a change of view or projection. A log written
+# without the tag (every run before 2026-12-17) gets no reorder at all.
+SKIN_STATES = (('rs.ALPHABLENDENABLE', 0), ('rs.ZWRITEENABLE', 1), ('rs.ZENABLE', 1))
 _IDENTITY = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+_ROTATION = (0, 1, 2, 4, 5, 6, 8, 9, 10)       # a row-major D3D matrix's 3x3 part
+
+
+def _matrix_values(m, bits, name):
+    """A draw's matrix NAME as 16 floats (from the bits when the log has them), or None when absent or unreadable."""
+    bb = (bits or {}).get(name)
+    if bb is not None:
+        try:
+            return tuple(struct.unpack('>f', bytes.fromhex(h))[0] for h in bb)
+        except (TypeError, ValueError):
+            return None
+    v = m.get(name)
+    if v is None or len(v) != 16 or any(x is None for x in v):
+        return None
+    try:
+        return tuple(float(x) for x in v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _skin_draw(draw):
+    """Whether a draw can be the skin renderer's (DX8SkinFVFCategoryContainer::Render): see SKIN_FVF above."""
     f, m = draw
-    if f.get('call') != 'DIP' or f.get('fvf') != SKIN_FVF or f.get('stride') != SKIN_STRIDE:
+    if not m.get('skin'):
         return False
-    bits = (m.get('bits') or {}).get('world')
-    if bits is not None:
-        return tuple(bits) == _IDENTITY_BITS
-    w = m.get('world')
-    return w is not None and tuple(float(x) for x in w) == _IDENTITY
+    if (f.get('call') != 'DIP' or f.get('prim') != SKIN_PRIM or f.get('fvf') != SKIN_FVF
+            or f.get('stride') != SKIN_STRIDE):
+        return False
+    if any(f.get(k) != v for k, v in SKIN_STATES):
+        return False
+    bits = m.get('bits')
+    world = _matrix_values(m, bits, 'world')
+    view = _matrix_values(m, bits, 'view')
+    if world != _IDENTITY or view is None or view == _IDENTITY:
+        return False
+    return any(view[k] != _IDENTITY[k] for k in _ROTATION)     # a 2D layer's view: the rotation part identity
+
+
+def _camera(draw):
+    """The view and projection a draw was made with (bits when the log has them), to split skin runs at a change."""
+    f, m = draw
+    bits = m.get('bits') or {}
+    return tuple(tuple(bits[k]) if bits.get(k) is not None else tuple(m.get(k) or ()) for k in ('view', 'proj'))
+
+
+SKIN_NOTE = 'skin draw order (#37)'
+
+
+def skin_note(per_shot):
+    """The compare line's note for the skin rule: 'skin draw order (#37): SHOT: N skin draws in another order; ...',
+    or '' when no shot needed it. Always on the line, SAME or DIFF, so a use of the rule is never silent."""
+    return f'{SKIN_NOTE}: ' + '; '.join(per_shot) if per_shot else ''
 
 
 def _draw_key(draw):
@@ -1338,8 +1387,9 @@ def skin_block_reorder(a, b):
         if not (_skin_draw(da[i]) and _skin_draw(db[i])):
             i += 1
             continue
-        j = i
-        while j < len(da) and _skin_draw(da[j]) and _skin_draw(db[j]):
+        j, cam = i, (_camera(da[i]), _camera(db[i]))
+        while (j < len(da) and _skin_draw(da[j]) and _skin_draw(db[j])
+               and (_camera(da[j]), _camera(db[j])) == cam):
             j += 1
         ka, kb = [_draw_key(x) for x in da[i:j]], [_draw_key(x) for x in db[i:j]]
         if ka != kb and sorted(ka) == sorted(kb):
@@ -3554,7 +3604,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]), skin)
             if d:
                 dl_diffs.append(f'draw log {key}: {d}')
-            elif skin:
+            if skin:
                 skin_notes.append(f'{key}: {skin[0]}')
     if dl_diffs:
         diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
@@ -3572,7 +3622,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         if d_ok is False:
             diffs.append(f'database: {d_text}')
     if skin_notes:
-        notes.append('skin draw order (#37): ' + '; '.join(skin_notes))
+        notes.append(skin_note(skin_notes))
     if diffs:
         return False, diffs, ', '.join(notes)
     summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
@@ -3662,7 +3712,11 @@ def verify_exact_run(args):
         failing = [o for o in outcomes if not o[1]]
         if not failing:
             most = max(outcomes, key=lambda o: sum(n for n, _ in o[4].values()))
-            print(f'{name}: {deviations.verdict(most[4])} {most[3]}{tag}')
+            line = most[3]
+            skin = next((o[3] for o in outcomes if SKIN_NOTE in o[3]), None)
+            if skin and SKIN_NOTE not in line:      # the rule used against another stored run: said all the same
+                line += ', ' + skin[skin.index(SKIN_NOTE):]
+            print(f'{name}: {deviations.verdict(most[4])} {line}{tag}')
             with_declared += bool(most[4])
             deviations.add(total_declared, most[4])
         else:

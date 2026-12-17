@@ -178,7 +178,7 @@ wait (SITE: the return address in Thread_Function after the Switch_Thread call, 
 queue's root node, empty when `[QUEUE] == QUEUE`, 0xC01280 retail, read from `mov edi, 0xC01280; cmp [0xC01280],
 edi` at 0x949FB7; ours 0x94A080 / 0xC00FA0 from its map and the same pattern), marks it parked while it is in that
 wait, and at each Present and before each of the main thread's sleeps and timed waits moves the clock, holds the
-main thread until the loader is parked with the queue empty (real time; given up after 2 s, never needed:
+main thread until the loader is parked with the queue empty (real time; given up after 2 s then, 10 s since 2026-12-17 (`GIVEUP_MS`); never needed:
 `timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
 
 Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
@@ -621,7 +621,7 @@ is due at BASE + its timeout in virtual ms. BASE is the clock at its creation fo
 CreateThread hook before the thread can run: `_beginthread`'s `_tiddata` names the start at +0x48) and the clock at
 which its last pass was let go for every later one. It waits on its event and on an event of the layer's, in real
 time, as long as it takes. At each Present of the main thread, after the clock has moved to the new frame, the layer
-lets it go when the clock is at or past its due time and waits (real time, 2 s at most, a give-up counted and logged)
+lets it go when the clock is at or past its due time and waits (real time, 2 s at most then, 10 s since 2026-12-17; a give-up counted and logged)
 until it is parked again (or gone: its own event, End_Delayed_Release_Thread at shutdown, still ends it at once). A
 thread created and not yet parked is waited for (bounded) at the next Present, so its first due time is known before
 it could be. The pass, its frees and the `Release_Later` it makes thus happen at the same Present in every run and in
@@ -727,7 +727,8 @@ line, the same per frame in every run.
 
 - **The proxy waits a lost device out** (d3d8shot.c `Present_Failed`, `D3D8SHOT_LOSTWAIT`, on under the virtual
   clock): a Present that fails with D3DERR_DEVICELOST polls TestCooperativeLevel (real time, the clock standing,
-  the watchdog told) until it no longer answers DEVICELOST, then returns the failure. The client resets in that
+  the watchdog told) until it no longer answers DEVICELOST, then returns the failure. It logs the loss before the
+  wait ('Present failed ... (device lost N): waiting', what detrun counts) and the wait's length after it. The client resets in that
   frame and never sleeps on it. Every failed Present and every Reset is a line in d3d8shot.log.
 - **A lost device is still real time let in**: the reset falls at the host's frame, and it changes what follows
   (textures reloaded, texture serials, the stability line). detrun's health counts `device_lost`, so `baseline.py
@@ -753,7 +754,10 @@ they ran, the proxy of before; 10 of 28 pairs SAME; detrun's health caught each)
   click's 569. Fixed (framesched.py): once a wait is satisfied the limit is the frame before the next step's, no
   lease until the wait is left.
 - *a barrier given up* (1 run): one loader task took more than the barrier's 2 s. The loader and release barriers
-  now wait up to 30 s (`GIVEUP_MS`, detclock.c): a loaded host waits instead of letting real time in.
+  now wait up to 10 s (`GIVEUP_MS`, detclock.c; 30 s for an hour, which made a loader blocked on a lock cost 30 s:
+  EnB-Next A13 at Present 26408, retail at 24019, the loader in `FastAllocatorGeneral::Alloc` under the file
+  factory's lock), and a give-up writes every thread's stack, the calling (main) thread's too, to detclock.log
+  (one dump at a time: the watchdog's threshold is 20 s, past the bound).
 - *two clients started in the same second* (one of load-a, one of p37a) both failed at `Server initialized`:
   msglisten found port 10007 for its PID and reached another process's listener there. A FAIL, run again; not
   fixed.
@@ -833,7 +837,13 @@ same address run to run (the static CRT's small-block heap sub-allocates under i
 is not enough), and it would change the memory layout client-exact must share with retail. Instead the exact
 compare has one reviewed rule (`baseline.py` `skin_block_reorder`): a contiguous run of skin draws (DIP, FVF 0x252,
 stride 44, identity world, at the same places in both logs) may come in another order when it holds the same
-draws, each equal in every field and bit. Everything else in the draw log, and every pixel, is compared as before;
+draws, each equal in every field and bit. After review (PR #44) a draw counts only when the proxy tagged it as made
+from inside `DX8SkinFVFCategoryContainer::Render` (`"skin":1`: a return address into that function on the stack,
+`D3D8SHOT_DRAWTAG_SKIN` from `detcensus.py barrier`; retail and client-exact 9797A0-979AC0, EnB-Next's freeze build
+69D370-69D660 from its map), in both logs, and when it is also an opaque, Z-writing, Z-tested triangle list under a
+3D scene camera (not the 2D layer's view, not the identity); a run ends at any change of view or projection. Logs
+written before the tag (every stored run) get no reorder at all. The format alone also matched the sorting
+renderer, camera-space particles and 2D UI draws. Everything else in the draw log, and every pixel, is compared as before;
 a reorder that changed the picture fails on the pixels. The compare line says when it was used (`skin draw order
 (#37): bought: 5 skin draws in another order`). p37d retail-1 (B) against retail-3 (A): SAME with that note.
 `disccmp.py` does not apply it (a diagnostic: it shows the reorder).

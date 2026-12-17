@@ -327,6 +327,109 @@ def one_ulp(h):
     return f'{int(h, 16) + 1:08x}'
 
 
+SCENE_VIEW = [0.5176, 0.1964, -0.8327, 0, -0.8556, 0.1188, -0.5038, 0, 0.0, 0.9733, 0.2296, 0, 14.6, -18.1, 36.5, 1]
+UI_VIEW = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 10.0, 1]       # the 2D layer's: rotation identity, z moved
+
+
+def skin_log(order=range(6), n=6, tagged=True, blend=0, zwrite=1, view=SCENE_VIEW, views_at=None, fvf=0x252,
+             world=IDENT, bits=True):
+    """A draw log with N skin-renderer-like draws (DIP, triangle list, FVF 0x252, stride 44, identity world, opaque,
+    Z-writing, a scene camera, tagged "skin" as d3d8shot.c D3D8SHOT_DRAWTAG_SKIN writes it) in ORDER, then one other
+    draw; views_at: {draw: view index} to put some draws under a second view."""
+    draws = []
+    for k in range(n):
+        d = {'i': k, 'call': 'DIP', 'prim': 4, 'prims': 20 + k, 'verts': 40 + k, 'stride': 44, 'fvf': fvf,
+             'tex': [0, -1], 'view': (views_at or {}).get(k, 0), 'proj': 0, 'world': list(world),
+             'rs': [1, zwrite, blend], 'ts': [[4, 2, 0], [1, 2, 1]]}
+        if tagged:
+            d['skin'] = 1
+        draws.append(d)
+    draws = [draws[k] for k in order]
+    draws.append({'i': n, 'call': 'DIP', 'prim': 4, 'prims': 99, 'verts': 9, 'stride': 32, 'fvf': 0x152,
+                  'tex': [0, -1], 'view': 0, 'proj': 0, 'world': list(IDENT), 'rs': [1, 1, 0], 'ts': [[4, 2, 0], [1, 2, 1]]})
+    lg = {'format': 'd3d8shot-drawlog 1', 'shot': 'one', 'frame': 10, 'counts': {'draws': len(draws)},
+          'render_states': ['ZENABLE', 'ZWRITEENABLE', 'ALPHABLENDENABLE'],
+          'stage_states': ['COLOROP', 'COLORARG1', 'TEXCOORDINDEX'],
+          'textures': [{'id': 0, 'type': 3, 'w': 64, 'h': 64, 'format': 21, 'levels': 1, 'usage': 0, 'pool': 1,
+                        'hash': '4036a224c44a3f5f'}],
+          'views': [list(view), list(SCENE_VIEW[:12]) + [1.0, 2.0, 3.0, 1]], 'projections': [list(IDENT)],
+          'sets': [], 'draws': draws}
+    return with_bits(lg) if bits else lg
+
+
+class SkinRule(unittest.TestCase):
+    """#37: the skin renderer's draws may come in another order (baseline.skin_block_reorder); nothing else may"""
+    MOVED = (0, 1, 3, 4, 2, 5)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.n = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def load(self, lg):
+        self.n += 1
+        path = os.path.join(self.tmp.name, f'log{self.n}.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(lg, f)
+        return baseline.load_drawlog(path)
+
+    def diff(self, **kw):
+        notes = []
+        a = self.load(skin_log(**kw))
+        b = self.load(skin_log(order=self.MOVED, **kw))
+        return baseline.drawlog_exact_diff(a, b, notes), notes
+
+    def test_tagged_skin_block_reordered(self):
+        d, notes = self.diff()
+        self.assertIsNone(d)
+        self.assertEqual(notes, ['3 skin draws in another order'])
+        self.assertEqual(baseline.skin_note(['bought: ' + notes[0]]),
+                         'skin draw order (#37): bought: 3 skin draws in another order')
+        self.assertEqual(baseline.skin_note([]), '')
+
+    def test_another_draw_in_the_block_differs(self):
+        a = self.load(skin_log())
+        lg = skin_log(order=self.MOVED)
+        lg['draws'][2]['prims'] = 77
+        self.assertIn('prims', baseline.drawlog_exact_diff(a, self.load(lg)))
+
+    def test_not_relaxed(self):
+        cases = {'untagged (a log from before the tag)': dict(tagged=False),
+                 'alpha blended (the sorting renderer, particles)': dict(blend=1),
+                 'not Z-writing': dict(zwrite=0),
+                 'the 2D layer\'s view': dict(view=UI_VIEW),
+                 'the identity view (camera-space particles)': dict(view=IDENT),
+                 'another FVF': dict(fvf=0x152),
+                 'a world of its own': dict(world=IDENT[:12] + [1.0, 0.0, 0.0, 1]),
+                 'format 1 (decimals only)': dict(bits=False, tagged=False)}
+        for what, kw in cases.items():
+            with self.subTest(what):
+                d, notes = self.diff(**kw)
+                self.assertIsNotNone(d)
+                self.assertEqual(notes, [])
+
+    def test_a_view_change_splits_the_run(self):
+        # draws 3-5 under the second view: 2 and 3 swapped across the change are not one run, so not relaxed
+        d, notes = self.diff(views_at={3: 1, 4: 1, 5: 1})
+        self.assertIsNotNone(d)
+        # a reorder inside each camera's own run still is
+        a = self.load(skin_log(views_at={3: 1, 4: 1, 5: 1}))
+        b = self.load(skin_log(order=(1, 0, 2, 4, 3, 5), views_at={3: 1, 4: 1, 5: 1}))
+        notes = []
+        self.assertIsNone(baseline.drawlog_exact_diff(a, b, notes))
+        self.assertEqual(notes, ['4 skin draws in another order'])
+
+    def test_format1_world_with_none(self):
+        lg = skin_log(bits=False)
+        lg['draws'][0]['world'] = [None] * 16
+        a = self.load(lg)
+        self.assertFalse(baseline._skin_draw(a['draws'][0]))      # no crash, not a skin draw
+        lg = skin_log(bits=False)
+        self.assertTrue(baseline._skin_draw(self.load(lg)['draws'][0]))     # decimals alone suffice when tagged
+
+
 class DrawLogBits(unittest.TestCase):
     """d3d8shot-drawlog 2 (O-DRW-3): floats compared as bits when both logs have them, else the decimals."""
 
@@ -441,40 +544,6 @@ class DrawLogBits(unittest.TestCase):
             self.assertEqual((c['fields'], c['bad'], c['unmatched']), ({}, {}, 0))
         moved = self.log(lambda lg: lg['draws'][0]['world'].__setitem__(12, 5.0), bits=False)
         self.assertEqual(baseline.drawlog_exact_diff(self.log(), moved), 'draw 0 world[12]: 0 vs 5.0')
-
-    def test_skin_block_in_another_order(self):
-        """#37: the skin renderer's block (DIP, FVF 0x252, stride 44, identity world) may come in another order when
-        it holds the same draws; anything else in it, or outside it, still differs"""
-        def skin(lg, order=(0, 1, 2, 3, 4, 5)):
-            lg['draws'] = [dict(lg['draws'][0], i=k, prims=20 + k, verts=40 + k, fvf=0x252, stride=44,
-                                world=list(IDENT)) for k in range(6)]
-            lg['draws'] = [lg['draws'][k] for k in order] + [dict(lg['draws'][0], prims=99, fvf=0x152, stride=32)]
-            with_bits(lg)
-        a = self.log(skin, bits=False)
-        b = self.log(lambda lg: skin(lg, (0, 1, 3, 4, 2, 5)), bits=False)
-        notes = []
-        self.assertIsNone(baseline.drawlog_exact_diff(a, b, notes))
-        self.assertEqual(notes, ['3 skin draws in another order'])
-        c = self.log(lambda lg: (skin(lg, (0, 1, 3, 4, 2, 5)), lg['draws'][2].__setitem__('prims', 77)), bits=False)
-        self.assertIn('draw 2 prims', baseline.drawlog_exact_diff(a, c))      # another draw in the block: DIFF
-        def plain(lg, order):                   # the same reorder outside the skin's FVF: DIFF as ever
-            skin(lg, order)
-            for d in lg['draws']:
-                d['fvf'] = 0x152
-            with_bits(lg)
-        self.assertIsNotNone(baseline.drawlog_exact_diff(self.log(lambda lg: plain(lg, (0, 1, 2, 3, 4, 5)), bits=False),
-                                                         self.log(lambda lg: plain(lg, (0, 1, 3, 4, 2, 5)), bits=False)))
-        def moved_world(lg):                    # not the identity world: not the skin renderer's
-            skin(lg, (0, 1, 3, 4, 2, 5))
-            for d in lg['draws']:
-                d['world'] = IDENT[:12] + [1.0, 0.0, 0.0, 1.0]
-            with_bits(lg)
-        def base_world(lg):
-            skin(lg)
-            for d in lg['draws']:
-                d['world'] = IDENT[:12] + [1.0, 0.0, 0.0, 1.0]
-            with_bits(lg)
-        self.assertIsNotNone(baseline.drawlog_exact_diff(self.log(base_world, bits=False), self.log(moved_world, bits=False)))
 
     def test_tolerant_compare_reads_the_bits(self):
         def far(lg):                            # a translation whose 7 digits hide 0.004

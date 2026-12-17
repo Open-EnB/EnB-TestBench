@@ -1644,7 +1644,8 @@ class Session:
                 end = time.time() + 60
                 with sched.waiting():
                     while True:
-                        f = tick()
+                        seen = sched.frame()        # before the poll: every line up to it is then read
+                        f = tick(lease=False)       # checked first, leased after (as wait_for and wait-quiet)
                         if f:
                             return f, None
                         hit = next((l for l in reversed(ev.lines) if (spec['source'] in ('any', l[1]))
@@ -1653,6 +1654,7 @@ class Session:
                             return None, ev.frame_of(hit) + spec['n']
                         if time.time() > end:
                             return f'{st["line"]}: after: no {spec["source"]} line {spec["pattern"].pattern!r} in 60 s', None
+                        sched.release(seen)
                         time.sleep(0.02)
 
             def wait_for(source, pattern, within, what, watch=None, anchor=True):
