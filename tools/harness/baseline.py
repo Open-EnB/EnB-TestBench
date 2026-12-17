@@ -24,7 +24,8 @@ runs/<client>/<env>/<scenario or set>/exact.json: every stored run of the folder
 capture runs the retail client (copies, D190) with e2e.py --det against the test server (DET_SERVERS: the server
 scenario of each e2e scenario; D3D8SHOT_FRAMES from a scenario's frames: header), --runs runs of each unit, up to
 --parallel at once, each in a slot of the client lock with an instance of its own. A unit is one scenario, or with
---set a set's scenarios in one session a run (none named: e2e's default set). A run that failed, or let real time in
+--set a set's scenarios in one session a run (none named: e2e's default set
+but the ts_* ones). A run that failed, or let real time in
 (detrun.run_health), is run again (--retries). The runs of a unit are then compared with zero tolerance; only when
 every pair is SAME are they stored (and compared again as stored). A DIFF is reported and nothing of that unit is
 stored. capture refuses a stale or missing proxy, audio log or test server build (builds.py) and an uncommitted
@@ -93,7 +94,8 @@ SCHEMA = 1
 LOGS = ('e2e.log', 'events.log', 'antprox.out', 'd3d8shot.log', 'camera.txt', 'camera-track.txt', 'messages.log')
 # The deterministic method (capture, gate G1). The test server scenario each e2e scenario runs against:
 DET_SERVER = 'replay'           # the default set and the _det_* controls
-DET_SERVERS = {'ts_charselect': 'charselect_two', 'ts_charcreate': 'charselect_two', 'ts_account': 'jupiter_karen'}
+DET_SERVERS = {'ts_charselect': 'charselect_two', 'ts_charcreate': 'charselect_two', 'ts_enter': 'charselect_two',
+               'ts_account': 'jupiter_karen', 'ts_world': 'jupiter_karen', 'ts_station': 'station_karen'}
 # what a --det run keeps besides LOGS: the server's messages (verify reads them), the frame each proxy line was logged
 # in, and the clock's and the network gate's records (the run's health)
 DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock.json', 'detclock_frames.txt',
@@ -689,7 +691,9 @@ def det_units(args):
     import e2e
     units = []
     if args.set:
-        names = args.names or e2e.scenario_names(False)
+        # none named: e2e's default set as the recorded playback serves it (the ts_* ones have server scripts of
+        # their own, and each is a unit of its own)
+        names = args.names or [n for n in e2e.scenario_names(False) if n not in DET_SERVERS]
         own = [n for n in names if n in SESSION_OWN]
         units.append((args.set, [n for n in names if n not in own]))
         units += [(n, [n]) for n in own]

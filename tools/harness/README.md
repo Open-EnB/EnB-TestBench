@@ -723,7 +723,8 @@ missing (`builds.py`, which `python tools/harness/builds.py` prints; issue #21) 
 `e2e.py --det --audio --retail --testserver S` for every run, S from `DET_SERVERS` (the default set and `_det_*`:
 `replay`; `ts_charselect`, `ts_charcreate`: `charselect_two`; `ts_account`: `jupiter_karen`), and the fixed frames of
 a scenario's `frames:` header. A unit is one scenario, or with `--set` a set's scenarios in one client session a run
-(none named: e2e's default set; `SESSION_OWN` scenarios are units of their own). Up to `--parallel` runs go at once,
+(none named: e2e's default set without the `ts_*` scenarios, the 26 the recorded playback serves;
+`SESSION_OWN` scenarios are units of their own). Up to `--parallel` runs go at once,
 each in a slot of the client lock with an instance and a test server of its own. A run that did not PASS in one
 session, or that let real time in (detrun's health counts), or whose draw logs are not format 2, is not used and is run
 again (`--retries`). The runs of a unit are compared with zero tolerance, every pair; only when all are SAME are they

@@ -1930,6 +1930,9 @@ class DetCapture(unittest.TestCase):
         self.assertEqual([baseline.det_server(n) for _, n in units], ['replay', 'replay', 'replay', 'jupiter_karen'])
         with self.assertRaises(SystemExit):
             baseline.det_server(['play1', 'ts_account'])
+        units = baseline.det_units(argparse.Namespace(set='default', names=[], alone=None))
+        self.assertEqual(baseline.det_server(units[0][1]), 'replay')
+        self.assertFalse([n for n in units[0][1] if n.startswith('ts_')])
 
     def test_event_log_probes(self):
         with tempfile.TemporaryDirectory() as tmp:
