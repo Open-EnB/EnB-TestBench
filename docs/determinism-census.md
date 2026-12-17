@@ -930,6 +930,106 @@ divergence (proj[5] at frame 250, Open-EnB/EnB-Next#35) is not the precision sta
 retail keeps `tan(hfov/2)` on the x87 stack in `CameraClass::Set_View_Plane`, the modern compiler (`/fp:precise`)
 rounds the float local first.
 
+## Load events from retail's probes (step 0)
+
+C-EVT-2 asks a client for every `CreateFileA` probe in retail's search order; EnB-Next's port logs one semantic
+event per file-factory lookup instead. `tools/harness/loadevents.py` turns retail's probe lines into those events,
+and `loadevents_proof.py` measures it on the store (91 runs: 44 retail units x 2, `next-transitional-7658cc59`
+default x 3; read only; detail in `.work/loadevents/`). The provisional grammar (contract 1.2 will decide):
+
+```
+load: NAME = ok SRC SIZE HASH        SRC exe:PATH | data:PATH | mix:ARCHIVE (relative to the exe folder / ..\data)
+load: NAME = missing                 SIZE decimal, HASH FNV-1a 64 of the whole resource, 16 lowercase hex
+write: TAG:PATH = ok|failed          one per W or RW open
+```
+
+**The rules found.** Per thread kind (the loader's `/l` probes interleave with the main thread's), a lookup starts at
+a `.\NAME` probe and takes the probes `SEARCH-ENTRY + NAME` that follow, at most one per entry of the list (15:
+`.\`, `client\art`, `avatar`, `Font`, `htmldocs`, `ini`, `movie`, `sound`, `sound\talktree\eng`, `common`,
+`common\heightfields`, `client`, `client\output` three times; C-EVT-2's prose puts `Font` second, the logs `art`). It
+ends at the first `= ok` (a loose file, opened 3 to 5 times in all: the further opens are that load), at the
+`.mix` opens after the first 14 probes failed (every mix lookup: `client\output` twice, then 3 to 5 opens of one
+archive), or with all 15 failed (`= missing`: the third `client\output` probe comes only when no archive has the
+name). Other lines and writes do not end it. A load line takes the frame of its first probe. HASH is computed offline
+from the game data (client_data; the store's `data.id` and every run's `settings.ini` hash match it today), never
+from the run.
+
+| CreateFileA lines (2,682,024) became | Lookups / lines | Lines |
+|---|---|---|
+| `mix-ok`: 14 failed probes, then archive opens | 116,447 | 2,098,993 |
+| `missing`: 15 failed probes, no open | 25,448 | 381,720 |
+| `loose-ok`: probes to the first `= ok`, its reopens | 19,206 | 199,037 |
+| `exe-ok` (`.\NAME = ok`) | 0 | 0 |
+| direct: an R open outside a series (NAME the path as opened) | 220 ok, 256 missing | 476 |
+| write | 1,616 | 1,616 |
+| mount: `global.th6`, twice at frame 1 in every run, no probes before it | 182 | 182 (not translated, reported) |
+| unclassified / unparsed | 0 | 0 |
+
+The direct opens: `tutorial.dat` (174 ok, 18 missing), the Creator's `Avatar<N>.dat` (8 ok, 218 missing), the
+heightfields' `..\data\common\heightfields\X_256.pgm` and `..\data\client\output\X_256.pld` (38 ok), and the
+options writer's existence check: after a full failed series it opens `..\data\client\output\X` once more, then
+writes it (20: `player<N>_options.ini`, `cam<N>.ini`). `.th6` is a texture-header cache (`THU6`: name, size, format
+per texture); no lookup ever opened one, so a `.th6` open never joins a series.
+
+**a. wait-quiet's active frames.** The frames with a line wait-quiet counts (e2e.py `Events.poll`: not
+`_HARNESS_LINE`, not a real-time kind, not `_OWN_OPEN`, not draws-stable), before and after the replacement: **91 of
+91 runs identical**. One lookup spans two frames (sb_talk 20261217-115710: the loader's `jbar0123.dds` probes at 1727
+and 1728); 1728 has other lines. Its other run has the whole series at 1727, so the raw probe lines differ between
+the two runs there and the load line (at 1727) does not.
+
+**b. Self-exact.** Per frame, the multiset of (NAME casefolded, ok / missing, SIZE, HASH) and (TARGET, result):
+
+| Pair | Result |
+|---|---|
+| 44 retail units, run 1 against run 2 | 44 equal; with SRC 44 |
+| transitional default, 3 pairs | 3 equal; with SRC 3 |
+| transitional default (3 runs) against retail default (2 runs), 6 pairs | equal, with SRC too (4,671 load lines each): the transitional build probes the same files in the same order |
+
+**c. Mix loads.** All 116,447 name an entry of the archive they opened, and exactly one archive in the data holds
+it. The lookup rule: NAME's basename, case-insensitive (47,954 differ in case from the entry; none has a folder
+part). The brief's example is not what happens: `..\AMTEAR00.w3d` and `AMTEAR00.w3d` are both `= missing` (the
+avatar part is in no archive), the archive opens after them belong to the next lookup.
+
+**d. Lookups with no open** (25,448; none names a file the data has: in no archive, no loose file at any entry):
+
+| Class | Lookups | Names | Examples |
+|---|---|---|---|
+| missing-file: a real extension, not in the data | 23,070 | 368 | `..\data\input.ini`, `WWAudio.ini`, `Data\WWAudio.ini`, `font_small11.dds`, `bg01.dds` then `bg01.tga`, `light_sector1309.ini`, `server_rsa_keyset.dat`, `..\AMTEAR00.w3d` |
+| variant: a generated `#base!hNsNvN` name | 1,472 | 290 | `#plt17a!0.w3d`, `..\#shld_psy02a!1H60S0V0.w3d` |
+| not-a-file: no extension any data file has | 874 | 42 | `AMDEFAULTSKEL.ABANIM00-46` (a skeleton's animation, satisfied in memory) |
+| written-by-run: a file the same run writes | 32 | 7 | `player73950665_options.ini`, `cam150995008.ini`, `river4.pld` |
+| unexplained | 0 | | |
+
+**e. Scenario patterns.** 33 patterns in 95 steps of `tools/harness/e2e/*.scn` match CreateFileA lines (the
+`^input:` ones do not). Each rewrite matches at exactly the frames the old pattern matched, in every stored run where
+either matches (0 differ); a pattern no stored run exercises keeps the same rule:
+
+| Old pattern (steps) | Rewrite |
+|---|---|
+| `NAME", R, disposition 3\) = ok` (27 patterns, 84 steps: `fc_jweb01\.ini` 12, `fa_hsi01a\.ini` 11, ...) | `^load: .*NAME = ok ` (`(?i)` kept: `fa_jweb00\.ini`) |
+| `ini.fc_map_load00[.]ini.*= ok` (6) | `^load: .*fc_map_load00[.]ini = ok data:client\\ini\\` |
+| `fa_ce02a\.ini` (3), `fa_fe01a\.ini`, `fa_opt01a\.ini` (`expect-no`), `player117440576_options\.ini` | `^load: .*NAME = ` |
+| `AMDEFAULTSKEL\.ABANIM00-46` (2), `fc_map_load00` | `^load: .*NAME` |
+| `mixfile_sound_01\.mix` (`until`) | `^load: .* = ok mix:.*mixfile_sound_01\.mix ` |
+| `player\d+_options\.ini", W` (2) | `^write: .*player\d+_options\.ini = ` |
+
+**What the grammar does not settle** (for contract 1.2):
+
+- **Content the run wrote.** 999 loads read `data:client\output\`; 207 of them come after the same run wrote the
+  file, so the offline HASH (client_data's copy) is not what the game read, and 56 loads have no content in the data
+  at all (`? ?`: new characters' `player<N>_options.ini` / `cam<N>.ini`, the Creator's `Avatar4.dat`). Self-exact
+  holds because both sides hash the same offline copy; a native client hashing what it read would differ there. HASH
+  needs a rule for the writable roots (compare SIZE / HASH only for `mix:`, `exe:` and `data:` outside
+  `client\output`, or have the shim hash at open time).
+- **Paths outside both roots.** The Creator's files are absolute host paths; the translator writes `abs:PATH` (the
+  program's path, D3D8SHOT_CREATOR_DIR's redirect aside). The grammar has no TAG for them (C-PRC-8's user root would
+  be one).
+- **Direct opens.** Their NAME is the path as opened, `..\data\` prefix included: a native client must log those
+  opens with the same string, not as a factory lookup of the basename.
+- **Mounts.** `global.th6`'s two opens are not load events; they are left out and counted. wait-quiet does not notice
+  (frame 1 has other lines). If the contract wants them, they need a line of their own (`mount: mix:...`).
+- **Reopens.** A found file's further opens (3 to 5 opens in all) and an archive's 3 to 5 opens are one load.
+
 ## What is left (the census's verdicts)
 
 | Verdict | Sources |
