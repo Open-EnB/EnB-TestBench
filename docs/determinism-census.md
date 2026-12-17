@@ -843,7 +843,12 @@ from inside `DX8SkinFVFCategoryContainer::Render` (`"skin":1`: a return address 
 69D370-69D660 from its map), in both logs, and when it is also an opaque, Z-writing, Z-tested triangle list under a
 3D scene camera (not the 2D layer's view, not the identity); a run ends at any change of view or projection. Logs
 written before the tag (every stored run) get no reorder at all. The format alone also matched the sorting
-renderer, camera-space particles and 2D UI draws. Everything else in the draw log, and every pixel, is compared as before;
+renderer, camera-space particles and 2D UI draws. The tag is a stack scan, so a stale return address can tag a draw
+that is not the skin renderer's: in the validation runs (`.work/leaks/tag-buy`, sb_buysell x6, and `tag-warp`,
+sp_warp retail and client-exact) the `bought` and `sold` shots carry 37 tagged draws, 11 of them not skins (9
+alpha-blended sorted draws, 2 under another camera), the login shot 4 (the nebula's sorted meshes), each space
+shot 9; with the predicate the rule matches draws 24-49 of `bought` and `sold`, the avatars' skin block, and
+nothing in the login or the space shots. Both are required. Everything else in the draw log, and every pixel, is compared as before;
 a reorder that changed the picture fails on the pixels. The compare line says when it was used (`skin draw order
 (#37): bought: 5 skin draws in another order`). p37d retail-1 (B) against retail-3 (A): SAME with that note.
 `disccmp.py` does not apply it (a diagnostic: it shows the reorder).
