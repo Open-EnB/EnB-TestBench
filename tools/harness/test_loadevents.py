@@ -254,10 +254,32 @@ class TestTranslate(unittest.TestCase):
             'load: ..\\data\\client\\output\\x_256.pld = missing',
             'load: ..\\data\\common\\heightfields\\x_256.pgm = ok data:common\\heightfields\\x_256.pgm ? ?'])
         self.assertEqual(rep.counts['direct-ok'], 1)
-        # another thread's open ends nothing on this one; on the same thread, a non-open line does not end the fold
-        out, _ = run(probes('x_256.pgm', found=10) + [opn('tutorial.dat', kind='l'), '  1 @5 note', opn(path)])
-        self.assertEqual([t for _, _, t in out], ['load: tutorial.dat = ok exe:tutorial.dat ? ?', 'note',
-                                                  'load: x_256.pgm = ok data:common\\heightfields\\x_256.pgm ? ?'])
+        # Gemini's input: another thread's open ends nothing on this one, a non-open line ends no fold; the line
+        # stays at the resolution, no anomaly
+        out, rep = run(probes('x_256.pgm', found=10) + [opn('tutorial.dat', kind='l'), '  1 @5 note', opn(path)])
+        self.assertEqual([t for _, _, t in out], ['load: x_256.pgm = ok data:common\\heightfields\\x_256.pgm ? ?',
+                                                  'load: tutorial.dat = ok exe:tutorial.dat ? ?', 'note'])
+        self.assertEqual((rep.anomalies(), rep.lines['loose-ok']), ({}, 12))
+
+    def test_fold_frames_later(self):
+        """Gemini's input: login.ini resolved at 5, saved after input at 9: one line at 5, no anomaly."""
+        path = '..\\data\\client\\output\\login.ini'
+        lines = probes('login.ini', found=12) + ['  1 @6 input: replayed key 0x41', '  1 @7 frame 7: mark x',
+                                                 opn(path, frame=9), opn(path, frame=9, access='W')]
+        out, rep = run(lines)
+        self.assertEqual(out, [(5, None, 'load: login.ini = ok data:client\\output\\login.ini ? ?'),
+                               (6, None, 'input: replayed key 0x41'), (7, None, 'frame 7: mark x'),
+                               (9, None, 'write: data:client\\output\\login.ini = ok')])
+        self.assertEqual(rep.anomalies(), {})
+        self.assertEqual((rep.counts['spans-frames'], rep.lines['loose-ok']), (0, 14))
+
+    def test_ok_after_walk(self):
+        """`= ok` where a missing walk's 15th probe would be: the lookup closes missing, the open is direct."""
+        last = probes('q.ini')[-1].replace('= failed', '= ok')
+        out, rep = run(probes('q.ini', n=14) + [last])
+        self.assertEqual([t for _, _, t in out], ['load: q.ini = missing',
+                                                  'load: ..\\data\\client\\output\\q.ini = ok data:client\\output\\q.ini ? ?'])
+        self.assertEqual((rep.counts['!ok-after-walk'], rep.counts['missing'], rep.counts['direct-ok']), (1, 1, 1))
 
     def test_probe_order(self):
         lines = probes('a.ini', n=3)
@@ -304,7 +326,9 @@ class TestCompare(unittest.TestCase):
     def test_src_with_spaces(self):
         line = 'load: C:\\P D\\Character and Starship Creator\\Avatar4.dat = ok creator:My Avatar4.dat 12 00ab'
         self.assertEqual(le.parse_event(line)['src'], 'creator:My Avatar4.dat')
-        self.assertEqual(le.event_key(line, src=True),
+        self.assertEqual(le.event_key(line, src=True),            # --src alone: no writable SIZE / HASH
+                         ('load', 'creator:avatar4.dat', 'ok', None, None, 'creator:my avatar4.dat'))
+        self.assertEqual(le.event_key(line, src=True, writable_content=True),
                          ('load', 'creator:avatar4.dat', 'ok', '12', '00ab', 'creator:my avatar4.dat'))
         self.assertEqual(le.event_key('load: x = ok abs:C:\\a b\\x.dat 1 00')[3:], ('1', '00'))
 
@@ -314,7 +338,11 @@ class TestCompare(unittest.TestCase):
         b = [(5, None, 'load: o.ini = ok data:client\\output\\o.ini 9 bb'), (5, None, 'load: z = ok abs:D:\\y\\Z 1 0'),
              (5, None, 'write: abs:D:\\w.LOG = ok')]
         self.assertEqual(le.compare(a, b), [])
-        d = le.compare(a, b, src=True)
+        # writable SIZE / HASH: never when either side is derived, with --src too; only both logged and --src
+        for origins in (('derived', 'derived'), ('logged', 'derived'), ('derived', 'logged')):
+            self.assertEqual(le.compare(a, b, src=True, origins=origins), [])
+        self.assertEqual(le.compare(a, b, origins=('logged', 'logged')), [])
+        d = le.compare(a, b, src=True, origins=('logged', 'logged'))
         self.assertEqual(len(d), 1)
         self.assertEqual([k[1] for k in d[0][1]], ['o.ini'])
 
@@ -341,7 +369,13 @@ class TestLogged(unittest.TestCase):
             with open(p, 'w') as f:
                 f.write('\n'.join(lines) + '\n')
             self.assertEqual(le.main(['compare', '--logged-vs-translated', d, '--no-content']), 0)
-            self.assertEqual(le.events_of(d, use='auto'), drop)
+            self.assertEqual(le.main(['compare', '--logged-vs-translated', d, '--no-content', '--src']), 0)
+            # binding (b): a run that logs load lines contributes them; its CreateFileA lines are not derived
+            self.assertEqual(le.events_of(d, use='auto'), (own, 'logged'))
+            with open(p, 'w') as f:
+                f.write('\n'.join(lines[1:]) + '\n')
+            self.assertEqual(le.events_of(d, use='auto'),                           # binding (a): derived
+                             (le.translate_lines(parsed[1:], None, None, logged='drop'), 'derived'))
 
 
 class TestContent(unittest.TestCase):

@@ -956,8 +956,8 @@ store). The fold (section 9.1, Folds): an open of the path the thread's last loo
 for an exe-folder hit; its archive again), with no other open on that thread in between, is part of it; any other
 open ends the fold, a write and a `.th6` mount included, and a later open of that path is a direct load of its own.
 An archive open that does not follow exactly 14 failed probes is no lookup's (`!archive-outside-lookup` for a
-`.mix`: 0). A load line takes the frame and the place of the lookup's last line, where it resolves (where a client
-logs it). HASH is computed
+`.mix`: 0). A load line takes the frame and the place of the lookup's resolution, the walk's last probe or its first
+archive open (where a client logs it); folds never move it, and non-open lines never end a fold. HASH is computed
 offline from the game data (client_data; the store's `data.id` and every run's `settings.ini` hash match it today),
 never from the run; its cache key holds offset and size (two archives have a 0-byte entry at the next entry's
 offset: `mixfile_art_01.mix` `bst30a-1.w3d`, `mixfile_art_18.mix` `PLogo_01_P3.w3d`).
@@ -983,7 +983,7 @@ per texture); no lookup ever opened one, so a `.th6` open never joins a series.
 **a. wait-quiet's active frames.** The frames with a line wait-quiet counts (e2e.py `Events.poll`: not
 `_HARNESS_LINE`, not a real-time kind, not `_OWN_OPEN`, not draws-stable), before and after the replacement: **91 of
 91 runs identical**. One lookup spans two frames (`spans-frames`: sb_talk 20261217-115710, the loader's second
-`jbar0123.dds` lookup, probes 1 to 11 at 1727, 12 to 15 and the archive opens at 1728); 1728 has other lines.
+`jbar0123.dds` lookup, probes 1 to 11 at 1727, 12 to 14 and the archive opens at 1728); 1728 has other lines.
 
 **b. Self-exact.** Per frame, the multiset of (NAME casefolded, ok / missing, SIZE, HASH) and (TARGET, result);
 between clients (the default) a writable root's load (`data:client\output\`, `creator:`) is (NAME, ok / missing)

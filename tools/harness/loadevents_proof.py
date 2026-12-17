@@ -186,7 +186,7 @@ def main(argv=None):
                         failed.append(f'self-exact {name}')
                         print(f'  DIFF {name} {os.path.basename(rs[i])} {os.path.basename(rs[j])}'
                               f'{" (SRC)" if src else ""}: {len(d)} frames, first {d[0][0]}: '
-                              f'-{sorted(d[0][1].elements())[:3]} +{sorted(d[0][2].elements())[:3]}')
+                              f'-{sorted(d[0][1].elements(), key=str)[:3]} +{sorted(d[0][2].elements(), key=str)[:3]}')
     print(f'  pairs equal: {nb[(False, True)]} of {nb[(False, True)] + nb[(False, False)]}; with SRC '
           f'{nb[(True, True)]} of {nb[(True, True)] + nb[(True, False)]}')
     trs = [r for r in runs if os.sep + 'next-transitional' in r and os.sep + 'default' + os.sep in r]
@@ -197,11 +197,13 @@ def main(argv=None):
         for r in rds:
             for src in (False, True):
                 d = le.compare(trans[t], trans[r], src)
+                if d and not src:
+                    failed.append(f'transitional {os.path.basename(t)} vs retail {os.path.basename(r)} (default)')
                 pt = per_frame_count(trans[t])
                 pr = per_frame_count(trans[r])
                 print(f'  transitional {os.path.basename(t)} vs retail {os.path.basename(r)}{" (SRC)" if src else ""}: '
-                      f'{len(d)} frames differ (loads {pt} vs {pr})' + (f', first {d[0][0]}: -{sorted(d[0][1].elements())[:2]} '
-                                                                      f'+{sorted(d[0][2].elements())[:2]}' if d else ''))
+                      f'{len(d)} frames differ (loads {pt} vs {pr})' + (f', first {d[0][0]}: -{sorted(d[0][1].elements(), key=str)[:2]} '
+                                                                      f'+{sorted(d[0][2].elements(), key=str)[:2]}' if d else ''))
 
     # c. mix loads name an entry
     print('\n## c. mix loads')

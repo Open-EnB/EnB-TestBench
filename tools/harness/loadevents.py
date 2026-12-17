@@ -54,17 +54,25 @@ Other opens are no factory lookup and are reported, never dropped silently:
               (`creator:NAME` for the Creator's files: no absolute host path in a NAME).
 Every open on a thread (a mount, a write, a direct open, an unparsed CreateFile line) ends that thread's fold.
 Lines that are not CreateFileA pass through unchanged, per thread kind (the stamp's /k: the loader thread's probes
-interleave with the main thread's). A load line takes the frame and the place in the log of its lookup's last line
-(its last probe or fold open: where the lookup resolves, where a client logs it); a lookup whose lines cross a frame
-point is reported (`spans-frames`, first and last frame). A client's own logged `load:` / `write:` lines (EnB-Next's) pass through (`--logged keep`, the default) or are
-left out (`drop`); translate() returns [(frame, kind, line)], the Report says what each CreateFileA line became.
+interleave with the main thread's). A load line takes the frame and the place in the log of its resolution: the
+walk's last probe or its (first) archive open, where a client logs it. Folds never move it: a re-open that comes
+frames later (`login.ini` saved after input) leaves the line at the resolution frame. Non-open lines (`input:`,
+`frame N: mark`, draws-stable) never end a fold; only another open or file request does. Inside the walk, before
+resolution, a non-open line is reported if the walk continues after it (`!gap`), and a walk across a frame point is
+reported (`spans-frames`, first and last frame). An `= ok` open where a missing walk's 15th probe would be
+(`client\\output\\NAME` after 14 failed probes and no archive open; impossible in retail) is not absorbed: the
+lookup closes missing and the open is a direct load (`!ok-after-walk`). A client's own logged `load:` / `write:`
+lines (EnB-Next's) pass through (`--logged keep`, the default) or are left out (`drop`); translate() returns [(frame, kind, line)], the Report says what each CreateFileA line became.
 
 compare: per frame (a real-time kind's lines at no frame), the multiset of each load's (NAME, ok or missing, SIZE,
 HASH) and each write's (TARGET, ok or failed), casefolded. Across clients (the default) a writable root's load
 (`data:client\\output\\...`, `creator:`) is (NAME, ok or missing) only: what the run wrote is not the data's;
-an `abs:` SRC or TARGET, and an absolute NAME, count by their last component. --src (within one client) adds SRC and
-compares SIZE and HASH for the writable roots too. --use picks what a run contributes: its translated probes
-(`translated`), its own logged lines (`logged`), or `auto` (translated when it has CreateFileA lines). The exit status
+an `abs:` SRC or TARGET, and an absolute NAME, count by their last component. --src (within one client) adds SRC;
+a writable root's SIZE and HASH are compared only with --src when both sides are logged events (binding (b)), never
+when either side is derived (binding (a), and --logged-vs-translated). --use picks what a run contributes: its
+translated probes (`translated`), its own logged lines (`logged`), or `auto`, by its binding: a run whose event log
+holds any `load: ` or `write: ` line is binding (b), its logged lines are used and its CreateFileA lines neither
+compared nor derived; any other run is translated (contract 1.2 appendix A, O-EVT-3). The exit status
 is 1 when a frame differs or a run has an anomaly (a `!` class).
 """
 import argparse
@@ -296,13 +304,14 @@ class NoContent:
 class Lookup:
     """One probe series of one thread kind."""
     __slots__ = ('name', 'frame', 'last_frame', 'kind', 'pos', 'last_pos', 'probes', 'loose', 'reopens', 'archives',
-                 'gap')
+                 'gap', 'full')
 
     def __init__(self, name, frame, kind, pos):
         self.name, self.frame, self.last_frame, self.kind, self.pos = name, frame, frame, kind, pos
         self.last_pos = pos                     # its last line: where it resolves, the load line's frame and place
         self.probes, self.loose, self.reopens, self.archives = 0, None, 0, []
-        self.gap = None                         # another line of its kind came after its last open
+        self.gap = None                         # another line of its kind came inside the walk
+        self.full = False                       # closed missing by `!ok-after-walk`
 
 
 class Report:
@@ -420,14 +429,35 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
                 report.add('!mix-several-archives', 0, f'{s.name}: {srcs}')
         else:
             line = f'load: {s.name} = missing'
-            cls = 'missing' if s.probes == len(SEARCH) else '!missing-partial'
+            cls = 'missing' if s.probes == len(SEARCH) or s.full else '!missing-partial'
         if s.last_frame != s.frame:
             report.add('spans-frames', 0, f'{s.name} @{s.frame}-{s.last_frame}')
         report.add(cls, n, line)
         report.lookups.append((s, cls, line))
         out.append((s.last_pos, s.last_frame, s.kind, line))
 
+    def direct(pos, frame, kind, path, ok):
+        """A direct open: a lookup of its own, NAME the path as opened (the Creator's: creator:NAME)."""
+        src = src_of(path)
+        name = src if src.startswith('creator:') else path
+        if ok:
+            r = content.loose(src)
+            line = f'load: {name} = ok {src} {size_hash(r)}'
+            if r is None:
+                unknown(line, src)
+        else:
+            line = f'load: {name} = missing'
+        if src.startswith('abs:'):
+            report.add('!abs', 0, line)
+        report.add('direct-ok' if ok else 'direct-missing', 1, line)
+        out.append((pos, frame, kind, line))
+
+    def resolved(s):
+        return s.loose is not None or bool(s.archives)
+
     def joined(s, frame, pos):
+        """A line of the walk itself (a probe, the resolving open): the lookup's line moves to it. After resolution
+        (s.loose or s.archives set) folds call nothing: they never move the line, set gap or spans-frames."""
         s.last_frame, s.last_pos = frame, pos
         if s.gap is not None:
             report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}')
@@ -443,8 +473,8 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
                 report.add('logged', 0, text)
                 if logged == 'drop':
                     continue
-            elif kind in cur and cur[kind].gap is None:
-                cur[kind].gap = text
+            elif kind in cur and cur[kind].gap is None and not resolved(cur[kind]):
+                cur[kind].gap = text            # a walk interrupted (a resolved lookup's fold ignores other lines)
             out.append((pos, frame, kind, text))
             continue
         path, access, _, res = m.groups()
@@ -461,12 +491,10 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
         key = path_key(path)
         # a fold: the path the lookup resolved `= ok`, again (before the `.\` rule: an exe-folder hit's re-open)
         if s is not None and ok and s.loose is not None and key == path_key(s.loose):
-            s.reopens += 1
-            joined(s, frame, pos)
+            s.reopens += 1                      # a fold: the line stays at the resolution
             continue
         if s is not None and ok and s.archives and key == path_key(s.archives[-1]):
-            s.archives.append(path)
-            joined(s, frame, pos)
+            s.archives.append(path)             # a fold: the line stays at the first archive open
             continue
         if path.startswith('.\\'):
             close(kind)
@@ -477,6 +505,14 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             continue
         if (s is not None and s.loose is None and not s.archives and s.probes < len(SEARCH)
                 and key in probe_keys(s)):
+            if ok and s.probes == len(SEARCH) - 1:
+                # `= ok` where a missing walk's 15th probe would be: impossible in retail (client\output is probed,
+                # and would have been found, at 12). Not absorbed: the lookup closes missing, the open is direct.
+                report.add('!ok-after-walk', 0, f'{s.name} @{frame}: {path} = ok')
+                s.full = True
+                close(kind)
+                direct(pos, frame, kind, path, ok)
+                continue
             if key != probe_keys(s)[s.probes]:
                 report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}')
             s.probes += 1
@@ -496,20 +532,7 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             else:
                 report.add('mount', 1, f'@{frame} {path} = {res}')
             continue
-        # a direct open: a lookup of its own, NAME the path as opened (the Creator's: creator:NAME)
-        src = src_of(path)
-        name = src if src.startswith('creator:') else path
-        if ok:
-            r = content.loose(src)
-            line = f'load: {name} = ok {src} {size_hash(r)}'
-            if r is None:
-                unknown(line, src)
-        else:
-            line = f'load: {name} = missing'
-        if src.startswith('abs:'):
-            report.add('!abs', 0, line)
-        report.add('direct-ok' if ok else 'direct-missing', 1, line)
-        out.append((pos, frame, kind, line))
+        direct(pos, frame, kind, path, ok)
     for kind in list(cur):
         close(kind)
     content.save()
@@ -539,15 +562,23 @@ def logged_lines(lines, report=None):
     return out
 
 
+def binding(lines):
+    """'logged' (binding (b)) when the event log holds any `load: ` or `write: ` line, else 'derived' (binding (a))
+    (contract 1.2 appendix A, "File events (interim declaration)", and O-EVT-3)."""
+    return 'logged' if any(parse_event(t) is not None for _, _, t in lines) else 'derived'
+
+
 def events_of(stamps, content=None, report=None, use='auto'):
-    """What a run contributes to a comparison: 'translated' (its CreateFileA lines, its own load / write lines left
-    out), 'logged' (its own lines), 'auto' (translated when it has CreateFileA lines, else logged)."""
+    """(events, origin): what a run contributes to a comparison and where its events come from. use 'logged': its
+    own load / write lines (origin 'logged'); 'translated': its CreateFileA lines derived, its own lines left out
+    (origin 'derived'); 'auto': by its binding: logged when it logs any load / write line (its CreateFileA lines then
+    neither compared nor derived), translated otherwise."""
     lines = read_stamps(stamps_path(stamps))
     if use == 'auto':
-        use = 'translated' if any(_OPEN.match(t) for _, _, t in lines) else 'logged'
+        use = 'logged' if binding(lines) == 'logged' else 'translated'
     if use == 'logged':
-        return logged_lines(lines, report)
-    return translate_lines(lines, content, report, 'drop', run_roots(stamps, content))
+        return logged_lines(lines, report), 'logged'
+    return translate_lines(lines, content, report, 'drop', run_roots(stamps, content)), 'derived'
 
 
 def _norm_name(name):
@@ -566,32 +597,37 @@ def _norm_src(src):
     return (src or '').casefold()
 
 
-def event_key(text, src=False):
-    """The compared tuple of a load or write line, or None for any other line (module doc: compare)."""
+def event_key(text, src=False, writable_content=False):
+    """The compared tuple of a load or write line, or None for any other line (module doc: compare). src adds SRC
+    (and nothing else); a writable root's SIZE and HASH are compared only with writable_content, which compare() sets
+    only with src when both sides' events are logged (binding (b)): derived events hash the game data's copy, not
+    what the run read (section 9.1, Writable roots)."""
     e = parse_event(text)
     if e is None:
         return None
     if e['ev'] == 'write':
         return ('write', _norm_src(e['target']), 'ok' if e['ok'] else 'failed')
     t = ('load', _norm_name(e['name']), 'ok' if e['ok'] else 'missing')
-    content = e['ok'] and (src or not writable(e['src']))
+    content = e['ok'] and (writable_content or not writable(e['src']))
     t += (e['size'], e['hash']) if content else (None, None)
     return t + (_norm_src(e['src']),) if src else t
 
 
-def per_frame(events, src=False):
+def per_frame(events, src=False, writable_content=False):
     """{frame (None for a real-time kind): Counter of event_key}."""
     out = collections.defaultdict(collections.Counter)
     for frame, kind, text in events:
-        k = event_key(text, src)
+        k = event_key(text, src, writable_content)
         if k is not None:
             out[None if kind in REALTIME else frame][k] += 1
     return out
 
 
-def compare(a, b, src=False):
-    """[(frame, only in a, only in b)] of two event logs, the frames that differ."""
-    fa, fb = per_frame(a, src), per_frame(b, src)
+def compare(a, b, src=False, origins=('derived', 'derived')):
+    """[(frame, only in a, only in b)] of two event logs, the frames that differ. origins: each side's ('logged' or
+    'derived'); writable roots' SIZE and HASH count only with src and both logged."""
+    wc = src and tuple(origins) == ('logged', 'logged')
+    fa, fb = per_frame(a, src, wc), per_frame(b, src, wc)
     diffs = []
     for f in sorted(set(fa) | set(fb), key=lambda x: -1 if x is None else x):
         x, y = fa.get(f, collections.Counter()), fb.get(f, collections.Counter())
@@ -628,7 +664,7 @@ def main(argv=None):
             p.add_argument('--logged', choices=('keep', 'drop'), default='keep',
                            help="the run's own load / write lines: passed through (default) or left out")
         else:
-            p.add_argument('--src', action='store_true', help='compare SRC, and SIZE / HASH of writable roots too')
+            p.add_argument('--src', action='store_true', help='compare SRC too (within one client); writable SIZE / HASH only when both sides are logged')
             p.add_argument('--use', choices=('auto', 'logged', 'translated'), default='auto')
             p.add_argument('--logged-vs-translated', action='store_true',
                            help="one RUN: its own logged lines against the translation of its CreateFileA lines")
@@ -651,12 +687,12 @@ def main(argv=None):
             ap.error('compare takes two runs A B')
         runs, uses = args.runs, (args.use, args.use)
     reps = [Report(), Report()]
-    a, b = (events_of(r, content, rep, u) for r, rep, u in zip(runs, reps, uses))
+    (a, oa), (b, ob) = (events_of(r, content, rep, u) for r, rep, u in zip(runs, reps, uses))
     bad = False
     for r, rep, u in zip(runs, reps, uses):
         print(f'{r} ({u}):\n{rep.text()}')
         bad |= bool(rep.anomalies())
-    diffs = compare(a, b, args.src)
+    diffs = compare(a, b, args.src, (oa, ob))
     for f, x, y in diffs:
         print(f'frame {f}: only A {sorted(x.elements(), key=str)} only B {sorted(y.elements(), key=str)}')
     print(f'{len(diffs)} frames differ' if diffs else 'load events equal per frame' + (' (with SRC)' if args.src else ''))
