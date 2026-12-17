@@ -795,15 +795,14 @@ match, pass, repeat and surprise), `scenarios/live.ini` + `run.py`'s `live/NAME`
 None of these comes from the test server: in each pair the server's log is the same line for line, time column
 included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the proxy's `input:` lines) are the same.
 
-1. **The station's avatars draw in one of two orders** (sb_buysell; 2 of 4 retail runs each way in the first runs,
-   client-exact too). In the shots where Zanor and an NPC both show, five draws (the two avatars' skins,
-   `ambodytex0000` / `ambodytex0400` from mixfile_art_14, and an environment map) come in another order. The pixels
-   are equal. The order is the skin renderer's visible texture categories
-   (`DX8SkinFVFCategoryContainer::Render`, ww3d2/dx8renderer.cpp: `Add_Render_Task` appends a category as its first
-   mesh renders), so it follows the order in which the scene visits the two avatars. That order varies between runs
-   with nothing outside the client varying. This is the census's open question ("scenes with many objects of one
-   kind ... stations with NPCs, where a sort by pointer would first show"), now shown. Not yet found: which container
-   orders the station's avatars.
+1. **The station's avatars draw in one of two orders** (sb_buysell, sb_jobs_accept, sb_vendor; #37): attributed
+   (builder leaks, 2026-12-17). The skin renderer's categories are decided by `Equal_Material`, which compares
+   material CRCs that hash the texture mappers' pointer values (retail `VertexMaterialClass::Compute_CRC`
+   0x92ED00): heap addresses decide whether a polygon renderer joins another avatar's category, and the order
+   follows. Not stabilised in the layer (a deterministic heap for every thread, and a layout client-exact shares
+   with retail); the exact compare accepts the skin block in another order when it holds the same draws
+   (`baseline.py` `skin_block_reorder`, a reviewed rule; the pixels stay exact). docs/determinism-census.md, "The
+   station's skin draws".
 2. **Quiet waits that moved: a lost D3D device, not the loader's file opens** (Open-EnB/EnB-TestBench#36, builder
    leaks, 2026-12-16). The login shot at 956 / 964 / 976 for 967 (rep3), the talk window's anchor at 5126 / 5132 for
    5138 (rep4) and probe37's g3-1 (play1's later scenarios 101 frames off) are each a 1.7-2.2 s main-thread sleep at

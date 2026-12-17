@@ -785,6 +785,45 @@ main thread interleave: the default set's two stored retail runs order 80,318 op
 | p37b (sb_buysell x4) | equal |
 | builder live's rep (client-exact against retail): sb_talk, sp_flight, sp_warp | equal |
 
+## The station's skin draws: ordered by heap addresses (#37, builder leaks, 2026-12-17)
+
+sb_buysell, sb_jobs_accept and sb_vendor draw the station avatars' skins (`DX8SkinFVFCategoryContainer::Render`:
+one dynamic vertex buffer of pre-deformed vertices, each draw a DrawIndexedPrimitive of FVF 0x252, stride 44, the
+identity world) in one of two orders, with the same server log, inputs, audio, virtual ms per frame and per-frame
+file opens (builder live's buy1 retail-1 against retail-2: `disccmp.py` finds the draw order alone). The pixels are
+equal. In the `bought` and `sold` shots five draws move: in order A the 58-triangle draw of the body texture
+(`4036a224...`) comes with the first avatar's group, in order B with the second's.
+
+Probes (`D3D8SHOT_FPUWATCH_AT`, `.work/leaks/p37a`-`p37d`, sb_buysell retail, 22 runs: 7 of the first 7 order B,
+then 6 A against 1 B and 2 A against 4 B in the later batches; which order a batch favours moves with it):
+- **The scene's order is fixed.** `LightSceneClass::Customized_Render` (the starbase view's scene) renders its
+  RenderList in insertion order (its pointer-keyed `hash_map` is only looked up, for light environments); the
+  47 HLODs come in the same order in every run, with the same meshes each.
+- **What differs is a category's membership.** `DX8TextureCategoryClass::Add_Render_Task` (ecx the category, the
+  polygon renderer, the mesh) shows the first difference at the second avatar's third mesh: in order B its first
+  polygon renderer goes into the category the avatar's second mesh opened (same textures, shader and a different
+  material object), in order A into a category of its own. The render order then follows (the visible list is
+  ordered by each category's first visit).
+- **Why.** `DX8FVFCategoryContainer::Insert_To_Texture_Category` puts a renderer into an existing category when the
+  textures and shader are the same and `Equal_Material` holds, which compares `VertexMaterialClass::Get_CRC`; retail's
+  `Compute_CRC` (0x92ED00) hashes, after the material's fields, **each texture mapper's pointer value**
+  (`push esi; push 4; call CRC_Memory` over `Mapper[0..7]` at +0x20; ww3d2 vertmaterial.cpp:190), and caches the
+  CRC (+0x68, dirty flag +0x6C). The 1649 `Insert_To_Texture_Category` calls of an A run and a B run are the same
+  calls in the same order with the same textures, shaders and pass; they differ only in addresses: at frame 2868
+  the B run's material M88 gets a mapper at an address an earlier mapper had (frame 1227), the A run's a fresh
+  one. Which category a renderer joins is thus decided by heap addresses, and the heap is shared with the threads
+  on real time (Miles, the loader, BrowserEngine, D3D's own).
+
+**Not stabilised in the layer.** A deterministic heap would have to give every allocation of every thread the
+same address run to run (the static CRT's small-block heap sub-allocates under its own lock, so hooking HeapAlloc
+is not enough), and it would change the memory layout client-exact must share with retail. Instead the exact
+compare has one reviewed rule (`baseline.py` `skin_block_reorder`): a contiguous run of skin draws (DIP, FVF 0x252,
+stride 44, identity world, at the same places in both logs) may come in another order when it holds the same
+draws, each equal in every field and bit. Everything else in the draw log, and every pixel, is compared as before;
+a reorder that changed the picture fails on the pixels. The compare line says when it was used (`skin draw order
+(#37): bought: 5 skin draws in another order`). p37d retail-1 (B) against retail-3 (A): SAME with that note.
+`disccmp.py` does not apply it (a diagnostic: it shows the reorder).
+
 ## The x87 control word (builder fpuwatch, 2026-12-16)
 
 `D3D8SHOT_FPUWATCH=1` (tools/harness/fpuwatch.c) logs the main thread's x87 control word. world_entry, retail and

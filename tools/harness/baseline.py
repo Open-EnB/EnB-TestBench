@@ -1297,10 +1297,67 @@ def _texm_diff(ta, tb, both_logged, ba=None, bb=None):
     return None
 
 
-def drawlog_exact_diff(a, b):
+# The skin renderer's draws (Open-EnB/EnB-TestBench#37; docs/determinism-census.md, "The station's skin draws"):
+# DX8SkinFVFCategoryContainer::Render draws its visible texture categories from one dynamic vertex buffer of
+# pre-deformed vertices, so each draw is a DrawIndexedPrimitive of FVF 0x252 (XYZ, normal, diffuse, two UV sets),
+# stride 44, with the identity world. Which category a mesh's polygon renderer joins depends on
+# VertexMaterialClass::Get_CRC, and retail's Compute_CRC (0x92ED00) hashes the texture mappers' pointer values
+# (vertmaterial.cpp: CRC_Memory(&Mapper[i], 4)): heap addresses, which differ run to run with nothing outside the
+# client differing. So the same draws come in another order inside that block. The exact compare accepts such a
+# block when it holds the same draws, each one equal in every field and bit; the pixels are compared exactly
+# as before (a reorder that changed the picture fails there). Reviewed rule, as pktmask's masks are.
+SKIN_FVF, SKIN_STRIDE = 0x252, 44
+_IDENTITY_BITS = ('3f800000', '00000000', '00000000', '00000000', '00000000', '3f800000', '00000000', '00000000',
+                  '00000000', '00000000', '3f800000', '00000000', '00000000', '00000000', '00000000', '3f800000')
+_IDENTITY = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def _skin_draw(draw):
+    f, m = draw
+    if f.get('call') != 'DIP' or f.get('fvf') != SKIN_FVF or f.get('stride') != SKIN_STRIDE:
+        return False
+    bits = (m.get('bits') or {}).get('world')
+    if bits is not None:
+        return tuple(bits) == _IDENTITY_BITS
+    w = m.get('world')
+    return w is not None and tuple(float(x) for x in w) == _IDENTITY
+
+
+def _draw_key(draw):
+    return json.dumps(draw, sort_keys=True, default=str)
+
+
+def skin_block_reorder(a, b):
+    """B with each run of skin draws (_skin_draw, at the same places in both logs) put in A's order when the run
+    holds the same draws as A's, and how many draws moved. A run that differs otherwise is left as it is."""
+    da, db = a['draws'], b['draws']
+    if len(da) != len(db):
+        return b, 0
+    out, moved, i = list(db), 0, 0
+    while i < len(da):
+        if not (_skin_draw(da[i]) and _skin_draw(db[i])):
+            i += 1
+            continue
+        j = i
+        while j < len(da) and _skin_draw(da[j]) and _skin_draw(db[j]):
+            j += 1
+        ka, kb = [_draw_key(x) for x in da[i:j]], [_draw_key(x) for x in db[i:j]]
+        if ka != kb and sorted(ka) == sorted(kb):
+            out[i:j] = da[i:j]
+            moved += sum(x != y for x, y in zip(ka, kb))
+        i = j
+    return (dict(b, draws=out), moved) if moved else (b, 0)
+
+
+def drawlog_exact_diff(a, b, notes=None):
     """First difference between two loaded draw logs (load_drawlog), or None when equal.
     No tolerance, no multiset fallback: draw order, flat fields, textures, matrices (the texture stages' too) and
-    sets must match. Floats compare as bits when both logs have them (_matrix_diff)."""
+    sets must match. Floats compare as bits when both logs have them (_matrix_diff). The one exception is the skin
+    renderer's block (skin_block_reorder, #37): its draws may come in another order; NOTES gets 'N skin draws in
+    another order' when that was used."""
+    b, moved = skin_block_reorder(a, b)
+    if moved and notes is not None:
+        notes.append(f'{moved} skin draws in another order')
     tex_keys = [f'tex{s}.{f}' for s in (0, 1) for f in TEX_FIELDS]
     head_set = set(DRAW_FIELDS) | set(tex_keys)
     for i, ((fa, ma), (fb, mb)) in enumerate(zip(a['draws'], b['draws'])):
@@ -3484,7 +3541,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     shot_diffs.append(f'shot {key}: {r["differ"]} pixel(s) differ, box {bx}')
     if shot_diffs:
         diffs.append(shot_diffs[0] + (f' (+{len(shot_diffs) - 1} more shots)' if len(shot_diffs) > 1 else ''))
-    dl_diffs = []
+    dl_diffs, skin_notes = [], []
     for key in sorted(set(a['drawlogs']) | set(b['drawlogs'])):
         if key not in a['drawlogs']:
             dl_diffs.append(f'draw log {key}: missing in first run')
@@ -3493,9 +3550,12 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         elif is_lfs_pointer(a['drawlogs'][key]) or is_lfs_pointer(b['drawlogs'][key]):
             dl_diffs.append(f'draw log {key}: Git LFS pointer: run git lfs pull')
         else:
-            d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]))
+            skin = []
+            d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]), skin)
             if d:
                 dl_diffs.append(f'draw log {key}: {d}')
+            elif skin:
+                skin_notes.append(f'{key}: {skin[0]}')
     if dl_diffs:
         diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
     aa = a['audio_by_cut'].get('stored') if 'stored' in a['audio_by_cut'] else a['audio_by_cut'].get(audio_cut)
@@ -3511,6 +3571,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         d_ok, d_text = db_dump_verdict(a['db'], [b['db']])
         if d_ok is False:
             diffs.append(f'database: {d_text}')
+    if skin_notes:
+        notes.append('skin draw order (#37): ' + '; '.join(skin_notes))
     if diffs:
         return False, diffs, ', '.join(notes)
     summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'

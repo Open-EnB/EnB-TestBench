@@ -828,6 +828,14 @@ free, the machine's CPU averaged 21-29 % (peaks to 100 %), and no run had a barr
 step or a given-up hold. Nothing above 10 was tried. Watch detrun's and capture's health lines: a count above 0 means
 real time got in, so go back to the last N that was clean.
 
+**One reorder the exact compare accepts (#37, 2026-12-17):** the skin renderer's block of a draw log (consecutive
+DIP draws of FVF 0x252, stride 44, the identity world) may hold its draws in another order when they are the same
+draws, each equal in every field and bit (`skin_block_reorder`): the client puts a skin mesh's polygons into a
+texture category by a material CRC that hashes heap pointers, so the station avatars' skins come in one of two
+orders. The line says so (`skin draw order (#37): bought: 5 skin draws in another order`); pixels are exact as ever.
+A change to the rule goes through the same review as `pktmask.MASKS` (docs/determinism-census.md, "The station's
+skin draws").
+
 **No noise.json.** An exact run has no spread to learn, so a tolerance over it would only hide a difference. In its
 place each `--det` folder has `exact.json`: every stored run against every other, per scenario, with the compare's
 line. `verify` fails when it is missing, does not cover the stored runs or holds a difference, so a retail run that

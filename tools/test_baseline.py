@@ -442,6 +442,40 @@ class DrawLogBits(unittest.TestCase):
         moved = self.log(lambda lg: lg['draws'][0]['world'].__setitem__(12, 5.0), bits=False)
         self.assertEqual(baseline.drawlog_exact_diff(self.log(), moved), 'draw 0 world[12]: 0 vs 5.0')
 
+    def test_skin_block_in_another_order(self):
+        """#37: the skin renderer's block (DIP, FVF 0x252, stride 44, identity world) may come in another order when
+        it holds the same draws; anything else in it, or outside it, still differs"""
+        def skin(lg, order=(0, 1, 2, 3, 4, 5)):
+            lg['draws'] = [dict(lg['draws'][0], i=k, prims=20 + k, verts=40 + k, fvf=0x252, stride=44,
+                                world=list(IDENT)) for k in range(6)]
+            lg['draws'] = [lg['draws'][k] for k in order] + [dict(lg['draws'][0], prims=99, fvf=0x152, stride=32)]
+            with_bits(lg)
+        a = self.log(skin, bits=False)
+        b = self.log(lambda lg: skin(lg, (0, 1, 3, 4, 2, 5)), bits=False)
+        notes = []
+        self.assertIsNone(baseline.drawlog_exact_diff(a, b, notes))
+        self.assertEqual(notes, ['3 skin draws in another order'])
+        c = self.log(lambda lg: (skin(lg, (0, 1, 3, 4, 2, 5)), lg['draws'][2].__setitem__('prims', 77)), bits=False)
+        self.assertIn('draw 2 prims', baseline.drawlog_exact_diff(a, c))      # another draw in the block: DIFF
+        def plain(lg, order):                   # the same reorder outside the skin's FVF: DIFF as ever
+            skin(lg, order)
+            for d in lg['draws']:
+                d['fvf'] = 0x152
+            with_bits(lg)
+        self.assertIsNotNone(baseline.drawlog_exact_diff(self.log(lambda lg: plain(lg, (0, 1, 2, 3, 4, 5)), bits=False),
+                                                         self.log(lambda lg: plain(lg, (0, 1, 3, 4, 2, 5)), bits=False)))
+        def moved_world(lg):                    # not the identity world: not the skin renderer's
+            skin(lg, (0, 1, 3, 4, 2, 5))
+            for d in lg['draws']:
+                d['world'] = IDENT[:12] + [1.0, 0.0, 0.0, 1.0]
+            with_bits(lg)
+        def base_world(lg):
+            skin(lg)
+            for d in lg['draws']:
+                d['world'] = IDENT[:12] + [1.0, 0.0, 0.0, 1.0]
+            with_bits(lg)
+        self.assertIsNotNone(baseline.drawlog_exact_diff(self.log(base_world, bits=False), self.log(moved_world, bits=False)))
+
     def test_tolerant_compare_reads_the_bits(self):
         def far(lg):                            # a translation whose 7 digits hide 0.004
             lg['draws'][0]['world'][12] = 50000.0
