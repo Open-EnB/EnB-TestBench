@@ -88,7 +88,7 @@
 ** the main thread's timed waits and sleeps moves the clock, the main thread waits until the loader is parked and the
 ** background queue is empty: every task queued until then is loaded before the virtual clock moves, so the
 ** foreground step (TextureLoader::Update, main thread) finds the same tasks done at the same frame in every run. A
-** wait over GIVEUP_MS (30 real seconds; 2 until 2026-12-16) is given up (counted, logged).
+** wait over GIVEUP_MS (10 real seconds; 2 until 2026-12-16) is given up (counted, logged with every thread's place).
 ** One-shot workers (D3D8SHOT_BARRIER_EXIT): LandClass::Update_Lightmap_Threaded (0x46DDD0) creates its worker and
 ** polls WaitForSingleObject(thread, 0) every frame, the first time right after CreateThread. Such a thread finishes,
 ** as the main thread sees it, exactly at the first Present after its creation: a zero-timeout wait on its handle in
@@ -285,6 +285,7 @@ static GetModuleHandleExAType		GetModuleHandleExA_ = NULL;
 
 static void Write_Census(void);
 static void Barrier(void);
+static void Dump_Threads(const char *why);
 static void Workers_Finish(void);
 static DWORD WaitForSingleObject_Real(HANDLE h, DWORD ms);
 
@@ -614,11 +615,13 @@ static int Main_Sleep(DWORD ms)
 	return 1;
 }
 
-/* How long a barrier waits in real time for a thread before it gives up (counted, logged: real time let in). 2 s
-   until 2026-12-16: under a loaded host (16 CPU burners beside 10 clients, #36) one loader task took longer, and
-   the give-up let that run's main thread on before the task was done. A wait as long as the host needs keeps the
-   frames; the bound only keeps a hung thread from hanging the program */
-#define GIVEUP_MS	30000
+/* How long a barrier waits in real time for a thread before it gives up (counted, logged with every thread's place:
+   real time let in). 2 s until 2026-12-16: under a loaded host (16 CPU burners beside 10 clients, #36) one loader
+   task took longer, and the give-up let that run's main thread on before the task was done. Not every give-up is a
+   slow host: EnB-Next's transitional build gives up at Present 26408 of the default set in every run (2 s and 30 s
+   alike: the loader not parked, its queue not empty), and retail runs elsewhere (975, 2866, 28338): a loader that
+   cannot go on until the main thread does. The thread dump at a give-up (detclock.log) is there to say which */
+#define GIVEUP_MS	10000
 
 /* the frame barrier: the main thread waits until the loader is parked with nothing queued (real time, bounded) */
 static void Barrier(void)
@@ -639,6 +642,7 @@ static void Barrier(void)
 			BarrierTimeouts++;
 			Clog("barrier: the loader not parked after %d s at Present %lu (parked %ld, queue %s): given up\n", GIVEUP_MS / 1000, Presents,
 				LoaderParked, *(volatile DWORD *)LoaderQueue == LoaderQueue ? "empty" : "not empty");
+			if (BarrierTimeouts <= 3) Dump_Threads("barrier: given up");
 			break;
 		}
 	}
@@ -1440,7 +1444,7 @@ static void Write_Census(void)
 
 static char DumpText[65536];
 
-static void Dump_Threads(void)
+static void Dump_Threads(const char *why)
 {
 	int n = 0, i;
 	DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
@@ -1453,8 +1457,10 @@ static void Dump_Threads(void)
 		mov peb, eax
 	}
 	ldr = *(CRITICAL_SECTION **)(peb + 0xA0);
-	n += sprintf(DumpText + n, "watchdog: no Present for 10 s after %lu; the layer's lock owned by %lu (count %ld), the loader lock by %lu\n",
-		Presents, (DWORD)Lock.OwningThread, Lock.RecursionCount, ldr ? (DWORD)ldr->OwningThread : 0);
+	n += sprintf(DumpText + n, "%s after Present %lu; the layer's lock owned by %lu (count %ld), the loader lock by %lu%s\n",
+		why, Presents, (DWORD)Lock.OwningThread, Lock.RecursionCount, ldr ? (DWORD)ldr->OwningThread : 0,
+		LoaderTid ? "" : "; no texture loader found");
+	if (LoaderTid) n += sprintf(DumpText + n, "  the texture loader is thread %lu\n", LoaderTid);
 	if (snap == INVALID_HANDLE_VALUE) return;
 	te.dwSize = sizeof(te);
 	if (Thread32First(snap, &te)) {
@@ -1497,7 +1503,7 @@ static DWORD WINAPI Watchdog(void *unused)
 	for (;;) {
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(1000);
 		if (WatchHeld || WatchPresents == 0 || WatchPresents != last) { last = WatchPresents; quiet = 0; continue; }
-		if (++quiet == 10 && dumps < 3) { Dump_Threads(); dumps++; }
+		if (++quiet == 10 && dumps < 3) { Dump_Threads("watchdog: no Present for 10 s"); dumps++; }
 		if (quiet >= 40) quiet = 0;
 	}
 	return 0;
