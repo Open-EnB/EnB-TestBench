@@ -66,7 +66,7 @@ report, independent of those assumptions); **re-check** (it rests partly on real
 | B-43 | JPEGWriterClass::Write 0x9E3870 | fixed, not exercised | valid | L1 (behaviour audit) | EnB-9 |
 
 **Totals.** Valid 36, re-check 5 (B-03, B-05, B-14, B-15, B-41), artifact 2 (B-08, B-31). Filed: 8 open `needs-case`
-and 1 open bug from the ledger, 3 new open bugs (EnB-10 to EnB-12), 12 `faithful` (filed closed), 5 TestBench issues.
+and 1 open bug from the ledger, 3 new open bugs (EnB-10 to EnB-12; EnB-12 closed since), 12 `faithful` (filed closed), 5 TestBench issues.
 Not filed: 15 done (fixed and exercised; 5 of them re-exercised under TB-4), 7 dropped.
 
 Open differences that were not ledger rows, reviewed the same way:
@@ -75,7 +75,7 @@ Open differences that were not ledger rows, reviewed the same way:
 |---|---|---|
 | client-exact's LOGIN byte 128 (a stack pointer to the UDP buffer at another address) | valid: exact under `--det`, attributed to `.bss` layout | EnB-10 |
 | client-exact's particle batch (315 against 246 triangles at play1's frame 3345, 266 against 211 from 4432) and the texture-matrix ulps it brings | valid, fixed: EnB 65dfe63d1 (PR #693) | EnB-11 (closed) |
-| client-exact's GLOBAL_CREATE_CHARACTER bytes 528-538 (padding no client writes) | valid | EnB-12 |
+| client-exact's GLOBAL_CREATE_CHARACTER bytes 528-538 (padding no client writes) | not a client-exact difference: retail's vary too | EnB-12 (closed as not planned) |
 | UI-02's `code_back`: the narrator's head on the one-stage link | the one-stage link is no test target (D326); client-exact matches retail | dropped |
 | AU-01's `sb_manufacture_make` hangar ambience | artifact: soundlib's random picks on the real clock | dropped; compared again when the scenario moves to the test server |
 | SP-11's earlier ours / retail gap (CS4) | artifact: Net-7's mob death distance; gone in 50 runs | dropped |
@@ -206,11 +206,14 @@ Labels: `bug`, `client-exact`
   play1_windows and play6 equal to retail in every shot, draw log and audio item. File it closed, as completed.
 - Case: play1 under `--det` with `D3D8SHOT_DRAWTRACE` over frames 3300-3350 and 4400-4450; the draw logs exact.
 
-**EnB-12. client-exact: GLOBAL_CREATE_CHARACTER bytes 528-538 differ from retail's**
+**EnB-12. client-exact: GLOBAL_CREATE_CHARACTER bytes 528-538 differ from retail's** (EnB #705)
 Labels: `bug`, `client-exact`
 - What: bytes 528-538 are padding no client writes; ours and retail's hold different leftovers.
 - Evidence: `ts_charcreate` under `--det` (test-server.md section 10).
-- Status: open, low priority. Not masked: retail's bytes are equal run to run.
+- Status: closed as not planned, 2026-12-16. The premise was wrong: retail's bytes are not equal run to run (ten
+  `--det` runs: five zero, five with leftovers, no two alike). The padding (512-538) is masked for both clients
+  (`pktmask.py`, TestBench 813bf15); client-exact's `ts_charcreate` differs from the stored retail runs in LOGIN byte
+  128 alone (EnB-10).
 - Case: `ts_charcreate` under `--det`.
 
 ### Faithful (filed closed as "not planned")

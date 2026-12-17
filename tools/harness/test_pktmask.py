@@ -20,15 +20,17 @@ def login(payload):
     return f'received Sector connection #1 LOGIN 0x0002, {len(payload) // 2} bytes on channel 1 | {payload}'
 
 
-def create(first=b'Benchmade', first_tail=b'', last_tail=b'', account=b'tester', tail=b''):
+def create(first=b'Benchmade', first_tail=b'', last_tail=b'', account=b'tester', tail=b'', tail_at=528,
+           skeleton=b''):
     """A GLOBAL_CREATE_CHARACTER of 539 bytes: the account name at 12, first_name at 77, last_name at 97, the
-    padding behind the ship from 512 (TAIL written at 528)."""
+    skeleton name at 277, the padding behind the ship from 512 plus its length (TAIL written at TAIL_AT)."""
     p = bytearray(539)
     p[12:12 + len(account)] = account
     p[77:77 + len(first)] = first
     p[77 + len(first) + 1:77 + len(first) + 1 + len(first_tail)] = first_tail
     p[98:98 + len(last_tail)] = last_tail
-    p[528:528 + len(tail)] = tail
+    p[277:277 + len(skeleton)] = skeleton
+    p[tail_at:tail_at + len(tail)] = tail
     return f'received global#1 GLOBAL_CREATE_CHARACTER (0x0072) 539 bytes | {p.hex()}'
 
 
@@ -94,18 +96,36 @@ class CreateCharacter(unittest.TestCase):
         b = create(first_tail=bytes.fromhex('0315 00000000 3c776809'), last_tail=b'\x11\x22')
         self.assertIsNotNone(baseline.packet_exact_diff([a], [b]))
         self.assertIsNone(diff([a], [b]))
-        self.assertEqual(masked_at(a), list(range(87, 97)) + list(range(98, 117)))
+        self.assertEqual(masked_at(a), list(range(87, 97)) + list(range(98, 117)) + list(range(512, 539)))
 
     def test_the_name_and_its_nul_are_compared(self):
         self.assertIn('bytes 77', diff([create()], [create(first=b'Cenchmade')]))
         self.assertIsNotNone(diff([create()], [create(first=b'Benchmad')]))
         self.assertIsNotNone(diff([create()], [create(first=b'Benchmades')]))
 
-    def test_ours_padding_528_538_still_shows(self):      # ours' bytes of 2026-12-16 (det/gate, run O/c1)
-        ours = create(tail=bytes.fromhex('04000000 d058e600 8c0006'))
-        text = diff([create()], [ours])
-        self.assertIsNotNone(text)
-        self.assertIn(': bytes 528, 532-534, 536, 538', text)
+    def test_retail_leftovers_in_the_padding(self):       # two retail runs of 2026-12-16 (--det, ts_charcreate)
+        a = create(tail=bytes.fromhex('8c0063038c00630338007c'))
+        b = create(tail=bytes.fromhex('8c00f8028c00f802380041'))
+        self.assertIsNotNone(baseline.packet_exact_diff([a], [b]))
+        self.assertIsNone(diff([a], [b]))
+        self.assertIsNone(diff([a], [create()]))
+        self.assertEqual(masked_at(create())[-27:], list(range(512, 539)))
+
+    def test_the_last_written_byte_is_compared(self):
+        other = create(tail=b'\x01', tail_at=511)
+        self.assertIn('bytes 511', diff([create()], [other]))
+        self.assertIsNone(diff([create()], [create(tail=b'\x01', tail_at=512)]))
+
+    def test_a_skeleton_name_moves_the_tail(self):
+        base = create(skeleton=b'abc')
+        self.assertEqual(masked_at(base)[-24:], list(range(515, 539)))
+        self.assertNotIn(514, masked_at(base))
+        for at in (277, 280, 512, 514):
+            other = create(skeleton=b'abc', tail=b'\x55', tail_at=at)
+            self.assertIn(f'bytes {at}', diff([base], [other]), at)
+
+    def test_a_skeleton_name_with_no_nul_is_not_masked(self):
+        self.assertNotIn(512, masked_at(create(skeleton=b'x' * 28)))
 
     def test_the_account_name_is_compared(self):
         other = create(account=b'tester\0x')
@@ -145,7 +165,7 @@ class Table(unittest.TestCase):
     def test_every_mask_lies_in_its_message(self):
         for m in pktmask.MASKS:
             self.assertLessEqual(m.offset + m.length, m.size, m.field)
-            self.assertIn(m.rule, ('after_nul', 'pointer_pair'), m.field)
+            self.assertIn(m.rule, ('after_nul', 'pointer_pair', 'unwritten_tail'), m.field)
             self.assertNotIn(128, range(m.offset, m.offset + m.length) if m.message == 'LOGIN' else ())
 
 
