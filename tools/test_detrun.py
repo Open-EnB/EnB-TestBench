@@ -2,6 +2,7 @@
 
     python -m unittest tools/test_detrun.py
 """
+import re
 import contextlib
 import io
 import os
@@ -290,6 +291,13 @@ class ParallelTest(unittest.TestCase):
     def test_instance_and_slot_lock(self):
         self.assertEqual(detrun.run_instance('detrun', 'retail-1', 1), 'detrun')
         self.assertEqual(detrun.run_instance('detrun', 'retail-1', 3), 'detrun-retail-1')
+
+    def test_default_instance_per_batch(self):
+        a = detrun.default_instance(r'C:\x\.work\detrun\batch-a')
+        b = detrun.default_instance(r'C:\x\.work\detrun\batch-b')
+        self.assertRegex(a, r'^dr-[0-9a-f]{4}$')
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, detrun.default_instance(r'C:\x\.work\detrun\batch-a'))
         with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False) as tf:
             lock_file = tf.name
         try:
@@ -348,7 +356,7 @@ class ParallelTest(unittest.TestCase):
             for cmd, prefix in seen:
                 self.assertIn('--slot', cmd)
                 inst = cmd[cmd.index('--instance') + 1]
-                self.assertTrue(inst.startswith('detrun-'), inst)
+                self.assertTrue(re.match(r'dr-[0-9a-f]{4}-', inst), inst)
                 self.assertTrue(prefix.startswith('  [') and inst.endswith(prefix.strip()[1:-1]), (inst, prefix))
             self.assertIn('at most 3 at once', buf.getvalue())
 
