@@ -2,6 +2,7 @@
 
     python tools/harness/symbolize.py MAPFILE LOGFILE      every CRASH: line named (stubs.log, or d3d8shot.log:
                                                            the proxy's first-chance lines, a tick column first)
+                                                           and every 'stackat' line of D3D8SHOT_STACK_AT
     python tools/harness/symbolize.py MAPFILE ADDR...      the given addresses
 
 The map's public symbols ("Address Publics by Value Rva+Base Lib:Object") are sorted by address;
@@ -66,11 +67,33 @@ def crash_addrs(text):
     return [v for v in vals if 0x401000 <= v < 0x1000000]
 
 
+STACKAT = re.compile(r'^(?:\s*\d+ )?(stackat .*? world\):)((?: [0-9A-F]{8}\+[0-9A-F]+>(?:[0-9A-F]{8}|\?))*)\s*$')
+
+
+def stackat_line(line):
+    """(head, [(address, stack offset, direct call's target or None)]) of a 'stackat ... set N (...):' log line of
+    d3d8shot.c (D3D8SHOT_STACK_AT), else None."""
+    m = STACKAT.match(line.rstrip('\r\n'))
+    if not m:
+        return None
+    out = []
+    for a, off, target in re.findall(r'([0-9A-F]{8})\+([0-9A-F]+)>([0-9A-F]{8}|\?)', m.group(2)):
+        out.append((int(a, 16), int(off, 16), None if target == '?' else int(target, 16)))
+    return m.group(1), out
+
+
 def main():
     syms = load(sys.argv[1])
     args = sys.argv[2:]
     if len(args) == 1 and not re.fullmatch(r'(0x)?[0-9a-fA-F]+', args[0]):
         for line in open(args[0], encoding='latin1'):
+            stack = stackat_line(line)
+            if stack:
+                print(stack[0])
+                for a, off, target in stack[1]:
+                    called = 'indirect call' if target is None else f'after call {name_of(syms, target)}'
+                    print(f'    +{off:<5X} {a:08X} {name_of(syms, a)}   [{called}]')
+                continue
             text = crash_line(line)
             if text:
                 print(text)

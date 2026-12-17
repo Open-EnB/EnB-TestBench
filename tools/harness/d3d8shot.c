@@ -33,6 +33,13 @@
 **   D3D8SHOT_DUMP   dump every draw call of these frames, comma-separated (M2.4: the land's geometry). With it set
 **                   (0: no frame, only the buffers shadowed from the start), a trigger shot named dump_* also dumps
 **                   the frame after the shot (an e2e 'shot dump_NAME' step: a dump on an event, not a frame number)
+**   D3D8SHOT_STACK_AT FRAME:DRAW[,FRAME:DRAW...] (at most 8; default none): who set the world matrix of a draw. In
+**                   a draw-logged frame (D3D8SHOT_FRAMES or a shot), at that draw (its index "i" in the draw log),
+**                   'stackat' lines in d3d8shot.log: the last SetTransform(D3DTS_WORLD) calls up to it (at most 4 since
+**                   the previous draw, else the one latest), whether each set the draw's world, and each one's return
+**                   addresses into the program's image (a stack scan, innermost first; the first is the caller itself,
+**                   the rest may hold stale words). ADDR+OFF>TARGET: the word OFF bytes above the caller's, after a
+**                   direct call of TARGET ('?': an indirect call). tools/harness/symbolize.py MAPFILE LOGFILE names them
 **   D3D8SHOT_TRIGGER a file path: when it exists at a Present (looked at every 8th), that frame is saved as
 **                   shot_<the file's first line>_NNNNN.bmp and the file deleted (tools/harness/e2e.py's 'shot' step:
 **                   a shot on an event, not at a frame number). A first line 'mark NAME' is a marker instead:
@@ -294,6 +301,23 @@ typedef struct { void **Vtbl; BufLockType Lock; BufUnlockType Unlock; } BufVtbl;
 static BufVtbl			BufVtbls[16];
 static int				BufVtblCount = 0;
 
+/* D3D8SHOT_STACK_AT: the world matrix sets of a draw-logged frame, kept until the wanted draw */
+#define STACKAT_WANTS	8
+#define STACKAT_SETS	4
+#define STACKAT_FRAMES	24
+typedef struct {
+	int			Draw;						/* the draws before the set */
+	float		M[16];
+	int			Count;
+	DWORD		Addr[STACKAT_FRAMES], Off[STACKAT_FRAMES], Target[STACKAT_FRAMES];
+} StackSet;
+static struct { int Frame, Draw; } StackWants[STACKAT_WANTS];
+static int				StackWantCount = 0;
+static StackSet			StackSets[STACKAT_SETS];
+static int				StackSetCount = 0, StackSetNext = 0;
+
+static void StackAt_Set(const float *m, DWORD *frame_ra);
+
 static int Dumping(int frame)
 {
 	int i;
@@ -406,6 +430,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 		if (state == 3) Fpuwatch_Projection(m, Presented + 1, ra);
 	}
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
+	if (StackWantCount && k == 0 && m && LogFrame && Presented + 1 == LogFrame) StackAt_Set(m, (DWORD *)&dev - 1);
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
 	if (TexLog && LogFrame && m && state >= 16 && state <= 23 && Presented + 1 == LogFrame) {
 		/* D3D8SHOT_TEXLOG with a draw-logged frame: every SetTransform of a texture stage (the draw log has each
@@ -905,6 +930,8 @@ static void Log_Tex_Matrices(void *dev, Buf *b)
 	if (found) Buf_Add(b, "]");
 }
 
+static void StackAt_Log(int frame, int draw);
+
 static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
@@ -913,6 +940,7 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 	char t[32];
 	DWORD fog[2] = { 0, 0 };	/* FOGSTART, FOGEND as read: rs_bits */
 	Query_State(dev);
+	if (StackWantCount) StackAt_Log(LogFrame, LogDrawCount);
 	v = Log_Matrix(LogViews, &LogViewCount, Matrices[1]);
 	p = Log_Matrix(LogProjs, &LogProjCount, Matrices[2]);
 	t0 = Log_Texture(dev, Textures[0]);
@@ -957,6 +985,7 @@ static void Start_Draw_Log(int frame)
 	LogFrame = frame;
 	LogDraws.Len = LogSets.Len = 0;
 	LogDrawCount = LogLost = LogViewCount = LogProjCount = LogTexCount = 0;
+	StackSetCount = StackSetNext = 0;
 	memset(LogCalls, 0, sizeof(LogCalls));
 }
 
@@ -1658,22 +1687,80 @@ static int Looks_Like_Image_Return(DWORD a)
 	return 0;
 }
 
-static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, UINT pool, int kind, void *obj, int serial)
+static DWORD Stack_Top(void)
 {
-	DWORD found[6];
-	int n = 0, i;
-	DWORD *p = frame_ra;
 	DWORD top;
 	__asm {
 		mov eax, fs:[4]
 		mov top, eax
 	}
-	if (!ImageLo) {
-		IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)GetModuleHandleA(NULL);
-		IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)dos + dos->e_lfanew);
-		ImageLo = (DWORD)dos;
-		ImageHi = ImageLo + nt->OptionalHeader.SizeOfImage;
+	return top;
+}
+
+static void Image_Bounds(void)
+{
+	IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)GetModuleHandleA(NULL);
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)dos + dos->e_lfanew);
+	ImageLo = (DWORD)dos;
+	ImageHi = ImageLo + nt->OptionalHeader.SizeOfImage;
+}
+
+/* D3D8SHOT_STACK_AT: one SetTransform(WORLD) of the logged frame. frame_ra: the hook's return address slot */
+static void StackAt_Set(const float *m, DWORD *frame_ra)
+{
+	StackSet *s = &StackSets[StackSetNext];
+	DWORD *p = frame_ra;
+	DWORD top = Stack_Top();
+	if (!ImageLo) Image_Bounds();
+	s->Draw = LogDrawCount;
+	memcpy(s->M, m, sizeof(s->M));
+	for (s->Count = 0; s->Count < STACKAT_FRAMES && (DWORD)(p + 1) <= top && p < frame_ra + 2048; p++) {
+		DWORD a = *p;
+		if (p != frame_ra && !Looks_Like_Image_Return(a)) continue;
+		s->Addr[s->Count] = a;
+		s->Off[s->Count] = (DWORD)((p - frame_ra) * 4);
+		s->Target[s->Count] = 0;
+		if (a >= ImageLo + 6 && a < ImageHi && ((unsigned char *)a)[-5] == 0xE8) s->Target[s->Count] = a + *(DWORD *)(a - 4);
+		s->Count++;
 	}
+	StackSetNext = (StackSetNext + 1) % STACKAT_SETS;
+	if (StackSetCount < STACKAT_SETS) StackSetCount++;
+}
+
+/* at a draw, after Query_State (Matrices[0]: the draw's world as the device holds it) */
+static void StackAt_Log(int frame, int draw)
+{
+	int i, j, n, shown = 0, since = 0;
+	for (i = 0; i < StackWantCount; i++) if (StackWants[i].Frame == frame && StackWants[i].Draw == draw) break;
+	if (i == StackWantCount) return;
+	for (n = 0; n < StackSetCount; n++) {
+		if (StackSets[(StackSetNext - 1 - n + 2 * STACKAT_SETS) % STACKAT_SETS].Draw == draw) since++;
+	}
+	if (!since) since = StackSetCount ? 1 : 0;
+	Log("stackat frame %d draw %d: %d world set(s) shown%s\n", frame, draw, since,
+		since ? "" : " (none in this frame up to the draw)");
+	for (n = since - 1; n >= 0; n--, shown++) {
+		StackSet *s = &StackSets[(StackSetNext - 1 - n + 2 * STACKAT_SETS) % STACKAT_SETS];
+		char line[1024];
+		int len = 0;
+		for (j = 0; j < s->Count && len < (int)sizeof(line) - 40; j++) {
+			len += sprintf(line + len, " %08lX+%lX", s->Addr[j], s->Off[j]);
+			if (s->Target[j]) len += sprintf(line + len, ">%08lX", s->Target[j]);
+			else len += sprintf(line + len, ">?");
+		}
+		line[len] = 0;
+		Log("stackat frame %d draw %d set %d (after draw %d, %s the draw's world):%s\n", frame, draw, shown, s->Draw - 1,
+			memcmp(s->M, Matrices[0], sizeof(s->M)) ? "NOT" : "is", line);
+	}
+}
+
+static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, UINT pool, int kind, void *obj, int serial)
+{
+	DWORD found[6];
+	int n = 0, i;
+	DWORD *p = frame_ra;
+	DWORD top = Stack_Top();
+	if (!ImageLo) Image_Bounds();
 	found[n++] = *p;
 	for (p = p + 1; n < 6 && (DWORD)(p + 1) <= top && p < frame_ra + 400; p++) {
 		if (*p != found[n - 1] && Looks_Like_Image_Return(*p)) found[n++] = *p;
@@ -2768,6 +2855,12 @@ static void Init(void)
 	if (GetEnvironmentVariableA("D3D8SHOT_DUMP", frames, sizeof(frames))) {
 		for (p = strtok(frames, ","); p && DumpCount < 64; p = strtok(NULL, ",")) {
 			Dumps[DumpCount++] = atoi(p);
+		}
+	}
+	if (GetEnvironmentVariableA("D3D8SHOT_STACK_AT", frames, sizeof(frames))) {
+		for (p = strtok(frames, ","); p && StackWantCount < STACKAT_WANTS; p = strtok(NULL, ",")) {
+			if (sscanf(p, "%d:%d", &StackWants[StackWantCount].Frame, &StackWants[StackWantCount].Draw) == 2) StackWantCount++;
+			else Log("stackat: D3D8SHOT_STACK_AT '%s' is not FRAME:DRAW: ignored\n", p);
 		}
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTRACE", frames, sizeof(frames))) Trace_Init(frames, Dir);

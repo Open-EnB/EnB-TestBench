@@ -264,6 +264,12 @@ payload. `baseline.py` (and `detcensus.py draws`) compares the **bits** when bot
 the bits' values, and a float render state differs when its bits do. When either log is format 1 (the runs stored
 before), both are read by their decimals, as before. A format 2 log that lacks a float's bits, or an unknown format,
 is an error, never a silent fall back.
+**Who set a draw's world matrix:** `D3D8SHOT_STACK_AT=FRAME:DRAW[,FRAME:DRAW...]` in the environment, FRAME a
+draw-logged frame (`D3D8SHOT_FRAMES`) and DRAW the draw's `i` there: `d3d8shot.log` gets `stackat` lines with the
+`SetTransform(D3DTS_WORLD)` calls before that draw and each one's return addresses (a stack scan: the first is the
+caller, the rest may hold stale words), and `symbolize.py MAPFILE d3d8shot.log` names them with what each direct call
+had called, which shows the words that fit the chain. Off by default.
+
 **Draw trace over a range of frames:** `D3D8SHOT_DRAWTRACE=FIRST-LAST` in the environment (frames numbered as the
 shots are) writes one line per draw call of those frames to `drawtrace.txt` in the run folder
 (`D3D8SHOT_DRAWTRACE_FILE=PATH` another file): call, primitive type and counts, FVF, the textures of stages 0 and 1
