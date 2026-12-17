@@ -80,6 +80,23 @@ Draw-log floats (matrices, fog start and end) are compared as their IEEE-754 bit
 - Under the virtual clock the audio log's ticks are virtual, so e2e's result says `"clock": "virtual"` and bounds the scenario in scheduled frames (`frame_start`, `frame_input`, `frame_end`; the client is let reach `frame_end` before the scenario ends). The audio is cut by the events' frame.
 - Nothing is passed over in silence: shots, draw logs or audio events on a run's disk that the comparison did not read make the scenario `DIFF NOTHING COMPARED: ...` (`NOT COMPARED:` when only some). A `SAME` line gives the count of every kind compared.
 
+## The baseline store (`baseline.py capture`)
+
+`capture` runs the retail client under `--det` (refusing a stale build or an uncommitted harness), runs again a run that
+failed or let real time in (barrier or worker timeouts, a lost device, late steps; each is listed in the manifest's
+`reruns`), and stores a unit's runs in the store (`machine.py` `baselines`) only when every pair is exact. `--exe PATH`
+captures another build the same way, in ours-mode, as `runs/<kind>-<sha8>/<env>/<unit>/<run>/` (`next-transitional`,
+`next-portable`, `client-exact`): the manifest names the exe's file, SHA-256, `.map` SHA-256 and the `REVISION.txt`
+beside it. The runs are compared with each other, so no declared deviation applies.
+
+```powershell
+python tools/harness/baseline.py capture --set default --runs 2 --parallel 3
+python tools/harness/baseline.py capture --set default --runs 3 --parallel 3 --exe PATH\enb_transitional_client.exe
+python tools/harness/baseline.py verify --exact --run RUN --client next-transitional-XXXXXXXX
+```
+
+`verify` without `--client` compares with the retail baselines only; a stored build is compared with when named.
+
 ## Deterministic battery (`detrun.py`)
 
 `tools/harness/detrun.py` runs one or more scenarios N times on retail and M times on ours under the full deterministic layer (`e2e.py --det --audio`: `D3D8SHOT_CLOCK=virtual`, `D3D8SHOT_DRAWLOG=1`, and the exe's own barrier / no-advance / rebase switches, derived by `detswitches.py` and cached by exe hash; one already set in the environment wins), one client at a time through the client lock, and prints a `SAME` / `DIFF` comparison table (retail pairs and each ours run against `retail-1`) using `baseline.py compare-runs`:

@@ -3,6 +3,7 @@ kept with a manifest in the private repository Open-EnB/baselines-det, checked o
 
     python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--store DIR]
     python tools/harness/baseline.py capture --set SET [NAME...] [--alone NAME...]     SET: one session a run
+    python tools/harness/baseline.py capture --exe PATH ...        a build other than retail (ours-mode), as above
     python tools/harness/baseline.py verify [NAME...] [--store DIR]
     python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
     python tools/harness/baseline.py verify --run RUN ...       (of a --det store: the same as --exact)
@@ -18,7 +19,9 @@ Layout of the store:  runs/<client>/<env>/<scenario or set>/<YYYYMMDD-HHMMSS>/  
     MESSAGES_RAW_MAX, the manifest's messages_log), audio-NAME.json, result-<scenario>.json, shot_*.png and .json
     (the draw logs), packets.json ({scenario: [packets the client sent]}, e2e.sent_packets)
 runs/<client>/<env>/<scenario or set>/exact.json: every stored run of the folder against every other, exactly.
-<client> is retail-<first 8 hex of the exe's SHA-256>; <env> is <machine label>-<W>x<H> (the shots' size).
+<client> is <kind>-<first 8 hex of the exe's SHA-256>, kind 'retail' or, with --exe, the build's window tag
+(clientrun.window_tag: client-exact, next-transitional, next-portable); <env> is <machine label>-<W>x<H> (the shots'
+size).
 .staging/ (git-ignored) holds the session folders while capturing; a run that was not stored stays there.
 
 capture runs the retail client (copies, D190) with e2e.py --det against the test server (DET_SERVERS: the server
@@ -31,7 +34,13 @@ every pair is SAME are they stored (and compared again as stored). A DIFF is rep
 stored. capture refuses a stale or missing proxy, audio log or test server build (builds.py) and an uncommitted
 harness (--allow-dirty). The manifest names the method, the contract version, the harness commit, every build's
 SHA-256, the server scenario, the det switches, the run's health and whether the event log holds the file-probe lines
-(the proxy's CreateFileA lines, contract C-EVT-2).
+(the proxy's CreateFileA lines, contract C-EVT-2), and every run that was rejected and run again ('reruns').
+
+capture --exe PATH stores that build's runs, under the same method and rules: what is compared before storing is the
+build against itself, so no declared deviation applies. The exe needs its .map's det switches (detswitches.py), and
+the manifest's client names the exe's file, SHA-256, .map's SHA-256 and the REVISION.txt beside it, if any. A run
+compared with the store without --client is compared with the retail baselines only (a stored run of a build of ours
+too): name a stored build with --client to compare with it.
 
 Exact runs have no spread, so a --det folder has no noise.json: exact.json records that its stored runs are
 identical, and verify checks it covers them. verify checks every stored file against its manifest's SHA-256 (a Git
@@ -100,7 +109,8 @@ DET_SERVERS = {'ts_charselect': 'charselect_two', 'ts_charcreate': 'charselect_t
 # what a --det run keeps besides LOGS: the server's messages (verify reads them), the frame each proxy line was logged
 # in, and the clock's and the network gate's records (the run's health)
 DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock.json', 'detclock_frames.txt',
-            'detclock.log', 'detnet.log', 'early_dialogs.log')
+            'detclock.log', 'detnet.log', 'early_dialogs.log',
+            'contract.json')   # a native client's own declarations (deviations.py): a stored run keeps them
 DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
 EXACT_FILE = 'exact.json'
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
@@ -484,7 +494,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
     man = {'schema': SCHEMA, 'scenario': name,
            'captured_utc': datetime.datetime.fromtimestamp(start_utc, datetime.timezone.utc).strftime(
                '%Y-%m-%dT%H:%M:%SZ'),
-           'client': {'name': client, 'exe_sha256': common['exe_sha256']},
+           'client': dict({'name': client, 'exe_sha256': common['exe_sha256']}, **common.get('client_exe', {})),
            'env': env, 'resolution': size,
            'data': common['data'], 'settings': {'registry': common['registry'], 'ini': ini},
            'machine': common['machine'], 'proxy': common['proxy'],
@@ -774,6 +784,61 @@ def session_note(session, start):
     return None
 
 
+def capture_client(exe=None):
+    """What a --det capture runs -> (the store's client name, the exe, its SHA-256, what the manifest's client says
+    beside those). Without EXE retail. With it, a build clientrun.window_tag names ('<kind>-<sha8>', ours-mode);
+    SystemExit for a path that is no file, an exe it cannot name, and retail itself."""
+    import clientrun
+    if exe is None:
+        sha = sha256_file(clientrun.RETAIL)
+        return 'retail-' + sha[:8], clientrun.RETAIL, sha, {}
+    path = os.path.abspath(exe)
+    if not exe or not os.path.isfile(path):
+        raise SystemExit(f'baseline: --exe {exe!r}: no such file')
+    kind = clientrun.window_tag(path)
+    if not kind or kind.startswith('retail'):
+        raise SystemExit(f'baseline: --exe {path}: ' + ('that is the retail client: capture it without --exe' if kind
+                         else 'not a build the harness can name (clientrun.window_tag)'))
+    sha = sha256_file(path)
+    revision = os.path.join(os.path.dirname(path), 'REVISION.txt')
+    text = None
+    if os.path.isfile(revision):
+        with open(revision, encoding='utf-8-sig', errors='replace') as f:
+            text = f.read().strip() or None
+    mapfile = os.path.splitext(path)[0] + '.map'
+    return f'{kind}-{sha[:8]}', path, sha, {'file': os.path.basename(path), 'revision': text,
+                                             'map_sha256': sha256_file(mapfile) if os.path.isfile(mapfile) else None}
+
+
+def oracle_only(holders, client):
+    """Without --client a run is compared with the retail baselines only, none when there is none: a stored build
+    (capture --exe) is a reference of its own, compared with when named."""
+    if client:
+        return holders
+    return [h for h in holders if h[0].startswith('retail-')]
+
+
+def verify_client(named, man):
+    """The stored client a verify compares with: NAMED (--client), else a stored retail run's own. A stored build of
+    ours names none, so oracle_only gives it retail: never its own sibling runs unasked."""
+    own = ((man or {}).get('client') or {}).get('name') or ''
+    return named or (own if own.startswith('retail-') else None)
+
+
+def no_baseline(client):
+    """Why a scenario has nothing to be compared with."""
+    return 'no stored baseline' if client else 'no stored retail baseline; give --client'
+
+
+def build_of(client, dirs):
+    """The Build (deviations.py) of the run in DIRS, stored under CLIENT (None: an e2e run). A stored retail run
+    declares nothing; any other run, stored or not, is read from its own folder (contract.json, else deviations.json
+    by its e2e.log), so a stored build of ours declares against retail and client-exact what it declares when run."""
+    if (client or '').startswith('retail-'):
+        return deviations.stored_build(client)
+    return deviations.run_build(dirs)
+
+
 def det_run_check(job):
     """(session folder, None) of a run that may be stored, or (None, why not)."""
     import detrun
@@ -877,14 +942,21 @@ def capture(args):
     units = det_units(args)
     scenarios = {u: [e2e.load(n) for n in names] for u, names in units}     # an error before any client starts
     servers = {u: det_server(names) for u, names in units}
-    exe_sha = sha256_file(clientrun.RETAIL)
-    client = 'retail-' + exe_sha[:8]
+    client, exe, exe_sha, exe_info = capture_client(args.exe)
+    ours = args.exe is not None
+    if ours:        # a build detcensus.py cannot read would run on real time in places: refused before any client
+        try:
+            detrun.get_barrier_env(*detrun.resolve_target('ours', exe))
+        except RuntimeError as e:
+            print(f'baseline: {e}')
+            return 2
     gpu = machine.gpu_info()
     label = machine.get('label')
     recs = clientrun.recordings_folder()
     common = {
         'method': 'det',
         'exe_sha256': exe_sha,
+        'client_exe': exe_info,
         'data': data_id(clientrun.CLIENT_DATA_ROOT, clientrun.EA_DATA_ROOT),
         'registry': registry_settings(),
         'machine': {'label': label, 'gpu': gpu and gpu['name'], 'driver': gpu and gpu['driver'],
@@ -910,8 +982,8 @@ def capture(args):
         os.makedirs(out)
         instance = detrun.run_instance(args.instance, tag, args.parallel)
         manifest = out + '.manifest.json'
-        cmd = detrun.build_e2e_cmd(names, 'retail', out, instance, testserver=servers[unit],
-                                   extra_args=['--keep', '--manifest', manifest])
+        cmd = detrun.build_e2e_cmd(names, 'ours' if ours else 'retail', out, instance, testserver=servers[unit],
+                                   exe_path=exe if ours else None, extra_args=['--keep', '--manifest', manifest])
         cmd = detrun.wrap_with_lock(cmd, f'baseline-{tag}', lock_path, wait_min=args.wait, slot=args.parallel > 1)
         return {'names': names, 'label': tag, 'out': out, 'manifest': manifest, 'instance': instance, 'cmd': cmd}
 
@@ -920,7 +992,8 @@ def capture(args):
         print(f'baseline: {tag}: starting', flush=True)
         rc, secs = detrun._run_one(job['cmd'], env, log_path, prefix=f'  [{tag}] ')
         started = detrun.TAKEN.get(log_path, t0)
-        ini = ini_settings(os.path.join(clientrun.Inst(job['instance'], retail=True).base, 'Data', 'client', 'ini'))
+        ini = ini_settings(os.path.join(clientrun.Inst(job['instance'], retail=not ours).base,
+                                        'Data', 'client', 'ini'))
         clientrun.clean(job['instance'])
         job.update(rc=rc, secs=t0 + secs - started, ini=ini, t0=started)
         print(f'baseline: {tag}: exit {rc} in {secs:.0f} s', flush=True)
@@ -931,7 +1004,7 @@ def capture(args):
     spans, t_all = [], time.time()
     good = {}                                   # (unit, i) -> job
     todo = [(u, names, i, 0) for u, names in units for i in range(1, args.runs + 1)]
-    rejected = []
+    rejected, reruns = [], {}                   # reruns: unit -> what was wrong with each run that was run again
     while todo:
         jobs = [make_job(*t) for t in todo]
         detrun.run_all([(j['label'], j, detrun.build_run_env(os.environ), j['out'] + '.out') for j in jobs],
@@ -949,6 +1022,7 @@ def capture(args):
                 print(f'baseline: {job["label"]}: not usable: {why}', flush=True)
                 if attempt < args.retries:
                     again.append((unit, names, i, attempt + 1))
+                    reruns.setdefault(unit, []).append(f'{job["label"]}: {why}')
         todo = again
     load.stop()
     print(f'baseline: {load.summary_line()}', flush=True)
@@ -963,7 +1037,7 @@ def capture(args):
             not_stored.append(f'{unit}: {len(mine)} of {args.runs} usable runs')
             continue
         if print_diffs(unit, exact_pairs([(j['label'], _load_run_exact(j['out'])) for j in mine])):
-            not_stored.append(f'{unit}: retail against retail differs (runs kept in {staging})')
+            not_stored.append(f'{unit}: {client} against itself differs (runs kept in {staging})')
             continue
         is_set = bool(args.set) and unit == args.set
         frames = sorted({f for sc in scenarios[unit] for f in sc.get('frames') or []})
@@ -975,6 +1049,7 @@ def capture(args):
             results = [(n, read_json(os.path.join(session, f'result-{n}.json'))) for n in names]
             extra = {'det': {'switches': session_note(session, 'D3D8SHOT_CLOCK='), 'frames': frames or None,
                              'drawlog_format': DET_DRAWLOG, 'health': j['health'], 'parallel': args.parallel},
+                     'reruns': reruns.get(unit, []),
                      'event_log': event_log_probes(session)}
             dests.append(store_run(store, client, label, unit, session, None if is_set else results[0][1], j['t0'],
                                    run_common, j['ini'], None, lambda m: print(m, flush=True),
@@ -3159,14 +3234,19 @@ def verify_run(args):
     import e2e
     store = store_root(args)
     dirs, man = _run_input(args.run)
-    if man is None:                     # an e2e run (a stored run is retail)
+    if man is None:                     # an e2e run: its exe's age (a stored run's build is not checked)
         exe, retail = run_exe(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
             return 2
-    client = args.client or (man and man['client']['name'])
+    client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
-    if any(is_det_folder(d) for c, e, _s, d in scenario_dirs(store)
-           if (not client or c == client) and (not env or e == env)):
+    found = [(c, e, s, d) for c, e, s, d in scenario_dirs(store)
+             if (not client or c == client) and (not env or e == env)]
+    oracle = oracle_only(found, client)
+    if found and not oracle:
+        print(f'baseline: {no_baseline(client)}')
+        return 1
+    if any(is_det_folder(d) for _c, _e, _s, d in oracle):
         # exact runs have no spread to judge by: a --det run is compared exactly, another is not comparable
         if man.get('method') == 'det' if man is not None else det_session(dirs):
             print('baseline: a --det store: comparing exactly (verify --exact)')
@@ -3196,8 +3276,8 @@ def verify_run(args):
             for cut in AUDIO_CUTS:
                 mine_audio[cut].update(session_audio(d, here, cut)[0])
     unstable = 0
-    holders = [(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
-               if (not client or c == client) and (not env or e == env)]
+    holders = oracle_only([(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
+                           if (not client or c == client) and (not env or e == env)], client)
     bad, apart, used = 0, 0, set()
     audio_tally = {}
     self_dir = dirs[0] if man is not None else None   # a stored run: left out of its own comparison
@@ -3210,7 +3290,7 @@ def verify_run(args):
             pref = [h for h in cands if (len(h[4]) > 1) == (len(results) > 1)]
             cands = pref or cands
         if len(cands) != 1:
-            print(f'{name}: DIFF ' + ('no stored baseline' if not cands else
+            print(f'{name}: DIFF ' + (no_baseline(client) if not cands else
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
@@ -3561,8 +3641,7 @@ def _load_run_exact(run_arg, cut=None):
             s['unread'] = unread
     return {'dirs': dirs, 'man': man, 'results': results, 'order': order, 'sessions': sessions,
             'audio_cut': e2e_cut, 'scenarios': scenarios,
-            'build': deviations.stored_build(man['client']['name']) if man is not None and 'client' in man
-            else deviations.run_build(dirs)}
+            'build': build_of(man.get('client', {}).get('name') if man is not None else None, dirs)}
 
 
 _CRASH = re.compile(r'CRASH: code ([0-9A-Fa-f]+) at ([0-9A-Fa-f]+) \(address ([0-9A-Fa-f]+)\)')
@@ -3706,18 +3785,19 @@ def verify_exact_run(args):
         exe, retail = run_exe(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
             return 2
-    client = args.client or (man and man['client']['name'])
+    client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     names = [n for n in results if not args.names or n in args.names]
     if not names:
         print(f'baseline: no result-*.json in {args.run}')
         return 1
-    holders = [(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
-               if (not client or c == client) and (not env or e == env)]
+    holders = oracle_only([(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
+                           if (not client or c == client) and (not env or e == env)], client)
     mask = e2e.load_shot_mask()
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
     with_declared, total_declared = 0, {}
+    told = set()                                # the stored runs' declaration problems, printed once
     for p in loaded['build'].problems:
         print(f'baseline verify --exact: {p}')
     for name in names:
@@ -3726,7 +3806,7 @@ def verify_exact_run(args):
             pref = [h for h in cands if (len(h[4]) > 1) == (len(results) > 1)]
             cands = pref or cands
         if len(cands) != 1:
-            print(f'{name}: DIFF ' + ('no stored baseline' if not cands else
+            print(f'{name}: DIFF ' + (no_baseline(client) if not cands else
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
@@ -3762,8 +3842,12 @@ def verify_exact_run(args):
                 'packets_1way': en['packets'],
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
                 'db': db_dumps_in(en['dir']),
-                'build': deviations.stored_build(c),
+                'build': build_of(c, [en['dir']]),
             }
+            for p in other['build'].problems:
+                if (en['dir'], p) not in told:
+                    told.add((en['dir'], p))
+                    print(f'baseline verify --exact: stored run {c}/{en["run"]}: {p}')
             declared = {}
             same, diffs, summary = exact_compare_scenario(dict(mine, build=loaded['build']), other, mask=mask,
                                                           audio_cut=cut, deviated=declared)
@@ -3936,6 +4020,8 @@ def main(argv=None):
     ap.add_argument('--det', action='store_true', help='capture: the deterministic method (the default without --live)')
     ap.add_argument('--parallel', type=int, default=1, help='capture: at most N clients at once, each in a lock slot')
     ap.add_argument('--alone', nargs='+', metavar='NAME', help='capture: scenarios each run alone, beside --set')
+    ap.add_argument('--exe', metavar='PATH', help='capture: a build other than retail, run in ours-mode (its .map '
+                    'beside it), stored as <kind>-<sha8>')
     ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='capture: clientlock.py wait limit (60)')
     ap.add_argument('--allow-dirty', action='store_true', help='capture: with uncommitted harness changes')
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER', help='capture: e2e --live [SERVER]')
@@ -3960,7 +4046,8 @@ def main(argv=None):
     ap.add_argument('--add', nargs='+', metavar='EXE', help='tools: copy EXE into tools/antprox and record it')
     ap.add_argument('--instance', default='bl', help='capture: the clientrun.py instance (default bl)')
     ap.add_argument('--run', help='verify: an e2e run (folder, folders joined by ",", e2e manifest) or a stored manifest')
-    ap.add_argument('--client', help='verify --run: the stored client (retail-XXXXXXXX)')
+    ap.add_argument('--client', help='verify --run: the stored client, <kind>-<sha8> (retail-, client-exact-, '
+                    'next-transitional-, next-portable-); default: retail')
     ap.add_argument('--env', help='verify --run: the stored env (<label>-<W>x<H>)')
     ap.add_argument('--audio-only', action='store_true',
                     help='verify --run: the audio verdict alone (test-plan AU-01: streams and 3D sounds in order, '
@@ -3975,6 +4062,8 @@ def main(argv=None):
     if args.command == 'capture':
         if not args.names and not args.set and not args.alone:
             ap.error('capture NAME... | capture --set SET [NAME...] [--alone NAME...]')
+        if args.live and args.exe is not None:
+            ap.error('capture --live is the old method: no --exe')
         if args.live:
             if args.det or args.alone:
                 ap.error('capture --live is the old method: no --det, no --alone')
