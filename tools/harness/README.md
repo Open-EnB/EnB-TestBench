@@ -832,7 +832,7 @@ camera.txt, messages.log, contract.json (a client that writes one), audio-NAME.j
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256` and `revision` (REVISION.txt's text, null without one or when it is blank) |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
-| `contract` | `version` (1.0), `tag` (`contract-v1.0`), `tag_commit`, `document_matches_tag` |
+| `contract` | `version` (1.1), `tag` (`contract-v1.1`), `tag_commit`, `document_matches_tag` |
 | `testbench` | the harness commit and dirty flag |
 | `builds` | `d3d8`, `mss32log`, `testserver`: the binary's and its sources' SHA-256 (the test server's also the EnB-Next commit) |
 | `proxy` | `d3d8_sha256`, `mss32log_sha256`, `testserver_sha256` |
