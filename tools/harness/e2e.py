@@ -177,6 +177,7 @@ import camchan
 import detswitches
 import framepilot
 import framesched
+import loadevents
 import tail
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -897,6 +898,12 @@ REALTIME_THREADS = ('t',)
 _HARNESS_LINE = re.compile(r'^frame \d+: (?:%s)\b' % '|'.join(framesched.EXCLUDED))
 
 
+def _file_event(line):
+    """A load or write line of contract 1.2 section 9.1 (C-EVT-6 (b)): a client that logs one is taken as logging its
+    file layer this way (appendix A, interim declaration), by loadevents.binding's own test."""
+    return line.startswith(('load: ', 'write: ')) and loadevents.parse_event(line) is not None
+
+
 def _assert_key(src, text):
     """For repeated G_ASSERT / FAIL_IF lines on msg, stubs or antprox (stderr tee), source + message without timestamp."""
     if src not in ('msg', 'stubs', 'antprox'):
@@ -1007,7 +1014,12 @@ class Events:
         self.last = {}                          # source -> the time its newest line was read
         self.stable_at = 0.0                    # the time the newest draws-stable line of the proxy was read
         self.stable_on = False                  # the proxy logs draws-stable lines (D3D8SHOT_STABLE)
-        self.last_open = 0.0                    # the time the newest file open of the proxy was read
+        self.last_open = 0.0                    # the time the newest file open (binding (b): load) of the proxy was read
+        # the client's file events (contract 1.2 C-EVT-6): 'probes' (binding (a), retail's CreateFileA lines) until the
+        # proxy's first `load: ` or `write: ` line, 'load' (binding (b)) from that line on, decided once (appendix A,
+        # "File events (interim declaration)"; loadevents.binding reads a whole log the same way)
+        self.file_events = 'probes'
+        self.file_events_at = None              # (frame, line) of the first load / write line
         self.stable_n = -1                      # the event index of the newest draws-stable line
         self.input_n = -1                       # the event index of the newest 'input: replayed' line
         self.tag_hook = False
@@ -1113,7 +1125,21 @@ class Events:
                                     self.stable_frames.append(self._frame)
                                 if l.startswith('draws-stable event on'):
                                     self.stable_on = True
-                                if l.startswith('CreateFileA('):
+                                if self.file_events == 'probes' and _file_event(l):
+                                    self.file_events, self.file_events_at = 'load', (self._frame, l)
+                                probe = l.startswith('CreateFileA(')
+                                if self.file_events == 'load':
+                                    # binding (b): the load events are the file layer (C-EVT-1, C-EVT-6). The
+                                    # CreateFileA lines the shim still logs stay matchable events, but are not
+                                    # activity: not wait-quiet's (src_frames, last) and not the loading (last_open).
+                                    # Lines before the first load / write line were taken as binding (a)'s and
+                                    # stay counted (not rewritten afterwards: a quiet already decided stands)
+                                    if _file_event(l):
+                                        self.last_open = now
+                                    if probe:
+                                        self._emit(now, src, l)
+                                        continue
+                                elif probe:
                                     self.last_open = now
                                 if l.startswith('input: replayed'):
                                     self.input_n = self.total
@@ -1385,6 +1411,7 @@ class Session:
         self.mark_time = 0.0
         self.drawn_after = 0        # wait-quiet proxy: a draws-stable line at this event index or later counts
         self.logged_in = False      # a scenario's includes ran in this session
+        self.file_events_noted = False  # the binding (b) note (Events.file_events_at) written once
         self.gen_before = []        # the generated stand-ins hit before the first scenario's own steps
         self.marker = None          # does the exe export Stub_Log_Mark? (None: not asked yet)
         self.dead = None
@@ -1818,6 +1845,11 @@ class Session:
                         if drawn and now > at:
                             sched.waited(at)
                             note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
+                            if ev.file_events_at and not self.file_events_noted:
+                                self.file_events_noted = True
+                                note(f'  file events: load lines (contract 1.2 C-EVT-6 (b)) from frame '
+                                     f'{ev.file_events_at[0]} ({ev.file_events_at[1]}): CreateFileA lines are no '
+                                     f'activity from there on')
                             break
                         if time.time() > end:
                             fail = (f'{st["line"]}: wait-quiet {src} {st["quiet"]:g}: not quiet within '

@@ -1165,6 +1165,18 @@ on the virtual clock:
   kept `wait-quiet proxy` from ever seeing quiet on ours (sp_combat, run 232902). e2e.py leaves them out
   of the `proxy` source (`_OWN_OPEN`); they stay in d3d8shot.log.
 
+* **A client that logs load events: its probes are no activity (e2e `wait-quiet proxy`; contract 1.2 C-EVT-1,
+  C-EVT-6 (b)).** From the proxy's first `load: ` or `write: ` line (a client logging through `D3D8Shot_Event`,
+  EnB-Next's transitional client from its step-1 builds; the test is `loadevents.binding`'s, contract 1.2 appendix A
+  "File events (interim declaration)"), e2e takes the run as binding (b), once, and from that line on its
+  `CreateFileA(` lines are left out of wait-quiet's activity (`src_frames` under `--det`, the source's newest line
+  without) and the loading (`last_open`, the `files` end of a real-time wait-quiet's note) comes from its `load:` and
+  `write:` lines; the `CreateFileA(` lines stay events of the `proxy` source, so a step can still match them. Lines
+  before the first load line were read as binding (a)'s and stay counted: the decision is not applied backwards, so a
+  quiet already decided stands (in practice the first lookup's own probes, at the frame of its load line). e2e.log
+  notes it once (`file events: load lines ... from frame F`). Retail and client-exact (binding (a), no load line)
+  are read as before. Once the client's VFS no longer probes, its wait-quiet sees the load lines alone.
+
 * **d3d8 proxies.** d3d8 keeps a writable copy of the device vtable per device and rewrites some
   slots after CreateDevice: Set* hooks there see nothing; read state with Get* at draw time and
   re-hook at each Present. The proxy must pin itself (LoadLibrary on its own path): WW3D::Shutdown
