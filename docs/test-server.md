@@ -859,7 +859,7 @@ Recordings: 34 runs against Net-7 (one each, `--db-snapshot` 6 or 7, Net-7 resta
 | sb_talk, sb_dismantle, sb_emote, sb_jobs, sb_jobs_fixed, sb_manufacture, sb_manufacture_make, _sb_manufacture_exit, sb_refinery, sb_vault | SAME | SAME | yes |
 | sb_emote_dock | SAME | LOGIN byte 128 only (EnB#703; its second LOGIN, after undocking, falls in its own steps) | yes |
 | sb_rooms | SAME (after one retry: the first pair diverged in the walk, item 2 above) | not run | yes |
-| sb_buysell, sb_jobs_accept, sb_vendor | DIFF: the avatars' skin draw order (item 1); within one order SAME | SAME within the same order (sb_buysell, detrun) | no |
+| sb_buysell, sb_jobs_accept, sb_vendor | the skin draw order (item 1): SAME under the skin rule (2026-12-17). Capture of 2026-12-17 00:37 (`.staging/20261217-003700` of the store): sb_buysell and sb_jobs_accept DIFF by the character-select split (determinism-census.md, "Lost devices" section 2: one run of each pair on each path); sb_vendor's two runs equal, both on the second path, so not committed (every unit stored before is on the first) | SAME within the same order (sb_buysell, detrun) | no |
 | sb_vault_ops | the scenario fails (the withdraw drag) | - | no |
 | sp_warp, sp_flight, sp_chat_private, sp_galaxymap | SAME | SAME | yes |
 | sp_dock, sp_gate, sp_starmap | SAME | LOGIN byte 128 only | yes |

@@ -838,6 +838,13 @@ a reorder that changed the picture fails on the pixels. The compare line says wh
 (#37): bought: 5 skin draws in another order`). p37d retail-1 (B) against retail-3 (A): SAME with that note.
 `disccmp.py` does not apply it (a diagnostic: it shows the reorder).
 
+**Capture** (`baseline.py capture sb_buysell sb_jobs_accept sb_vendor --runs 2`, 2026-12-17 00:37, the branch at
+a9d82a5): no unit stored. sb_buysell and sb_jobs_accept: one run of each pair took the other character-select path
+(section "Lost devices", load-c: `AFTBEARD00.w3d` looked up 120 / 150 times at frame 1227, then every anchor a frame
+apart), so the walk's positions differ. sb_vendor: its two runs equal, skin rule unused, but both on the second
+path, where every live unit stored on 2026-12-16 is on the first; kept out of the store
+(`.staging/20261217-003700/sb_vendor-not-committed`). The three wait for that split to be attributed.
+
 ## The x87 control word (builder fpuwatch, 2026-12-16)
 
 `D3D8SHOT_FPUWATCH=1` (tools/harness/fpuwatch.c) logs the main thread's x87 control word. world_entry, retail and
