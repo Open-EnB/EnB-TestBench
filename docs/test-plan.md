@@ -173,13 +173,23 @@ is exact.
 | Network messages, both directions | the test server's log | `compare-runs`, `verify --exact`, `logcmp.py --time`, `pktmask.py` | exact, masks only; a native client from `GLOBAL_CONNECT` on, sign-in by its fields | network | built; cross-client start to build |
 | Frame record | `detclock_frames.txt` | `detcensus.py frames` | exact where frames are present for present | core | built |
 | Event log: file opens and probes, input lines, marks | `d3d8shot.log`, the stamps file | e2e waits; per-frame comparison to build (gate G2a) | exact, retail's search order | core | waits built; comparison to build |
-| Draw log, device form | the d3d8 proxy | `drawlog_exact_diff` | exact | draw | built (floats `%.7g`: hex to build) |
+| Draw log, device form | the d3d8 proxy | `drawlog_exact_diff` | exact | draw | built (format 2: every float as its exact bits, compared by bits; format 1 files by `%.7g`) |
 | Draw log, semantic form | derived from the device form; native above SDL_GPU | to build | exact; floats within reviewed reference data | draw | to build |
 | Game state | a proxy hook reading retail's objects | to build | discrete fields exact; floats within reviewed reference data | state | to build |
 | Audio events | `mss32log` | `audio_exact_diff` | exact, with frames | audio | built; status and end-of-sound on the virtual clock to build |
 | Pixels | the back buffer before Present | `shot_exact_diff` | exact for retail and client-exact; another renderer within reviewed reference data (gate G6) | pixels | built |
 | Output files and settings | the instance's `Data\client\output`, the settings read-only | to build (C4) | exact | core | to build |
 | Movie frames | a binkw32 logging proxy | to build (C16) | frame index exact; pixels by PSNR for another decoder | (v1.x) | to build |
+
+**Particles and shared randomness.** The client's particle systems draw from one shared random generator
+(`Vector3Randomizer::Randomizer`), and a buffer consumes values when it first renders. So a one-frame visibility
+flip anywhere, for example a frustum test decided by one float ulp, shifts every random particle after it (EnB-Next
+#37b: a jet trail hidden for one frame at play6's frame 4714 moved the generator by 60 values). Against retail,
+particle draws after such a flip are not compared exactly and are never given a tolerance: they are compared up to
+the first attributed flip, or aligned on the generator's position (its seed and index, which the proxy's probes can
+read), and the rest is reported as attributed to that flip. Run to run and between clients of one build they stay
+exact. This matters most for a renderer or arithmetic unlike retail's (the portable client's SSE against VC6's x87,
+gate G6), which meets different knife-edges.
 
 ### 3.2 Tools and their state
 
