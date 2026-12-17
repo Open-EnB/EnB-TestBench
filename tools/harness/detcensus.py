@@ -348,7 +348,25 @@ RETAIL = {'Thread_Function@LoaderThreadClass': 0x949FA0, 'Switch_Thread@ThreadCl
           'Update_Lightmap_Threaded@LandClass': 0x46DDD0, 'Thread_Safe_Set_Flag@FastCriticalSectionClass': 0x9CEFF0,
           'Get_Milliseconds': 0x4A3B40, 'Process_Packets@SpaceClientClass': 0x7427C0,
           'Render@SpaceClientClass': 0x744690, 'Optimize_LODs@PredictiveLODOptimizerClass': 0x96F180,
-          'Delayed_Release_Thread_Proc@WWAudioThreadsClass': 0x9FBA30}
+          'Delayed_Release_Thread_Proc@WWAudioThreadsClass': 0x9FBA30,
+          'Render@DX8SkinFVFCategoryContainer': 0x9797A0}
+RETAIL_ENDS = {'Render@DX8SkinFVFCategoryContainer': 0x979AC0}     # the next function (Check_If_Mesh_Fits)
+
+
+def map_end(lines, start):
+    """The first public symbol's address above START in a link map: the end of the function at START."""
+    best = None
+    for line in lines:
+        p = line.split()
+        if len(p) < 3 or ':' not in p[0]:
+            continue
+        try:
+            v = int(p[2], 16)
+        except ValueError:
+            continue
+        if v > start and (best is None or v < best):
+            best = v
+    return best
 
 
 def image_reader(path):
@@ -477,6 +495,8 @@ def barrier(a):
     exe = a.exe or os.path.join(_retail_release(), 'client.exe')
     rd = image_reader(exe)
     addr = dict(RETAIL)
+    ends = dict(RETAIL_ENDS)
+    lines = None
     manual_lightmap = False
     if a.map:       # another build: only what its own map names (retail's addresses mean nothing in it)
         with open(a.map, encoding='latin1') as f:
@@ -554,6 +574,14 @@ def barrier(a):
             out.append(f'D3D8SHOT_BARRIER_RELEASE={rel}')
         else:
             print(f'# Delayed_Release_Thread_Proc: not found at {rp:X}')
+    # the skin renderer's code range (d3d8shot.c D3D8SHOT_DRAWTAG_SKIN: its draws tagged in the draw log, #37)
+    sk = fn('Render@DX8SkinFVFCategoryContainer')
+    if sk is not None:
+        end = map_end(lines, sk) if lines is not None else ends.get('Render@DX8SkinFVFCategoryContainer')
+        if end and end - sk < 0x2000:
+            out.append(f'D3D8SHOT_DRAWTAG_SKIN={sk:X},{end:X}')
+        else:
+            print(f'# DX8SkinFVFCategoryContainer::Render: no end found after {sk:X}')
     opt = fn('Optimize_LODs@PredictiveLODOptimizerClass')
     if opt is not None:
         lod = lodtrace_at(rd, opt)

@@ -178,7 +178,7 @@ wait (SITE: the return address in Thread_Function after the Switch_Thread call, 
 queue's root node, empty when `[QUEUE] == QUEUE`, 0xC01280 retail, read from `mov edi, 0xC01280; cmp [0xC01280],
 edi` at 0x949FB7; ours 0x94A080 / 0xC00FA0 from its map and the same pattern), marks it parked while it is in that
 wait, and at each Present and before each of the main thread's sleeps and timed waits moves the clock, holds the
-main thread until the loader is parked with the queue empty (real time; given up after 2 s, never needed:
+main thread until the loader is parked with the queue empty (real time; given up after 2 s then, 10 s since 2026-12-17 (`GIVEUP_MS`); never needed:
 `timeouts 0` in every run). Cost: 3-7 waits a run, 25-31 ms in all.
 
 Measured on world_entry, the runs aligned at the sector load (the frame with the 601 ms block of 1 ms waits;
@@ -621,7 +621,7 @@ is due at BASE + its timeout in virtual ms. BASE is the clock at its creation fo
 CreateThread hook before the thread can run: `_beginthread`'s `_tiddata` names the start at +0x48) and the clock at
 which its last pass was let go for every later one. It waits on its event and on an event of the layer's, in real
 time, as long as it takes. At each Present of the main thread, after the clock has moved to the new frame, the layer
-lets it go when the clock is at or past its due time and waits (real time, 2 s at most, a give-up counted and logged)
+lets it go when the clock is at or past its due time and waits (real time, 2 s at most then, 10 s since 2026-12-17; a give-up counted and logged)
 until it is parked again (or gone: its own event, End_Delayed_Release_Thread at shutdown, still ends it at once). A
 thread created and not yet parked is waited for (bounded) at the next Present, so its first due time is known before
 it could be. The pass, its frees and the `Release_Later` it makes thus happen at the same Present in every run and in
@@ -685,6 +685,183 @@ transitional x2 (`detrun --parallel 4`): retail 26 / 26 SAME; transitional again
 lines retail's 80,318; `play1_entered` at frame 19947 and byte for byte retail's shot. Against retail still
 0 / 26: the matrices, particles and, in play1 and play1_windows and play6, the LOGIN's `Name` bytes (retail
 sends stale stack there) and play6's `SHIELDH1.WAV` end / stop order.
+
+## Lost devices, the loader's file opens and the file opens per frame (builder leaks, 2026-12-16)
+
+Open-EnB/EnB-TestBench #36 (quiet waits whose anchors moved under a loaded host), #42 (sp_flight's warp end) and
+gate G2a (file opens compared per frame). Runs under `.work/leaks/` and `.work/detrun/` of the
+`t3/fix-determinism-leaks` worktree; builder live's under `.work/p8/` of `t3/deterministic-live-scenarios`, probe37's
+`g3-1` under `.work/detrun/` of `t3/triage-a10`.
+
+### 1. What moved the anchors: a lost D3D device
+
+#36 read the scatter (the login shot at frames 899-976 with 13 clients on the host; sb_talk's talk window at
+5126 / 5132 / 5138) as the texture loader's `CreateFileA` lines stamped on real time. It is not. Every scattered run
+of builder live's 150 phase-8 runs, and probe37's `g3-1` (play1's later scenarios about 101 frames off), has a
+main-thread sleep of 1.7-2.2 s at one frame (`detclock_frames.txt` column 5; the census by caller):
+
+| Caller | What |
+|---|---|
+| `ThreadClass::Sleep_Ms` <- `DX8Wrapper::End_Scene+0x16A` (retail 0x9249FA), 200 ms | `Present` failed with D3DERR_DEVICELOST; `Unknown_Restore_Device` could not reset yet: "Sleep it not active" (ww3d2 dx8wrapper.cpp) |
+| `KernelClass::Run_One_Cycle+0xDC` (0x4438FC), 9-12 calls, 1500-2000 ms | the kernel's task-interval sleep: while the device is lost the focused task's Render is skipped, no Present comes, and the loop sleeps until the next task is due, once a cycle, for as long as the host keeps the device |
+
+Under the virtual clock every such sleep moved the clock, so the frames after it were other virtual moments: the
+login page's animation, sounds and the next quiet wait came on other frames (rep3: login shot 956 / 964 / 976 for
+967). The extra file opens at the frame after (rep3's 699 lines at @196: comp_bk06, fe_grid, mixfile_art_17 ...) are
+the client's reset reloading the login page's textures, not the loader.
+
+The host took the device, not one of the clients: the eight clients running at 20:42 (builder live's rep4 sb_talk
+and sp_flight, three each; probe37's `g3-1`, two) show the loss at the same real tick (411165937, the stamps' tick
+column), each at its own frame (5030 / 5032 / 5040, 11537 / 11538 / 11546, 21816 / 21863); rep3's 20:34 batch (nine
+clients) likewise. What the host did then is not known (no client of these batches changed the display mode or went
+fullscreen). It is not load: 16 CPU burners beside 8-10 clients (load-a, below) lost no device.
+
+**The loader's file opens are frame-exact.** The loader barrier holds the main thread at each Present (and before
+each clock-moving sleep or wait) until the loader is parked with its queue empty, and it runs before the proxy's
+frame count moves; so every open the loader makes for a task queued in frame F is stamped @F. The stamps now mark
+the thread (`@F/l` the loader, `@F/r` WWAudio's release thread, `@F/t` any other: d3d8shot.c `Log`, detclock.h
+`Detclock_Thread_Kind`): in every run of this section 2405 (sb_talk) and 4292 (sb_buysell) loader lines and no `t`
+line, the same per frame in every run.
+
+### 2. What changed
+
+- **The proxy waits a lost device out** (d3d8shot.c `Present_Failed`, `D3D8SHOT_LOSTWAIT`, on under the virtual
+  clock): a Present that fails with D3DERR_DEVICELOST polls TestCooperativeLevel (real time, the clock standing,
+  the watchdog told) until it no longer answers DEVICELOST, then returns the failure. It logs the loss before the
+  wait ('Present failed ... (device lost N): waiting', what detrun counts) and the wait's length after it. The client resets in that
+  frame and never sleeps on it. Every failed Present and every Reset is a line in d3d8shot.log.
+- **A lost device is still real time let in**: the reset falls at the host's frame, and it changes what follows
+  (textures reloaded, texture serials, the stability line). detrun's health counts `device_lost`, so `baseline.py
+  capture` runs such a run again.
+- `D3D8SHOT_LOSE_AT=FRAME:MS` simulates one in a single client (a real loss strikes every client on the host).
+  sb_talk with a 2.5 s loss at frame 196 (the login page's second frame, as rep3's):
+
+| Runs | Loss | Login shot | Quiet anchors |
+|---|---|---|---|
+| load-a (no loss), 7 | - | 967 | 330 509 609 1406 1822 5138 5315 5551 |
+| lose-old, 2 (`D3D8SHOT_LOSTWAIT=0`: the old behaviour) | slept on | 961 | 315 494 603 1400 1816 5025 5217 5437 |
+| lose-new, 2 (the wait) | waited out (2515 ms, 123 polls), reset at 196 | 967 | 330 509 609 1406 1822 4988 5191 5390 |
+
+  With the wait nothing moves until the reset's consequences: at frames 197 and 220 the client reloads the login
+  page's textures (co0102nw.dds, comp_bk00.dds ...), and from the station on the sounds and the talk window come at
+  other frames. So the wait takes the host's real time out of the clock, and the health count takes the run out
+  of the comparison.
+
+**The loaded host's other leaks**, found by the same batch (load-a: sb_talk retail x8 at once, 16 CPU burners while
+they ran, the proxy of before; 10 of 28 pairs SAME; detrun's health caught each):
+- *a late step* (2 runs): `quiet at frame 509` decided with the client at 511, e2e slow, the client ran on to the
+  hold's limit 542 before `waited()`, and `waited()` took the lease again from there (542 + 30 = 572), past the
+  click's 569. Fixed (framesched.py): once a wait is satisfied the limit is the frame before the next step's, no
+  lease until the wait is left.
+- *a barrier given up* (1 run): one loader task took more than the barrier's 2 s. The loader and release barriers
+  now wait up to 10 s (`GIVEUP_MS`, detclock.c; 30 s for an hour, which made a loader blocked on a lock cost 30 s:
+  EnB-Next A13 at Present 26408, retail at 24019, the loader in `FastAllocatorGeneral::Alloc` under the file
+  factory's lock), and a give-up writes every thread's stack, the calling (main) thread's too, to detclock.log
+  (one dump at a time: the watchdog's threshold is 20 s, past the bound).
+- *two clients started in the same second* (one of load-a, one of p37a) both failed at `Server initialized`:
+  msglisten found port 10007 for its PID and reached another process's listener there. A FAIL, run again; not
+  fixed.
+
+**After the fixes** (the same scenario, the final build):
+
+| Batch | Host | Result |
+|---|---|---|
+| load-b: sb_talk retail x8 | 16 CPU burners while they ran, other builders' clients beside | 7 passed (one startup port collision): all 21 pairs SAME, the same anchors, no device lost, no `t` line; two late steps (fixed after it: the lease from the frame checked) |
+| load-c: sb_talk retail x10 at `--parallel 10` | all 10 slots of the host full (this batch, others' runs), 16 burners | every run's health clean (no late step, no give-up, no lost device); 2 failed (a startup port collision, a later failure); the 8 others **in two paths, 3 and 5**, parted at character select |
+
+load-c's two paths are not #36's: inputs (the queue and the proxy's `input:` lines) and the test server's log are
+the same up to the client's own later requests; at frame 1227 (the character select's avatars built) the second
+path looks up `AFTBEARD00.w3d` once more (150 lines against 120) and at 1347 `ABANIM04-21.w3d`, and its draws-stable
+signature at 1300 counts 115 draws against 95. Every earlier sb_talk run (the store's two, load-a, load-b, lose-*)
+took the first path. First seen with ten clients on the host and taken here for a possible #37 kind (heap
+addresses); attributed since by builder split (#45): the machine-wide Character Creator folder the client reads at
+character select, which other runs on the host wrote to. Per run since PR #48.
+
+### 3. #42: sp_flight's warp end
+
+The same lost device (rep4, the 20:42 event): the three runs slept 1701 ms at frames 11537, 11538 and 11546.
+WWAudio's delayed-release pass due at 202220 virtual ms (pass 75) then ran at the first Present past it in each
+run's shifted clock, 11537 / 11538 / 11546; that pass freed the voice line `1645_00J_021se.mp3` and
+`warpexit_06.wav`, which are the `pause` / `pause` / `close` events at 11538, 11539 and 11547; `expect-pose moved`
+saw the ship move at other frames and `warped` came at 11610 / 11636 / 11644 (draw 7's world matrix, the sky at
+another virtual time). C-AUD-6 (Miles' status and end-of-sound callbacks on real time) is not the cause and cannot
+be in this client: retail imports no `AIL_register_*_callback` and no `*_status` function (its only Miles
+callbacks are `AIL_set_file_callbacks`' file functions), and WWAudio ends a sound by its virtual play position
+(`AudibleSoundClass::Update_Play_Position`, timeGetTime); mss32log answers position, length and loop-count queries
+from the virtual clock.
+
+### 4. Gate G2a: file opens per frame
+
+`disccmp.py` compares the file opens of two sessions per frame as a multiset (`d3d8shot_stamps.log`'s
+`CreateFileA("...", ...) = ok|failed` lines; `t` lines apart). The order inside a frame varies (the loader and the
+main thread interleave: the default set's two stored retail runs order 80,318 opens differently inside frames
+12817, 17797, 19652 ...), which opens a frame has does not:
+
+| Pair | Per-frame multisets |
+|---|---|
+| stored retail pairs: default (80,318 opens), sb_talk, sp_flight, ts_account | equal at every frame |
+| load-a (16 burners, the proxy before): retail-2, 3, 5, 7, 8 against retail-1 | equal (retail-4, the late click at 569: from 572 on) |
+| p37b (sb_buysell x4) | equal |
+| builder live's rep (client-exact against retail): sb_talk, sp_flight, sp_warp | equal |
+
+## The station's skin draws: ordered by heap addresses (#37, builder leaks, 2026-12-17)
+
+sb_buysell, sb_jobs_accept and sb_vendor draw the station avatars' skins (`DX8SkinFVFCategoryContainer::Render`:
+one dynamic vertex buffer of pre-deformed vertices, each draw a DrawIndexedPrimitive of FVF 0x252, stride 44, the
+identity world) in one of two orders, with the same server log, inputs, audio, virtual ms per frame and per-frame
+file opens (builder live's buy1 retail-1 against retail-2: `disccmp.py` finds the draw order alone). The pixels are
+equal. In the `bought` and `sold` shots five draws move: in order A the 58-triangle draw of the body texture
+(`4036a224...`) comes with the first avatar's group, in order B with the second's.
+
+Probes (`D3D8SHOT_FPUWATCH_AT`, `.work/leaks/p37a`-`p37d`, sb_buysell retail, 22 runs: 7 of the first 7 order B,
+then 6 A against 1 B and 2 A against 4 B in the later batches; which order a batch favours moves with it):
+- **The scene's order is fixed.** `LightSceneClass::Customized_Render` (the starbase view's scene) renders its
+  RenderList in insertion order (its pointer-keyed `hash_map` is only looked up, for light environments); the
+  47 HLODs come in the same order in every run, with the same meshes each.
+- **What differs is a category's membership.** `DX8TextureCategoryClass::Add_Render_Task` (ecx the category, the
+  polygon renderer, the mesh) shows the first difference at the second avatar's third mesh: in order B its first
+  polygon renderer goes into the category the avatar's second mesh opened (same textures, shader and a different
+  material object), in order A into a category of its own. The render order then follows (the visible list is
+  ordered by each category's first visit).
+- **Why.** `DX8FVFCategoryContainer::Insert_To_Texture_Category` puts a renderer into an existing category when the
+  textures and shader are the same and `Equal_Material` holds, which compares `VertexMaterialClass::Get_CRC`; retail's
+  `Compute_CRC` (0x92ED00) hashes, after the material's fields, **each texture mapper's pointer value**
+  (`push esi; push 4; call CRC_Memory` over `Mapper[0..7]` at +0x20; ww3d2 vertmaterial.cpp:190), and caches the
+  CRC (+0x68, dirty flag +0x6C). The 1649 `Insert_To_Texture_Category` calls of an A run and a B run are the same
+  calls in the same order with the same textures, shaders and pass; they differ only in addresses: at frame 2868
+  the B run's material M88 gets a mapper at an address an earlier mapper had (frame 1227), the A run's a fresh
+  one. Which category a renderer joins is thus decided by heap addresses, and the heap is shared with the threads
+  on real time (Miles, the loader, BrowserEngine, D3D's own).
+
+**Not stabilised in the layer.** A deterministic heap would have to give every allocation of every thread the
+same address run to run (the static CRT's small-block heap sub-allocates under its own lock, so hooking HeapAlloc
+is not enough), and it would change the memory layout client-exact must share with retail. Instead the exact
+compare has one reviewed rule (`baseline.py` `skin_block_reorder`): a contiguous run of skin draws (DIP, FVF 0x252,
+stride 44, identity world, at the same places in both logs) may come in another order when it holds the same
+draws, each equal in every field and bit. After review (PR #44) a draw counts only when the proxy tagged it as made
+from inside `DX8SkinFVFCategoryContainer::Render` (`"skin":1`: a return address into that function on the stack,
+`D3D8SHOT_DRAWTAG_SKIN` from `detcensus.py barrier`; retail and client-exact 9797A0-979AC0, EnB-Next's freeze build
+69D370-69D660 from its map), in both logs, and when it is also an opaque, Z-writing, Z-tested triangle list under a
+3D scene camera (not the 2D layer's view, not the identity); a run ends at any change of view or projection. Logs
+written before the tag (every stored run) get no reorder at all. The format alone also matched the sorting
+renderer, camera-space particles and 2D UI draws. The tag is a stack scan, so a stale return address can tag a draw
+that is not the skin renderer's: in the validation runs (`.work/leaks/tag-buy`, sb_buysell x6, and `tag-warp`,
+sp_warp retail and client-exact) the `bought` and `sold` shots carry 37 tagged draws, 11 of them not skins (9
+alpha-blended sorted draws, 2 under another camera), the login shot 4 (the nebula's sorted meshes), each space
+shot 9; with the predicate the rule matches draws 24-49 of `bought` and `sold`, the avatars' skin block, and
+nothing in the login or the space shots. Both are required. `tag-buy2` (sb_buysell retail x6, the tagged proxy, 2026-12-17
+01:20): three runs in each order, 15 of 15 pairs SAME, the 9 pairs across the orders with `skin draw order (#37):
+bought: 5 skin draws in another order; sold: 5 skin draws in another order`. Everything else in the draw log, and every pixel, is compared as before;
+a reorder that changed the picture fails on the pixels. The compare line says when it was used (`skin draw order
+(#37): bought: 5 skin draws in another order`). p37d retail-1 (B) against retail-3 (A): SAME with that note.
+`disccmp.py` does not apply it (a diagnostic: it shows the reorder).
+
+**Capture** (`baseline.py capture sb_buysell sb_jobs_accept sb_vendor --runs 2`, 2026-12-17 00:37, the branch at
+a9d82a5): no unit stored. sb_buysell and sb_jobs_accept: one run of each pair took the other character-select path
+(section "Lost devices", load-c: `AFTBEARD00.w3d` looked up 120 / 150 times at frame 1227, then every anchor a frame
+apart), so the walk's positions differ. sb_vendor: its two runs equal, skin rule unused, but both on the second
+path, where every live unit stored on 2026-12-16 is on the first; kept out of the store
+(`.staging/20261217-003700/sb_vendor-not-committed`). With the split attributed (#45, PR #48), builder split stored the three (store d68c1ae).
 
 ## The x87 control word (builder fpuwatch, 2026-12-16)
 

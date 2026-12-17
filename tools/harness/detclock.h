@@ -29,6 +29,11 @@ unsigned long Detclock_Now_Ms(void);
 /* The harness holds the program at a Present (d3d8shot.c Hold_Wait): 1 at its start, 0 at its end. The watchdog
    does not count a held stretch as the program hung */
 void Detclock_Hold(int on);
+/* Which thread is calling, for the proxy's frame stamps (d3d8shot.c Log): 'm' the main thread (the clock's owner),
+   'l' the texture loader the loader barrier has found, 'r' WWAudio's delayed-release thread the release barrier has
+   found, 't' any other; 0 when the layer is off. The first three act only at frames the barriers fix, so a line they
+   log is stamped with the same frame in every run; another thread's line is stamped when it happens to run */
+int Detclock_Thread_Kind(void);
 
 #ifdef __cplusplus
 }

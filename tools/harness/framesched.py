@@ -27,7 +27,11 @@ key `, play1_windows' tabs). So e2e also writes the last frame the client may dr
     e2e has queued that step; a lookup's gadget probe is answered there (at a frame the schedule fixes);
   - inside a wait (waiting(): an event, a quiet spell, a click-until's line, a pilot's live input) also the client's
     frame + LEASE (30) at each poll: the client runs while e2e looks, at most LEASE frames past what e2e has seen, so
-    a wait seen late still leaves the next target (anchor + OFFSET, OFFSET > 2 * LEASE) ahead of the client;
+    a wait seen late still leaves the next target (anchor + OFFSET, OFFSET > 2 * LEASE) ahead of the client. Once
+    the wait is satisfied (waited()) the lease is over: the limit is due() - 1 alone until the wait is left. Before
+    (2026-12-16, #36's loaded host) waited() took the lease again, from the frame the client had run on to while e2e
+    decided (the old limit): with quiet at 509 the client was held at 542, the new limit 572 let it pass the next
+    click's 569, and the step went out LATE (2 of 8 runs with 16 CPU burners beside 10 clients);
   - allow(F): reach() lets it draw up to F (a frame the step itself waits for).
 The limit only rises. Held, the client's virtual clock stands (nothing the client reads moves); only real time passes.
 """
@@ -84,6 +88,7 @@ class Schedule:
         self.first = None           # the first input frame since e2e reset it (a result's frame_input)
         self.exact = False          # the next step's target is the anchor itself (wait-since)
         self.locked = False         # manual(): the limit moves only by allow() (framepilot.py's lock-step)
+        self.settled = False        # the wait being polled is satisfied (waited()): no lease until it is left
 
     def env(self):
         return {'D3D8SHOT_QUEUE': self.queue, 'D3D8SHOT_STAMPS': self.stamps, 'D3D8SHOT_FRAMEMAP': self.name}
@@ -99,6 +104,7 @@ class Schedule:
         """A wait satisfied at this frame. exact: the next step's target is the anchor itself (wait-since)."""
         self.anchor = max(self.anchor, frame)
         self.exact = exact
+        self.settled = True
         self.release()
 
     def _limit(self, frame):
@@ -106,13 +112,17 @@ class Schedule:
             self.limit = frame
             self.map[4:8] = struct.pack('<i', frame)
 
-    def release(self):
-        """The hold's limit for the schedule as it stands: due() - 1, and inside a wait the client's frame + lease."""
+    def release(self, seen=None, lease=True):
+        """The hold's limit for the schedule as it stands: due() - 1, and inside a wait the client's frame + lease.
+        seen: the frame a wait's check was made against (read before its poll, so every line up to it was read): the
+        lease runs from there, not from where the client got to meanwhile, and a wait leases only after its check
+        failed. From the live frame and before the check, a slow e2e (a loaded host) leased from the frame the client
+        was held at (541, quiet at 509 read with the client at 520: limit 571, the next click's 569 LATE)."""
         if not self.hold or self.locked:
             return
         lim = self.due() - 1
-        if self.waits:
-            lim = max(lim, self.frame() + self.lease)
+        if self.waits and not self.settled and lease:
+            lim = max(lim, (self.frame() if seen is None else seen) + self.lease)
         self._limit(lim)
 
     def allow(self, frame):
@@ -123,10 +133,13 @@ class Schedule:
         """A wait for something the client has yet to do starts: the client runs while e2e polls (release() each
         poll). Paired with leave_wait()."""
         self.waits += 1
-        self.release()
+        self.settled = False
+        self.release(lease=False)       # the wait's first check comes before any lease
 
     def leave_wait(self):
         self.waits -= 1
+        if not self.waits:
+            self.settled = False
         self.release()
 
     @contextlib.contextmanager

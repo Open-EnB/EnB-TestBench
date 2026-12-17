@@ -233,14 +233,16 @@ def run_health(run_dir):
     """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
     (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s), e2e's steps scheduled for a
-    frame the client had passed (e2e.log 'LATE: frame') and the proxy's holds that ran out (d3d8shot.log 'schedule:
-    hold after frame N given up': the client went on without the harness). A run under contention (detrun --parallel) that reaches
+    frame the client had passed (e2e.log 'LATE: frame'), the proxy's holds that ran out (d3d8shot.log 'schedule:
+    hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'Present
+    failed ... (device lost': the host took the D3D device at a real moment, all clients on the machine at once, and
+    the client reset it at that frame: #36). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
-     'hold_timeouts'}"""
+     'hold_timeouts', 'device_lost'}"""
     import json
     h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
-                       'late_steps', 'hold_timeouts'), 0)
+                       'late_steps', 'hold_timeouts', 'device_lost'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -258,7 +260,8 @@ def run_health(run_dir):
         for fn, key, pat in (('detnet.log', 'gate_lost_client', 'counted lost'),
                              ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
                              ('e2e.log', 'late_steps', 'LATE: frame'),
-                             ('d3d8shot.log', 'hold_timeouts', 'given up after')):
+                             ('d3d8shot.log', 'hold_timeouts', 'given up after'),
+                             ('d3d8shot.log', 'device_lost', '(device lost ')):
             try:
                 with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
                     h[key] += sum(1 for line in f if pat in line)
