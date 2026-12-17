@@ -21,7 +21,7 @@ include _login_space
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.private
-expect-event proxy 'cht01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*cht01\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 # Join: the same window in state 1 (Existing / New)
 click 833,546
@@ -35,13 +35,13 @@ shot private_new
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.private
-expect-event proxy 'cht01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*cht01\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click 833,546
 wait-quiet proxy 1.0 within 15
 # Existing: the join window; the box takes digits only
 click 450,546
-expect-event proxy 'cht03\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*cht03\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click 640,558
 alive 0.5
@@ -55,7 +55,7 @@ alive 3
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.private
-expect-event proxy 'cht01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*cht01\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot private_still_none
 click gadget private.cancel

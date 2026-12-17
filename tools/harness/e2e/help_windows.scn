@@ -6,28 +6,28 @@ include _login
 click gadget chat.tab.help
 alive 0.5
 click gadget help.commands
-expect-event proxy 'fa_tsi29a\.ini", R, disposition 3\) = ok' within 10
-expect-event proxy 'slash_commands\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_tsi29a\.ini = ok ' within 10
+expect-event proxy '^load: .*slash_commands\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot help_commands
 click gadget commands.close
-expect-event proxy 'fa_tsi29a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_tsi29a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.help
 alive 0.5
 click gadget help.gethelp
-expect-event proxy 'fa_hsi01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot help_gethelp
 click gadget petition.close
-expect-event proxy 'fa_hsi01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.help
 alive 0.5
 click gadget help.log
-expect-event proxy 'fa_log00a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_log00a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot help_log
 click gadget log.close
-expect-event proxy 'fa_log00a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_log00a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15

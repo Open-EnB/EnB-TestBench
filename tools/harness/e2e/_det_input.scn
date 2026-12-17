@@ -10,7 +10,7 @@ wait-event msg 'Server initialized & ready to go' within 60
 # later after one draws-stable line (not attributed).
 # Pixels: the first login page's backdrop picture differs run to run with equal draw logs, with the frame schedule on
 # or off (measured 2026-12-16), so det_login to det_register_page2 are compared by draw log until that is found.
-wait-event proxy 'fa_fe01a\.ini' within 120
+wait-event proxy '^load: .*fa_fe01a\.ini = ' within 120
 wait-quiet proxy 0.5 within 20
 shot det_login
 click gadget login.username

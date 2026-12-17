@@ -38,33 +38,33 @@ expect-event antprox 'command "/play 10"' within 10
 wait-event antprox 'sent SERVER_HANDOFF' within 20
 wait-event antprox 'Sector connection #[0-9]+: playback of 10, sector session 1 of 6' within 60
 move 640,600
-wait-event proxy 'ini.fc_map_load00[.]ini.*= ok' within 60
+wait-event proxy '^load: .*fc_map_load00[.]ini = ok data:client\\ini\\' within 60
 wait-quiet proxy 1 within 30
 shot play10_s1
 wait-event antprox 'Sector connection #[0-9]+: playback of 10, sector session 2 of 6' within 120
 move 640,600
-wait-event proxy 'ini.fc_map_load00[.]ini.*= ok' within 60
+wait-event proxy '^load: .*fc_map_load00[.]ini = ok data:client\\ini\\' within 60
 wait-event msg 'Sbase: .*Changing room from -1' within 30
 wait-quiet proxy 1 within 30
 shot play10_s2
 wait-event antprox 'Sector connection #[0-9]+: playback of 10, sector session 3 of 6' within 120
 move 640,600
-wait-event proxy 'ini.fc_map_load00[.]ini.*= ok' within 60
+wait-event proxy '^load: .*fc_map_load00[.]ini = ok data:client\\ini\\' within 60
 wait-quiet proxy 1 within 30
 shot play10_s3
 wait-event antprox 'Sector connection #[0-9]+: playback of 10, sector session 4 of 6' within 200
 move 640,600
-wait-event proxy 'ini.fc_map_load00[.]ini.*= ok' within 60
+wait-event proxy '^load: .*fc_map_load00[.]ini = ok data:client\\ini\\' within 60
 wait-quiet proxy 1 within 30
 shot play10_s4
 wait-event antprox 'Sector connection #[0-9]+: playback of 10, sector session 5 of 6' within 200
 move 640,600
-wait-event proxy 'ini.fc_map_load00[.]ini.*= ok' within 60
+wait-event proxy '^load: .*fc_map_load00[.]ini = ok data:client\\ini\\' within 60
 wait-quiet proxy 1 within 30
 shot play10_s5
 wait-event antprox 'Sector connection #[0-9]+: playback of 10, sector session 6 of 6' within 200
 move 640,600
-wait-event proxy 'ini.fc_map_load00[.]ini.*= ok' within 60
+wait-event proxy '^load: .*fc_map_load00[.]ini = ok data:client\\ini\\' within 60
 wait-quiet proxy 1 within 30
 shot play10_s6
 wait-event antprox 'Playback of 10: end of the recording; back to' within 300

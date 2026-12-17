@@ -9,10 +9,10 @@
 # (store .staging run 20261125-005559: player100663360_options.ini read, the station's LOUNGE_NPC, sp_combat failing
 # at /createmob). Elanor's own options file (player117440576: game id 0x07000040) is read right after LOGIN.
 include _login_live_account
-click gadget select.slot1 until proxy 'mixfile_sound_01\.mix' every 3 within 30
+click gadget select.slot1 until proxy '^load: .* = ok mix:.*mixfile_sound_01\.mix ' every 3 within 30
 wait-quiet proxy 1.0 within 20
 click gadget select.enter until antprox 'received LOGIN' every 1.5 within 60
-expect-event proxy 'player117440576_options\.ini' within 20
+expect-event proxy '^load: .*player117440576_options\.ini = ' within 20
 wait-event antprox 'received START_ACK' within 120
 # the sector's objects arrive (CREATE, AUX_DATA, SUBPARTS) and then the link goes quiet while nothing moves
 wait-quiet proxy 1.5 within 60

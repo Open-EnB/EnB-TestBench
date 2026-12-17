@@ -8,34 +8,34 @@ include _login
 click gadget chat.tab.help
 alive 0.5
 click gadget help.gethelp
-expect-event proxy 'fa_hsi01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget petition.stuck
-expect-event proxy 'fa_hsi02a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi02a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot petition_stuck
 click gadget petentry.back
-expect-event proxy 'fa_hsi02a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi02a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget petition.question
-expect-event proxy 'fa_hsi02a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi02a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget petentry.exit
-expect-event proxy 'fa_hsi01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.help
 alive 0.5
 click gadget help.gethelp
 wait-quiet proxy 1.0 within 15
 click gadget petition.player
-expect-event proxy 'fa_hsi04a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi04a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget petplayer.name
-expect-event proxy 'fa_hsi03a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi03a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot petition_player
 # Exit closes the whole Help System: the entry, the form and the main page each load their file again
 click gadget petplayerentry.exit
-expect-event proxy 'fa_hsi04a\.ini", R, disposition 3\) = ok' within 10
-expect-event proxy 'fa_hsi01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_hsi04a\.ini = ok ' within 10
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15

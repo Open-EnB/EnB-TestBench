@@ -23,7 +23,7 @@ wait-event antprox 'received START_ACK' within 120
 wait-quiet proxy 1.5 within 40
 gadgets
 click gadget hud.options
-expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 gadgets
 click gadget hud.options

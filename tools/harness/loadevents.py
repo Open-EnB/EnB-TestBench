@@ -312,7 +312,7 @@ class NoContent:
 class Lookup:
     """One probe series of one thread kind."""
     __slots__ = ('name', 'frame', 'last_frame', 'kind', 'pos', 'last_pos', 'probes', 'loose', 'reopens', 'archives',
-                 'gap', 'full')
+                 'gap', 'full', 'given')
 
     def __init__(self, name, frame, kind, pos):
         self.name, self.frame, self.last_frame, self.kind, self.pos = name, frame, frame, kind, pos
@@ -320,6 +320,7 @@ class Lookup:
         self.probes, self.loose, self.reopens, self.archives = 0, None, 0, []
         self.gap = None                         # another line of its kind came inside the walk
         self.full = False                       # closed missing by `!ok-after-walk`
+        self.given = False                      # its load line is out (Translator.give)
 
 
 class Report:
@@ -379,59 +380,79 @@ def read_stamps(path):
     return out
 
 
-def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
-    """[(frame, kind, text)] with the CreateFileA lines replaced by load and write lines (module doc). logged:
-    'keep' passes a client's own load / write lines through, 'drop' leaves them out (both counted)."""
-    content = content or NoContent()
-    report = report if report is not None else Report()
+class Translator:
+    """The derivation of binding (a), one line at a time (module doc). feed() each [(frame, kind, text)] line in
+    order, then finish(). Batch (live False): finish() returns every line, the CreateFileA lines replaced, in the
+    log's order (translate_lines). Live (live True, e2e's `proxy` source as it is read): feed() returns the load and
+    write lines that became final with that line, at once: a lookup's line when it resolves (its `= ok` probe, its
+    first archive open, its fifteenth failed probe), a write or direct open's at the open; folds after it change
+    nothing in it. A lookup that never resolves (`!missing-partial`) is given when another open ends it. Live, only
+    derived lines are returned (other lines, a client's own load lines included, are the caller's), and the Report
+    counts a lookup's lines up to its resolution (its folds not)."""
 
-    def src_of(path):
-        return globals()['src_of'](path, roots)
+    def __init__(self, content=None, report=None, logged='keep', roots=(), live=False):
+        self.content = content or NoContent()
+        self.report = report if report is not None else Report()
+        self.logged, self.roots, self.live = logged, roots, live
+        self.probe_cache = {}
+        self.out = []                           # batch: (pos, frame, kind, text) of every line
+        self.new = []                           # live: the derived lines final since the last feed
+        self.cur = {}                           # kind -> open Lookup
+        self.pos = 0
 
-    def path_key(path):
+    def src_of(self, path):
+        return src_of(path, self.roots)
+
+    def path_key(self, path):
         """A path compared for folds and probes: its SRC (relative to the exe folder, `..` and slashes resolved, an
         absolute path under a known root reduced to it), casefolded: `.\\X`, `X` and `C:\\...\\release\\X` alike."""
-        return src_of(path).casefold()
+        return self.src_of(path).casefold()
 
-    probe_cache = {}
-
-    def probe_keys(s):
+    def probe_keys(self, s):
         """The path keys of NAME's probes, SEARCH order; entry 0 (`.\\NAME`, which starts a lookup) never matches."""
-        k = probe_cache.get(s.name)
+        k = self.probe_cache.get(s.name)
         if k is None:
-            k = probe_cache[s.name] = [None] + [path_key(e + s.name) for e in SEARCH[1:]]
-            if len(probe_cache) > 4096:
-                probe_cache.clear()
-                probe_cache[s.name] = k
+            k = self.probe_cache[s.name] = [None] + [self.path_key(e + s.name) for e in SEARCH[1:]]
+            if len(self.probe_cache) > 4096:
+                self.probe_cache.clear()
+                self.probe_cache[s.name] = k
         return k
 
-    out = []                                    # (pos, frame, kind, text)
-    cur = {}                                    # kind -> open Lookup
+    def _put(self, pos, frame, kind, text, derived=True):
+        """A line out: batch, kept for finish(); live, a derived line returned by the next feed() and nothing kept
+        (the memory of a long session's derivation stays bounded: e2e keeps its own window of events)."""
+        if not self.live:
+            self.out.append((pos, frame, kind, text))
+        elif derived:
+            self.new.append((frame, kind, text))
 
+    @staticmethod
     def size_hash(r):
         return f'{r[0]} {r[1]}' if r else '? ?'
 
-    def unknown(line, src, at):
-        if content.known:
-            report.add('writable-content-unknown' if writable(src) else '!content-unknown', 0, line, at)
+    def unknown(self, line, src, at):
+        if self.content.known:
+            self.report.add('writable-content-unknown' if writable(src) else '!content-unknown', 0, line, at)
 
-    def close(kind):
-        s = cur.pop(kind, None)
-        if s is None:
+    def give(self, s):
+        """The lookup's load line, put out once: at its resolution when live, else when it closes."""
+        if s.given:
             return
+        s.given = True
+        content, report = self.content, self.report
         n = s.probes + s.reopens + len(s.archives)
         at = (s.last_frame, s.kind)
         if s.loose:
-            src = src_of(s.loose)
+            src = self.src_of(s.loose)
             r = content.loose(src)
-            line = f'load: {s.name} = ok {src} {size_hash(r)}'
+            line = f'load: {s.name} = ok {src} {self.size_hash(r)}'
             cls = 'exe-ok' if src.startswith('exe:') else 'loose-ok'
             if r is None:
-                unknown(line, src, at)
+                self.unknown(line, src, at)
         elif s.archives:
             first = {}
             for a in s.archives:                # case-insensitively, the first spelling
-                first.setdefault(src_of(a).lower(), src_of(a))
+                first.setdefault(self.src_of(a).lower(), self.src_of(a))
             srcs = list(first.values())
             have = [a for a in srcs if basename(s.name).casefold() in content.index('mix:' + a[5:])]
             cls = 'mix-ok'
@@ -440,7 +461,7 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
                 report.add('!mix-entry-none' if not have else '!mix-entry-several', 0, f'{s.name} in {srcs} @{s.frame}',
                            at)
             msrc = 'mix:' + arch[5:]
-            line = f'load: {s.name} = ok {msrc} {size_hash(content.entry(msrc, s.name))}'
+            line = f'load: {s.name} = ok {msrc} {self.size_hash(content.entry(msrc, s.name))}'
             if len(srcs) > 1:
                 report.add('!mix-several-archives', 0, f'{s.name}: {srcs}', at)
         else:
@@ -449,111 +470,203 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
         if s.last_frame != s.frame:
             report.add('spans-frames', 0, f'{s.name} @{s.frame}-{s.last_frame}')
         report.add(cls, n, line, at)
-        report.lookups.append((s, cls, line))
-        out.append((s.last_pos, s.last_frame, s.kind, line))
+        if not self.live:                       # live: not kept (bounded memory; the Report's counts are)
+            report.lookups.append((s, cls, line))
+        self._put(s.last_pos, s.last_frame, s.kind, line)
 
-    def direct(pos, frame, kind, path, ok):
+    def close(self, kind):
+        s = self.cur.pop(kind, None)
+        if s is not None:
+            self.give(s)
+
+    def resolved_now(self, s):
+        """Live: the lookup has just resolved (found, or its walk complete): its line is final."""
+        if self.live:
+            self.give(s)
+
+    def direct(self, pos, frame, kind, path, ok):
         """A direct open: a lookup of its own, NAME the path as opened (the Creator's: creator:NAME)."""
-        src = src_of(path)
+        src = self.src_of(path)
         name = src if src.startswith('creator:') else path
         if ok:
-            r = content.loose(src)
-            line = f'load: {name} = ok {src} {size_hash(r)}'
+            r = self.content.loose(src)
+            line = f'load: {name} = ok {src} {self.size_hash(r)}'
             if r is None:
-                unknown(line, src, (frame, kind))
+                self.unknown(line, src, (frame, kind))
         else:
             line = f'load: {name} = missing'
         if src.startswith('abs:') or ntpath.isabs(name):
-            report.add('!abs', 0, line, (frame, kind))
-        report.add('direct-ok' if ok else 'direct-missing', 1, line)
-        out.append((pos, frame, kind, line))
+            self.report.add('!abs', 0, line, (frame, kind))
+        self.report.add('direct-ok' if ok else 'direct-missing', 1, line)
+        self._put(pos, frame, kind, line)
 
+    @staticmethod
     def resolved(s):
         return s.loose is not None or bool(s.archives)
 
-    def joined(s, frame, pos):
+    def joined(self, s, frame, pos):
         """A line of the walk itself (a probe, the resolving open): the lookup's line moves to it. After resolution
         (s.loose or s.archives set) folds call nothing: they never move the line, set gap or spans-frames."""
         s.last_frame, s.last_pos = frame, pos
         if s.gap is not None:
-            report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}', (frame, s.kind))
+            self.report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}', (frame, s.kind))
             s.gap = None
 
-    for pos, (frame, kind, text) in enumerate(lines):
+    def feed(self, frame, kind, text):
+        """One line of the log, in order. Live: the derived lines it made final, [(frame, kind, line)]."""
+        pos = self.pos
+        self.pos += 1
+        self._feed(pos, frame, kind, text)
+        if not self.live:
+            return []
+        new, self.new = self.new, []
+        return new
+
+    def _feed(self, pos, frame, kind, text):
+        report, cur = self.report, self.cur
         m = _OPEN.match(text)
         if not m:
             if text.startswith('CreateFile'):
                 report.add('!unparsed', 1, text, (frame, kind))
-                close(kind)                     # an open all the same: it ends a fold
+                self.close(kind)                # an open all the same: it ends a fold
             if parse_event(text) is not None:
                 report.add('logged', 0, text)
-                if logged == 'drop':
-                    continue
-            elif kind in cur and cur[kind].gap is None and not resolved(cur[kind]):
+                if self.logged == 'drop':
+                    return
+            elif kind in cur and cur[kind].gap is None and not self.resolved(cur[kind]):
                 cur[kind].gap = text            # a walk interrupted (a resolved lookup's fold ignores other lines)
-            out.append((pos, frame, kind, text))
-            continue
+            self._put(pos, frame, kind, text, derived=False)
+            return
         path, access, _, res = m.groups()
         ok = res == 'ok'
         s = cur.get(kind)
         if 'W' in access:
-            close(kind)
-            src = src_of(path)
-            out.append((pos, frame, kind, f'write: {src} = {res}'))
-            report.add('write', 1, out[-1][3])
+            self.close(kind)
+            src = self.src_of(path)
+            line = f'write: {src} = {res}'
+            self._put(pos, frame, kind, line)
+            report.add('write', 1, line)
             if src.startswith('abs:'):
-                report.add('!abs', 0, out[-1][3], (frame, kind))
-            continue
-        key = path_key(path)
+                report.add('!abs', 0, line, (frame, kind))
+            return
+        key = self.path_key(path)
         # a fold: the path the lookup resolved `= ok`, again (before the `.\` rule: an exe-folder hit's re-open)
-        if s is not None and ok and s.loose is not None and key == path_key(s.loose):
+        if s is not None and ok and s.loose is not None and key == self.path_key(s.loose):
             s.reopens += 1                      # a fold: the line stays at the resolution
-            continue
-        if s is not None and ok and s.archives and key == path_key(s.archives[-1]):
+            return
+        if s is not None and ok and s.archives and key == self.path_key(s.archives[-1]):
             s.archives.append(path)             # a fold: the line stays at the first archive open
-            continue
+            return
         if path.startswith('.\\'):
-            close(kind)
+            self.close(kind)
             s = cur[kind] = Lookup(path[2:], frame, kind, pos)
             s.probes = 1
             if ok:
                 s.loose = path
-            continue
+                self.resolved_now(s)
+            return
         if (s is not None and s.loose is None and not s.archives and s.probes < len(SEARCH)
-                and key in probe_keys(s)):
+                and key in self.probe_keys(s)):
             if ok and s.probes == len(SEARCH) - 1:
                 # `= ok` where a missing walk's 15th probe would be: impossible in retail (client\output is probed,
                 # and would have been found, at 12). Not absorbed: the lookup closes missing, the open is direct.
                 report.add('!ok-after-walk', 0, f'{s.name} @{frame}: {path} = ok', (frame, kind))
                 s.full = True
-                close(kind)
-                direct(pos, frame, kind, path, ok)
-                continue
-            if key != probe_keys(s)[s.probes]:
+                self.close(kind)
+                self.direct(pos, frame, kind, path, ok)
+                return
+            if key != self.probe_keys(s)[s.probes]:
                 report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}', (frame, kind))
             s.probes += 1
-            joined(s, frame, pos)
+            self.joined(s, frame, pos)
             if ok:
                 s.loose = path
-            continue
+                self.resolved_now(s)
+            elif s.probes == len(SEARCH):
+                self.resolved_now(s)            # the walk is complete: missing
+            return
         if (s is not None and ok and s.loose is None and not s.archives and s.probes == MIX_PROBES
-                and is_archive(src_of(path), mix_only=True)):
+                and is_archive(self.src_of(path), mix_only=True)):
             s.archives.append(path)
-            joined(s, frame, pos)
-            continue
-        close(kind)
-        if is_archive(src_of(path)):
-            if is_archive(src_of(path), mix_only=True):
+            self.joined(s, frame, pos)
+            self.resolved_now(s)
+            return
+        self.close(kind)
+        if is_archive(self.src_of(path)):
+            if is_archive(self.src_of(path), mix_only=True):
                 report.add('!archive-outside-lookup', 1, f'@{frame} {path} = {res}', (frame, kind))
             else:
                 report.add('mount', 1, f'@{frame} {path} = {res}')
-            continue
-        direct(pos, frame, kind, path, ok)
-    for kind in list(cur):
-        close(kind)
-    content.save()
-    out.sort(key=lambda t: t[0])
-    return [(f, k, t) for _, f, k, t in out]
+            return
+        self.direct(pos, frame, kind, path, ok)
+
+    def finish(self):
+        """Close every open lookup. Batch: every line, the CreateFileA lines replaced, [(frame, kind, text)] in the
+        log's order. Live: the derived lines that became final in closing."""
+        for kind in list(self.cur):
+            self.close(kind)
+        self.content.save()
+        if self.live:
+            new, self.new = self.new, []
+            return new
+        self.out.sort(key=lambda t: t[0])
+        return [(f, k, t) for _, f, k, t in self.out]
+
+
+def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
+    """[(frame, kind, text)] with the CreateFileA lines replaced by load and write lines (module doc). logged:
+    'keep' passes a client's own load / write lines through, 'drop' leaves them out (both counted)."""
+    t = Translator(content, report, logged, roots)
+    for frame, kind, text in lines:
+        t.feed(frame, kind, text)
+    return t.finish()
+
+
+class Live:
+    """e2e's derivation as the `proxy` source's lines come (contract 1.2 appendix C, 5): feed() each line (its
+    frame, its thread kind, its text without the stamp) and get the load and write lines that became final with it
+    (Translator live), until the caller takes the run as binding (b) (to_logged(): e2e.Events decides it, once, at
+    the client's first frame-thread `load: ` / `write: ` line; a real-time thread's (`@N/t`) never decides it, its
+    frame varying run to run; appendix A, "File events (interim declaration)"). From there on its CreateFileA lines
+    are neither derived nor matched as load events (O-EVT-3); lines derived before it stay. A client's own load /
+    write lines fed before the switch are left out (counted `logged`), never derived from nor a gap in a walk. No
+    game data is read: SIZE and HASH are `? ?` (a scenario pattern matches NAME, the result and SRC).
+
+    Order: the lines come in the order each became final, the batch translation's in the order of the line each is
+    put at. The two differ only where a lookup never resolves (`!missing-partial`, given when another open of its
+    kind ends it) while another thread kind's line is final in between: both are anomalies, reported; none in the
+    91 runs of the store (loadevents_proof.py f)."""
+
+    def __init__(self, roots=()):
+        self.report = Report()
+        self.translator = Translator(NoContent(), self.report, 'drop', roots, live=True)
+        self.binding = 'derived'
+        self.logged_at = None                   # (frame, line) of the switch to binding (b)
+
+    def to_logged(self, frame=None, line=None):
+        """The run is binding (b) from here on (the caller's decision): nothing more is derived."""
+        if self.binding != 'logged':
+            self.binding, self.logged_at = 'logged', (frame, line)
+
+    def feed(self, frame, kind, text):
+        if self.binding == 'logged':
+            return []
+        return self.translator.feed(frame, kind, text)
+
+    def summary(self):
+        """One line for e2e.log: the binding, what was derived, any anomaly (never silent): the failing ones apart
+        from `!abs` (INFO_ANOMALIES: reported, compared by the last component, O-EVT-1)."""
+        rep = self.report
+        n = sum(v for k, v in rep.counts.items() if k != 'logged')
+        how = (f'the client logs its own (binding (b)) from frame {self.logged_at[0]}; derived before it'
+               if self.binding == 'logged' else 'derived from the CreateFileA lines (binding (a))')
+        bad = rep.anomalies(failing=True)
+        info = {k: v for k, v in rep.anomalies().items() if k in INFO_ANOMALIES}
+        return (f'load events: {how}: {n} lookups, opens and writes'
+                + (f'; ANOMALIES {dict(sorted(bad.items()))} (lookups the derivation could not follow; without --det the '
+                   f'log has no thread kinds, so the loader\'s probes interleave with the main thread\'s)' if bad else '')
+                + (f'; reported {dict(sorted(info.items()))} (absolute paths, compared by their last component)'
+                   if info else ''))
 
 
 def stamps_path(run):

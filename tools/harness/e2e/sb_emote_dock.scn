@@ -23,7 +23,7 @@ shot dock_emote_list
 click gadget emote.bow
 expect-event antprox 'received AVATAR_EMOTE\b' within 10
 expect-event antprox 'sent AVATAR_EMOTE_RESPONSE' within 10
-expect-event proxy 'AMDEFAULTSKEL\.ABANIM00-46' within 5
+expect-event proxy '^load: .*AMDEFAULTSKEL\.ABANIM00-46' within 5
 alive 1
 shot dock_emote_bow
 alive 5

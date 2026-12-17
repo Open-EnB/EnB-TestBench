@@ -17,7 +17,7 @@ wait-quiet proxy 1.0 within 20
 # the reply that opens trade
 click 507,878
 wait-event antprox 'sent ITEM_BASE' within 20
-wait-event proxy 'fa_ce02a\.ini' within 40
+wait-event proxy '^load: .*fa_ce02a\.ini = ' within 40
 wait-quiet proxy 1.0 within 20
 shot vendor_trade
 # the vendor list drew its rows: the first and the fifth row's 'Cost: N each' (retail 2026-11-24: 209 / 242 ink)
