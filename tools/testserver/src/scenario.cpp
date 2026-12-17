@@ -231,6 +231,19 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
         s.recordings.push_back(RecordingSpec{id, resolve_path(root, file)});
     }
+    const auto conversation = ini.get_string("Conversation", "File");
+    if (!conversation.empty()) {
+        s.conversation = resolve_path(root, conversation);
+        s.replay_log_format = true; // 'received NAME' / 'sent NAME': the live scenarios' steps match it
+        std::string list = ini.get_string("Conversation", "Chatter");
+        std::replace(list.begin(), list.end(), ',', ' ');
+        std::istringstream ops(list);
+        std::string op;
+        while (ops >> op) {
+            s.chatter.push_back(static_cast<std::uint16_t>(std::stoul(op, nullptr, 16)));
+        }
+        s.lookahead = ini.get_int("Conversation", "Lookahead", 8);
+    }
     std::sort(s.recordings.begin(), s.recordings.end(),
               [](const RecordingSpec &a, const RecordingSpec &b) { return a.id < b.id; });
     return s;

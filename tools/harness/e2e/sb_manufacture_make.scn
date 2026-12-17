@@ -10,19 +10,19 @@ key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/createitem 1381 1'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
 wait-quiet proxy 1.0 within 20
 key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/createitem 1399 1'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
 wait-quiet proxy 1.0 within 20
 key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/createitem 1435 1'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
 wait-quiet proxy 1.0 within 20
 walk-to -47,30
 walk-to -44,38

@@ -20,6 +20,7 @@
 // for the client to see it all in its sockets before it reads them. The account login (authlogin.dll's HTTP) is
 // served at once in every mode.
 #include "clock.h"
+#include "conv_controller.h"
 #include "cord_service.h"
 #include "msglog.h"
 #include "playback.h"
@@ -210,6 +211,9 @@ public:
             handle_sector(peer, op, payload);
         };
         sector_.on_closed = [this](CordPeer &peer) {
+            if (conv_) {
+                conv_->on_peer_closed(peer);
+            }
             if (use_replay()) {
                 replay_.on_peer_closed(peer);
             }
@@ -217,6 +221,26 @@ public:
     }
 
     bool load_replay(std::string &error) { return !use_replay() || replay_.load_catalog(error); }
+
+    // [Conversation] File: the recorded conversation the sector plays (conversation.h); false and the error when it
+    // cannot be read
+    bool load_conversation(std::string &error) {
+        if (scenario_.conversation.empty()) {
+            return true;
+        }
+        if (!conv_script_.load(scenario_.conversation, error)) {
+            return false;
+        }
+        for (const auto op : scenario_.chatter) {
+            conv_script_.add_chatter(op);
+        }
+        conv_script_.set_lookahead(static_cast<std::size_t>(std::max(0, scenario_.lookahead)));
+        set_opcode_names(conv_script_.names());
+        conv_.emplace(clock_, log_, sector_, conv_script_);
+        return true;
+    }
+
+    [[nodiscard]] std::size_t conversation_sessions() const { return conv_ ? conv_script_.sessions().size() : 0; }
 
     ~Server() {
         close_socket(auth_);
@@ -288,6 +312,9 @@ public:
             if (use_replay()) {
                 replay_.tick();
             }
+            if (conv_) {
+                conv_->tick();
+            }
             master_.pump();
             sector_.pump();
         }
@@ -305,6 +332,9 @@ public:
             sector_.serve(reads);
             if (use_replay()) {
                 replay_.tick();
+            }
+            if (conv_) {
+                conv_->tick();
             }
         }
         if (FD_ISSET(control_, &reads)) {
@@ -363,6 +393,9 @@ public:
     void finish_sync() {
         if (use_replay()) {
             replay_.tick();
+        }
+        if (conv_) {
+            conv_->tick();
         }
         master_.pump();
         sector_.pump();
@@ -679,6 +712,10 @@ private:
     [[nodiscard]] bool use_replay() const { return scenario_.home_world || !scenario_.recordings.empty(); }
 
     void handle_sector(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        if (conv_) {
+            conv_->on_packet(peer, op, payload);
+            return;
+        }
         if (use_replay()) {
             switch (static_cast<enb::PacketOpcode>(op)) {
             case enb::PacketOpcode::login:
@@ -857,6 +894,8 @@ private:
     CordService master_;
     CordService sector_;
     ReplayController replay_;
+    ConversationScript conv_script_;
+    std::optional<ConversationController> conv_;
     SOCKET control_ = INVALID_SOCKET;
     std::vector<TextConnection> http_;
     std::vector<TextConnection> controls_;
@@ -956,7 +995,7 @@ int run(int argc, char **argv) {
     TestClock clock;
     MessageLog log(clock, o.log);
     Server server(o, clock, log, *scenario, *key);
-    if (!server.load_replay(error)) {
+    if (!server.load_replay(error) || !server.load_conversation(error)) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
     }
@@ -1003,7 +1042,10 @@ int run(int argc, char **argv) {
                             std::to_string(o.master_port) + " (data " + std::to_string(o.master_data_port) + "), sector " +
                             std::to_string(o.sector_port) + " (data " + std::to_string(o.sector_data_port) + "), control " + std::to_string(o.control_port) +
                             ", pace " + o.pace +
-                            (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages"));
+                            (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages") +
+                            (server.conversation_sessions() ? ", a recorded conversation of " +
+                                                                  std::to_string(server.conversation_sessions()) + " sector session(s)"
+                                                            : std::string()));
     if (!o.ready.empty()) {
         std::ofstream ready(o.ready, std::ios::binary);
         ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port

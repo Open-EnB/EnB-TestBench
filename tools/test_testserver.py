@@ -175,5 +175,73 @@ class MadeOnceTest(unittest.TestCase):
         self.assertFalse(os.path.exists(lock.dir))
 
 
+class ConvFromAntproxTest(unittest.TestCase):
+    """conv_from_antprox.py: an antprox-rs /DUMP log into a recorded conversation (docs/test-server.md section 12)."""
+    LOG = ('16/12/26 18:04:50.100 [ 1] Sending [0x0035] via UDP, 2 bytes: abcd\n'          # the master's, before LOGIN
+           '16/12/26 18:04:51.000 [ 1] Sending [0x0002] via UDP, 3 bytes: 010203\n'
+           '16/12/26 18:04:51.193 [ 1] Received [0x0034] for the client, 2 bytes: 0a0b\n'
+           '16/12/26 18:04:51.200 [ 1] Sending [0x2021] via UDP, 1 bytes: 00\n'           # antprox's own: left out
+           '16/12/26 18:04:52.000 [ 1] some other line\n'
+           '16/12/26 18:04:53.500 [ 1] Received [0x0005] for the client, 0 bytes: \n'
+           '16/12/26 18:05:00.000 [ 1] Sending [0x0002] via UDP, 1 bytes: ff\n'
+           '16/12/26 18:05:00.050 [ 1] Received [0x0004] for the client, 1 bytes: 01\n')
+
+    def test_sessions_times_names(self):
+        import conv_from_antprox
+        sessions = conv_from_antprox.parse(io.StringIO(self.LOG), {2: 'LOGIN', 0x34: 'CLIENT_SET_TIME', 5: 'START'})
+        self.assertEqual(len(sessions), 2)
+        self.assertEqual(sessions[0]['messages'], [(0, 'c>s', 2, 'LOGIN', '010203'),
+                                                   (193, 's>c', 0x34, 'CLIENT_SET_TIME', '0a0b'),
+                                                   (2500, 's>c', 5, 'START', '')])
+        self.assertEqual(sessions[1]['messages'][1], (50, 's>c', 4, 'OP_0004', '01'))
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'x.conv')
+            conv_from_antprox.write(sessions, out, 'log')
+            text = open(out).read()
+        self.assertTrue(text.startswith('conv 1\nsource log\nsession antprox#1 0\n0 c>s 0x0002 LOGIN 010203\n'))
+        self.assertIn('2500 s>c 0x0005 START -\n', text)
+
+    def test_size_mismatch_refused(self):
+        import conv_from_antprox
+        with self.assertRaises(ValueError):
+            conv_from_antprox.parse(['16/12/26 18:04:51.000 [ 1] Sending [0x0002] via UDP, 3 bytes: 0102\n'])
+
+
+class SlotsFromDbTest(unittest.TestCase):
+    """slots_from_db.py: a character's net7_user rows as a [SlotN] section, as Net-7's AccountManager reads them."""
+    SQL = ("INSERT INTO `avatar_info` (`avatar_id`, `account_id`, `slot`, `sector`, `galaxy`, `count`, `admin`, "
+           "`combat`, `explore`, `trade`, `engine_trail_type`) VALUES (6,1,0,10701,1,5,100,50,40,30,NULL);\n"
+           "INSERT INTO `avatar_data` (`avatar_id`, `first_name`, `last_name`, `type`, `version`, `race`, `prof`, "
+           "`gender`, `mood`, `personality`, `nlp`, `body`, `pants`, `head`, `hair`, `ear`, `goggle`, `beard`, "
+           "`weapon_hip`, `weapon_unique`, `weapon_back`, `head_texture`, `tattoo_texture`, `tattoo_X`, `tattoo_Y`, "
+           "`tattoo_Z`, " + ', '.join(f'`{p}_{c}`' for p in ('hair', 'beard', 'eye', 'skin', 'shirt_p', 'shirt_s',
+                                                              'pants_p', 'pants_s') for c in 'HSV') +
+           ", `shirt_p_metal`, `shirt_s_metal`, `pants_p_metal`, `pants_s_metal`, `height_weight_0`, "
+           "`height_weight_1`, `height_weight_2`, `height_weight_3`, `height_weight_4`) VALUES (6,'Zan''or','',0,2,1,"
+           "2,0,0,0,0,0,2,0,1,4,1,2,0,0,0,1,13,0.94,0.02,0.8," + ','.join(['0.5'] * 24) + ",2,2,0,2,0,0.27,0.73,0,0);\n")
+
+    def test_slot_section(self):
+        import slots_from_db
+        info = slots_from_db.rows(self.SQL, 'avatar_info')[0]
+        data = slots_from_db.rows(self.SQL, 'avatar_data')[0]
+        self.assertEqual(data['first_name'], "Zan'or")
+        text = slots_from_db.slot_section(info, data)
+        for line in ('[Slot0]', 'Id=6', 'Sector=10701', "SectorName=Jove's Fury", 'LevelExplore=40', 'Race=1',
+                     'Profession=2', 'TattooOffset=0.94,0.02,0.8', 'HairColor=0.5,0.5,0.5', 'PantsSecondaryMetal=2',
+                     'BodyWeight=0,0.27,0.73,0,0', 'TicketToSector=10701'):
+            self.assertIn(line + '\n', text)
+
+
+class ConversationScriptTest(unittest.TestCase):
+    """The recorded conversation's script in C++ (testserver_conv_test: conversation.cpp's own checks), when built."""
+
+    def test_conv_test_binary(self):
+        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_conv_test.exe')
+        if not os.path.isfile(exe):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

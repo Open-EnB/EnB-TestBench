@@ -1,5 +1,7 @@
 #include "msglog.h"
 
+#include <map>
+
 namespace testserver {
 MessageLog::MessageLog(const TestClock &clock, const std::string &path) : clock_(clock) {
     if (!path.empty()) {
@@ -27,7 +29,23 @@ std::string hex(std::span<const std::uint8_t> bytes) {
     return out;
 }
 
+namespace {
+std::map<std::uint16_t, std::string> &extra_names() {
+    static std::map<std::uint16_t, std::string> names;
+    return names;
+}
+} // namespace
+
+void set_opcode_names(const std::map<std::uint16_t, std::string> &names) {
+    for (const auto &[op, name] : names) {
+        extra_names()[op] = name;
+    }
+}
+
 std::string opcode_name(std::uint16_t opcode) {
+    if (const auto it = extra_names().find(opcode); it != extra_names().end()) {
+        return it->second;
+    }
     switch (opcode) {
     case 0: return "VERSION_REQUEST";
     case 1: return "VERSION_RESPONSE";

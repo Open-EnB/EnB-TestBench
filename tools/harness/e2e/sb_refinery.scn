@@ -36,7 +36,7 @@ wait-quiet proxy 0.5 within 10
 text '/createitem 2842 5'
 key 0x0D
 # a slash command goes out as CLIENT_CHAT (with an AVATAR_EMOTE); the server answers 'Item 2842 Created 5'
-expect-event antprox 'received CLIENT_CHAT$' within 10
+expect-event antprox 'received CLIENT_CHAT\b' within 10
 wait-event antprox 'sent MESSAGE_STRING' within 10
 wait-quiet proxy 2.0 within 20
 walk-to -31,12

@@ -28,90 +28,90 @@ include _login_space
 # the thrust gadget's upper half: forward, then again: stop
 pose-mark
 click 640,878
-expect-event antprox 'received MOVE$' within 10
+expect-event antprox 'received MOVE\b' within 10
 alive 3
 expect-pose forward 300
 shot gadget_forward
 click 640,878
-expect-event antprox 'received MOVE$' within 10
+expect-event antprox 'received MOVE\b' within 10
 alive 4
 # the gadget's lower half: reverse, then again: stop
 pose-mark
 click 640,968
-expect-event antprox 'received MOVE$' within 10
+expect-event antprox 'received MOVE\b' within 10
 alive 4
 expect-pose back 100
 shot gadget_reverse
 click 640,968
-expect-event antprox 'received MOVE$' within 10
+expect-event antprox 'received MOVE\b' within 10
 alive 4
 # A held: forward; Z held: reverse
 pose-mark
 hold 0x41 for 3
-expect-event antprox 'received MOVE$' within 5
+expect-event antprox 'received MOVE\b' within 5
 expect-pose forward 300
 alive 3
 pose-mark
 hold 0x5A for 4
-expect-event antprox 'received MOVE$' within 5
+expect-event antprox 'received MOVE\b' within 5
 expect-pose back 100
 alive 3
 # the arrow keys: turn left, right; tilt up, down
 pose-mark
 hold 0x25 for 1.5
-expect-event antprox 'received TURN$' within 5
+expect-event antprox 'received TURN\b' within 5
 expect-pose left 10
 pose-mark
 hold 0x27 for 1.5
-expect-event antprox 'received TURN$' within 5
+expect-event antprox 'received TURN\b' within 5
 expect-pose right 10
 pose-mark
 hold 0x26 for 1.5
-expect-event antprox 'received TILT$' within 5
+expect-event antprox 'received TILT\b' within 5
 expect-pose up 10
 pose-mark
 hold 0x28 for 1.5
-expect-event antprox 'received TILT$' within 5
+expect-event antprox 'received TILT\b' within 5
 expect-pose down 10
 shot arrows
 # the right button held: the nose follows the pointer left, right, up, down
 pose-mark
 rdrag 240,512 for 2
-expect-event antprox 'received TURN$' within 5
+expect-event antprox 'received TURN\b' within 5
 expect-pose left 30
 pose-mark
 rdrag 1040,512 for 2
-expect-event antprox 'received TURN$' within 5
+expect-event antprox 'received TURN\b' within 5
 expect-pose right 30
 pose-mark
 rdrag 640,212 for 2
-expect-event antprox 'received TILT$' within 5
+expect-event antprox 'received TILT\b' within 5
 expect-pose up 20
 pose-mark
 rdrag 640,812 for 2
-expect-event antprox 'received TILT$' within 5
+expect-event antprox 'received TILT\b' within 5
 expect-pose down 20
 shot steered
 # the nearest nav point as the target, then warp to it
-key 0x57 until antprox 'sent SET_TARGET$' every 1.5 within 15
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 shot nav_nearest
 # the target panel's >>: the next target, twice
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 shot nav_next1
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 shot nav_target
 pose-mark
 key 0x51
-expect-event antprox 'received WARP$' within 10
+expect-event antprox 'received WARP\b' within 10
 # in the warp: the ship's distortion and the slipstream around it (warp_tun01a-c.w3d, pwarp01-04.w3d, sw_warp*.dds)
 alive 3
 shot warping_3s
 alive 5
 shot warping_8s
-wait-event antprox 'sent WARP_INDEX$' within 90
+wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 shot warped
 expect-no CRASH

@@ -28,7 +28,7 @@ text '/wormhole 2295'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_2295
@@ -39,7 +39,7 @@ text '/wormhole 1309'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_1309
@@ -50,7 +50,7 @@ text '/wormhole 3595'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_3595
@@ -61,7 +61,7 @@ text '/wormhole 3679'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_3679
@@ -72,7 +72,7 @@ text '/wormhole 4195'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_4195
@@ -83,7 +83,7 @@ text '/wormhole 2409'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_2409
@@ -94,7 +94,7 @@ text '/wormhole 1493'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_1493
@@ -105,7 +105,7 @@ text '/wormhole 2290'
 key 0x0D
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
-wait-event antprox 'received START_ACK$' within 180
+wait-event antprox 'received START_ACK\b' within 180
 wait-quiet proxy 1.5 within 60
 alive 3
 shot surface_2290

@@ -20,13 +20,13 @@ key 0x0D
 wait-quiet proxy 0.5 within 10
 text '/createmob 1993'
 key 0x0D
-expect-event antprox 'received CLIENT_CHAT$' within 10
-wait-event antprox 'sent CREATE$' within 15
-wait-event antprox 'sent RELATIONSHIP$' within 15
+expect-event antprox 'received CLIENT_CHAT\b' within 10
+wait-event antprox 'sent CREATE\b' within 15
+wait-event antprox 'sent RELATIONSHIP\b' within 15
 shot mob_created
 # E again until the client asks: right after the CREATE it may not yet know the mob (run 231808 sent nothing)
-key 0x45 until antprox 'received REQUEST_TARGET$' every 1.5 within 20
-wait-event antprox 'sent SET_TARGET$' within 10
+key 0x45 until antprox 'received REQUEST_TARGET\b' every 1.5 within 20
+wait-event antprox 'sent SET_TARGET\b' within 10
 shot mob_targeted
 # the hotbar as the client data's shortcut.ini (ClientPOC's, copied afresh into every instance) has it, clicked as the
 # recording clicked its slot: 1-3 three weapons, slot 4 Biocessation (organic targets only), slot 5 Enrage Group, 6
@@ -35,14 +35,14 @@ shot mob_targeted
 # PRIORITY_MESSAGE, the client's message line, and no effect; sp_warp's slot 5 is answered so too). Each click is
 # repeated until the client sends SKILL_ABILITY (store .staging run 005451: one click 0.2 s after SET_TARGET sent
 # nothing), then the server's answer, an effect or the message, is waited for
-click 790,960 until antprox 'received SKILL_ABILITY$' every 2 within 12
-wait-event antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)$' within 15
+click 790,960 until antprox 'received SKILL_ABILITY\b' every 2 within 12
+wait-event antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)\b' within 15
 # the shot 1 s after the answer (2026-11-25 CS: shot at once, ours drew the PRIORITY_MESSAGE's text a frame later)
-wait-since antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)$' 1
+wait-since antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)\b' 1
 shot skill_slot4
-click 865,960 until antprox 'received SKILL_ABILITY$' every 2 within 12
-wait-event antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)$' within 15
-wait-since antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)$' 1
+click 865,960 until antprox 'received SKILL_ABILITY\b' every 2 within 12
+wait-event antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)\b' within 15
+wait-since antprox 'sent (OBJECT_EFFECT|PRIORITY_MESSAGE)\b' 1
 shot skill_slot5
 # the effects (brief CS2, c4): Rally and Repair Equipment from the PDA, as the recording dragged Hacking. The PDA
 # (the second button at the lower left), its Skills page, the list's down arrow until its end (30 clicks; Elanor's
@@ -98,30 +98,30 @@ wait-quiet proxy 0.5 within 10
 shot pda_dragged
 click 322,258
 wait-quiet proxy 1.0 within 20
-click 790,960 until antprox 'received SKILL_ABILITY$' every 2 within 20
-wait-event antprox 'sent OBJECT_EFFECT$' within 15
-wait-since antprox 'sent OBJECT_EFFECT$' 1
+click 790,960 until antprox 'received SKILL_ABILITY\b' every 2 within 20
+wait-event antprox 'sent OBJECT_EFFECT\b' within 15
+wait-since antprox 'sent OBJECT_EFFECT\b' 1
 shot skill_rally
-click 865,960 until antprox 'received SKILL_ABILITY$' every 2 within 20
-wait-event antprox 'sent OBJECT_EFFECT$' within 15
-wait-since antprox 'sent OBJECT_EFFECT$' 1
+click 865,960 until antprox 'received SKILL_ABILITY\b' every 2 within 20
+wait-event antprox 'sent OBJECT_EFFECT\b' within 15
+wait-since antprox 'sent OBJECT_EFFECT\b' 1
 shot skill_repair
 key 0x46
-expect-event antprox 'received ACTION$' within 10
-wait-event antprox 'sent CLIENT_DAMAGE$' within 30
+expect-event antprox 'received ACTION\b' within 10
+wait-event antprox 'sent CLIENT_DAMAGE\b' within 30
 shot fighting
-wait-event antprox 'sent POINT_EFFECT$' within 180
-wait-event antprox 'sent CREATE$' within 15
+wait-event antprox 'sent POINT_EFFECT\b' within 180
+wait-event antprox 'sent CREATE\b' within 15
 wait-quiet proxy 1.0 within 30
 shot mob_destroyed
 # the first press: the client sends REQUEST_TARGET at once (sp_combat's runs: 0.04-0.07 s after the key); the
 # server's SET_TARGET and VERB_UPDATE follow; the shot 1 s after the verbs (the target window's name and range)
-key 0x4E until antprox 'received REQUEST_TARGET$' every 2 within 10
-wait-event antprox 'sent VERB_UPDATE$' within 10
-wait-since antprox 'sent VERB_UPDATE$' 1
+key 0x4E until antprox 'received REQUEST_TARGET\b' every 2 within 10
+wait-event antprox 'sent VERB_UPDATE\b' within 10
+wait-since antprox 'sent VERB_UPDATE\b' 1
 shot next_target_1
-key 0x4E until antprox 'received REQUEST_TARGET$' every 2 within 10
-wait-event antprox 'sent VERB_UPDATE$' within 10
-wait-since antprox 'sent VERB_UPDATE$' 1
+key 0x4E until antprox 'received REQUEST_TARGET\b' every 2 within 10
+wait-event antprox 'sent VERB_UPDATE\b' within 10
+wait-since antprox 'sent VERB_UPDATE\b' 1
 shot next_target_2
 expect-no CRASH

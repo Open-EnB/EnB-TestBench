@@ -12,23 +12,23 @@ name: space: dock at Jove's Fury and launch again (SP-03)
 timeout: 480
 messages: on
 include _login_space
-key 0x57 until antprox 'sent SET_TARGET$' every 1.5 within 15
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
-click 1248,987 until antprox 'sent SET_TARGET$' every 1.5 within 15
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 shot station_target
 key 0x51
-expect-event antprox 'received WARP$' within 10
-wait-event antprox 'sent WARP_INDEX$' within 120
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 120
 wait-quiet proxy 1.0 within 20
 shot at_station
-click 1238,672 until antprox 'received ACTION$' every 3 within 60
-expect-event antprox 'sent CAMERA_CONTROL$' within 10
-wait-since antprox 'sent CAMERA_CONTROL$' 2.5
+click 1238,672 until antprox 'received ACTION\b' every 3 within 60
+expect-event antprox 'sent CAMERA_CONTROL\b' within 10
+wait-since antprox 'sent CAMERA_CONTROL\b' 2.5
 shot dock_2s5
 wait-event antprox 'sent SERVER_HANDOFF' within 30
 wait-event msg 'Changing room from -1 to 0' within 120
@@ -48,9 +48,9 @@ wait-event antprox 'received STARBASE_REQUEST' within 30
 wait-event antprox 'sent SERVER_HANDOFF' within 60
 move 1000,880
 wait-event antprox 'received START_ACK' within 120
-wait-event antprox 'sent CAMERA_CONTROL$' within 30
-wait-since antprox 'sent CAMERA_CONTROL$' 1
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
+wait-since antprox 'sent CAMERA_CONTROL\b' 1
 shot launched_1s
-wait-since antprox 'sent CAMERA_CONTROL$' 6
+wait-since antprox 'sent CAMERA_CONTROL\b' 6
 shot launched
 expect-no CRASH
