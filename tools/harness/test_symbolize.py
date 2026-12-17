@@ -24,6 +24,14 @@ class StackAtTests(unittest.TestCase):
         self.assertEqual(head, "stackat frame 250 draw 6 set 0 (after draw 5, is the draw's world):")
         self.assertEqual(frames, [(0x401010, 0, None), (0x401120, 0x18, 0x401000)])
 
+    def test_probe_line_read(self):
+        line = ('frame 4714 at 0097E530 ecx 1D2E0F00 args 0019fb28 0019fb18 z ecx+E8="JTtrail" m ecx+8C=00000032 (7e-44)'
+                ' cw 027F pc 53 rc nearest thread 13284 (main) ra 0097E3F6 (client.exe+0x57E3F6)'
+                ' stack: 0097E3F6+0>? 00401120+18>00401000\n')
+        head, frames = symbolize.stackat_line(line)
+        self.assertEqual(head, 'frame 4714 at 0097E530')
+        self.assertEqual(frames, [(0x97E3F6, 0, None), (0x401120, 0x18, 0x401000)])
+
     def test_other_lines_are_not_stacks(self):
         self.assertIsNone(symbolize.stackat_line(' 395059515 stackat frame 250 draw 6: 1 world set(s) shown\n'))
         self.assertIsNone(symbolize.stackat_line(' 395059515 frame 250 texture matrix 0: 1 0\n'))

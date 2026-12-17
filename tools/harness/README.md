@@ -308,6 +308,25 @@ draws as `tex_<frame>_<pointer>.dds` (a DDS header and level 0 as the program se
 (fpuwatch.c) with `:Sn` logs stack argument n as a string, with `:Fn` the three floats it points to (bits and
 decimals: a `const Vector3 &`), at every hit up to 5000 lines, in `fpuwatch.log`. E.g. the HSV shift of each
 recoloured texture at `ENBAssetManager::Find_Texture(name, &hsv)`: retail `48CF90=6aff681b4caa0064a100000000:S1:F2`.
+**Probes anywhere, with member reads, x87 registers, callers and returns (2026-12-16, EnB-Next #37):** each
+`D3D8SHOT_FPUWATCH_AT` probe (`ADDR=BYTES`, with `D3D8SHOT_FPUWATCH=1`) takes more `:` options, all off unless
+written; any of them logs every hit (up to 20000 lines a probe, 16 probes), in `fpuwatch.log`:
+`:WFIRST-LAST` only in those frames (numbered as audio.jsonl's `f`); `:MEXPR` a DWORD as its bits and as a float,
+EXPR a base and `+HEX`/`-HEX` offsets each added then read through (`a1+60` = [arg1+0x60], `ecx+10+2C` =
+[[ecx+0x10]+0x2C], `esp+24` with esp as at the probed instruction, `ebp-14`, `esi` the register itself, `#BFAE3C+0`
+= [0xBFAE3C]); `:ZEXPR` the C string EXPR points to (an object's name); `:X` the x87 status word and each valid
+ST(i) as its 80 bits and value (what an `fcom` there compares); `:K` a stack scan of the callers (the word at esp,
+then the words above it that look like returns into the exe, `ADDR+OFF>TARGET` as `D3D8SHOT_STACK_AT`'s, named by
+`symbolize.py MAPFILE fpuwatch.log`); `:R` (at a function's entry) a `frame N ret ADDR eax .. edx .. st0 ..` line
+when it returns. ADDR need not be an entry: the stub saves the flags, the registers and the whole FPU/SSE state
+(FXSAVE, FNINIT for its own use, FXRSTOR), so a probe between two x87 instructions changes nothing; its BYTES must be
+whole position-independent instructions (no relative jump or call) that no other code jumps into past ADDR. E.g.
+retail's `WWAudioClass::Get_3D_Sample` compare of a playing sound's priority, with the candidates' priorities:
+`9F1752=d8542414dfe0:W31925-31935:Mesi:Mesp+10:Mesp+14:Mesp+24:Mesi+60:Mesi+64:X`.
+`python tools/harness/probelog.py show RUN [--at ADDR] [--frames A-B] [--field EXPR]` lists the hits (an 80-bit
+register's exact value and the float an `fstp dword` would store), `probelog.py fields RUN` what each probe logged
+(unit tests: `tools/harness/test_probelog.py`). Off, nothing is patched. Two detrun batches at once need
+`--instance` names of their own: the same name kills the other batch's clients.
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
 `PredictiveLODOptimizerClass::Optimize_LODs` (ww3d2 predlod.cpp) in those frames to `lodtrace.txt` in the run folder
 (`D3D8SHOT_LODTRACE_FILE=PATH` another file): at its entry the max_cost argument, TotalCost and NumObjects, then for

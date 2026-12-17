@@ -108,7 +108,13 @@
 **                   in force and the thread that set it. Unset: nothing
 **   D3D8SHOT_FPUWATCH_AT ADDR=BYTES[,...] (hex, with D3D8SHOT_FPUWATCH=1): the word, thread and arguments at the entry of
 **                   the program's function at ADDR, patched at CreateDevice where its code is BYTES exactly (fpuwatch.c).
-**                   Retail and a rebuilt exe can share one value: an address that does not match is left alone
+**                   Retail and a rebuilt exe can share one value: an address that does not match is left alone.
+**                   ADDR=BYTES:OPT:OPT... (2026-12-16, EnB-Next #37; fpuwatch.c's header has the details; all off
+**                   unless written): ':WFIRST-LAST' only those frames; ':MEXPR' a DWORD read through registers,
+**                   arguments or an absolute address ('a1+60', 'esp+24', 'ecx+10+2C', '#BFAE3C+0'); ':ZEXPR' a
+**                   string through a pointer; ':X' the x87 registers (80 bits); ':K' a stack scan of the callers;
+**                   ':R' the function's return (eax, edx, st0). ADDR may be any instruction boundary: the probe
+**                   saves and restores the whole FPU/SSE state. tools/harness/probelog.py reads the lines
 ** Output: d3d8shot.log, frame_NNNNN.bmp (24-bit), draws_NNNNN.bin.
 **
 ** The draw dump (D3D8SHOT_DUMP): every vertex and index buffer the program locks is shadowed (the
