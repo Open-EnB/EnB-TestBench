@@ -310,7 +310,7 @@ decimals: a `const Vector3 &`), at every hit up to 5000 lines, in `fpuwatch.log`
 recoloured texture at `ENBAssetManager::Find_Texture(name, &hsv)`: retail `48CF90=6aff681b4caa0064a100000000:S1:F2`.
 **Probes anywhere, with member reads, x87 registers, callers and returns (2026-12-16, EnB-Next #37):** each
 `D3D8SHOT_FPUWATCH_AT` probe (`ADDR=BYTES`, with `D3D8SHOT_FPUWATCH=1`) takes more `:` options, all off unless
-written; any of them logs every hit (up to 20000 lines a probe, 16 probes), in `fpuwatch.log`:
+written; any of them logs every hit (up to 20000 lines a probe, 16 probes, 32 `:M`/`:Z` reads each), in `fpuwatch.log`:
 `:WFIRST-LAST` only in those frames (numbered as audio.jsonl's `f`); `:MEXPR` a DWORD as its bits and as a float,
 EXPR a base and `+HEX`/`-HEX` offsets each added then read through (`a1+60` = [arg1+0x60], `ecx+10+2C` =
 [[ecx+0x10]+0x2C], `esp+24` with esp as at the probed instruction, `ebp-14`, `esi` the register itself, `#BFAE3C+0`

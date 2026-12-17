@@ -36,7 +36,7 @@
 **                                            FNINIT for its own use) and restores it (FXRSTOR) with the flags and
 **                                            registers, so a probe between two x87 instructions changes nothing:
 **                                            ':WFIRST-LAST' only in those frames (D3d8shot_Frame, as audio.jsonl's f)
-**                                            ':MEXPR' a DWORD as its bits and as a float. EXPR is a base, then
+**                                            ':MEXPR' (up to 32 :M and :Z) a DWORD as bits and float. EXPR: a base, then
 **                                            '+HEX' / '-HEX' offsets, each one added and then read through: 'a1+60'
 **                                            [arg1+0x60], 'ecx+10+2C' [[ecx+0x10]+0x2C], 'esp+24' [esp+0x24] (esp as at
 **                                            the probed instruction), 'esi' esi itself, '#BFAE3C+0' [0xBFAE3C]. Bases:
@@ -111,7 +111,7 @@ static DWORD			ProjTid = 0;
 #define PROBES			16
 #define PROBE_LINES		200
 #define PROBE_DEREF_LINES	20000	/* a probe with any ':' option logs every hit */
-#define PROBE_MEMS		16
+#define PROBE_MEMS		32
 #define PROBE_OFFS		4
 #define RET_DEPTH		64
 typedef struct {
