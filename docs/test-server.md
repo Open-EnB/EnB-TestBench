@@ -780,3 +780,39 @@ avatar (arrival, the same input in two runs).
 match, pass, repeat and surprise), `scenarios/live.ini` + `run.py`'s `live/NAME`, `conv_from_antprox.py`,
 `slots_from_db.py`, `tools/harness/framepilot.py`. The server's log is in the antreplay format ('received NAME' /
 'sent NAME'), so the live scenarios' steps match it as they matched antprox's named lines.
+
+**Two corrections from the first runs.**
+- *The entry goes at once.* Replayed at their recorded delays, LOGIN's replies arrived on the virtual clock later
+  than the client's load wanted them (their pacing was Net-7's packet pump on the real clock). The recorded entry, up
+  to START, is now sent at once, as section 5's world is; what follows START keeps its delays from START.
+- *The ticket is Net-7's bytes.* The client names its options file by the id it reads from its ticket
+  (`player117440576_options.ini`: Net-7 writes 0x40000007 big-endian, the client reads 0x07000040). `_login_space`
+  waits for that file, so the live account's tickets carry Net-7's bytes (`TicketCharacterId`, slots_from_db.py).
+  Before that, every sp_* run read `player73741831_options.ini` and failed at the login.
+
+### What is still not exact, attributed (2026-12-16)
+
+None of these comes from the test server: in each pair the server's log is the same line for line, time column
+included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the proxy's `input:` lines) are the same.
+
+1. **The station's avatars draw in one of two orders** (sb_buysell; 2 of 4 retail runs each way in the first runs,
+   client-exact too). In the shots where Zanor and an NPC both show, five draws (the two avatars' skins,
+   `ambodytex0000` / `ambodytex0400` from mixfile_art_14, and an environment map) come in another order. The pixels
+   are equal. The order is the skin renderer's visible texture categories
+   (`DX8SkinFVFCategoryContainer::Render`, ww3d2/dx8renderer.cpp: `Add_Render_Task` appends a category as its first
+   mesh renders), so it follows the order in which the scene visits the two avatars. That order varies between runs
+   with nothing outside the client varying. This is the census's open question ("scenes with many objects of one
+   kind ... stations with NPCs, where a sort by pointer would first show"), now shown. Not yet found: which container
+   orders the station's avatars.
+2. **Quiet waits anchored on the loader thread's file opens** (sb_talk, sp_warp's login under a loaded host). At the
+   login screen (frame 195/196) and when the talk window opens (frame 5040), the texture loader thread's
+   `CreateFileA` lines are stamped a frame apart from run to run (it runs on real time; the loader barrier gates
+   its *results*, not its file opens). `wait-quiet proxy` counts those lines, so its anchor moves (316 against 330;
+   5126 against 5132) and every step after it moves too. It shows mostly under load: in 96 runs with 9 clients on
+   the host, the login shot was at frame 967 in 95; with 13 clients (another builder's 4 beside these 9) it fell
+   anywhere from 899 to 976. A fix belongs in the proxy's quiet signature (main-thread lines only). It would move
+   the anchors of stored runs too, so it is left for review.
+3. **sp_flight's warp end**: the server's log (with time) and every input and anchor are equal in three runs, but
+   the `warped` shot (draw 7's world matrix, 0.70161 against 0.70182) and a music `pause` event (frame 11538, 11539,
+   11547) differ. Candidate: Miles' status and end-of-sound callbacks, still on real time (C-AUD-6, test-plan
+   section 2.2). Not proven.

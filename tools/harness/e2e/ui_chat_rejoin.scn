@@ -50,7 +50,7 @@ key enter
 alive 0.5
 text '/gen hi'
 key enter
-expect-event antprox 'via UDP, \d+ bytes: [0-9a-f]{16}0000070047656e6572616c02006869' within 10
+expect-event antprox '\d+ bytes(?::| on channel \d+ \|) [0-9a-f]{16}0000070047656e6572616c02006869' within 10
 expect-event antprox 'sent CLIENT_CHAT_EVENT' within 10
 wait-quiet proxy 1.0 within 15
 # General unticked, OK: type 7 'General', no third string (25 bytes); the options as they were
