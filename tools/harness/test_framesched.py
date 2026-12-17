@@ -136,6 +136,26 @@ class HoldTest(unittest.TestCase):
             self.s.release()
             self.assertEqual(self.limit(), 598)
 
+    def test_the_lease_runs_from_the_frame_checked(self):
+        """load-b (2026-12-16): quiet at 509 read with the client at 520, the client then held at 541 (the lease of
+        511) while e2e polled; leasing from the live frame gave 571, past the click's 569. A wait checks first and
+        leases from the frame it read before its poll"""
+        self.s.waited(330)
+        self.s.enter_wait()
+        self.assertEqual(self.limit(), 389)                 # no lease at the wait's entry: due() - 1 only
+        self.client_at(511)
+        self.s.release(seen=511)                            # not quiet yet
+        self.assertEqual(self.limit(), 541)
+        self.client_at(541)                                 # held there while e2e polls
+        self.s.waited(509)                                  # the check (read up to 520) found it: no lease first
+        self.assertEqual(self.limit(), 568)
+        self.s.leave_wait()
+        self.assertFalse(self.s.late(self.s.due()))
+        self.s.enter_wait()
+        self.client_at(568)
+        self.s.release(seen=560)
+        self.assertEqual(self.limit(), 590)                 # from the frame checked, not the live 568
+
     def test_the_limit_never_falls(self):
         with self.s.waiting():
             self.client_at(500)

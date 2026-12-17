@@ -686,6 +686,105 @@ lines retail's 80,318; `play1_entered` at frame 19947 and byte for byte retail's
 0 / 26: the matrices, particles and, in play1 and play1_windows and play6, the LOGIN's `Name` bytes (retail
 sends stale stack there) and play6's `SHIELDH1.WAV` end / stop order.
 
+## Lost devices, the loader's file opens and the file opens per frame (builder leaks, 2026-12-16)
+
+Open-EnB/EnB-TestBench #36 (quiet waits whose anchors moved under a loaded host), #42 (sp_flight's warp end) and
+gate G2a (file opens compared per frame). Runs under `.work/leaks/` and `.work/detrun/` of the
+`t3/fix-determinism-leaks` worktree; builder live's under `.work/p8/` of `t3/deterministic-live-scenarios`, probe37's
+`g3-1` under `.work/detrun/` of `t3/triage-a10`.
+
+### 1. What moved the anchors: a lost D3D device
+
+#36 read the scatter (the login shot at frames 899-976 with 13 clients on the host; sb_talk's talk window at
+5126 / 5132 / 5138) as the texture loader's `CreateFileA` lines stamped on real time. It is not. Every scattered run
+of builder live's 150 phase-8 runs, and probe37's `g3-1` (play1's later scenarios about 101 frames off), has a
+main-thread sleep of 1.7-2.2 s at one frame (`detclock_frames.txt` column 5; the census by caller):
+
+| Caller | What |
+|---|---|
+| `ThreadClass::Sleep_Ms` <- `DX8Wrapper::End_Scene+0x16A` (retail 0x9249FA), 200 ms | `Present` failed with D3DERR_DEVICELOST; `Unknown_Restore_Device` could not reset yet: "Sleep it not active" (ww3d2 dx8wrapper.cpp) |
+| `KernelClass::Run_One_Cycle+0xDC` (0x4438FC), 9-12 calls, 1500-2000 ms | the kernel's task-interval sleep: while the device is lost the focused task's Render is skipped, no Present comes, and the loop sleeps until the next task is due, once a cycle, for as long as the host keeps the device |
+
+Under the virtual clock every such sleep moved the clock, so the frames after it were other virtual moments: the
+login page's animation, sounds and the next quiet wait came on other frames (rep3: login shot 956 / 964 / 976 for
+967). The extra file opens at the frame after (rep3's 699 lines at @196: comp_bk06, fe_grid, mixfile_art_17 ...) are
+the client's reset reloading the login page's textures, not the loader.
+
+The host took the device, not one of the clients: the eight clients running at 20:42 (builder live's rep4 sb_talk
+and sp_flight, three each; probe37's `g3-1`, two) show the loss at the same real tick (411165937, the stamps' tick
+column), each at its own frame (5030 / 5032 / 5040, 11537 / 11538 / 11546, 21816 / 21863); rep3's 20:34 batch (nine
+clients) likewise. What the host did then is not known (no client of these batches changed the display mode or went
+fullscreen). It is not load: 16 CPU burners beside 8-10 clients (load-a, below) lost no device.
+
+**The loader's file opens are frame-exact.** The loader barrier holds the main thread at each Present (and before
+each clock-moving sleep or wait) until the loader is parked with its queue empty, and it runs before the proxy's
+frame count moves; so every open the loader makes for a task queued in frame F is stamped @F. The stamps now mark
+the thread (`@F/l` the loader, `@F/r` WWAudio's release thread, `@F/t` any other: d3d8shot.c `Log`, detclock.h
+`Detclock_Thread_Kind`): in every run of this section 2405 (sb_talk) and 4292 (sb_buysell) loader lines and no `t`
+line, the same per frame in every run.
+
+### 2. What changed
+
+- **The proxy waits a lost device out** (d3d8shot.c `Present_Failed`, `D3D8SHOT_LOSTWAIT`, on under the virtual
+  clock): a Present that fails with D3DERR_DEVICELOST polls TestCooperativeLevel (real time, the clock standing,
+  the watchdog told) until it no longer answers DEVICELOST, then returns the failure. The client resets in that
+  frame and never sleeps on it. Every failed Present and every Reset is a line in d3d8shot.log.
+- **A lost device is still real time let in**: the reset falls at the host's frame, and it changes what follows
+  (textures reloaded, texture serials, the stability line). detrun's health counts `device_lost`, so `baseline.py
+  capture` runs such a run again.
+- `D3D8SHOT_LOSE_AT=FRAME:MS` simulates one in a single client (a real loss strikes every client on the host).
+  sb_talk with a 2.5 s loss at frame 196 (the login page's second frame, as rep3's):
+
+| Runs | Loss | Login shot | Quiet anchors |
+|---|---|---|---|
+| load-a (no loss), 7 | - | 967 | 330 509 609 1406 1822 5138 5315 5551 |
+| lose-old, 2 (`D3D8SHOT_LOSTWAIT=0`: the old behaviour) | slept on | 961 | 315 494 603 1400 1816 5025 5217 5437 |
+| lose-new, 2 (the wait) | waited out (2515 ms, 123 polls), reset at 196 | 967 | 330 509 609 1406 1822 4988 5191 5390 |
+
+  With the wait nothing moves until the reset's consequences: at frames 197 and 220 the client reloads the login
+  page's textures (co0102nw.dds, comp_bk00.dds ...), and from the station on the sounds and the talk window come at
+  other frames. So the wait takes the host's real time out of the clock, and the health count takes the run out
+  of the comparison.
+
+**The loaded host's other leaks**, found by the same batch (load-a: sb_talk retail x8 at once, 16 CPU burners while
+they ran, the proxy of before; 10 of 28 pairs SAME; detrun's health caught each):
+- *a late step* (2 runs): `quiet at frame 509` decided with the client at 511, e2e slow, the client ran on to the
+  hold's limit 542 before `waited()`, and `waited()` took the lease again from there (542 + 30 = 572), past the
+  click's 569. Fixed (framesched.py): once a wait is satisfied the limit is the frame before the next step's, no
+  lease until the wait is left.
+- *a barrier given up* (1 run): one loader task took more than the barrier's 2 s. The loader and release barriers
+  now wait up to 30 s (`GIVEUP_MS`, detclock.c): a loaded host waits instead of letting real time in.
+- *two clients started in the same second* (one of load-a, one of p37a) both failed at `Server initialized`:
+  msglisten found port 10007 for its PID and reached another process's listener there. A FAIL, run again; not
+  fixed.
+
+### 3. #42: sp_flight's warp end
+
+The same lost device (rep4, the 20:42 event): the three runs slept 1701 ms at frames 11537, 11538 and 11546.
+WWAudio's delayed-release pass due at 202220 virtual ms (pass 75) then ran at the first Present past it in each
+run's shifted clock, 11537 / 11538 / 11546; that pass freed the voice line `1645_00J_021se.mp3` and
+`warpexit_06.wav`, which are the `pause` / `pause` / `close` events at 11538, 11539 and 11547; `expect-pose moved`
+saw the ship move at other frames and `warped` came at 11610 / 11636 / 11644 (draw 7's world matrix, the sky at
+another virtual time). C-AUD-6 (Miles' status and end-of-sound callbacks on real time) is not the cause and cannot
+be in this client: retail imports no `AIL_register_*_callback` and no `*_status` function (its only Miles
+callbacks are `AIL_set_file_callbacks`' file functions), and WWAudio ends a sound by its virtual play position
+(`AudibleSoundClass::Update_Play_Position`, timeGetTime); mss32log answers position, length and loop-count queries
+from the virtual clock.
+
+### 4. Gate G2a: file opens per frame
+
+`disccmp.py` compares the file opens of two sessions per frame as a multiset (`d3d8shot_stamps.log`'s
+`CreateFileA("...", ...) = ok|failed` lines; `t` lines apart). The order inside a frame varies (the loader and the
+main thread interleave: the default set's two stored retail runs order 80,318 opens differently inside frames
+12817, 17797, 19652 ...), which opens a frame has does not:
+
+| Pair | Per-frame multisets |
+|---|---|
+| stored retail pairs: default (80,318 opens), sb_talk, sp_flight, ts_account | equal at every frame |
+| load-a (16 burners, the proxy before): retail-2, 3, 5, 7, 8 against retail-1 | equal (retail-4, the late click at 569: from 572 on) |
+| p37b (sb_buysell x4) | equal |
+| builder live's rep (client-exact against retail): sb_talk, sp_flight, sp_warp | equal |
+
 ## The x87 control word (builder fpuwatch, 2026-12-16)
 
 `D3D8SHOT_FPUWATCH=1` (tools/harness/fpuwatch.c) logs the main thread's x87 control word. world_entry, retail and

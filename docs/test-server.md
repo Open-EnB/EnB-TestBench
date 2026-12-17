@@ -804,18 +804,28 @@ included, apart from LOGIN's masked bytes, and the inputs (e2e's frames, the pro
    with nothing outside the client varying. This is the census's open question ("scenes with many objects of one
    kind ... stations with NPCs, where a sort by pointer would first show"), now shown. Not yet found: which container
    orders the station's avatars.
-2. **Quiet waits anchored on the loader thread's file opens** (sb_talk, sp_warp's login under a loaded host). At the
-   login screen (frame 195/196) and when the talk window opens (frame 5040), the texture loader thread's
-   `CreateFileA` lines are stamped a frame apart from run to run (it runs on real time; the loader barrier gates
-   its *results*, not its file opens). `wait-quiet proxy` counts those lines, so its anchor moves (316 against 330;
-   5126 against 5132) and every step after it moves too. It shows mostly under load: in 96 runs with 9 clients on
-   the host, the login shot was at frame 967 in 95; with 13 clients (another builder's 4 beside these 9) it fell
-   anywhere from 899 to 976. A fix belongs in the proxy's quiet signature (main-thread lines only). It would move
-   the anchors of stored runs too, so it is left for review.
-3. **sp_flight's warp end**: the server's log (with time) and every input and anchor are equal in three runs, but
-   the `warped` shot (draw 7's world matrix, 0.70161 against 0.70182) and a music `pause` event (frame 11538, 11539,
-   11547) differ. Candidate: Miles' status and end-of-sound callbacks, still on real time (C-AUD-6, test-plan
-   section 2.2). Not proven.
+2. **Quiet waits that moved: a lost D3D device, not the loader's file opens** (Open-EnB/EnB-TestBench#36, builder
+   leaks, 2026-12-16). The login shot at 956 / 964 / 976 for 967 (rep3), the talk window's anchor at 5126 / 5132 for
+   5138 (rep4) and probe37's g3-1 (play1's later scenarios 101 frames off) are each a 1.7-2.2 s main-thread sleep at
+   one frame: `DX8Wrapper::End_Scene`'s `Sleep_Ms(200)` after a failed Present and `KernelClass::Run_One_Cycle`'s
+   task-interval sleeps while the client cannot render, which moved the virtual clock. The device was lost by the
+   host: the eight clients running at 20:42 (builder live's rep4 sb_talk and sp_flight, three each; probe37's g3-1,
+   two) all show it at the same real tick (411165937), each at its own frame; rep3's at 20:34 likewise. The
+   loader's file opens do not move: under the loader barrier they are stamped with the frame whose barrier waits
+   for them (it runs before the frame count moves), and their per-frame multiset is equal in every run (16 CPU
+   burners beside 10 clients too). The extra opens of rep3's frame 196 are the login page's textures reloaded by
+   the client's reset. What changed: the proxy waits a loss out
+   inside the failed Present under the virtual clock (no sleep reaches the client), logs every failed Present and
+   Reset, and detrun counts `device_lost` (capture runs such a run again: the reset itself falls at the host's
+   frame and changes what follows); details in docs/determinism-census.md, "Lost devices".
+3. **sp_flight's warp end: the same lost device, not Miles** (#42). In rep4 the three runs met the loss of 20:42 at
+   frames 11537, 11538 and 11546 (a 1701 ms main-thread sleep in each). WWAudio's delayed-release pass due at
+   202220 virtual ms then ran at the first Present past it in each run's shifted clock, and that pass frees the
+   voice line `1645_00J_021se.mp3` and `warpexit_06.wav` (the `pause` / `pause` / `close` events at 11538, 11539,
+   11547); `expect-pose moved` then saw the ship move at other frames and `warped` was taken at 11610 / 11636 /
+   11644. C-AUD-6 is not the cause: the retail client imports no `AIL_register_*_callback` and no `*_status`
+   function (its only Miles callbacks are the file callbacks), so no end-of-sound or status reaches it on real
+   time; mss32log already answers position, length and loop-count queries from the virtual clock.
 4. **sp_land, sp_land_pld: unread texture-matrix garbage.** Draw 42 (the launch pad's and the surface's effect) sets
    stage 1's texture transform with D3DTTFF_COUNT2 and camera-space-position texgen, so the device reads the matrix's
    first two columns only. The unwritten elements m[2], m[6], m[10], m[11], m[14], m[15] hold pointer-like stack values

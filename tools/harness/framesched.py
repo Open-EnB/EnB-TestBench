@@ -112,13 +112,17 @@ class Schedule:
             self.limit = frame
             self.map[4:8] = struct.pack('<i', frame)
 
-    def release(self):
-        """The hold's limit for the schedule as it stands: due() - 1, and inside a wait the client's frame + lease."""
+    def release(self, seen=None, lease=True):
+        """The hold's limit for the schedule as it stands: due() - 1, and inside a wait the client's frame + lease.
+        seen: the frame a wait's check was made against (read before its poll, so every line up to it was read): the
+        lease runs from there, not from where the client got to meanwhile, and a wait leases only after its check
+        failed. From the live frame and before the check, a slow e2e (a loaded host) leased from the frame the client
+        was held at (541, quiet at 509 read with the client at 520: limit 571, the next click's 569 LATE)."""
         if not self.hold or self.locked:
             return
         lim = self.due() - 1
-        if self.waits and not self.settled:
-            lim = max(lim, self.frame() + self.lease)
+        if self.waits and not self.settled and lease:
+            lim = max(lim, (self.frame() if seen is None else seen) + self.lease)
         self._limit(lim)
 
     def allow(self, frame):
@@ -130,7 +134,7 @@ class Schedule:
         poll). Paired with leave_wait()."""
         self.waits += 1
         self.settled = False
-        self.release()
+        self.release(lease=False)       # the wait's first check comes before any lease
 
     def leave_wait(self):
         self.waits -= 1

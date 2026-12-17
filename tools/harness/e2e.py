@@ -1541,9 +1541,10 @@ class Session:
             note(f'scenario {sc["name"]}' + ('' if first else ' (own steps only: the session is in the world)'))
             ev.add('e2e', f'scenario {sc["name"]}')
 
-            def tick():
+            def tick(lease=True):
+                """lease=False: a wait that checks its condition first and leases after (framesched.release(seen))"""
                 ev.poll()
-                if sched:
+                if sched and lease:
                     sched.release()     # the hold's limit (framesched.py): inside a wait, the client's frame + lease
                 for s in standing:
                     hit = s['watch'].hit
@@ -1661,7 +1662,8 @@ class Session:
                     sched.enter_wait()
                 try:
                     while True:
-                        f = tick()
+                        seen = sched.frame() if sched else 0    # before the poll: every line up to it is then read
+                        f = tick(lease=False)
                         if f:
                             return f, False
                         if w.hit is not None:
@@ -1674,6 +1676,8 @@ class Session:
                             return None, True
                         if time.time() > end:
                             return what, False
+                        if sched:
+                            sched.release(seen)     # not seen yet: the client may run a lease past what was read
                         time.sleep(0.02)
                 finally:
                     if sched:
@@ -1744,7 +1748,7 @@ class Session:
                     sched.enter_wait()
                     while True:
                         now = sched.frame()             # before the poll: every line up to it is then read
-                        fail = tick()
+                        fail = tick(lease=False)        # the quiet decided first, the lease after (below)
                         if fail:
                             break
                         at = sched.quiet_frame(ev.src_frames.get(src, ()), n)
@@ -1761,6 +1765,7 @@ class Session:
                             fail = (f'{st["line"]}: wait-quiet {src} {st["quiet"]:g}: not quiet within '
                                     f'{st["within"]:.0f} s' + ('' if drawn else ' (no draws-stable line since the input)'))
                             break
+                        sched.release(now)              # not quiet yet: a lease past the frame decided on
                         time.sleep(0.01)
                     sched.leave_wait()
                 elif op == 'wait-quiet':

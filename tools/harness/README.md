@@ -730,9 +730,10 @@ client may draw, and the proxy holds the client at the Present before a frame pa
 clock stands) until e2e raises it. Outside a wait the limit is the frame before the earliest the next step can
 target, so a step is queued before its frame whatever e2e's own pace (the default set's 1-frame jitter of
 2026-12-16 was such LATE steps: a key 3 frames after a shot, a move after an expect-ink); inside a wait it runs 30
-frames past what e2e has seen, until the wait is satisfied: from then on the limit is the frame before the next
-step's (a loaded host let the client run a lease past the frame it was held at while e2e decided, and the next click
-went out LATE: 2026-12-16, #36). Held, the proxy answers gadget lookups (and only then: the probe's frame is the
+frames past what e2e has seen: the frame a wait read before its poll (every line up to it read), leased only after
+its check failed, and no lease once it is satisfied (from then on the limit is the frame before the next step's). A
+loaded host showed both: leased from the live frame, the client held at 541 got 571 while the quiet at 509 was being
+read, and the next click's 569 went out LATE (2026-12-16, #36). Held, the proxy answers gadget lookups (and only then: the probe's frame is the
 schedule's). `hold.txt` in the run folder lists each hold (frame, the limit that released it, real ms);
 `D3D8SHOT_HOLD_MAX` (ms, default 300000) bounds one. The draws-stable line under the virtual clock counts virtual ms
 and names textures by their creation serial, not their pointer (the slot-click split of `ts_account`:
