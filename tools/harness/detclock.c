@@ -84,7 +84,9 @@
 ** second, 19 virtual seconds a real one). It changes no virtual value, only how fast the frames come.
 ** The frame barrier (D3D8SHOT_BARRIER_LOADER): the texture loader runs one task a loop and waits 1 ms between loops
 ** (LoaderThreadClass::Thread_Function 0x949FA0, ThreadClass::Switch_Thread 0x9DF050). Its thread is the first whose
-** WaitForSingleObject has SITE above it; while it is in that wait it is parked. At each Present and before each of
+** WaitForSingleObject has SITE above it; while it is in that wait it is parked (in no other: a FastCriticalSection's
+** spin inside a task waits through the same Switch_Thread, with the task off the queue, and is not parked; nor is a
+** loader that left the wait between the barrier's reads, LoaderWakes). At each Present and before each of
 ** the main thread's timed waits and sleeps moves the clock, the main thread waits until the loader is parked and the
 ** background queue is empty: every task queued until then is loaded before the virtual clock moves, so the
 ** foreground step (TextureLoader::Update, main thread) finds the same tasks done at the same frame in every run. A
@@ -238,6 +240,9 @@ static FILE *			CallFile = NULL;
 static LARGE_INTEGER	RealFreq, RealStart;
 static DWORD			LoaderSite = 0, LoaderQueue = 0, LoaderTid = 0;
 static volatile LONG	LoaderParked = 0;
+static volatile LONG	LoaderWakes = 0;		/* the loader's returns from its SITE wait (the barrier's check is stable across none) */
+static int				LoaderAtSite = 0;		/* the loader's current WaitForSingleObject is at SITE (set by Count_Locked) */
+static DWORD			LoaderSpins = 0;		/* the loader's waits elsewhere: a lock spin inside a task, not parked */
 static DWORD			BarrierWaits = 0, BarrierTimeouts = 0, BarrierCalls = 0;
 static double			BarrierMs = 0;
 static DWORD			FrameBarrierWaits = 0;
@@ -408,6 +413,11 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 	if (LoaderSite && !LoaderTid && fn == F_WAITFORSINGLEOBJECT && ra2 == LoaderSite && Threads[slot].tid != MainTid) {
 		LoaderTid = Threads[slot].tid;
 		Clog("barrier: the texture loader is thread %lu (its wait at %08lX)\n", LoaderTid, ra);
+	}
+	if (LoaderTid && fn == F_WAITFORSINGLEOBJECT && Threads[slot].tid == LoaderTid) {
+		LoaderAtSite = ra2 == LoaderSite;
+		if (!LoaderAtSite && ++LoaderSpins <= 64)
+			Clog("barrier: the loader waits mid-task at frame %lu (%08lX above it, a lock spin): not parked\n", Presents + 1, ra2);
 	}
 	h = (ra * 2654435761UL) ^ (ra2 * 40503UL) ^ ((DWORD)fn << 20) ^ ((DWORD)slot << 8);
 	h ^= h >> 15;
@@ -626,6 +636,15 @@ static int Main_Sleep(DWORD ms)
    cannot go on until the main thread does. The thread dump at a give-up (detclock.log) is there to say which */
 #define GIVEUP_MS	10000
 
+/* the loader parked at SITE with nothing queued. Parked is read between two reads of the wake count: a loader that
+   left its wait between the reads of Parked and of the queue (and took the last task: the queue then empty, the
+   loader at work) is not taken for idle */
+static int Loader_Idle(void)
+{
+	LONG w = LoaderWakes;
+	return LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue && LoaderWakes == w;
+}
+
 /* the frame barrier: the main thread waits until the loader is parked with nothing queued (real time, bounded) */
 static void Barrier(void)
 {
@@ -633,13 +652,13 @@ static void Barrier(void)
 	int spins = 0;
 	if (!LoaderTid || !LoaderQueue || GetCurrentThreadId() != MainTid) return;
 	BarrierCalls++;
-	if (LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue) return;
+	if (Loader_Idle()) return;
 	BarrierWaits++;
 	FrameBarrierWaits++;
 	QueryPerformanceCounter(&t0);
 	for (;;) {
 		REAL(F_SLEEP, void (WINAPI *)(DWORD))(spins++ < 50 ? 0 : 1);
-		if (LoaderParked && *(volatile DWORD *)LoaderQueue == LoaderQueue) break;
+		if (Loader_Idle()) break;
 		QueryPerformanceCounter(&t);
 		if ((t.QuadPart - t0.QuadPart) * 1000 / RealFreq.QuadPart > GIVEUP_MS) {
 			BarrierTimeouts++;
@@ -733,15 +752,20 @@ static int Miles_Wait(DWORD ra)
 	return n > 4 && (!_stricmp(name + n - 4, ".m3d") || !_stricmp(name + n - 4, ".asi") || !_stricmp(name + n - 4, ".flt"));
 }
 
-/* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real); a no-advance wait
-   (above) only passes the barrier */
+/* the main thread's timed wait: the virtual clock moves by its timeout (the wait stays real); a Miles wait (above)
+   only passes the barrier; a no-advance wait (a lock spin, advance -1) neither moves the clock nor waits at the
+   barrier. The barrier is there so that what was queued is loaded before the clock moves, and this clock does not
+   move; waiting there made a cycle: the main thread, holding SimpleFileFactoryClass::Get_File's CriticalSection,
+   spins once on FastAllocatorGeneral's lock and waits at the barrier for a loader blocked on that CriticalSection
+   (EnterCriticalSection, not hooked: never parked): 10 s and a give-up (2026-12-17, EnB-Next de9724ac9 at Presents
+   976 and 28338; before, EnB-Next at 26408, retail at 975, 2866, 24019, 28338) */
 static void Main_Wait_Ex(DWORD ms, int advance)
 {
 	DWORD err;
 	if (Mode != 2 || ms == 0 || ms == INFINITE || GetCurrentThreadId() != MainTid) return;
 	err = GetLastError();
-	Barrier();
-	if (!advance) {
+	if (advance >= 0) Barrier();
+	if (advance <= 0) {
 		EnterCriticalSection(&Lock);
 		NoAdvanceHits++;
 		LeaveCriticalSection(&Lock);
@@ -935,13 +959,17 @@ static DWORD WINAPI H_WaitForSingleObject(HANDLE h, DWORD ms)
 	if (RelGo && ms != 0 && ms != INFINITE && GetCurrentThreadId() != MainTid && Release_Site(((DWORD *)&h)[-1]))
 		return Release_Wait(h, ms, ((DWORD *)&h)[-1]);
 	if (LoaderTid && GetCurrentThreadId() == LoaderTid) {
+		/* parked only in the wait at SITE, between tasks: a wait elsewhere is inside a task (a FastCriticalSection's
+		   spin, Switch_Thread from Thread_Safe_Set_Flag), with the task already off the queue */
+		if (!LoaderAtSite) return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 		InterlockedExchange((LONG *)&LoaderParked, 1);
 		r = REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
+		InterlockedIncrement((LONG *)&LoaderWakes);
 		InterlockedExchange((LONG *)&LoaderParked, 0);
 		return r;
 	}
 	if (Worker_Early(h, ms)) return WAIT_TIMEOUT;
-	Main_Wait_Ex(ms, !No_Advance(((DWORD *)&h) - 1, 2) && !Miles_Wait(((DWORD *)&h)[-1]));
+	Main_Wait_Ex(ms, No_Advance(((DWORD *)&h) - 1, 2) ? -1 : !Miles_Wait(((DWORD *)&h)[-1]));
 	return REAL(F_WAITFORSINGLEOBJECT, DWORD (WINAPI *)(HANDLE, DWORD))(h, ms);
 }
 
@@ -1398,10 +1426,10 @@ static void Write_Census(void)
 	EnterCriticalSection(&Lock);
 	Census_Add("{\n\"mode\": \"%s\", \"main_tid\": %lu, \"presents\": %lu, \"virtual_ms\": %.3f, \"sleep_advance_ms\": %lu,\n"
 		"\"spin_advances\": %lu, \"present_advance_ms\": %.3f, \"entries\": %d, \"entries_lost\": %d, \"threads_lost\": %d,\n"
-		"\"present_off_main\": %lu, \"barrier\": {\"loader_tid\": %lu, \"calls\": %lu, \"waits\": %lu, \"timeouts\": %lu, \"ms\": %.1f, \"workers\": %lu, \"worker_waits\": %lu, \"worker_timeouts\": %lu, \"worker_early\": %lu},\n",
+		"\"present_off_main\": %lu, \"barrier\": {\"loader_tid\": %lu, \"calls\": %lu, \"waits\": %lu, \"timeouts\": %lu, \"ms\": %.1f, \"workers\": %lu, \"worker_waits\": %lu, \"worker_timeouts\": %lu, \"worker_early\": %lu, \"loader_spins\": %lu},\n",
 		Mode == 2 ? "virtual" : "census", MainTid, Presents, (double)(__int64)Now / U_PER_MS, SleepAdvanceMs, SpinTotal,
 		(double)(__int64)PresentAdvance / U_PER_MS, EntryCount, EntryLost, ThreadLost, OffPresentCalls,
-		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs, WorkerCreated, WorkerWaits, WorkerTimeouts, WorkerEarly);
+		LoaderTid, BarrierCalls, BarrierWaits, BarrierTimeouts, BarrierMs, WorkerCreated, WorkerWaits, WorkerTimeouts, WorkerEarly, LoaderSpins);
 	Census_Add("\"load_present\": {\"packets\": \"0x%08lX\", \"frame\": \"0x%08lX\", \"no_advance\": %lu, \"depths\": [%ld, %ld], "
 		"\"frame_presents\": %lu, \"frame_depths\": [%ld, %ld]},\n",
 		LoadPacketsRa, LoadFrameRa, LoadPresents, LoadPresents ? (long)LoadDepthMin : -1L, LoadPresents ? (long)LoadDepthMax : -1L,
