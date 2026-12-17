@@ -37,6 +37,7 @@ session proxy#1 10701
 10 s>c 0x0034 CLIENT_SET_TIME 00000000e8030000e8030000
 12 s>c 0x0004 CREATE 01
 40 s>c 0x0005 START -
+45 s>c 0x001d MESSAGE_STRING 00
 50 c>s 0x009d STARBASE_AVATAR_CHANGE 00
 60 c>s 0x0006 START_ACK -
 70 s>c 0x00a5 CLIENT_CHAT_EVENT 02
@@ -61,10 +62,11 @@ int main() {
         auto login = s.begin_session(bytes({1, 2}));
         check(login.kind == Kind::matched && login.trigger == 0, "LOGIN begins the session");
         check(login.payload_same, "LOGIN's payload is the recorded one");
-        check(login.replies.size() == 3, "the entry: CLIENT_SET_TIME, CREATE, START (" + std::to_string(login.replies.size()) + ")");
-        check(login.replies[0].echo_login_time && login.replies[0].delay_ms == 10, "the first CLIENT_SET_TIME echoes LOGIN's time");
+        check(login.replies.size() == 4, "the entry: CLIENT_SET_TIME, CREATE, START and a message after it (" + std::to_string(login.replies.size()) + ")");
+        check(login.replies[0].echo_login_time && login.replies[0].delay_ms == 0, "the first CLIENT_SET_TIME echoes LOGIN's time");
+        check(login.replies[3].delay_ms == 5, "after START: its delay from START");
         check(s.recorded_server_clock() == 1000u, "the recorded server clock comes from it");
-        check(login.replies[2].delay_ms == 40, "delays from the trigger");
+        check(login.replies[1].delay_ms == 0 && login.replies[2].delay_ms == 0, "the entry up to START at once");
         check(s.trigger_count(0) == 4, "START_ACK, two SELECT_TALK_TREE, a room change: 4 triggers");
 
         check(s.on_client(0x9d, bytes({0})).kind == Kind::chatter, "STARBASE_AVATAR_CHANGE is chatter");

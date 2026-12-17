@@ -41,6 +41,7 @@ struct ConvSession {
 // The opcodes the script answers itself, or never matches (a scenario's [Conversation] adds to them)
 namespace conv_op {
 constexpr std::uint16_t login = 0x0002;
+constexpr std::uint16_t start = 0x0005;
 constexpr std::uint16_t set_client_time = 0x0034;
 constexpr std::uint16_t request_time = 0x0044;
 constexpr std::uint16_t debug = 0x001A;

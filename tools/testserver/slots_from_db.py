@@ -6,8 +6,8 @@ DIR is the store's inputs/db (machine.py baselines + inputs/db): avatarN.sql, ea
 e2e.py's db_snapshot dumps them. Each character's avatar_info and avatar_data rows become a slot as Net-7's
 AccountManager builds GLOBAL_AVATAR_LIST from them (AccountManager.cpp: the levels, the sector, GM flag 1, the
 appearance field by field; the colours are the rows' H, S, V as they are). Character select shows what Net-7's list
-showed; the sector's recorded messages name the same characters. Net-7's ticket names the avatar id; ours is the id
-with 0x40000000 set (the client only echoes it).
+showed; the sector's recorded messages name the same characters. The ticket's id is Net-7's bytes (the client names
+its options file by it), not the client-only echo the other test scenarios use.
 """
 import argparse
 import glob
@@ -94,7 +94,12 @@ def slot_section(info, data):
                      ('PantsPrimaryMetal', 'pants_p_metal'), ('PantsSecondaryMetal', 'pants_s_metal')):
         lines.append(f'{key}={data[col]}')
     weights = ','.join(fmt(float(data[f'height_weight_{i}'])) for i in range(5))
-    lines += [f'BodyWeight={weights}', f'HeadWeight={weights}', f'TicketToSector={sector}']
+    # Net-7 writes the ticket's id big-endian (0x40000000 | avatar id: '40 00 00 07' for avatar 7), which the client
+    # reads as a little-endian int: 0x07000040, the game id it names its options file by (player117440576_options.ini
+    # for Elanor). Our ticket's low half is written little-endian, so it gets the id the client must read.
+    net7 = int.from_bytes((0x40000000 | int(info['avatar_id'])).to_bytes(4, 'big'), 'little')
+    lines += [f'BodyWeight={weights}', f'HeadWeight={weights}', f'TicketToSector={sector}',
+              f'TicketCharacterId=0x{net7:08X}']
     return '\n'.join(lines) + '\n'
 
 

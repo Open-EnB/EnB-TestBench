@@ -239,11 +239,28 @@ ConversationScript::Outcome ConversationScript::take(std::size_t session, std::s
             out.payload_note = differ_note(payload, recorded.payload);
         }
     }
-    const std::uint64_t at = has_login ? recorded.time_ms : 0;
+    std::uint64_t at = has_login ? recorded.time_ms : 0;
+    // The entry (LOGIN's replies up to START) goes at once, as section 5's recorded world does: its recorded pacing
+    // is Net-7's packet pump on the real clock, and on the virtual clock the client loads ahead of it (a space
+    // entry read its options file under a stand-in id before CLIENT_AVATAR came). What follows START keeps its
+    // delays, counted from START.
+    std::optional<std::uint64_t> start_at;
+    if (t == 0) {
+        for (const auto i : trigger.replies) {
+            if (messages[i].opcode == conv_op::start) {
+                start_at = messages[i].time_ms;
+                break;
+            }
+        }
+    }
     for (const auto i : trigger.replies) {
         const auto &m = messages[i];
         Reply r;
-        r.delay_ms = m.time_ms >= at ? m.time_ms - at : 0;
+        if (start_at) {
+            r.delay_ms = m.time_ms > *start_at ? m.time_ms - *start_at : 0;
+        } else {
+            r.delay_ms = m.time_ms >= at ? m.time_ms - at : 0;
+        }
         r.message = &m;
         if (m.opcode == conv_op::set_client_time) {
             if (i != first_time_[session]) {

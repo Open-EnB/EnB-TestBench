@@ -228,7 +228,7 @@ class SlotsFromDbTest(unittest.TestCase):
         text = slots_from_db.slot_section(info, data)
         for line in ('[Slot0]', 'Id=6', 'Sector=10701', "SectorName=Jove's Fury", 'LevelExplore=40', 'Race=1',
                      'Profession=2', 'TattooOffset=0.94,0.02,0.8', 'HairColor=0.5,0.5,0.5', 'PantsSecondaryMetal=2',
-                     'BodyWeight=0,0.27,0.73,0,0', 'TicketToSector=10701'):
+                     'BodyWeight=0,0.27,0.73,0,0', 'TicketToSector=10701', 'TicketCharacterId=0x06000040'):
             self.assertIn(line + '\n', text)
 
 
