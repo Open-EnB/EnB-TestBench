@@ -110,6 +110,11 @@ class ImageChecks(unittest.TestCase):
         struct.pack_into('<H', good, 0x58, 0x20b)      # PE32+
         with self.assertRaises(ValueError):
             statehook.Image(bytes(good))
+        at = struct.unpack_from('<I', good, 0x3c)[0]
+        for cut in (at + 26, at + 24 + 60):     # PE32 magic present, then the file ends
+            short = pe([('.text', 0x1000, b'\x90')])[:cut]
+            with self.assertRaises(ValueError):
+                statehook.Image(short)
 
     def test_read_stays_in_its_section(self):
         img = statehook.Image(pe([('.text', 0x1000, b'\x90' * 0x10), ('.data', 0x2000, b'\x11' * 0x10)]))
@@ -388,6 +393,8 @@ class HookSource(unittest.TestCase):
         item = body(self.hook, 'void WINAPI D3d8shot_Audio_Item(unsigned long frame)\n{')
         self.assertTrue(item.split('{', 1)[1].strip().startswith('Sh_Audio_Ready();'))   # before DllMain too
         self.assertIn('ShAudioLate++;', item)
+        close = body(self.hook, 'static void Sh_Close_Note(void)\n{')
+        self.assertIn('late = ShAudioLate;', close)                         # the total, at the end too
         mss = read('mss32log.c')
         line = body(mss, 'static void Line_Start(const char *ev, unsigned long index)\n{')
         for ev in ('open', 'start', 'stop', 'end', 'pause', 'resume', 'close'):

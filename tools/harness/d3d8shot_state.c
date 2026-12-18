@@ -640,7 +640,18 @@ static void Sh_Present(void)
 /* State_Close (detach, StateLock held, state_diag.txt open): the hook's counts */
 static void Sh_Close_Note(void)
 {
-	if (ShState == 1 && StateDiag)
-		fprintf(StateDiag, "%10lu state hook: %ld lines, %ld faulting reads, %ld nulls written, %ld objects of no "
-			"named vtable\n", GetTickCount(), ShLines, ShFaults, ShNulls, ShUnnamed);
+	long late;
+	unsigned long lateFrame;
+	if (ShState != 1 || !StateDiag) return;
+	fprintf(StateDiag, "%10lu state hook: %ld lines, %ld faulting reads, %ld nulls written, %ld objects of no "
+		"named vtable\n", GetTickCount(), ShLines, ShFaults, ShNulls, ShUnnamed);
+	/* the total of late audio items: one for the last line, or after the first note, is otherwise never told */
+	Sh_Audio_Ready();
+	EnterCriticalSection(&ShAudioLock);
+	late = ShAudioLate;
+	lateFrame = ShAudioLateFrame;
+	LeaveCriticalSection(&ShAudioLock);
+	if (late)
+		fprintf(StateDiag, "%10lu state hook: %ld audio items logged for a frame after its line (the last for "
+			"frame %lu): those lines' \"audio\" are short of the audio log's\n", GetTickCount(), late, lateFrame);
 }

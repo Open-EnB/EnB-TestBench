@@ -143,6 +143,12 @@ class Image:
     """A PE32 image's bytes, by virtual address (sections as on disk). ValueError when it is not one."""
 
     def __init__(self, data):
+        try:
+            self._parse(data)
+        except struct.error:
+            raise ValueError('truncated PE32 image') from None
+
+    def _parse(self, data):
         self.data = data
         if len(data) < 0x40 or data[:2] != b'MZ':
             raise ValueError('not an MZ image')
