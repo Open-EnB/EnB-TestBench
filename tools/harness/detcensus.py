@@ -24,8 +24,10 @@
         lines) of each run: frame and virtual ms per pass, and whether every run's passes fall on the first run's frames
     python tools/harness/detcensus.py modules RUN [RUN...] [--module NAME] [--expect-zero]
         detclock.json's per_module: each patched module's hooked calls, per function (every module listed, 0 too);
-        --module NAME only that one; --expect-zero: exit 1 unless NAME made no hooked call (a gate: "0 calls from
-        enb_vfs.dll"), and also when the run's census has no per_module (a proxy before it) or NAME was not patched
+        --module NAME only that one, and the census's calls / dynamic entries whose ra_where (MODULE+0xOFFSET, the
+        offset from the module's load base: the same under ASLR) names it; --expect-zero: exit 1 unless NAME made no
+        hooked call and has no such entry (a gate: "0 calls from enb_vfs.dll"), and also when the run's census has no
+        per_module (a proxy before it) or NAME was not patched
     python tools/harness/detcensus.py shots RUN_A RUN_B
         every shot_*.json / *.png / frame_*.bmp pair of the two runs by name: draw logs byte for byte, pixels exactly
         (the PNG's decoded rows), and the frame numbers.
@@ -106,10 +108,24 @@ def per_module(census):
     return {r['module']: (r['total'], dict(r.get('calls', {})), bool(r.get('relocated'))) for r in rows}
 
 
+def where_entries(census, module):
+    """The census's calls and dynamic entries whose ra_where names MODULE (case-insensitive): [(section, entry)]."""
+    m = module.lower()
+    return [(sec, e) for sec in ('calls', 'dynamic') for e in census.get(sec, [])
+            if (e.get('ra_where') or '').split('+')[0].lower() == m]
+
+
 def modules(a):
     bad = 0
     for run in a.runs:
-        pm = per_module(load(run))
+        census = load(run)
+        if a.module:
+            ents = where_entries(census, a.module)
+            print(f'{run}: {len(ents)} calls / dynamic entries with ra_where in {a.module}'
+                  + (': ' + ', '.join(f'{e.get("fn")} {e["ra_where"]} x{e.get("count")}' for _, e in ents[:5]) if ents else ''))
+            if a.expect_zero and ents:
+                bad += 1
+        pm = per_module(census)
         if pm is None:
             print(f'{run}: no per_module in detclock.json (a proxy before it)')
             bad += 1

@@ -820,7 +820,10 @@ providers) are among them, and so is EnB-Next's `enb_vfs.dll` once it sits besid
 `per_module` lists each module with its hooked calls per function, every module with its total (0 too), and the calls
 from outside the patched modules apart. detclock.log repeats it every 3000 Presents and at exit (`calls at Present N
 from MODULE: TOTAL (...)`). `python tools/harness/detcensus.py modules RUN --module enb_vfs.dll --expect-zero` is the
-gate "0 calls from enb_vfs.dll": it exits 1 on a call, an unpatched module or a census without `per_module`.
+gate "0 calls from enb_vfs.dll": it exits 1 on a call, on a `calls` or `dynamic` entry whose `ra_where` names the
+module, on an unpatched module, or on a census without `per_module`. `ra_where` is `MODULE+0xOFFSET` for every
+module, the offset counted from the module's load base, so it is the same under ASLR; a `dynamic` entry keeps its
+caller's module from the moment it asked, so it is still named after an unload.
 
 detclock treats a call from a second module exactly as one from client.exe (detclock.c's header):
 - **Decisions.** Every decision is made by thread (main, loader, release) or by an exact return address, never by

@@ -201,6 +201,17 @@ class PerModule(unittest.TestCase):
         self.assertIn('client.exe: 5 hooked calls: timeGetTime 4, Sleep 1', out)
         self.assertEqual(self.run_main(['modules', run, '--module', 'other.dll', '--expect-zero'])[0], 1)
 
+    def test_ra_where_entries(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:
+            f.write('{"per_module": [{"module": "enb_vfs.dll", "relocated": 1, "total": 0, "calls": {}}], '
+                    '"calls": [{"fn": "timeGetTime", "ra_where": "client.exe+0x1234", "count": 3}], '
+                    '"dynamic": [{"fn": "timeGetTime", "ra_where": "ENB_VFS.DLL+0x10", "count": 1}]}')
+        self.assertEqual([s for s, _ in detcensus.where_entries(detcensus.load(d), 'enb_vfs.dll')], ['dynamic'])
+        code, out = self.run_main(['modules', d, '--module', 'enb_vfs.dll', '--expect-zero'])
+        self.assertEqual(code, 1)                   # 0 counted calls, but an entry names it: not zero
+        self.assertIn('1 calls / dynamic entries with ra_where in enb_vfs.dll', out)
+
     def test_no_per_module(self):
         d = tempfile.mkdtemp()
         with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:

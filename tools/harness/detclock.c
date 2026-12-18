@@ -210,6 +210,7 @@ typedef struct {
 	int fn;
 	DWORD ra;
 	DWORD count;
+	int mod;				/* the caller's patched module when it asked (-1: none), so ra_where names it after an unload */
 } Dyn;
 
 #define U_PER_MS		60
@@ -1167,7 +1168,9 @@ static FARPROC WINAPI H_GetProcAddress(HMODULE module, LPCSTR name)
 			int k;
 			EnterCriticalSection(&Lock);
 			for (k = 0; k < DynCount; k++) if (Dyns[k].fn == i && Dyns[k].ra == ra) break;
-			if (k == DynCount && DynCount < DYNS) { Dyns[k].fn = i; Dyns[k].ra = ra; Dyns[k].count = 0; DynCount++; }
+			if (k == DynCount && DynCount < DYNS) {
+				Dyns[k].fn = i; Dyns[k].ra = ra; Dyns[k].count = 0; Dyns[k].mod = Module_Of(ra); DynCount++;
+			}
 			if (k < DynCount) Dyns[k].count++;
 			LeaveCriticalSection(&Lock);
 			SetLastError(err);
@@ -1521,7 +1524,7 @@ static void Write_Census(void)
 	}
 	Census_Add("],\n\"dynamic\": [");
 	for (i = 0; i < DynCount; i++) {
-		Where(w1, Dyns[i].ra, -1);
+		Where(w1, Dyns[i].ra, Dyns[i].mod);
 		Census_Add("%s\n {\"fn\": \"%s\", \"ra\": \"0x%08lX\", \"ra_where\": \"%s\", \"count\": %lu}", i ? "," : "",
 			Funcs[Dyns[i].fn].name, Dyns[i].ra, w1, Dyns[i].count);
 	}
