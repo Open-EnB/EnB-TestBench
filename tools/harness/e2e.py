@@ -3470,6 +3470,7 @@ def gadgets_command(args):
 
 
 def main(argv=None):
+    del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')

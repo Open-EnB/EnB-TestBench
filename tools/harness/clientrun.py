@@ -385,7 +385,7 @@ class Inst:
         for n in names:
             here, there = os.path.join(self.dir, n), os.path.join(self.source, n)
             if os.path.isfile(there):
-                shutil.copy2(there, here)
+                _copy_pristine_file(there, here)
             elif os.path.isfile(here):
                 _remove_file(here)
         marker = os.path.join(self.base, self.EXE_DLLS_FILE)
@@ -412,7 +412,7 @@ class Inst:
         with open(marker, 'w', encoding='utf-8', newline='\n') as f:      # first: a run killed mid-copy is lifted too
             json.dump({'exe': self.src_exe, 'dlls': [os.path.basename(p) for p in dlls]}, f)
         for p in dlls:
-            shutil.copy2(p, os.path.join(self.dir, os.path.basename(p)))
+            _copy_pristine_file(p, os.path.join(self.dir, os.path.basename(p)))
             self.exe_dlls.append({'file': os.path.basename(p), 'sha256': _sha256_file(p)})
         return [os.path.basename(p) for p in dlls]
 

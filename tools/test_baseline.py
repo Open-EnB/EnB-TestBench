@@ -1794,6 +1794,32 @@ class StaleGuard(unittest.TestCase):
             self.assertFalse(baseline.build_guard(exe, ret, False, times=[], out=lines.append, run_dlls=dlls))
             self.assertTrue(baseline.build_guard(exe, ret, True, times=[], out=lines.append, run_dlls=dlls))
         self.assertTrue(lines[0].startswith("STALE BUILD: the DLLs beside the exe are not the run's"))
+        # names compared as client_id_hash names them: case does not matter
+        lines = []
+        with mock.patch.object(clientrun, 'exe_dll_record', return_value=[{'file': 'ENB_VFS.DLL', 'sha256': 'A' * 64}]):
+            self.assertTrue(baseline.build_guard(exe, ret, False, times=[], out=lines.append, run_dlls=dlls))
+        self.assertFalse(any(l.startswith('STALE') for l in lines))
+
+    def test_verify_guards_once_with_the_dlls(self):
+        """verify (not --exact) guards an e2e run with its DLLs, and verify_exact_run, if verify goes on there, does
+        not guard again"""
+        self.log()
+        args = argparse.Namespace(run=self.run, store=self.tmp.name, client=None, env=None, names=[], set=None,
+                                  allow_stale=False, audio_only=False)
+        calls = []
+        with mock.patch.object(baseline, 'build_guard', side_effect=lambda *a, **k: calls.append(k) or False):
+            self.assertEqual(baseline.verify_run(args), 2)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('run_dlls', calls[0])
+        calls.clear()
+        args.guarded = True
+        with mock.patch.object(baseline, 'build_guard', side_effect=lambda *a, **k: calls.append(k) or False), \
+                mock.patch.object(baseline, '_load_run_exact', return_value={'dirs': [self.run], 'man': None,
+                                                                            'results': {}, 'build': None}):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                baseline.verify_exact_run(args)
+        self.assertEqual(calls, [])
 
     def test_stale_fails_first_line(self):
         ok, lines = self.guard([1_000_300, 1_000_200, 999_000])
@@ -1909,6 +1935,20 @@ class ExactMode(unittest.TestCase):
         self.assertIn('scn: SAME', out)
         self.assertIn('4 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items)', out)
         self.assertIn('baseline compare-runs: 1 of 1 scenarios the same', out)
+
+    def test_compare_runs_reports_dlls_differ(self):
+        a = self._run_dir(self.tmp.name, 'a')
+        b = os.path.join(self.tmp.name, 'b')
+        shutil.copytree(a, b)
+        with open(os.path.join(b, 'e2e.log'), 'a', encoding='utf-8') as f:
+            f.write("00:00:01 exe DLLs (laid over the instance's release folder from beside the exe): enb_vfs.dll "
+                    + 'c' * 64 + '\n')
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 0, out)            # a report, as verify's: the layers decide
+        self.assertIn('baseline compare-runs: DLLS DIFFER: the first run laid none; the second enb_vfs.dll cccccccccccc', out)
+        self.assertIn('; DLLS DIFFER (above)', out)
+        rc, out = self._run_cli('compare-runs', b, b)
+        self.assertNotIn('DLLS DIFFER', out)
 
     def test_diff_one_pixel_and_shot_mask(self):
         a = self._run_dir(self.tmp.name, 'a')

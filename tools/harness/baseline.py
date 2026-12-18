@@ -856,6 +856,18 @@ def run_exe_dlls(dirs):
     return [out[k] for k in sorted(out)]
 
 
+def dlls_key(dlls):
+    """A DLL list compared as client_id_hash names it: the set of (name lower case, sha256 lower case)."""
+    return sorted((d['file'].lower(), d['sha256'].lower()) for d in dlls or [])
+
+
+def run_dlls_of(dirs, man):
+    """The DLLs a run laid from beside its exe: a stored run's manifest client.dlls, an e2e run's e2e.log note."""
+    if man is not None:
+        return sorted((man.get('client') or {}).get('dlls') or [], key=lambda d: d['file'].lower())
+    return run_exe_dlls(dirs)
+
+
 def dlls_text(dlls):
     return ', '.join(f'{d["file"]} {d["sha256"][:12]}' for d in dlls) if dlls else 'none'
 
@@ -3285,7 +3297,7 @@ def build_guard(exe, retail, allow_stale, times=None, out=print, run_dlls=None):
     if run_dlls is not None:
         import clientrun
         now = clientrun.exe_dll_record(exe)
-        moved = now != run_dlls
+        moved = dlls_key(now) != dlls_key(run_dlls)
         if moved:
             out(f'STALE BUILD: the DLLs beside the exe are not the run\'s: now {dlls_text(now)}; the run laid '
                 f'{dlls_text(run_dlls)}')
@@ -3306,8 +3318,9 @@ def verify_run(args):
     dirs, man = _run_input(args.run)
     if man is None:                     # an e2e run: its exe's age (a stored run's build is not checked)
         exe, retail = run_exe(dirs)
-        if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
+        if not build_guard(exe, retail, getattr(args, 'allow_stale', False), run_dlls=run_exe_dlls(dirs)):
             return 2
+        args.guarded = True             # verify_exact_run, if it goes on there, does not guard again
     client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     found = [(c, e, s, d) for c, e, s, d in scenario_dirs(store)
@@ -3901,13 +3914,11 @@ def verify_exact_run(args):
         return 2
     loaded = _load_run_exact(args.run)
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
-    if man is None:
+    run_dlls = run_dlls_of(dirs, man)
+    if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
-        run_dlls = run_exe_dlls(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False), run_dlls=run_dlls):
             return 2
-    else:
-        run_dlls = sorted((man.get('client') or {}).get('dlls') or [], key=lambda d: d['file'].lower())
     client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     names = [n for n in results if not args.names or n in args.names]
@@ -3938,7 +3949,7 @@ def verify_exact_run(args):
         c, e, s, d, held = cands[0]
         if c not in dll_told:
             stored = stored_client_dlls(d)
-            dll_told[c] = stored != run_dlls
+            dll_told[c] = dlls_key(stored) != dlls_key(run_dlls)
             if dll_told[c]:
                 print(f'baseline verify --exact: DLLS DIFFER: the run laid {dlls_text(run_dlls)}; the stored client {c} '
                       f'ran {dlls_text(stored)} (its manifest\'s client.dlls)')
@@ -4035,6 +4046,11 @@ def compare_runs_cmd(args):
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
     bad, masked, draw_masked = 0, {}, {}
     with_declared, total_declared = 0, {}
+    dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
+    dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
+    if dlls_differ:
+        print(f'baseline compare-runs: DLLS DIFFER: the first run laid {dlls_text(dll_a)}; the second {dlls_text(dll_b)} '
+              '(client.dlls, or e2e.log\'s exe DLLs note)')
     for side, run in (('first', la), ('second', lb)):
         for p in run['build'].problems:
             print(f'baseline compare-runs: {side} run: {p}')
@@ -4066,7 +4082,8 @@ def compare_runs_cmd(args):
     if total_declared:
         print(f'baseline compare-runs: all scenarios: {deviations.report_text(total_declared)}')
     print(f'baseline compare-runs: {len(names) - bad - with_declared} of {len(names)} scenarios the same'
-          + (f', {with_declared} more SAME only by declared deviations' if with_declared else ''))
+          + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
+          + ('; DLLS DIFFER (above)' if dlls_differ else ''))
     return 1 if bad else 0
 
 
