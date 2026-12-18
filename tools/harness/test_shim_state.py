@@ -472,14 +472,14 @@ class ShimStateVelCompiled(unittest.TestCase):
                   (30, line(ship(('7f800000', '00000000', '00000000')))),
                   (40, line(ship(('ff800000', '00000000', '00000000')))),
                   (50, line(ship(px(2.0)))), (60, line(ship(px(4.0)))),
-                  (61, line(ship((big, '00000000', '00000000')))), (62, line(ship((hx(-3.0e38), '00000000', '00000000'))))]
+                  (61, line(ship((big, '00000000', '00000000')))), (71, line(ship((hx(-3.0e38), '00000000', '00000000'))))]
         out, _, _ = self.drive(frames)
         got = self.vels(out)
         self.assertEqual(got, expected_vel([json.loads(x) for x in out]))
         for i in (1, 2, 3, 4):                             # NaN, +inf, -inf, the finite line after -inf
             self.assertEqual(got[i], ['00000000'] * 3, i)
         self.assertEqual(got[5][0], hx(2.0 / 10.0))       # the next is computed again
-        self.assertEqual(got[7], ['00000000'] * 3)          # -3e38 - 3e38 overflows: inf, written 0
+        self.assertEqual(got[7], ['00000000'] * 3)          # -3e38 - 3e38 overflows in binary32 (dt 10: not the quotient)
 
     def test_dt_bounds_and_backwards(self):
         a, b = line(ship(px(0.0))), line(ship(px(16777215.0)))
@@ -555,11 +555,12 @@ class ShimStateVelCompiled(unittest.TestCase):
         bad = line({'pos': ['00000000'] * 3, 'rot': ['00000000'] * 9, 'vel': ['3f800000', '3f800000']})
         arr = line(['00000000', '3f800000', '3f800000'])
         good = line(ship(px(1.0)))
+        at = lambda x: line(ship(px(x)))                  # each good line elsewhere: a reset shows as 0
         nope = good.replace('"ship":{', '"ship":nope,"x":{')
         nullx = good.replace('"ship":{', '"ship":nullx,"x":{')
-        out, diag, _ = self.drive([(10, good), (20, bad), (30, good), (40, '{}'), (50, good), (60, good),
-                                   (70, arr), (80, good), (90, nope), (100, good), (110, nullx), (120, good),
-                                   (130, good)])
+        out, diag, _ = self.drive([(10, good), (20, bad), (30, at(2.0)), (40, '{}'), (50, at(3.0)), (60, at(3.0)),
+                                   (70, arr), (80, at(4.0)), (90, nope), (100, at(5.0)), (110, nullx),
+                                   (120, at(6.0)), (130, at(6.0))])
         self.assertEqual(json.loads(out[1])['ship']['vel'], ['3f800000', '3f800000'])
         self.assertEqual(json.loads(out[2])['ship']['vel'], ['00000000'] * 3)     # afresh after it
         self.assertEqual(out[3], '{"f":4,"ms":30}')
