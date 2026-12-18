@@ -414,6 +414,13 @@ def main(argv=None):
         exe_path, map_path = resolve_target(kind, exe=args.exe)
         b_env, cached = get_barrier_env(exe_path, map_path)
         barriers[kind] = (exe_path, b_env, cached)
+        # the state hook's file too (statehook.py), before any run: parallel runs then all find it cached
+        import statehook
+        try:
+            hook, why = statehook.derive(exe_path)
+        except (OSError, ValueError) as e:
+            hook, why = None, [str(e)]
+        print(f'detrun: {kind} state hook: {hook or "off (" + "; ".join(why[-1:]) + ")"}', flush=True)
         print(f'detrun: {kind} exe={exe_path}'
               + (f' map={map_path}' if map_path else '')
               + f' barrier={"cached" if cached else "derived"} {b_env}', flush=True)

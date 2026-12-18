@@ -188,6 +188,14 @@
 ** called in, with the ms read there: a line of frame N is whole before frame N is published (C-HLD-8), and never
 ** carries N + 1's ms (the ordering, above STATE_MAX).
 ** Looked up as D3D8Shot_Event is; tools/harness/statelog.py reads and checks the file.
+** A program that does not call it (retail's client.exe, client-exact) gets its lines from the retail state hook
+** (d3d8shot_state.c, C-STA-3), which reads its objects at each Present's entry and calls it there:
+**   D3D8SHOT_STATEHOOK the file tools/harness/statehook.py derives for the exe (detswitches.py sets it under the
+**                   virtual clock): the statics and vtables the hook reads by. Unset or empty: off. The hook also
+**                   needs the frames asked for (ENB_STATE_LOG, D3D8SHOT_FRAMES or D3D8SHOT_QUEUE), and goes off at
+**                   the program's own first call. Its notes and counts go to state_diag.txt.
+** D3d8shot_Audio_Item, void __stdcall D3d8shot_Audio_Item(unsigned long frame): mss32log.c's audio items (open, start,
+** stop, end, pause, resume, close) with each one's "f", counted by frame for the hook's "audio".
 **
 ** The draw dump (D3D8SHOT_DUMP): every vertex and index buffer the program locks is shadowed (the
 ** bytes it wrote are copied at Unlock, so dynamic write-only buffers can be read back), and each
@@ -293,6 +301,16 @@ static void Schedule_Present(void *dev);
 static void State_Shot(int frame);			/* the state log (D3D8Shot_State): a queued shot's frame */
 static void State_Frame_Begin(void);
 static void State_Frame_Point(void);
+/* the retail state hook (d3d8shot_state.c, C-STA-3): its call at Hook_Present's entry, the audio items' lock (DllMain),
+   its counts at detach; ShCalling marks its own D3D8Shot_State call, ShExternal a call of the program's (the hook then
+   goes off), ShGuard the thread whose reads may fault (Safe_Crash_Log leaves those alone) */
+static void Sh_Present(void);
+static void Sh_Attach(void);
+static void Sh_Close_Note(void);
+static volatile DWORD	ShCalling = 0;		/* the thread of the hook's own call, else 0 */
+static volatile int		ShExternal = 0;
+static volatile DWORD	ShGuard = 0;
+static HWND				ShDeviceWindow = NULL;	/* the device's window, for the cursor without the virtual input */
 /* the hold: a limit is set (the frame map's second LONG) */
 #define HOLDING()		(FrameMapLongs > 1 && FrameMap[1] > 0)
 static void Hold_Wait(void);
@@ -2317,6 +2335,7 @@ static void State_Close(void)
 	StateReady = 0;
 	StateFrame = 0;
 	if (StateDiag) {
+		Sh_Close_Note();
 		fprintf(StateDiag, "%10lu detach: %ld lines written, %ld calls refused, %ld second calls in a frame refused\n",
 			GetTickCount(), StateLines, StateRefused, StateRepeats);
 		fclose(StateDiag);
@@ -2335,6 +2354,7 @@ void __cdecl D3D8Shot_State(const char *json)
 	size_t n;
 	int f;
 	unsigned long ms;
+	if (ShCalling != GetCurrentThreadId()) ShExternal = 1;	/* the program writes its own state log: the hook goes off */
 	if (!StateReady) return;
 	f = Presented + 1;
 	if (!StateFrame || f != StateFrame) return;		/* not a state frame: nothing read, nothing locked */
@@ -2902,6 +2922,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 		if (!TitleWindow) Title_Window(wnd);
 		else if ((Presented & 63) == 0) Title_Apply();
 	}
+	Sh_Present();				/* the retail state hook (D3D8SHOT_STATEHOOK): its line before the frame point begins */
 	State_Frame_Begin();		/* the state log: no line from here until State_Frame_Point (the ordering at it) */
 	Frame_Present(dev);
 	if (FrameMap) *FrameMap = Presented;
@@ -2979,6 +3000,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
 		Title_Window(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
 		In_Device(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
+		ShDeviceWindow = wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL;
 	}
 	return hr;
 }
@@ -3789,6 +3811,7 @@ static LONG CALLBACK Safe_Crash_Log(EXCEPTION_POINTERS *info)
 	unsigned *sp;
 	const char *names[7] = { "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp" };
 	DWORD regs[7];
+	if (ShGuard && ShGuard == GetCurrentThreadId()) return EXCEPTION_CONTINUE_SEARCH;	/* the state hook's read */
 	if ((code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO
 			&& code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_PRIV_INSTRUCTION) || count >= 4 || !LogFile) {
 		return EXCEPTION_CONTINUE_SEARCH;
@@ -3882,6 +3905,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
 		InitializeCriticalSection(&In_Lock);		/* the virtual input's lock (In_Device, In_Take, the cursor trace) */
 		In_Lock_Ready = 1;
+		Sh_Attach();		/* the state hook's audio count (D3d8shot_Audio_Item), before a Miles call can be logged */
 		Hook_Safety();
 		Fpuwatch_Init();		/* before the clock layer, whose hooks check the word; off without D3D8SHOT_FPUWATCH */
 		Detclock_Init(inst);
@@ -3906,4 +3930,5 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 }
 
 #include "d3d8shot_ui.c"
+#include "d3d8shot_state.c"
 #include "detnet.c"

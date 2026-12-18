@@ -1,5 +1,5 @@
 """statelog.py on synthetic state.jsonl lines: C-STA-1's shape, f and ms in order, C-STA-2's ms against
-detclock_frames.txt, the frames asked for."""
+detclock_frames.txt, the frames asked for; compare's fields, ship parts, rng sources and per-scenario pairing."""
 import json
 import os
 import sys
@@ -170,6 +170,83 @@ class Cli(Files):
         clock = self.clock(3)
         self.assertEqual(statelog.main(['check', good, '--clock', clock, '--range', '1-2']), 0)
         self.assertEqual(statelog.main(['check', good, '--frames', '1']), 1)
+
+
+class Compare(Files):
+    def logs(self, a, b):
+        return {o['f']: o for o in a}, {o['f']: o for o in b}
+
+    def cmp(self, a, b, **kw):
+        fp, probs = statelog.pairs(a, b, **kw)
+        return statelog.compare(a, b, fp)[0], probs
+
+    def test_same_and_fields(self):
+        a, b = self.logs([obj(1, 0), obj(2, 16)], [obj(1, 0), obj(2, 16)])
+        self.assertEqual(self.cmp(a, b), ({}, []))
+        b[2] = obj(2, 16, ui={'windows': [], 'focus': 'x', 'cursor': [320, 240]}, audio=1)
+        d, _ = self.cmp(a, b)
+        self.assertEqual(list(d), ['ui.windows', 'ui.focus', 'audio'])
+        self.assertEqual(d['audio']['first'], (2, 2))
+        self.assertEqual(d['audio']['samples'], [(2, 2, 0, 1)])
+
+    def test_hex_case_is_no_difference(self):
+        a, b = self.logs([obj(1, 0)], [obj(1, 0)])
+        b[1]['ship'] = dict(b[1]['ship'], pos=['3F800000'] * 3)
+        self.assertEqual(self.cmp(a, b), ({}, []))
+
+    def test_ship_parts_only_where_both_have_one(self):
+        a, b = self.logs([obj(1, 0), obj(2, 16)], [obj(1, 0, ship=None), obj(2, 16)])
+        b[2]['ship'] = dict(b[2]['ship'], vel=[ONE] * 3)
+        d, _ = self.cmp(a, b)
+        self.assertEqual(d['ship']['count'], 1)
+        self.assertEqual(d['ship.vel']['first'], (2, 2))
+        self.assertNotIn('ship.pos', d)
+
+    def test_rng_one_sided_is_not_compared(self):
+        a, b = self.logs([obj(1, 0, rng={'RandomClass': 3})], [obj(1, 0)])
+        diff, one = statelog.compare(a, b, [(1, 1)])
+        self.assertEqual((diff, one), ({}, {'rng.RandomClass': 1}))
+        b[1]['rng'] = {'RandomClass': 4}
+        self.assertEqual(list(statelog.compare(a, b, [(1, 1)])[0]), ['rng.RandomClass'])
+
+    def test_bounds_and_scenario_pairing(self):
+        a, b = self.logs([obj(f, 0) for f in range(1, 11)], [obj(f, 0) for f in range(1, 13)])
+        self.assertEqual(statelog.pairs(a, b, 3, 4), ([(3, 3), (4, 4)], []))
+        ranges = ([('s1', 0, 4), ('s2', 4, 10)], [('s1', 0, 5), ('s2', 5, 12)])
+        fp, probs = statelog.pairs(a, b, ranges=ranges)
+        self.assertEqual(fp, [(1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10), (10, 11)])
+        self.assertEqual(len(probs), 2)         # both scenarios one frame longer in B
+        _, probs = statelog.pairs(a, b, ranges=([('s1', 0, 4)], [('s2', 0, 4)]))
+        self.assertIn('scenarios differ', probs[0])
+
+    def run_cli(self, a, b, *extra):
+        pa = self.write('a.jsonl', a)
+        pb = self.write('b.jsonl', b)
+        return statelog.main(['compare', pa, pb, *extra])
+
+    def lines(self, objs):
+        return ''.join(json.dumps(o, separators=(',', ':')) + '\n' for o in objs)
+
+    def test_cli_verdicts(self):
+        two = self.lines([obj(1, 0), obj(2, 16)])
+        self.assertEqual(self.run_cli(two, two), 0)
+        self.assertEqual(self.run_cli(two, self.lines([obj(1, 0), obj(2, 16, audio=3)])), 1)
+        self.assertEqual(self.run_cli('', ''), 2)                                   # nothing compared
+        self.assertEqual(self.run_cli(two, self.lines([obj(1, 0)])), 2)            # a frame B lacks
+        self.assertEqual(self.run_cli(two, self.lines([obj(1, 0)]), '--to', '1'), 0)
+        self.assertEqual(self.run_cli(two, two + 'not json\n'), 2)                # a bad line
+        self.assertEqual(self.run_cli(two, two + self.lines([obj(2, 16)])), 2)     # a frame twice
+        self.assertEqual(self.run_cli(two, self.lines([obj(5, 0)])), 2)            # disjoint
+
+    def test_cli_e2e_mismatch(self):
+        two = self.lines([obj(1, 0), obj(2, 16)])
+        ea = self.write('ea.log', '00:00:00 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
+        eb = self.write('eb.log', '00:00:00 result: {"name": "s2", "frame_start": 0, "frame_end": 2}\n')
+        self.assertEqual(self.run_cli(two, two, '--e2e', ea, ea), 0)
+        self.assertEqual(self.run_cli(two, two, '--e2e', ea, eb), 2)
+        ec = self.write('ec.log', '')
+        self.assertEqual(self.run_cli(two, two, '--e2e', ea, ec), 2)
+        self.assertEqual(statelog.scenario_ranges(ea), [('s1', 0, 2)])
 
 
 if __name__ == '__main__':
