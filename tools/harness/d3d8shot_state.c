@@ -34,10 +34,11 @@
 **   target  MainView's cockpit (+0x1D0) -> scanner (+0xD4) -> object (+0x88) -> GameID (+0x90)
 **           (MainViewClass::Get_Target_Object), null without one
 **   windows the current view's InterfaceObjects (head +0x0C; a node's next +0x00, data +0x04) whose Active (+0x7C) is
-**           set, in list order (ViewClass::Process), each by its vtable's class
+**           set, in list order (ViewClass::Process), each by its vtable's class; "?" when no vtable of the file
+**           names it (a template's, which statehook.py leaves unnamed)
 **   focus   TextGadgetClass::_ActiveUI (S ActiveUI), else LeftStuckOn (S LeftStuckOn): its tooltip name (+0x24, a
-**           char *) or, without one or with an empty one, its vtable's class; null without either gadget, or when
-**           a read of it faults
+**           char *) or, without one or with an empty one, its vtable's class ("?" when unnamed); null without
+**           either gadget, or when a read of it faults
 **   cursor  the virtual input's cursor (D3D8SHOT_INPUT=1: In_Cursor, the client pixels the program's GetCursorPos
 **           and ScreenToClient give; (0, 0) until the first mouse message, C-INP-5); without the virtual input the
 **           real cursor in the client pixels of the device's top-level window (the one CreateDevice got)
@@ -50,8 +51,8 @@
 **
 ** Only reads: no game function is called, nothing is written in the program. Every read goes through Sh_Get, under
 ** __try with this thread marked for that read only, so that Safe_Crash_Log leaves its fault alone; a field whose
-** read faults, or whose class no vtable names, is written null and noted in state_diag.txt (once per kind, the counts
-** at detach). Nothing read on a frame with no line, and no float arithmetic (the export's State_Vel saves the x87
+** read faults is written null, and an object whose class no vtable names "?" (contract C-STA-1: null is "none"),
+** each noted in state_diag.txt (once per kind, the counts at detach). Nothing read on a frame with no line, and no float arithmetic (the export's State_Vel saves the x87
 ** state around its own). Nothing is allocated after
 ** the first Present's load; a load that fails frees what it took.
 */
@@ -254,8 +255,8 @@ static void Sh_Windows(DWORD view)
 		if (w && Sh_B(w + 0x7C)) {
 			const char *name = Sh_Class(w);
 			if (n++) Sh_Put(",");
-			if (!name) Sh_Note(0x02, "state hook: a window whose vtable the file does not name: null%s\n", "");
-			Sh_Name(name);
+			if (!name) Sh_Note(0x02, "state hook: a window whose vtable the file does not name: \"?\"%s\n", "");
+			Sh_Str(name ? name : "?");
 		}
 		node = Sh_D(node);
 	}
@@ -289,8 +290,8 @@ static void Sh_Focus(void)
 	}
 	name = Sh_Class(g);
 	if (ShBad) goto fault;
-	if (!name) Sh_Note(0x08, "state hook: a focused gadget whose vtable the file does not name: null%s\n", "");
-	Sh_Name(name);
+	if (!name) Sh_Note(0x08, "state hook: a focused gadget whose vtable the file does not name: \"?\"%s\n", "");
+	Sh_Str(name ? name : "?");
 	return;
 fault:
 	Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");

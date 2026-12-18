@@ -401,12 +401,99 @@ class HookSource(unittest.TestCase):
         self.assertIn('late = ShAudioLate;', close)                         # the total, at the end too
         mss = read('mss32log.c')
         line = body(mss, 'static void Line_Start(const char *ev, unsigned long index)\n{')
+        items = body(mss, 'static int Is_Item(const char *ev)\n{')
         for ev in ('open', 'start', 'stop', 'end', 'pause', 'resume', 'close'):
-            self.assertIn(f'!strcmp(ev, "{ev}")', line)
+            self.assertIn(f'!strcmp(ev, "{ev}")', items)
+        self.assertIn('if (item && Is_Item(ev))', line)
         self.assertIn('item(f);', line)
         look = body(mss, 'static void Frame_Look(void)\n{')
         self.assertLess(look.index('AudioItem = '), look.index('Frame = f;'))
         self.assertIn('GetProcAddress(d3d, "D3d8shot_Audio_Item")', mss)
+
+
+
+def _clang_cl():
+    import shutil
+    for c in (shutil.which('clang-cl'), r'C:\Program Files\LLVM\bin\clang-cl.exe'):
+        if c and os.path.exists(c):
+            return c
+    return None
+
+
+# mss32log.c's Is_Item, Item_Unlogged and Ev, with the rest stubbed: the caller's module, the log's decision, the
+# proxy's exports. main: per case 'ENABLED EXE EVENT' -> what the proxy was told and whether a line started
+MSS_HARNESS = r'''
+#include <stdio.h>
+#include <string.h>
+typedef struct { int dummy; } CRITICAL_SECTION;
+static void EnterCriticalSection(CRITICAL_SECTION *c) { (void)c; }
+static void LeaveCriticalSection(CRITICAL_SECTION *c) { (void)c; }
+static CRITICAL_SECTION Lock;
+static int Enabled, Opened, Started;
+static unsigned long Index, Told = 0, Count = 0;
+static void Open_Log(void) { Opened++; Enabled = 0; }
+static int From_Exe(void *caller) { return caller != 0; }
+static void Frame_Look(void) { }
+static unsigned long __stdcall Frame_Fn(void) { return 7; }
+static void __stdcall Item_Fn(unsigned long f) { Told = f; Count++; }
+typedef unsigned long (__stdcall *FrameFn)(void);
+typedef void (__stdcall *AudioItemFn)(unsigned long);
+static FrameFn Frame = Frame_Fn;
+static AudioItemFn AudioItem = Item_Fn;
+static void Line_Start(const char *ev, unsigned long index) { (void)ev; (void)index; Started++; }
+%s
+int main(void)
+{
+    static const char *evs[] = { "open", "start", "stop", "end", "pause", "resume", "close", "load", "alloc", "position" };
+    int e, k, r;
+    for (e = -1; e <= 1; e++)
+        for (k = 0; k <= 1; k++)
+            for (r = 0; r < 10; r++) {
+                Enabled = e; Count = 0; Told = 0; Started = 0;
+                int got = Ev(evs[r], k ? (void *)1 : (void *)0);
+                printf("%%d %%d %%s %%d %%lu %%lu %%d\n", e, k, evs[r], got, Count, Told, Started);
+            }
+    return 0;
+}
+'''
+
+
+@unittest.skipUnless(_clang_cl(), 'clang-cl not installed')
+class Mss32logItemsCompiled(unittest.TestCase):
+    """Contract C-STA-1's audio: mss32log reports each of the exe's audio items to the proxy with its frame whether or
+    not the audio log is written (MSS32LOG_FILE unset: Enabled 0, or decided 0 at the first call), through the same
+    From_Exe filter, and starts no line then; the other events are never reported."""
+
+    def test_counted_with_the_log_off(self):
+        import subprocess
+        import shutil
+        mss = read('mss32log.c')
+        parts = []
+        for sig in ('static int Is_Item(const char *ev)\n{', 'static void Item_Unlogged(const char *ev)\n{',
+                    'static int Ev(const char *ev, void *caller)\n{'):
+            i = mss.index(sig)
+            parts.append(mss[i:mss.index('\n}\n', i) + 3])
+        tmp = tempfile.mkdtemp(prefix='mssitems-')
+        try:
+            with open(os.path.join(tmp, 'h.c'), 'w', newline='\n') as f:
+                f.write(MSS_HARNESS % '\n'.join(parts))
+            r = subprocess.run([_clang_cl(), '-m32', '/nologo', '/W3', 'h.c', '/Feh.exe'], cwd=tmp, capture_output=True,
+                               text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out = subprocess.run([os.path.join(tmp, 'h.exe')], capture_output=True, text=True).stdout.split()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        rows = [out[i:i + 7] for i in range(0, len(out), 7)]
+        self.assertEqual(len(rows), 60)
+        items = {'open', 'start', 'stop', 'end', 'pause', 'resume', 'close'}
+        for e, k, ev, got, count, told, started in rows:
+            e, k = int(e), int(k)
+            want_count = 1 if (k and ev in items and e != 1) else 0     # e 1: Line_Start reports it (logged)
+            self.assertEqual(int(count), want_count, (e, k, ev))
+            if want_count:
+                self.assertEqual(told, '7')                             # the frame being drawn, from the proxy
+            self.assertEqual(int(got), 1 if (k and e == 1) else 0, (e, k, ev))
+            self.assertEqual(int(started), 1 if (k and e == 1) else 0, (e, k, ev))
 
 
 if __name__ == '__main__':

@@ -285,9 +285,11 @@ call: a sleep in frame N does not change it. Frame 1 has 0; without the clock la
   gap; a sparse retail log written before this (#75: the hook then tracked every Present) differs from it on vel.
   The arithmetic is binary32 whatever the caller's x87 state: 24-bit precision, round to nearest even, every
   exception masked, the difference and the quotient each stored as a float, the caller's x87 state saved and
-  restored around it. vel is `00000000` on the first line; on the first line after a ship that is null, absent or
-  malformed; when the `ms` stood (so always without the clock layer), went backwards or moved by 2^24 or more; when a
-  position is not finite; and when the result is not. A `ship` that is not exactly `null` or an object whose `pos`
+  restored around it; the `ms` difference is the integer one, converted once to a float (exact below 2^24). vel is
+  `00000000` on the first line; on the first line after a ship that is null, absent or malformed; when the `ms` stood
+  (so always without the clock layer), went backwards or moved by 2^24 or more; when either position is not finite;
+  when the result is not; and for a component whose exponent bits are 0, -0 or a subnormal (2026-12-18: the x87
+  rounds a subnormal quotient twice, and a native client may flush it), so the bits are the same everywhere. A `ship` that is not exactly `null` or an object whose `pos`
   and `vel` are three hex floats (an array, `nope`, an object without them) keeps the vel it was passed, is noted
   and counted at detach, and the next ship starts afresh. Contract 1.3's C-STA-1 (its fields table) states this rule.
 - **Ordering:** the frame point clears the decision under the state lock before it counts frame N and writes it to
@@ -307,10 +309,13 @@ same object EnB-Next's transitional client builds (`statelog_source.cpp`, field 
 before the frame point begins: `f`, `ms` and the frames written are the export's. It only reads (no game function is
 called; a vtable slot's `As_Login_Task` answer is read from its code), every read under `__try` with the crash log
 told to keep out of that read alone; a field it cannot read is written null and noted in `state_diag.txt` (once per
-kind; the counts at detach). It reads nothing on a frame that gets no line. It writes the ship's `vel` as
+kind; the counts at detach), and an object whose class no vtable of the file names is the name `"?"` (null is "none",
+contract C-STA-1). It reads nothing on a frame that gets no line. It writes the ship's `vel` as
 `00000000` and the export puts its own there, as for every writer (above). EnB-Next's client divides by
-`ClientClass::CurrentTime`, which agrees with the lines' `ms` on all 31871 ship lines of retail's default set. An audio item stamped with a frame after that frame's line was written is noted too. `audio` is the audio log's items with the frame: mss32log calls the proxy's `D3d8shot_Audio_Item(f)` for
-each open, start, stop, end, pause, resume and close it logs (0 without the audio log). `rng` is not written (O-STA-3:
+`ClientClass::CurrentTime`, which agrees with the lines' `ms` on all 31871 ship lines of retail's default set. An audio item stamped with a frame after that frame's line was written is noted too. `audio` is the game's audio items with the frame: mss32log calls the proxy's `D3d8shot_Audio_Item(f)` for
+each open, start, stop, end, pause, resume and close the exe's calls make, logged or not (without `MSS32LOG_FILE` it
+writes nothing but still counts them), and e2e loads mss32log in every virtual-clock run in an instance, without its
+log unless `--audio` (2026-12-18). `rng` is not written (O-STA-3:
 NOT COMPARED). The hook is on when `D3D8SHOT_STATEHOOK` names its file and the run asks for state frames
 (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`, as the client's own log); a program that calls the export
 itself turns it off at its first call.
@@ -338,7 +343,9 @@ scenario's `frame_end` (contract O-STA-4: the frames after it are drawn while e2
 that timing; `--to` lowers the bound, never raises it). A window whose class the hook cannot name (a template's vtable)
 is null in `ui.windows`, and `check` accepts it (C-STA-1). Exit 0 SAME, 1 DIFF, 2 NOT
 COMPARABLE (a bad line, a frame twice, a frame in the bounds one log lacks, scenarios that do not pair, a scenario
-longer in one run, nothing compared). An `rng` source one log lacks is reported NOT COMPARED (O-STA-3). Tests: `test_statelog.py`
+longer in one run, nothing compared; with `--e2e`, a session that gave no result for a scenario it started, and,
+from the `state_diag.txt` beside each log, a faulting read of the hook or an audio item logged for a frame after its
+line, up to the bound: contract O-STA-4, O-STA-5). An `rng` source one log lacks is reported NOT COMPARED (O-STA-3). Tests: `test_statelog.py`
 (synthetic lines), `test_shim_state.py` (the proxy's source, as `test_shim_event.py` does) and `test_statehook.py`
 (the derivation, on synthetic PE images and, when present, on retail and client-exact; the hook's source).
 

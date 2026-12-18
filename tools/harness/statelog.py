@@ -5,8 +5,8 @@ One JSON object a line:
   {"f": N, "ms": M, "task": "login"|"client"|"none", "view": NAME,
    "ship": {"pos": [3 floats], "rot": [9 floats, row-major], "vel": [3 floats]} or null,
    "target": an object id (integer) or null,
-   "ui": {"windows": [names, in order; null for a class the writer cannot name], "focus": a name or null,
-          "cursor": [x, y]},
+   "ui": {"windows": [names, in order], "focus": a name or null, "cursor": [x, y]},
+   (a class the writer cannot name is the name "?"; null is "none": no focus)
    "audio": a count, and optionally "rng": {SOURCE: count, ...}}
 "f" and "ms" come first (the proxy puts them there). Floats are hex bits (C-DRW-3): a string of exactly 8 hex digits,
 the IEEE-754 binary32 bits. The checks:
@@ -29,7 +29,11 @@ and ship.vel where both have a ship; "rng" by the sources both log; one only one
 the scenarios' frame ranges (their results' frame_start .. frame_end) are compared first; when they differ, frames
 are paired per scenario from its start instead of by number. Either way no frame after the last scenario's frame_end is
 compared or reported missing (O-STA-4: those frames are drawn while the harness kills the client, so how many there
-are is its timing); --to lowers that bound, never raises it.
+are is its timing); how many each log has after it is printed; --to lowers that bound, never raises it. An e2e.log
+whose sessions did not give a result for every scenario they started (the 'session of N: ...' notes) is NOT
+COMPARABLE: the bound would cut a run that stopped early. state_diag.txt beside each state.jsonl, when there, is read
+(O-STA-5): a faulting read of the retail state hook, or an audio item logged for a frame after its line (one up to
+the bound), makes the comparison NOT COMPARABLE, with the reason.
 
   python tools/harness/statelog.py compare A\\state.jsonl B\\state.jsonl [--from F] [--to L]
       [--e2e A\\e2e.log B\\e2e.log] [--samples N]
@@ -131,8 +135,8 @@ def check_object(obj):
         if not isinstance(u, dict) or sorted(u) != ['cursor', 'focus', 'windows']:
             p.append(f'"ui" is not {{windows, focus, cursor}}: {u!r}')
         else:
-            if not (isinstance(u['windows'], list) and all(w is None or isinstance(w, str) for w in u['windows'])):
-                p.append(f'"ui.windows" is not a list of names (or null): {u["windows"]!r}')
+            if not (isinstance(u['windows'], list) and all(isinstance(w, str) for w in u['windows'])):
+                p.append(f'"ui.windows" is not a list of names: {u["windows"]!r}')
             if u['focus'] is not None and not isinstance(u['focus'], str):
                 p.append(f'"ui.focus" is not a name or null: {u["focus"]!r}')
             if not (isinstance(u['cursor'], list) and len(u['cursor']) == 2 and all(_int(c) for c in u['cursor'])):
@@ -242,6 +246,60 @@ def scenario_ranges(e2e_log):
     return out
 
 
+SESSION = re.compile(r' session of (\d+): (.*?); exe ')
+FAULT = re.compile(r'state hook: .*\(a fault\)')
+FAULTS = re.compile(r'state hook: \d+ lines, (\d+) faulting reads')
+LATE = re.compile(r'an audio item logged for frame (\d+) ')
+LATE_TOTAL = re.compile(r'state hook: (\d+) audio items logged for a frame after its line \(the last for frame (\d+)\)')
+
+
+def sessions_complete(e2e_log):
+    """[problem]: each 'session of N: a, b, ...' note's scenarios, in order, against the results with frame ranges
+    (scenario_ranges): a session that stopped before its last result leaves the bound (O-STA-4) cutting it short."""
+    planned = []
+    with open(e2e_log, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = SESSION.search(line)
+            if m:
+                planned += [x.strip() for x in m.group(2).split(',')][:int(m.group(1))]
+    got = [x[0] for x in scenario_ranges(e2e_log)]
+    if planned != got:
+        missing = [n for n in planned if n not in got]
+        return [f'{e2e_log}: {len(got)} of {len(planned)} scenarios gave a frame range'
+                + (f' (none for {", ".join(missing[:5])}{" ..." if len(missing) > 5 else ""})' if missing else
+                   ' (another order)')]
+    return []
+
+
+def diag_problems(state_path, hi=None):
+    """[problem] from state_diag.txt beside a state.jsonl (O-STA-5): the retail hook's faulting reads, and audio
+    items logged for a frame after its line (up to frame hi). No file: none."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(state_path)), 'state_diag.txt')
+    if not os.path.exists(path):
+        return []
+    faults, late = 0, []
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = FAULTS.search(line)
+            if m:
+                faults = max(faults, int(m.group(1)))
+            elif FAULT.search(line):
+                faults = max(faults, 1)
+            m = LATE.search(line) or LATE_TOTAL.search(line)
+            if m:
+                frame = int(m.group(m.lastindex))
+                if hi is None or frame <= hi:
+                    late.append(frame)
+    out = []
+    if faults:
+        out.append(f'{path}: the state hook\'s reads faulted ({faults}): fields written null (O-STA-5)')
+    if late:
+        out.append(f'{path}: audio items logged after their frame\'s line (frame {min(late)} first): "audio" short '
+                   f'of the audio log (O-STA-5)')
+    return out
+
+
 def pairs(a, b, lo=None, hi=None, ranges=None):
     """([(fa, fb)], [problem]): the frames to compare. Without ranges, the frames both logs have; with ranges ((A's,
     B's), each scenario_ranges()), per scenario from its start. Problems: scenarios that do not pair (another count
@@ -308,12 +366,14 @@ def compare_main(a):
     (la, pa), (lb, pb) = by_frame(a.a), by_frame(a.b)
     probs = pa + pb
     ranges = None
+    bounds = (a.hi, a.hi)       # each run's last compared frame (O-STA-4)
     if a.e2e:
         ra, rb = scenario_ranges(a.e2e[0]), scenario_ranges(a.e2e[1])
         same = [(x[0], x[1], x[2]) for x in ra] == [(x[0], x[1], x[2]) for x in rb]
         print(f'scenarios: {len(ra)} and {len(rb)}; frame ranges {"the same" if same else "DIFFER"}')
         if not ra or not rb:
             probs.append('an e2e.log with no scenario result')
+        probs += sessions_complete(a.e2e[0]) + sessions_complete(a.e2e[1])
         if not same:
             for x, y in zip(ra, rb):
                 if x != y:
@@ -325,6 +385,15 @@ def compare_main(a):
             if a.hi is None or a.hi > end:
                 print(f'frames bounded by the last scenario\'s frame_end, {end} (O-STA-4)')
                 a.hi = end
+        if ranges:
+            bounds = tuple(max((x[2] for x in r), default=None) for r in ranges)
+        else:
+            bounds = (a.hi, a.hi)
+        for side, log, end in (('A', la, bounds[0]), ('B', lb, bounds[1])):
+            if end is not None:
+                print(f'  {side}: {sum(1 for f in log if f > end)} frames after the bound ({end}) not compared')
+    for path, end in zip((a.a, a.b), bounds):
+        probs += diag_problems(path, end)
     fp, more = pairs(la, lb, a.lo, a.hi, ranges)
     probs += more
     if not ranges:

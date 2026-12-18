@@ -1,5 +1,7 @@
 """statelog.py on synthetic state.jsonl lines: C-STA-1's shape, f and ms in order, C-STA-2's ms against
 detclock_frames.txt, the frames asked for; compare's fields, ship parts, rng sources and per-scenario pairing."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -238,10 +240,19 @@ class Compare(Files):
         self.assertEqual(self.run_cli(two, two + self.lines([obj(2, 16)])), 2)     # a frame twice
         self.assertEqual(self.run_cli(two, self.lines([obj(5, 0)])), 2)            # disjoint
 
+    def e2e(self, name, results, planned=None):
+        """An e2e.log: the session note (planned: the scenario names it started; default the results'), then each
+        result as (name, frame_start, frame_end)."""
+        planned = [r[0] for r in results] if planned is None else planned
+        text = f'00:00:00 session of {len(planned)}: {", ".join(planned)}; exe X, instance i, out o\n'
+        for n, s, e in results:
+            text += f'00:00:01 result: {{"name": "{n}", "frame_start": {s}, "frame_end": {e}}}\n'
+        return self.write(name, text)
+
     def test_cli_e2e_mismatch(self):
         two = self.lines([obj(1, 0), obj(2, 16)])
-        ea = self.write('ea.log', '00:00:00 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
-        eb = self.write('eb.log', '00:00:00 result: {"name": "s2", "frame_start": 0, "frame_end": 2}\n')
+        ea = self.e2e('ea.log', [('s1', 0, 2)])
+        eb = self.e2e('eb.log', [('s2', 0, 2)])
         self.assertEqual(self.run_cli(two, two, '--e2e', ea, ea), 0)
         self.assertEqual(self.run_cli(two, two, '--e2e', ea, eb), 2)
         ec = self.write('ec.log', '')
@@ -253,19 +264,66 @@ class Compare(Files):
         A's client drew two more frames than B's, and they differ); --to lowers the bound, never raises it."""
         two = self.lines([obj(1, 0), obj(2, 16)])
         a = self.lines([obj(1, 0), obj(2, 16), obj(3, 33, audio=5), obj(4, 50)])
-        e = self.write('e.log', '00:00:00 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
+        e = self.e2e('e.log', [('s1', 0, 2)])
         self.assertEqual(self.run_cli(a, two), 2)                                  # frames A only, unbounded
-        self.assertEqual(self.run_cli(a, two, '--e2e', e, e), 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_cli(a, two, '--e2e', e, e), 0)
+        self.assertIn('A: 2 frames after the bound (2) not compared', out.getvalue())
         self.assertEqual(self.run_cli(a, two, '--e2e', e, e, '--to', '4'), 0)
         b = self.lines([obj(1, 0), obj(2, 16, audio=1)])
         self.assertEqual(self.run_cli(a, b, '--e2e', e, e), 1)                     # inside the bound: a DIFF
         self.assertEqual(self.run_cli(a, b, '--e2e', e, e, '--to', '1'), 0)
 
-    def test_null_window_name(self):
-        """C-STA-1: a window whose class the writer cannot name (a template, an unknown vtable) is null."""
-        o = obj(1, 0, ui={'windows': ['MainViewClass', None], 'focus': None, 'cursor': [0, 0]})
-        self.assertEqual(statelog.check_object(o), [])
+    def test_cli_e2e_session_cut_short(self):
+        """N6: a session that started two scenarios and gave one result is NOT COMPARABLE, not silently bounded."""
+        two = self.lines([obj(1, 0), obj(2, 16)])
+        full = self.e2e('full.log', [('s1', 0, 2)])
+        short = self.e2e('short.log', [('s1', 0, 2)], planned=['s1', 's2'])
+        self.assertEqual(self.run_cli(two, two, '--e2e', full, full), 0)
+        self.assertEqual(self.run_cli(two, two, '--e2e', short, short), 2)
+        self.assertEqual(len(statelog.sessions_complete(short)), 1)
+        self.assertEqual(statelog.sessions_complete(full), [])
 
+    def run_dirs(self, diag_a, diag_b, *extra):
+        """Two runs in folders of their own, each state.jsonl with its state_diag.txt (None: no file)."""
+        two = self.lines([obj(1, 0), obj(2, 16), obj(3, 33)])
+        paths = []
+        for side, diag in (('ra', diag_a), ('rb', diag_b)):
+            os.makedirs(os.path.join(self.dir, side), exist_ok=True)
+            paths.append(self.write(os.path.join(side, 'state.jsonl'), two))
+            d = os.path.join(self.dir, side, 'state_diag.txt')
+            if diag is not None:
+                self.write(os.path.join(side, 'state_diag.txt'), diag)
+            elif os.path.exists(d):
+                os.remove(d)
+        return statelog.main(['compare', *paths, *extra])
+
+    def test_state_diag(self):
+        """O-STA-5: a faulting read or a late audio item in state_diag.txt makes the comparison NOT COMPARABLE."""
+        clean = '      1000 state hook: off (the program calls D3D8Shot_State itself)\n'
+        fault = '      1000 state hook: the ship not readable (a fault): null\n'
+        close0 = '      9000 state hook: 3 lines, 0 faulting reads, 0 nulls written, 0 objects of no named vtable\n'
+        close2 = '      9000 state hook: 3 lines, 2 faulting reads, 2 nulls written, 0 objects of no named vtable\n'
+        late = ('      2000 state hook: an audio item logged for frame 2 (1 so far) after the frame\'s line: its '
+                '"audio" is short of the audio log\'s\n')
+        late9 = late.replace('frame 2 ', 'frame 9 ')
+        total = ('      9000 state hook: 1 audio items logged for a frame after its line (the last for frame 2): those '
+                 'lines\' "audio" are short of the audio log\'s\n')
+        self.assertEqual(self.run_dirs(None, None), 0)
+        self.assertEqual(self.run_dirs(clean, close0), 0)
+        self.assertEqual(self.run_dirs(fault, None), 2)
+        self.assertEqual(self.run_dirs(None, close2), 2)
+        self.assertEqual(self.run_dirs(late, None), 2)
+        self.assertEqual(self.run_dirs(None, total), 2)
+        self.assertEqual(self.run_dirs(late9, None, '--to', '3'), 0)              # after the bound: not this compare's
+
+    def test_unnamed_class(self):
+        """C-STA-1 (N3): a class the writer cannot name is "?"; null in ui.windows is not a name."""
+        o = obj(1, 0, ui={'windows': ['MainViewClass', '?'], 'focus': '?', 'cursor': [0, 0]})
+        self.assertEqual(statelog.check_object(o), [])
+        o = obj(1, 0, ui={'windows': ['MainViewClass', None], 'focus': None, 'cursor': [0, 0]})
+        self.assertEqual(len(statelog.check_object(o)), 1)
 
 if __name__ == '__main__':
     unittest.main()

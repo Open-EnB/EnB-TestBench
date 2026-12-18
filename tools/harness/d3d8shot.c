@@ -175,8 +175,11 @@
 **   - "ship.vel" is the proxy's, whatever the caller passed (one arithmetic for the program and the retail state
 **     hook): (pos - the previous written line's pos) / (this line's ms - its ms), per axis, of the lines written
 **     only, as binary32 at 24-bit precision, round to nearest even, exceptions masked, whatever the caller's x87
-**     state (kept); "00000000" on the first line, on the first line after a null, absent or malformed ship, when the
-**     ms stood, went back or moved by 2^24 or more, when a position is not finite, and when the result is not. A
+**     state (kept); the ms difference is the integer one, converted once to binary32 (exact below 2^24);
+**     "00000000" on the first line, on the first line after a null, absent or malformed ship, when the ms stood,
+**     went back or moved by 2^24 or more, when either position is not finite, and when the result is not; and a
+**     component whose exponent bits are 0 (+-0, or a subnormal: the x87 rounds it twice, and a native client may
+**     flush it, FTZ / DAZ) is written "00000000" too, so -0 never appears. A
 **     ship that is not exactly null or an object with pos and vel of three hex floats keeps its vel as passed (noted);
 **   - the line written is '{"f":N,"ms":M,' then the text after its '{' (leading whitespace dropped), every inner CR
 **     or LF a space, and '\n' ('{"f":N,"ms":M}' for '{}'). N is the frame being drawn at the call (the stamps file's
@@ -2490,7 +2493,8 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 			v = diff / d;
 			out = v;
 			vel[k] = *(DWORD *)&out;
-			if (!State_Finite(vel[k])) vel[k] = 0;
+			/* not finite, or exponent bits 0 (+-0, subnormal: magnitude below 2^-126): 0 */
+			if (!State_Finite(vel[k]) || !(vel[k] & 0x7F800000)) vel[k] = 0;
 		}
 		__asm frstor fpu
 	}

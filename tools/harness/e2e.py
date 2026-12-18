@@ -1370,8 +1370,15 @@ class Session:
             self.note(f'D3D8SHOT_CLOCK={env["D3D8SHOT_CLOCK"]}; {self.inst.det_switches}')
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
         self.audio = bool(getattr(args, 'audio', False)) or os.environ.get('ENB_E2E_AUDIO') == '1'
-        if self.audio:
-            self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl'))
+        # the proxy itself also under the virtual clock in an instance, with no audio.jsonl unless --audio: the state
+        # log's "audio" counts the game's audio items whether or not the audio log is written (contract C-STA-1)
+        import clientrun
+        self.audio_proxy = self.audio or bool(self.clock_virtual and self.inst.name
+                                              and os.path.exists(clientrun.AUDIO_PROXY))
+        if self.clock_virtual and self.inst.name and not self.audio_proxy:
+            self.note(f'no {clientrun.AUDIO_PROXY} (audiolog.py build): the state log\'s "audio" reads 0')
+        if self.audio_proxy:
+            self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -2373,7 +2380,7 @@ class Session:
                 if time.time() >= end:
                     raise
                 time.sleep(0.25)
-        if self.audio:
+        if self.audio_proxy:
             try:
                 self.inst.unuse_audio_log()
             except PermissionError:

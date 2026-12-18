@@ -608,7 +608,8 @@ class Inst:
 
     def use_audio_log(self, env, log):
         """The mss32log proxy (test-plan C2, tools/harness/mss32log.c, built by audiolog.py build): the source's
-        Mss32.dll copied beside the exe as mss32r.dll, the proxy over Mss32.dll, MSS32LOG_FILE=log. An instance
+        Mss32.dll copied beside the exe as mss32r.dll, the proxy over Mss32.dll, MSS32LOG_FILE=log (log None: the
+        proxy without its log, which still counts the audio items for the state log, contract C-STA-1). An instance
         only (never the shared release folder); unuse_audio_log puts the real DLL back."""
         if not self.name:
             raise SystemExit('the audio log needs --instance (it replaces the instance\'s Mss32.dll)')
@@ -616,7 +617,10 @@ class Inst:
             raise SystemExit(f'{AUDIO_PROXY} missing: python tools/harness/audiolog.py build')
         shutil.copyfile(os.path.join(self.source, 'Mss32.dll'), os.path.join(self.dir, 'mss32r.dll'))
         shutil.copyfile(AUDIO_PROXY, os.path.join(self.dir, 'Mss32.dll'))
-        env['MSS32LOG_FILE'] = log
+        if log:
+            env['MSS32LOG_FILE'] = log
+        else:
+            env.pop('MSS32LOG_FILE', None)
 
     def unuse_audio_log(self):
         """The real Mss32.dll back in the instance (prepare would restore it too: its size differs)."""

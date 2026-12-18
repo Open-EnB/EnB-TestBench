@@ -198,7 +198,7 @@ class ShimState(unittest.TestCase):
         self.assertIn('volatile float diff, v;', vel)
         self.assertIn('diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];', vel)
         self.assertIn('v = diff / d;', vel)
-        self.assertIn('if (!State_Finite(vel[k])) vel[k] = 0;', vel)
+        self.assertIn('if (!State_Finite(vel[k]) || !(vel[k] & 0x7F800000)) vel[k] = 0;', vel)
         # the caller's whole x87 state kept; 24-bit precision, round to nearest even, every exception masked between
         self.assertLess(vel.index('__asm fnsave fpu'), vel.index('diff = '))
         self.assertIn('cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x003F);\n\t\t__asm fldcw cw', vel)
@@ -361,7 +361,8 @@ def expected_vel(lines):
             dt = (o['ms'] - prev[1]) & 0xFFFFFFFF
             if dt and dt < 0x01000000:
                 v = [hx(r32(r32(f32(pos[k]) - f32(prev[0][k])) / r32(float(dt)))) for k in range(3)]
-                v = [x if finite(x) else '00000000' for x in v]
+                # not finite, or exponent bits 0 (+-0, subnormal): 0 (contract C-STA-1, ship.vel)
+                v = [x if finite(x) and int(x, 16) & 0x7F800000 else '00000000' for x in v]
         out.append(v)
         prev = (pos, o['ms'])
     return out
@@ -480,6 +481,25 @@ class ShimStateVelCompiled(unittest.TestCase):
             self.assertEqual(got[i], ['00000000'] * 3, i)
         self.assertEqual(got[5][0], hx(2.0 / 10.0))       # the next is computed again
         self.assertEqual(got[7], ['00000000'] * 3)          # -3e38 - 3e38 overflows in binary32 (dt 10: not the quotient)
+
+    def test_zero_and_subnormal(self):
+        # +-0 and subnormal components are written 00000000 (the x87 rounds a subnormal quotient twice; a native
+        # client may flush it): 2^-120 over 1024 ms is 2^-130, subnormal; -0 - (+0) is -0; 2^-116 / 1024 is 2^-126,
+        # the smallest normal, kept
+        frames = [(1024, line(ship(('00000000', '00000000', '00000000')))),
+                  (2048, line(ship(('03800000', '80000000', '83800000')))),
+                  (3072, line(ship(('05800000', '80000000', '00000000'))))]
+        out, _, _ = self.drive(frames)
+        got = self.vels(out)
+        self.assertEqual(got, expected_vel([json.loads(x) for x in out]))
+        self.assertEqual(got[1], ['00000000'] * 3)              # 2^-130, -0, -2^-130
+        self.assertEqual(r32(2.0 ** -130) != 0, True)           # it is a subnormal binary32, not an underflow to 0
+        # 2^-116 - 2^-120 = 15 * 2^-120; / 1024 is 15 * 2^-130, still subnormal: 0; frame 3's y: -0 - -0 = 0
+        self.assertEqual(got[2], ['00000000'] * 3)
+        frames = [(1024, line(ship(px(0.0)))), (2048, line(ship(('05800000', '00000000', '00000000'))))]
+        out, _, _ = self.drive(frames)
+        self.assertEqual(self.vels(out)[1][0], '00800000')      # 2^-126: normal, kept
+        self.assertNotIn('80000000', ''.join(x for v in got if v for x in v))
 
     def test_dt_bounds_and_backwards(self):
         a, b = line(ship(px(0.0))), line(ship(px(16777215.0)))

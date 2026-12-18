@@ -76,9 +76,9 @@ at start-up, and the harness compares only the declared layers.
 | pixels | C-CAP-1 images | shot pixels (O-PIX) |
 
 The portable client is expected to grow in the table's order. The shim declares core, network, draw (in its device
-form, C-DRW-1), audio and pixels. It declares state, without the optional `rng`, for retail and client-exact through
-the retail state hook (C-STA-3), and for a client that writes its own lines through the `D3D8Shot_State` export
-(C-STA-4).
+form, C-DRW-1), audio and pixels, and state, without the optional `rng`, for retail and client-exact through the
+retail state hook (C-STA-3). A client the shim binds that writes its own lines through the `D3D8Shot_State` export
+(C-STA-4) declares state itself, and only once it meets C-STA-1.
 
 | ID | Obligation | Shim |
 |---|---|---|
@@ -367,26 +367,30 @@ client-exact by the retail state hook (C-STA-3), and for a client the shim binds
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-STA-1 | `state.jsonl` gets one JSON object a frame, for the frames C-STA-2 names: `{"f": N, "ms": virtual ms, "task": ..., "view": ..., "ship": ..., "target": ..., "ui": {"windows": [...], "focus": ..., "cursor": [x, y]}, "audio": ...}`, with the fields of the table below and no others, and optionally `"rng": {SOURCE: count, ...}`, the number of values each random source gave during the frame, SOURCE named by retail's generator (`RandomClass`, `Vector3Randomizer::Randomizer`) so that the names agree between clients. Floats are hex bits (C-DRW-3). | shim: the export's write path (`d3d8shot.c:D3D8Shot_State`, `State_Vel`) and the retail hook (`d3d8shot_state.c:Sh_Present`); `rng` is not written by the hook |
+| C-STA-1 | `state.jsonl` gets one JSON object a frame, for the frames C-STA-2 names: `{"f": N, "ms": virtual ms, "task": ..., "view": ..., "ship": ..., "target": ..., "ui": {"windows": [...], "focus": ..., "cursor": [x, y]}, "audio": ...}`, optionally with `"rng": {...}`: exactly the keys of the fields table below, `rng` the only optional one. Floats are hex bits (C-DRW-3). | shim: the export's write path (`d3d8shot.c:D3D8Shot_State`, `State_Vel`) and the retail hook (`d3d8shot_state.c:Sh_Present`); `rng` is not written by the hook |
 | C-STA-2 | It is sampled at frame point N, before input for N + 1 is delivered: the state that frame N drew. `ms` is the virtual ms the game reads during frame N: the clock as it stands after frame point N - 1's clock step (C-CLK-9, C-FRM-3 (a)), before any main-thread sleep or wait of frame N adds to it (C-CLK-10, C-CLK-11); for frame 1, the clock at activation. The retail hook (C-STA-3), the shim's export (C-STA-4) and a native client stamp this same value. The frames written are those of `ENB_STATE_LOG=A-B` and the frames listed for shots ahead of time (`D3D8SHOT_FRAMES`, and e2e's frame-scheduled shots, `s F NAME` in the queue, C-CAP-3). A trigger shot (C-CAP-4), which is decided inside the frame point, gets a state line only when its frame is in the range. | shim: `State_Frame_Point`, `State_Wanted`, `State_Shot`; `ms` from `detclock.c:Detclock_Step_Ms` |
-| C-STA-3 | The retail source is a proxy hook that reads retail's objects, and client-exact's, at each Present's entry, before the frame point begins (where the transitional client makes its own call), and writes its line through C-STA-4's path, so `f`, `ms`, the frames written and `ship.vel` are the export's. It only reads: no game function is called, nothing in the program is written, and a field whose read faults is null and noted in `state_diag.txt`. It reads by addresses taken from client-exact's map and checked in the exe: client-exact's code and vtables sit at retail's addresses, so the map gives retail's code and vtable addresses, but its `.data` and `.bss` do not yet (EnB#703), so the hook's statics are translated into the exe by matching the relocations that reference them; every member offset is checked in the exe's code first, and any failure leaves the hook off. A program that calls `D3D8Shot_State` itself turns the hook off at its first call. | shim: `d3d8shot_state.c` (PR #73), on when `D3D8SHOT_STATEHOOK` names the file `tools/harness/statehook.py derive` writes for the exe (`detswitches.apply` sets it under the virtual clock) and the run asks for state frames (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`) |
+| C-STA-3 | The retail source is a proxy hook that reads retail's objects, and client-exact's, at each Present's entry, before the frame point begins (where the transitional client makes its own call), and writes its line through C-STA-4's path, so `f`, `ms`, the frames written and `ship.vel` are the export's. It only reads: no game function is called, nothing in the program is written, and a field whose read faults is null and noted in `state_diag.txt` (which makes a comparison NOT COMPARABLE, O-STA-5). It reads by addresses taken from client-exact's map and checked in the exe: client-exact's code and vtables sit at retail's addresses, so the map gives retail's code and vtable addresses, but its `.data` and `.bss` do not yet (EnB#703), so the hook's statics are translated into the exe by matching the relocations that reference them; every member offset is checked in the exe's code first, and any failure leaves the hook off. A program that calls `D3D8Shot_State` itself turns the hook off at its first call. | shim: `d3d8shot_state.c` (PR #73), on when `D3D8SHOT_STATEHOOK` names the file `tools/harness/statehook.py derive` writes for the exe (`detswitches.apply` sets it under the virtual clock) and the run asks for state frames (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`) |
 | C-STA-4 | Transport under the shim, so that a client the shim binds (EnB-Next's transitional client) writes the state log before its arithmetic first moves from retail's (test plan G5 (b)). The d3d8 proxy exports `void __cdecl D3D8Shot_State(const char *json)`. The client calls it once a frame, after the frame's game update and before its present, with one JSON object holding C-STA-1's fields other than `f` and `ms`. The proxy writes it as one line of `state.jsonl` in the run folder, with `f` (the frame being drawn, C-FRM-1) and `ms` (C-STA-2's value, which the shim records at frame point N - 1's clock step, not the clock at the call) put first, and `ship.vel` replaced by its own (the table below). It does so only for C-STA-2's frames; any other call returns at once, without parsing. A second call in a frame is refused and the first line stands. It never writes the event log, whose every line `wait-quiet` counts as activity (C-EVT-1). Looked up as `D3D8Shot_Event` is (appendix A). | shim: `D3D8Shot_State` (PR #64; `ship.vel` PR #75); its refusals go to `state_diag.txt` |
 
 **The fields (C-STA-1).** Under the shim the retail hook reads each from retail's objects as written below; a
-client that writes its own lines gives the same meaning from its own objects.
+client that writes its own lines gives the same meaning from its own objects. Every writer meets each row, including
+a writer that does not go through the shim's proxy (a native client): it computes `ship.vel` by its row's rule and
+counts `audio` by its row's rule itself.
 
 | Field | Meaning |
 |---|---|
+| `f`, `ms` | The frame and the virtual ms of C-STA-2, first in the object, in that order. |
 | `task` | `"login"` while the kernel's current task is the login task, `"client"` while it is the game's client task, else `"none"`. |
-| `view` | The current view by its class name. In the login task, `CharacterViewClass` (its character view), or `"none"` without one. In the client task, the client's current view: `MainViewClass`, `MenuViewClass`, `StarbaseViewClass`, `Movie3DViewClass`, `ScriptedMovieViewClass` or `LoadingViewClass`; any other, or none, `"none"`. With no task, `"none"`. |
+| `view` | Which of these views is current: in the login task `"CharacterViewClass"` (its character view); in the client task the client's current view, one of `"MainViewClass"`, `"MenuViewClass"`, `"StarbaseViewClass"`, `"Movie3DViewClass"`, `"ScriptedMovieViewClass"` or `"LoadingViewClass"`. These names are fixed, not derived: the class-name rule below does not apply to `view`. Any other view, no view, no task, or a writer that cannot tell: `"none"`. |
 | `ship` | The player's ship as drawn: `{"pos": [x, y, z], "rot": [9 floats, row-major], "vel": [x, y, z]}`, `pos` and `rot` from its render object's transform (`rot` the 3x3, `pos` the translation column). **null** outside the main view (any task but the client task, or another view current, or none); during a sector handoff (the client initialising a sector); whenever the loading view is drawn, which is decided as drawn, not as simulated: while the loading view is loading, retail's `SpaceClientClass::Render` draws only it, so the null stretch starts at the first loading-screen frame (checked against frame shots); and while the avatar or its render object does not exist. |
-| `ship.vel` | (pos − the pos of the previous line written) / (this line's `ms` − that line's `ms`), per axis, in units per virtual ms, computed in binary32: 24-bit precision, round to nearest even, every exception masked, the difference and the quotient each rounded to binary32. It is 0 (`00000000`) on the first line written; on the first line after a line whose ship was null, absent or malformed; when `ms` did not move (so always without the clock layer), went backwards or moved by 2^24 or more; when a position is not finite; and when the result is not finite. **Only written lines count**: a sparse capture (`D3D8SHOT_FRAMES` alone, or a range that starts after frame 1) gets 0 on its first ship line and, after a gap, the average over the gap. Under the shim the proxy computes it (`D3D8Shot_State`, `State_Vel`) for every writer, the retail hook and a client the shim binds alike: such a client sends three hex floats there, whose value is ignored (the hook sends zeros). A ship that is not exactly null or an object whose `pos` and `vel` are three hex floats each is malformed: it keeps the `vel` it was passed, is noted in `state_diag.txt`, and the next ship starts afresh. A native client computes `vel` by this rule. Retail logs written before PR #75, whose hook tracked every Present, differ from it on `vel` wherever the capture was sparse. |
+| `ship.vel` | Per axis, (pos − the pos of the previous line written) / Δms, in units per virtual ms. Δms is the integer difference of this line's `ms` and that line's, converted once to binary32 (exact, below 2^24). The difference of the positions is the IEEE-754 binary32 difference of the two binary32 values, and the result is the correctly rounded binary32 quotient of it and Δms (round to nearest even). The result is `00000000` on the first line written; on the first line after a line whose ship was null, absent or malformed; when `ms` did not move (so always without the clock layer), went backwards or moved by 2^24 or more; when either position is not finite; when the result is not finite; and for a component of magnitude below 2^-126, or −0 (a subnormal quotient is not reproduced bit for bit everywhere: the x87 rounds it twice, and a native client may flush it, FTZ / DAZ). **Only written lines count**: a sparse capture (`D3D8SHOT_FRAMES` alone, or a range that starts after frame 1) gets 0 on its first ship line and, after a gap, the average over the gap. Under the shim the proxy computes it (`D3D8Shot_State`, `State_Vel`) for every writer, the retail hook and a client the shim binds alike: such a client sends three hex floats there, whose value is ignored (the hook sends zeros). A ship that is not exactly null or an object whose `pos` and `vel` are three hex floats each is malformed: it keeps the `vel` it was passed, is noted in `state_diag.txt`, and the next ship starts afresh. A writer that does not go through the proxy computes `vel` itself by this rule. Retail logs written before PR #75, whose hook tracked every Present, differ from it on `vel` wherever the capture was sparse. |
 | `target` | The game object id of the main view's current target (`MainViewClass::Get_Target_Object`); null without one, or without a client task. |
-| `ui.windows` | The current view's active interface objects, in its list order (`ViewClass::Process`'s), each by its class name. |
-| `ui.focus` | The gadget with the keyboard focus (`TextGadgetClass::_ActiveUI`), else the gadget holding the left button (`LeftStuckOn`): its tooltip name, or its class name when it has none or an empty one; null without either. |
-| Class names | A class is named as its compiler-decorated name gives it, outermost scope first, joined by `::` (`Outer::Name`). A class whose decorated name is not that simple form (a template, an anonymous namespace), and an object whose class the writer cannot tell, are **null**, in `ui.windows` too. Under the shim the hook names a class by its vtable, from client-exact's map (C-STA-3), so a template's vtable, which it does not name, gives null. |
+| `ui.windows` | The current view's active interface objects, in its list order (`ViewClass::Process`'s), each by its class name (below). |
+| `ui.focus` | The gadget with the keyboard focus (`TextGadgetClass::_ActiveUI`), else the gadget holding the left button (`LeftStuckOn`): its tooltip name, or its class name (below) when it has none or an empty one; null without either. |
+| Class names | In `ui.windows` and `ui.focus`: a class is named as its compiler-decorated name gives it, outermost scope first, joined by `::` (`Outer::Name`). A class whose decorated name is not that simple form (a template, an anonymous namespace), and an object whose class the writer cannot tell, are the name `"?"`. null keeps its own meaning, none (no focus); it is never a name in `ui.windows`. Under the shim the hook names a class by its vtable, from client-exact's map (C-STA-3), so a template's vtable, which it does not name, gives `"?"`. |
 | `ui.cursor` | `[x, y]`: the virtual cursor in client pixels (C-INP-5; `[0, 0]` before the first mouse message). A shim run without the virtual input (`D3D8SHOT_INPUT` unset, which no `--det` run is) gets the host's real cursor in the client pixels of the device's top-level window, `[0, 0]` when it cannot be read: host state, which C-INP-1 forbids, so such a run's `cursor` is not deterministic. |
-| `audio` | The number of audio-log items whose `f` is this line's `f`: the game's `open`, `start`, `stop`, `end`, `pause`, `resume` and `close` calls (C-AUD-3, C-AUD-4) logged between the previous frame's frame point (its Present) and this frame's, `f` being C-AUD-1's frame being drawn; 0 without the audio log. The count is taken at the frame boundary, so an item another thread logs as that boundary passes may be counted with either frame; under the shim an item stamped with a frame after that frame's line was taken is noted in `state_diag.txt`, and that line's count is short of the audio log's. Under the shim mss32log reports each item to the proxy (`D3d8shot_Audio_Item`, appendix A). |
+| `audio` | The number of the game's own audio item calls (C-AUD-3: `open`, `start`, `stop`, `end`, `pause`, `resume` and `close`, the items C-AUD-4 compares) whose frame is this line's `f`: made between the previous frame's frame point (its Present) and this frame's, the frame being drawn as C-AUD-1's `f` is. It counts those calls whether or not the audio log is written. It is compared exactly (O-STA-1). The count is taken at the frame boundary, so an item another thread makes as that boundary passes may be counted with either frame; a writer whose item calls can race the boundary MUST note each item counted for a frame after that frame's line was written, and such a note makes a comparison NOT COMPARABLE (O-STA-5). Under the shim mss32log reports each item to the proxy (`D3d8shot_Audio_Item`, appendix A), also with no `MSS32LOG_FILE`, and e2e loads mss32log in every virtual-clock run in an instance; the proxy notes late items in `state_diag.txt`. |
+| `rng` | Optional: `{SOURCE: count, ...}`, the number of values each random source gave during the frame, SOURCE named by retail's generator (`RandomClass`, `Vector3Randomizer::Randomizer`) so that the names agree between clients. The retail hook does not write it. |
 
 ### 10.5 Diagnostics (in no profile)
 
@@ -516,7 +520,8 @@ The portable client is compared with retail layer by layer, and with itself exac
 | O-STA-1 | The fields of C-STA-1 are compared per frame. Integers and names are compared equal, floats bit-equal. |
 | O-STA-2 | Against retail: the discrete fields (task, view, windows, focus, target), integers and names are bit-exact. Float fields are bit-exact against the client's own runs and builds; against retail they are not compared exactly (O-0.7), only within reviewed reference data where the store holds it, because the client's arithmetic is its own (C-HST-7). Once a client's arithmetic parts from retail's, the state log is the main retail oracle (test plan G5 (b)). |
 | O-STA-3 | `rng` (optional in C-STA-1): each source's count is compared exactly where both runs log that source, against retail too; a source one run does not log is reported NOT COMPARED for it. |
-| O-STA-4 | A state-log comparison covers the frames up to the last scenario's `frame_end` in each run (its e2e results), paired as O-0.5 says. The frames after it are drawn while the harness ends the session (`taskkill /F`, C-PRC-10), and how many there are, and what they hold, depends on that timing: they are neither compared nor reported missing. `statelog.py compare --e2e` applies the bound; without `--e2e`, `--to` gives it. |
+| O-STA-4 | A state-log comparison covers the frames up to the last scenario's `frame_end` in each run (its e2e results), paired as O-0.5 says. The frames after it are drawn while the harness ends the session (`taskkill /F`, C-PRC-10), and how many there are, and what they hold, depends on that timing: they are neither compared nor reported missing, and how many each run has is reported. A run whose session did not give a result for every scenario it started is NOT COMPARABLE: the bound would silently cut it short. `statelog.py compare --e2e` applies both; without `--e2e`, `--to` gives the bound. |
+| O-STA-5 | The writer's own notes are part of the comparison. A field written null because a read faulted, and an audio item counted for a frame after that frame's line was written (C-STA-1 `audio`; up to O-STA-4's bound), make the comparison NOT COMPARABLE, with the reason. Under the shim the notes are `state_diag.txt` beside each `state.jsonl` (the hook's `(a fault)` notes and faulting-read count; its late-item notes and total), which `statelog.py compare` reads. |
 
 ### 13.3 The semantic draw log (draw, proposed)
 
@@ -612,9 +617,13 @@ for each client are in test-status.md.
   a string (`"1.3"`, C-DCL-1).
 - **A change** is made by a TestBench PR that edits this document and its changelog below, in lockstep with EnB-Next
   (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
-  is marked withdrawn, with the version in which it was withdrawn.
-- **A minor version** (1.1) adds optional keys, obligations or profiles, or clarifies wording. A client that conforms
-  to 1.0 still conforms. A **major version** (2) is any change a conforming client could fail. The harness accepts
+  is marked withdrawn, with the version in which it was withdrawn (except a refinement in place, next).
+- **A refinement in place.** An obligation may be refined in place, keeping its ID, in a minor version when no client
+  that declares its profile can fail the refinement: no client declares the profile, or each client that does is
+  shown to meet it. The changelog records each refinement and why.
+- **A minor version** (1.1) adds optional keys, obligations or profiles, refines in place (above), or clarifies wording. A client that conforms
+  to 1.0 still conforms. A **major version** (2) is any other change a conforming client could fail, for a
+  profile it declares. The harness accepts
   every minor version of a major it knows and refuses unknown majors (C-DCL-4).
 - A shim obligation moving from proposed to implemented is not a version change. It is noted in the changelog.
 
@@ -702,40 +711,47 @@ server); this document and the harness's readers do not need it.
   built for several platforms whose results differ between them. It is versioned as minor only because no native
   client exists yet, and every client under test (retail, client-exact, the transitional client) is one x86 build,
   which meets it trivially. A change of this kind after a multi-platform native client exists is a major version.
-- 1.3 (2026-12-18): the state log as built, and the shim's statuses brought up to date:
-  - **C-STA-1's fields defined** (section 10.4, the fields table), as the retail state hook writes them (PR #73) and
-    EnB-Next's transitional client meant them: `task` and `view` by their names; `ship` null outside the main view,
-    during a sector handoff and whenever the loading view is drawn (as drawn, not as simulated); class names and
-    their null (a template, an anonymous namespace, an unknown class; in `ui.windows` too); `ui.cursor` without the
-    virtual input; `audio` as the audio-log items stamped with the line's frame, counted at the frame boundary.
-  - **`ship.vel` defined and given to the proxy** (PR #75): one rule, binary32, over written lines only, with its
-    zero cases; under the shim the proxy computes it for every writer and a client's value there is ignored. Sparse
-    retail logs written before #75 differ on `vel`.
-  - **C-STA-3 rewritten**: the hook exists, for retail and client-exact (PR #73), and reads by client-exact's map,
-    its statics translated by relocations while client-exact's `.data` and `.bss` differ from retail's (EnB#703).
-    The sentence that the state layer was an oracle only between EnB-Next builds until the hook existed is gone.
-  - **O-STA-4**: a state-log comparison is bounded by the last scenario's `frame_end`; `statelog.py compare --e2e`
-    applies it.
-  - **C-HLD-8**: an appended line (the frame record's, the state log's) is complete when written and flushed; a file
-    of its own when also closed.
-  - **C-INP-5**: before the first mouse message the virtual cursor is at client (0, 0) (PR #68: before it the shim
-    answered the host's position of the window, so the program's first cursor reads, and the state log's `cursor`,
-    were host state).
+- 1.3 (2026-12-18): the state log as built, refined in place under section 15's rule for refinements, and the
+  shim's statuses brought up to date. The shim declares the state profile for retail and client-exact from this
+  version (section 2).
+  - **Refinements in place** (section 15). Each binds only the state profile, which no client declared under 1.2 (it
+    was proposed in both bindings, and the shim wrote it only since PRs #64 and #73), except C-INP-5's, which the
+    one client declaring core meets:
+    - C-STA-1: the fields defined (section 10.4's fields table, as the retail state hook writes them, PR #73): `f`,
+      `ms` and `rng` given rows; `task`, and `view` as a fixed list of names with `"none"` for a writer that cannot
+      tell; `ship` null outside the main view, during a sector handoff and whenever the loading view is drawn (as
+      drawn, not as simulated); class names in `ui.windows` and `ui.focus`, with `"?"` for one the writer cannot
+      give and null kept for none; `ui.cursor` without the virtual input. Why: 1.2 named the fields without defining
+      them, and two writers (the hook and the transitional client) had to agree.
+    - C-STA-1 `ship.vel`: one rule, binary32 over written lines only, Δms converted once, a component below 2^-126
+      or −0 written 0, with its zero cases; under the shim the proxy computes it for every writer and a client's
+      value is ignored (PR #75). Why: one arithmetic for every writer, reproducible on every platform. Sparse retail
+      logs written before #75 differ on `vel`.
+    - C-STA-1 `audio`: the game's own item calls, counted whether or not the audio log is written, compared
+      exactly, a late item noted by the writer. Why: a count that read 0 without `--audio` compared a harness
+      switch, not the game.
+    - C-STA-3 rewritten: the hook exists for retail and client-exact (PR #73), reading by client-exact's map with
+      its statics translated by relocations while client-exact's `.data` and `.bss` differ from retail's
+      (EnB#703). C-STA-4: the proxy replaces `ship.vel`. Why: they described a hook that did not exist.
+    - C-HLD-8: an appended line (the frame record's, the state log's) is complete when written and flushed; a file
+      of its own when also closed. Why: a line cannot be closed; the frame record is flushed at each frame point
+      since PR #70.
+    - C-INP-5: before the first mouse message the virtual cursor is at client (0, 0). The shim meets it since PR #68
+      (before it the shim answered the host's position of the window, so the program's first cursor reads, and the
+      state log's `cursor`, were host state); no native client exists.
+  - **New harness rules**: O-STA-4 (a state-log comparison bounded by the last scenario's `frame_end`, every started
+    scenario's result required) and O-STA-5 (the writer's diagnostics read: a faulting hook read or a late audio
+    item makes it NOT COMPARABLE); `statelog.py compare` applies both. Section 15 gains the rule for refinements in
+    place.
   - Proposed to implemented (no version change by itself, section 15, recorded here): the frame record flushed at
     each frame point (C-HLD-8, PR #70); the state hook and the `D3D8Shot_State` export (C-STA-1 to C-STA-4, PRs #64,
     #73, #75) and `ENB_STATE_LOG`, which e2e passes through rather than sets (section 3); the state log's reader and
-    comparer (`statelog.py`); e2e's load events and the scenarios' file
-    patterns on load lines (C-EVT-1, appendix C 5, PRs #62, #65); the load events compared per frame (appendix C 3,
-    PR #63); the file events' interim declaration (appendix A). Section 2 says the shim declares state, and appendix
-    A lists `D3D8SHOT_STATEHOOK` and mss32log's `D3d8shot_Audio_Item`.
+    comparer (`statelog.py`); e2e's load events and the scenarios' file patterns on load lines (C-EVT-1, appendix
+    C 5, PRs #62, #65); the load events compared per frame (appendix C 3, PR #63); the file events' interim
+    declaration (appendix A). Appendix A lists `D3D8SHOT_STATEHOOK` and mss32log's `D3d8shot_Audio_Item`.
 
-  **Why it is minor.** No client declares the state profile yet: 1.2 proposed it in both bindings, and the shim
-  writes it only since PRs #64 and #73. The rest clarifies wording or records what the shim does.
-
-  **Not a strict minor version.** The fields table could fail a client that wrote 1.2's state log another way: a
-  class name for a template, an empty name in `ui.windows`, its own `vel`. It is minor only because no client
-  declares the profile, and the transitional client's `vel` is replaced by the proxy's. C-INP-5's start position
-  binds a native client, none of which exists.
+  **Why it is minor.** Every change binding a client is a refinement in place under section 15's rule: it binds a
+  profile no client declared, or one the declaring client is shown to meet. The new O-STA rules are the harness's.
 
 ## Appendix A. The shim binding for retail and the exact image
 
@@ -746,7 +762,8 @@ server); this document and the harness's readers do not need it.
   and `GetProcAddress` hands out its hooks. System modules keep the real clock.
 - **d3d8shot**, **detnet** and **d3d8shot_ui** patch the program's own imports, plus authlogin's WinINet imports.
 - **mss32log** is the program's static `Mss32.dll` import, loaded before WinMain. The instance's real DLL becomes
-  `mss32r.dll` (`clientrun.Inst.use_audio_log`).
+  `mss32r.dll` (`clientrun.Inst.use_audio_log`). e2e installs it with `--audio`, and in every virtual-clock run in an
+  instance without its log (no `MSS32LOG_FILE`), where it still counts the audio items for C-STA-1's `audio`.
 
 **When it loads.** d3d8.dll is loaded by the renderer inside WinMain (WW3D::Init). Before that load the program has
 already:
