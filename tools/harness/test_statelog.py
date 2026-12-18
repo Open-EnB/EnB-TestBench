@@ -18,7 +18,7 @@ HEADER = '# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances ot
 
 
 def obj(f, ms, **over):
-    d = {'f': f, 'ms': ms, 'task': 'client', 'view': 'SpaceView',
+    d = {'f': f, 'ms': ms, 'task': 'client', 'view': 'MainViewClass',
          'ship': {'pos': [ONE] * 3, 'rot': ['00000000'] * 9, 'vel': ['00000000'] * 3},
          'target': None, 'ui': {'windows': ['HUD'], 'focus': None, 'cursor': [320, 240]}, 'audio': 0}
     d.update(over)
@@ -317,6 +317,27 @@ class Compare(Files):
         self.assertEqual(self.run_dirs(late, None), 2)
         self.assertEqual(self.run_dirs(None, total), 2)
         self.assertEqual(self.run_dirs(late9, None, '--to', '3'), 0)              # after the bound: not this compare's
+        # faults bounded too, by the note's frame; the count at detach only when no note says where
+        fault9 = '      1000 frame 9: state hook: the ship not readable (a fault): null\n'
+        fault2 = fault9.replace('frame 9:', 'frame 2:')
+        self.assertEqual(self.run_dirs(fault9, None, '--to', '3'), 0)
+        self.assertEqual(self.run_dirs(fault2, None, '--to', '3'), 2)
+        self.assertEqual(self.run_dirs(fault9 + close2, None, '--to', '3'), 0)
+        # F2: no audio reporter (mss32log not loaded)
+        noreport = ('      1000 frame 1: D3D8Shot_State: no audio reporter (mss32log not loaded): "audio" is not the '
+                    'game\'s count\n')
+        self.assertEqual(self.run_dirs(None, noreport), 2)
+
+    def test_view_and_task_lists(self):
+        """C-STA-1: view one of the fixed names or "none"; task login / client / none."""
+        for v in statelog.VIEWS:
+            self.assertEqual(statelog.check_object(obj(1, 0, view=v)), [], v)
+        for v in ('SpaceView', '?', None, 'mainviewclass'):
+            self.assertEqual(len(statelog.check_object(obj(1, 0, view=v))), 1, v)
+        for t in ('login', 'client', 'none'):
+            self.assertEqual(statelog.check_object(obj(1, 0, task=t)), [], t)
+        for t in ('Login', None, ''):
+            self.assertEqual(len(statelog.check_object(obj(1, 0, task=t))), 1, t)
 
     def test_unnamed_class(self):
         """C-STA-1 (N3): a class the writer cannot name is "?"; null in ui.windows is not a name."""

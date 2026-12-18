@@ -42,8 +42,9 @@
 **   cursor  the virtual input's cursor (D3D8SHOT_INPUT=1: In_Cursor, the client pixels the program's GetCursorPos
 **           and ScreenToClient give; (0, 0) until the first mouse message, C-INP-5); without the virtual input the
 **           real cursor in the client pixels of the device's top-level window (the one CreateDevice got)
-**   audio   the audio log's items stamped with the frame (open, start, stop, end, pause, resume, close: mss32log.c
-**           calls D3d8shot_Audio_Item with each one's "f"); 0 without the audio log. An item stamped with a frame
+**   audio   written 0: D3D8Shot_State puts the proxy's own count there, as for every writer (Sh_Audio, called from
+**           the export): the game's audio items stamped with the frame (open, start, stop, end, pause, resume,
+**           close: mss32log.c calls D3d8shot_Audio_Item with each one's "f", logged or not). An item stamped with a frame
 **           after that frame's line was written (another thread, between this hook and the frame count's step) is
 **           noted in state_diag.txt: none in the default set's runs (every line equals audio.jsonl's count)
 **   rng     not written (C-STA-1's optional counts: retail's generators are not hooked; O-STA-3 NOT COMPARED)
@@ -74,11 +75,16 @@ static CRITICAL_SECTION	ShAudioLock;
 static volatile LONG	ShAudioInit = 0;	/* 0 not yet, 1 being initialised, 2 ready (Sh_Audio_Ready) */
 static unsigned long	ShAudioFrame[16], ShAudioCount[16];
 static unsigned long	ShAudioWritten = 0;	/* the last frame whose line took its count */
+static volatile LONG	ShAudioReported = 0;	/* D3d8shot_Audio_Item has been called: a reporter is there */
 static long				ShAudioLate = 0, ShAudioLateNoted = 0;	/* items logged for a frame after its line */
 static unsigned long	ShAudioLateFrame = 0;
 /* the line being built */
 static char				ShBuf[STATE_MAX + 1];
 static int				ShLen = 0, ShOver = 0;
+
+/* the kinds a comparison reads (contract O-STA-5): a faulting read (the ship 0x01, task or view 0x80, the target
+   0x100, a window or the focus 0x200) and a late audio item (0x800); written past state_diag.txt's cap */
+#define SH_ALWAYS		(0x01 | 0x80 | 0x100 | 0x200 | 0x800)
 
 /* a note of kind (a bit), once a run */
 static void Sh_Note(unsigned kind, const char *format, const char *arg)
@@ -86,7 +92,10 @@ static void Sh_Note(unsigned kind, const char *format, const char *arg)
 	if (ShNoted & kind) return;
 	ShNoted |= kind;
 	EnterCriticalSection(&StateLock);
-	if (StateReady) State_Note(format, arg);
+	if (StateReady) {
+		if (kind & SH_ALWAYS) State_Note_Always(format, arg);
+		else State_Note(format, arg);
+	}
 	LeaveCriticalSection(&StateLock);
 }
 
@@ -347,7 +356,7 @@ static unsigned long Sh_Audio(unsigned long frame)
 		char b[64];
 		ShAudioLateNoted = late;
 		sprintf(b, "%lu (%ld so far)", ShAudioLateFrame, late);
-		Sh_Note(0x800, "state hook: an audio item logged for frame %s after the frame's line: its \"audio\" is short "
+		Sh_Note(0x800, "audio: an audio item logged for frame %s after the frame's line: its \"audio\" is short "
 			"of the audio log's\n", b);
 	}
 	return n;
@@ -357,6 +366,7 @@ static unsigned long Sh_Audio(unsigned long frame)
 void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 {
 	Sh_Audio_Ready();
+	ShAudioReported = 1;
 	EnterCriticalSection(&ShAudioLock);
 	if (ShAudioFrame[frame & 15] != frame) {
 		ShAudioFrame[frame & 15] = frame;
@@ -368,6 +378,13 @@ void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 		ShAudioLate++;
 	}
 	LeaveCriticalSection(&ShAudioLock);
+}
+
+/* whether an audio reporter is loaded: mss32log, which loads the real Miles as mss32r.dll (the program's static import,
+   so loaded before this proxy), or any report already made. Without one "audio" is not the game's count (O-STA-5) */
+static int Sh_Reporter(void)
+{
+	return ShAudioReported || GetModuleHandleA("mss32r.dll") != NULL;
 }
 
 /* DllMain: the audio count's lock, before any thread can log a Miles call (Sh_Audio_Ready covers the earlier ones) */
@@ -566,8 +583,7 @@ static void Sh_Present(void)
 	if (bad) Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
 	Sh_Put(",");
 	Sh_Cursor();
-	sprintf(b, "},\"audio\":%lu}", Sh_Audio((unsigned long)f));
-	Sh_Put(b);
+	Sh_Put("},\"audio\":0}");		/* D3D8Shot_State writes the count (Sh_Audio) */
 	if (ShOver) {
 		Sh_Note(0x400, "state hook: a frame over 16384 characters or 512 windows: not written%s\n", "");
 		return;

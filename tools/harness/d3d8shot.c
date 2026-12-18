@@ -174,13 +174,18 @@
 **     (statelog.py does); only "ship" is looked for, by a bounded scan, for its vel (next);
 **   - "ship.vel" is the proxy's, whatever the caller passed (one arithmetic for the program and the retail state
 **     hook): (pos - the previous written line's pos) / (this line's ms - its ms), per axis, of the lines written
-**     only, as binary32 at 24-bit precision, round to nearest even, exceptions masked, whatever the caller's x87
-**     state (kept); the ms difference is the integer one, converted once to binary32 (exact below 2^24);
-**     "00000000" on the first line, on the first line after a null, absent or malformed ship, when the ms stood,
-**     went back or moved by 2^24 or more, when either position is not finite, and when the result is not; and a
-**     component whose exponent bits are 0 (+-0, or a subnormal: the x87 rounds it twice, and a native client may
-**     flush it, FTZ / DAZ) is written "00000000" too, so -0 never appears. A
+**     only, the correctly rounded binary32 difference and quotient: computed at 53-bit precision, round to nearest
+**     even, exceptions masked, whatever the caller's x87 state (kept), each rounded once to binary32; the ms
+**     difference is the integer one, converted once (exact below 2^24); "00000000" on the first line, on the first
+**     line after a null, absent or malformed ship, when the ms stood, went back or moved by 2^24 or more, when
+**     either position is not finite, and when the result is not; and a component whose exponent bits are 0 (+-0, or
+**     a subnormal: a native client may flush it, FTZ / DAZ) is written "00000000" too, so -0 never appears. A
 **     ship that is not exactly null or an object with pos and vel of three hex floats keeps its vel as passed (noted);
+**   - "audio" is the proxy's too, whatever the caller passed: the value of the object's own "audio" member is
+**     replaced by the count of the game's audio items mss32log reported for the frame (D3d8shot_Audio_Item,
+**     d3d8shot_state.c Sh_Audio); a line without the member is written without it (noted). With no audio reporter
+**     loaded (mss32log) at the first line, "no audio reporter" is noted; an item reported for a frame after its
+**     line is noted (contract O-STA-5: either makes a comparison not comparable; these notes pass the 200 cap);
 **   - the line written is '{"f":N,"ms":M,' then the text after its '{' (leading whitespace dropped), every inner CR
 **     or LF a space, and '\n' ('{"f":N,"ms":M}' for '{}'). N is the frame being drawn at the call (the stamps file's
 **     @F: frames presented + 1); M is detclock's Detclock_Step_Ms() as frame point N - 1 left it (C-STA-2: the clock
@@ -316,6 +321,10 @@ static void State_Frame_Point(void);
 static void Sh_Present(void);
 static void Sh_Attach(void);
 static void Sh_Close_Note(void);
+/* the audio items stamped with a frame (C-STA-1 "audio", the proxy's for every writer), and whether an audio reporter
+   (mss32log) is loaded: d3d8shot_state.c */
+static unsigned long Sh_Audio(unsigned long frame);
+static int Sh_Reporter(void);
 static volatile DWORD	ShCalling = 0;		/* the thread of the hook's own call, else 0 */
 static volatile int		ShExternal = 0;
 static volatile DWORD	ShGuard = 0;
@@ -2221,6 +2230,8 @@ static FILE *			StateFile = NULL;	/* <D3D8SHOT_DIR>\state.jsonl, opened at the f
 static int				StateOpenFailed = 0;
 static FILE *			StateDiag = NULL;	/* <D3D8SHOT_DIR>\state_diag.txt, opened at the first refusal, kept */
 static int				StateNotes = 0;
+static int				StateDiagFailed = 0;	/* state_diag.txt could not be opened: not tried again */
+static int				StateReporterSeen = 0;	/* the audio reporter looked for, at the first line written */
 static int				StateFirst = 0, StateLast = 0;	/* ENB_STATE_LOG=A-B; 0: no range */
 static int				StateShots[STATE_SHOTS];		/* the queue's 's F NAME' frames, F not yet drawn */
 static int				StateShotCount = 0, StateShotsFull = 0;
@@ -2232,29 +2243,44 @@ static int				StateVelKnown = 0;	/* the last line written had a ship: its pos an
 static unsigned long	StateVelMs = 0;
 static DWORD			StateVelPos[3];
 
-/* a line of state_diag.txt; StateLock held */
-static void State_Note(const char *format, ...)
+/* a line of state_diag.txt; StateLock held. always: one of the notes a comparison reads (contract O-STA-5: a faulting
+   read, a late audio item, no audio reporter), written past the STATE_NOTES cap and not counted against it */
+static void State_Note_Va(int always, const char *format, va_list va)
 {
-	va_list va;
 	char path[MAX_PATH];
-	if (StateNotes > STATE_NOTES) return;
+	if (!always && StateNotes > STATE_NOTES) return;
 	if (!StateDiag) {
+		if (StateDiagFailed) return;
 		_snprintf(path, sizeof(path) - 1, "%s\\state_diag.txt", Dir);
 		path[sizeof(path) - 1] = 0;
 		if (!(StateDiag = fopen(path, "w"))) {
-			StateNotes = STATE_NOTES + 1;		/* not tried again */
+			StateDiagFailed = 1;
 			return;
 		}
 	}
-	if (StateNotes++ == STATE_NOTES) {
+	if (!always && StateNotes++ == STATE_NOTES) {
 		fprintf(StateDiag, "%10lu (no more lines; the counts at detach)\n", GetTickCount());
 	} else {
 		fprintf(StateDiag, "%10lu frame %d: ", GetTickCount(), Presented + 1);
-		va_start(va, format);
 		vfprintf(StateDiag, format, va);
-		va_end(va);
 	}
 	fflush(StateDiag);
+}
+
+static void State_Note(const char *format, ...)
+{
+	va_list va;
+	va_start(va, format);
+	State_Note_Va(0, format, va);
+	va_end(va);
+}
+
+static void State_Note_Always(const char *format, ...)
+{
+	va_list va;
+	va_start(va, format);
+	State_Note_Va(1, format, va);
+	va_end(va);
 }
 
 /* the queue's shot 's FRAME NAME' (Schedule_Read, main thread): its frame gets a state line when the call comes */
@@ -2474,24 +2500,29 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 	WORD cw;
 	unsigned long dt = ms - StateVelMs;
 	int k, finite = 1;
-	float d, out;
-	volatile float diff, v;		/* stored: each step rounded to binary32, its range too */
+	float out;
+	double d;
+	volatile float diff;		/* stored: the difference rounded once to binary32 */
+	volatile double q;			/* stored: the quotient at 53 bits, then rounded once to binary32 below */
 	for (k = 0; k < 3; k++) {
 		vel[k] = 0;
 		finite = finite && State_Finite(pos[k]) && State_Finite(StateVelPos[k]);
 	}
 	if (StateVelKnown && finite && dt != 0 && dt < 0x01000000) {
-		/* the caller's whole x87 state saved (fnsave then initialises the FPU); its control word with 24-bit
-		   precision (PC 00), round to nearest even (RC 00) and every exception masked: the same bits whatever
-		   the caller's precision or rounding, no exception raised; its registers and flags as they were after */
+		/* the caller's whole x87 state saved (fnsave then initialises the FPU); its control word with 53-bit
+		   precision (PC 10), round to nearest even (RC 00) and every exception masked: the same bits whatever
+		   the caller's precision or rounding, no exception raised; its registers and flags as they were after.
+		   A binary32 difference or quotient computed at 53 bits and rounded once to binary32 is the correctly
+		   rounded binary32 result (53 >= 2 * 24 + 2), the subnormal range included; at 24 bits the x87 would
+		   round a subnormal quotient twice */
 		__asm fnsave fpu
-		cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x003F);
+		cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x0200 | 0x003F);
 		__asm fldcw cw
-		d = (float)(int)dt;
+		d = (double)(int)dt;		/* exact: dt < 2^24 */
 		for (k = 0; k < 3; k++) {
 			diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];
-			v = diff / d;
-			out = v;
+			q = (double)diff / d;
+			out = (float)q;
 			vel[k] = *(DWORD *)&out;
 			/* not finite, or exponent bits 0 (+-0, subnormal: magnitude below 2^-126): 0 */
 			if (!State_Finite(vel[k]) || !(vel[k] & 0x7F800000)) vel[k] = 0;
@@ -2505,12 +2536,12 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 
 void __cdecl D3D8Shot_State(const char *json)
 {
-	const char *b, *e, *p, *ship, *shipEnd, *velAt[3];
+	const char *b, *e, *p, *ship, *shipEnd, *velAt[3], *audio, *audioEnd;
 	size_t n;
 	int f, k, shipVel = 0;
 	unsigned long ms;
 	DWORD pos[3], vel[3];
-	char hex[3][9];
+	char hex[3][9], count[16];
 	if (ShCalling != GetCurrentThreadId()) ShExternal = 1;	/* the program writes its own state log: the hook goes off */
 	if (!StateReady) return;
 	f = Presented + 1;
@@ -2578,6 +2609,23 @@ void __cdecl D3D8Shot_State(const char *json)
 		}
 		StateVelKnown = 0;
 	}
+	/* "audio", the proxy's (C-STA-1, C-STA-4): the value of the object's own "audio" member replaced by the count of
+	   the audio items stamped with this frame (d3d8shot_state.c Sh_Audio, mss32log's reports), for every writer; the
+	   late items it notes from here on. Absent: the line is written without it (noted; statelog.py check reports it).
+	   No audio reporter loaded (mss32log): the count is not the game's, noted once (O-STA-5: not comparable) */
+	sprintf(count, "%lu", Sh_Audio((unsigned long)f));
+	audio = Js_Member(b, e, "audio");
+	audioEnd = audio ? Js_Skip(audio, e) : NULL;
+	if (!audioEnd) {
+		audio = NULL;
+		State_Note("D3D8Shot_State: no \"audio\" member (or not well formed): the line written without the proxy's\n");
+	}
+	if (!StateReporterSeen) {
+		StateReporterSeen = 1;
+		if (!Sh_Reporter())
+			State_Note_Always("D3D8Shot_State: no audio reporter (mss32log not loaded): \"audio\" is not the game's "
+				"count\n");
+	}
 	/* {"f":N,"ms":M, then the client's members as written; an empty object gives {"f":N,"ms":M} */
 	fprintf(StateFile, "{\"f\":%d,\"ms\":%lu", f, ms);
 	for (b++, e--; b < e && (*b == ' ' || *b == '\t' || *b == '\r' || *b == '\n'); b++) ;
@@ -2586,6 +2634,11 @@ void __cdecl D3D8Shot_State(const char *json)
 		if (shipVel && k < 3 && p == velAt[k]) {		/* the vel's eight digits, the proxy's */
 			fputs(hex[k++], StateFile);
 			p += 7;
+			continue;
+		}
+		if (audio && p == audio) {						/* the audio count, the proxy's */
+			fputs(count, StateFile);
+			p = audioEnd - 1;
 			continue;
 		}
 		fputc(*p == '\r' || *p == '\n' ? ' ' : *p, StateFile);	/* one frame, one line */

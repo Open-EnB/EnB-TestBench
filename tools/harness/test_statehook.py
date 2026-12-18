@@ -409,6 +409,17 @@ class HookSource(unittest.TestCase):
         look = body(mss, 'static void Frame_Look(void)\n{')
         self.assertLess(look.index('AudioItem = '), look.index('Frame = f;'))
         self.assertIn('GetProcAddress(d3d, "D3d8shot_Audio_Item")', mss)
+        # F3: the hook writes a placeholder; the export puts the count there for every writer
+        self.assertIn('Sh_Put("},\\"audio\\":0}");', self.hook)
+        self.assertNotIn('Sh_Audio((unsigned long)f)', self.hook)
+        present = body(self.hook, 'static void Sh_Present(void)\n{')
+        tail = present[present.index('Sh_Put("},\\"audio\\":0}");'):present.index('if (ShOver)')]
+        self.assertEqual(tail.count('Sh_Put('), 1, tail)        # the object ends at the placeholder's '}'
+        state = read('d3d8shot.c')
+        self.assertIn('sprintf(count, "%lu", Sh_Audio((unsigned long)f));', state)
+        # O-STA-5's notes are written past state_diag.txt's cap: the faults and the late items
+        self.assertIn('#define SH_ALWAYS\t\t(0x01 | 0x80 | 0x100 | 0x200 | 0x800)', self.hook)
+        self.assertIn('if (kind & SH_ALWAYS) State_Note_Always(format, arg);', self.hook)
 
 
 

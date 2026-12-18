@@ -47,6 +47,9 @@ import sys
 KEYS = ('f', 'ms', 'task', 'view', 'ship', 'target', 'ui', 'audio')
 OPTIONAL = ('rng',)
 TASKS = ('login', 'client', 'none')
+# C-STA-1's view: a fixed list, "none" for any other or when the writer cannot tell
+VIEWS = ('CharacterViewClass', 'MainViewClass', 'MenuViewClass', 'StarbaseViewClass', 'Movie3DViewClass',
+         'ScriptedMovieViewClass', 'LoadingViewClass', 'none')
 HEX = re.compile(r'[0-9a-fA-F]{8}\Z')
 
 
@@ -118,8 +121,8 @@ def check_object(obj):
         p.append(f'"ms" is not a whole ms count: {obj["ms"]!r}')
     if 'task' in obj and obj['task'] not in TASKS:
         p.append(f'"task" is not one of {"/".join(TASKS)}: {obj["task"]!r}')
-    if 'view' in obj and not isinstance(obj['view'], str):
-        p.append(f'"view" is not a name: {obj["view"]!r}')
+    if 'view' in obj and obj['view'] not in VIEWS:
+        p.append(f'"view" is not one of C-STA-1\'s views or "none": {obj["view"]!r}')
     if 'ship' in obj and obj['ship'] is not None:
         s = obj['ship']
         if not isinstance(s, dict) or sorted(s) != ['pos', 'rot', 'vel']:
@@ -248,6 +251,8 @@ def scenario_ranges(e2e_log):
 
 SESSION = re.compile(r' session of (\d+): (.*?); exe ')
 FAULT = re.compile(r'state hook: .*\(a fault\)')
+NOTE_FRAME = re.compile(r'^\s*\d+ frame (\d+): ')
+NO_REPORTER = re.compile(r'no audio reporter')
 FAULTS = re.compile(r'state hook: \d+ lines, (\d+) faulting reads')
 LATE = re.compile(r'an audio item logged for frame (\d+) ')
 LATE_TOTAL = re.compile(r'state hook: (\d+) audio items logged for a frame after its line \(the last for frame (\d+)\)')
@@ -272,28 +277,36 @@ def sessions_complete(e2e_log):
 
 
 def diag_problems(state_path, hi=None):
-    """[problem] from state_diag.txt beside a state.jsonl (O-STA-5): the retail hook's faulting reads, and audio
-    items logged for a frame after its line (up to frame hi). No file: none."""
+    """[problem] from state_diag.txt beside a state.jsonl (O-STA-5): the retail hook's faulting reads (each kind's
+    note carries its frame: up to frame hi; the count at detach, which has none, only when no note does), audio items
+    logged for a frame after its line (up to frame hi), and no audio reporter loaded. No file: none."""
     import os
     path = os.path.join(os.path.dirname(os.path.abspath(state_path)), 'state_diag.txt')
     if not os.path.exists(path):
         return []
-    faults, late = 0, []
+    faults, noted, counted, late, reporter = 0, False, 0, [], False
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
+            at = NOTE_FRAME.match(line)
+            inside = not at or hi is None or int(at.group(1)) <= hi
             m = FAULTS.search(line)
             if m:
-                faults = max(faults, int(m.group(1)))
+                counted = max(counted, int(m.group(1)))
             elif FAULT.search(line):
-                faults = max(faults, 1)
+                noted = True
+                faults += 1 if inside else 0
+            if NO_REPORTER.search(line):
+                reporter = True
             m = LATE.search(line) or LATE_TOTAL.search(line)
             if m:
                 frame = int(m.group(m.lastindex))
                 if hi is None or frame <= hi:
                     late.append(frame)
     out = []
-    if faults:
-        out.append(f'{path}: the state hook\'s reads faulted ({faults}): fields written null (O-STA-5)')
+    if faults or (counted and not noted):
+        out.append(f'{path}: the state hook\'s reads faulted ({faults or counted}): fields written null (O-STA-5)')
+    if reporter:
+        out.append(f'{path}: no audio reporter (mss32log not loaded): "audio" is not the game\'s count (O-STA-5)')
     if late:
         out.append(f'{path}: audio items logged after their frame\'s line (frame {min(late)} first): "audio" short '
                    f'of the audio log (O-STA-5)')

@@ -194,15 +194,17 @@ class ShimState(unittest.TestCase):
         vel = body(self.src, 'static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)\n{')
         self.assertIn('unsigned long dt = ms - StateVelMs;', vel)
         self.assertIn('if (StateVelKnown && finite && dt != 0 && dt < 0x01000000) {', vel)
-        self.assertIn('d = (float)(int)dt;', vel)
-        self.assertIn('volatile float diff, v;', vel)
+        self.assertIn('d = (double)(int)dt;', vel)
+        self.assertIn('volatile float diff;', vel)          # the difference stored: rounded once to binary32
+        self.assertIn('volatile double q;', vel)            # the quotient at 53 bits, then once to binary32
         self.assertIn('diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];', vel)
-        self.assertIn('v = diff / d;', vel)
+        self.assertIn('q = (double)diff / d;', vel)
+        self.assertIn('out = (float)q;', vel)
         self.assertIn('if (!State_Finite(vel[k]) || !(vel[k] & 0x7F800000)) vel[k] = 0;', vel)
-        # the caller's whole x87 state kept; 24-bit precision, round to nearest even, every exception masked between
+        # the caller's whole x87 state kept; 53-bit precision, round to nearest even, every exception masked between
         self.assertLess(vel.index('__asm fnsave fpu'), vel.index('diff = '))
-        self.assertIn('cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x003F);\n\t\t__asm fldcw cw', vel)
-        self.assertLess(vel.index('v = diff / d;'), vel.index('__asm frstor fpu'))
+        self.assertIn('cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x0200 | 0x003F);\n\t\t__asm fldcw cw', vel)
+        self.assertLess(vel.index('out = (float)q;'), vel.index('__asm frstor fpu'))
         self.assertEqual(self.src.count('static void State_Vel('), 1)
 
     def test_scan_bounded(self):
@@ -243,6 +245,11 @@ static unsigned long Detclock_Step_Ms(void) { return Clock; }
 static void Sh_Close_Note(void) {}
 static volatile DWORD ShCalling = 0;
 static volatile int ShExternal = 0;
+/* the audio count (d3d8shot_state.c's Sh_Audio): @audio=N sets the next frame's; @noreporter: no mss32log */
+static unsigned long AudioCount = 0;
+static int Reporter = 1;
+static unsigned long Sh_Audio(unsigned long frame) { (void)frame; return AudioCount; }
+static int Sh_Reporter(void) { return Reporter; }
 #include "slice.c"
 
 /* pi and 1.0 live on the x87 stack across the call, compared with the same loads without it; the control word
@@ -295,6 +302,8 @@ int main(int argc, char **argv)
 			else if (!strcmp(j, "@pc53up")) _controlfp(_PC_53 | _RC_UP, _MCW_PC | _MCW_RC);
 			else if (!strcmp(j, "@x87")) x87 = 1;
 			else if (!strcmp(j, "@twice")) twice = 1;
+			else if (!strncmp(j, "@audio=", 7)) AudioCount = strtoul(j + 7, NULL, 10);
+			else if (!strcmp(j, "@noreporter")) Reporter = 0;
 			else return 5;
 			j = t + 1;
 		}
@@ -500,6 +509,46 @@ class ShimStateVelCompiled(unittest.TestCase):
         out, _, _ = self.drive(frames)
         self.assertEqual(self.vels(out)[1][0], '00800000')      # 2^-126: normal, kept
         self.assertNotIn('80000000', ''.join(x for v in got if v for x in v))
+
+    def test_subnormal_boundary_rounded_once(self):
+        # 013FFFFF / 3: the exact quotient is just below 2^-126; rounded once to binary32 it is 007FFFFF, a subnormal,
+        # written 0. At 24-bit precision the x87 rounded it to 2^-126 first (00800000): the double rounding N1 found
+        frames = [(3, line(ship(('00000000', '00000000', '00000000')))), (6, line(ship(('013fffff', '00000000', '00000000'))))]
+        for mode in ('', '@pc24\t', '@pc53up\t'):
+            out, _, _ = self.drive([(ms, mode + j) for ms, j in frames])
+            got = self.vels(out)
+            self.assertEqual(got, expected_vel([json.loads(x) for x in out]), mode)
+            self.assertEqual(got[1][0], '00000000', mode)
+        self.assertEqual(hx(r32(f32('013fffff') / 3.0)), '007fffff')    # the reference: correctly rounded, subnormal
+
+    def test_audio_is_the_proxys(self):
+        # F3: whatever the caller passes in "audio", the line carries the proxy's count; other members untouched
+        j = line(ship(px(0.0))).replace('"audio":0', '"audio":99')
+        out, diag, _ = self.drive([(16, '@audio=4\t' + j), (33, '@audio=0\t' + j)])
+        self.assertEqual([json.loads(x)['audio'] for x in out], [4, 0])
+        self.assertEqual(diag, '')
+        j2 = '{"audio" : 7 , "task":"client","note":"\\"audio\\":1"}'
+        out, _, _ = self.drive([(16, '@audio=2\t' + j2)])
+        o = json.loads(out[0])
+        self.assertEqual((o['audio'], o['note']), (2, '"audio":1'))
+        out, diag, _ = self.drive([(16, '@audio=2\t{"task":"client"}')])       # absent: written without it, noted
+        self.assertNotIn('audio', json.loads(out[0]))
+        self.assertIn('no "audio" member', diag)
+
+    def test_no_audio_reporter_noted_once(self):
+        # F2: no mss32log loaded: noted once, at the first line written (O-STA-5 reads it)
+        j = line(None)
+        _, diag, _ = self.drive([(16, '@noreporter\t' + j), (33, j), (50, j)])
+        self.assertEqual(diag.count('no audio reporter'), 1)
+
+    def test_o_sta_5_notes_past_the_cap(self):
+        # 205 refused calls fill state_diag.txt's 200 notes; the no-reporter note (O-STA-5) is written all the same
+        frames = [(16 * (i + 1), '[]') for i in range(205)]
+        frames.append((16 * 206, '@noreporter\t' + line(None)))
+        out, diag, _ = self.drive(frames)
+        self.assertEqual(len(out), 1)
+        self.assertIn('(no more lines; the counts at detach)', diag)
+        self.assertLess(diag.index('(no more lines'), diag.index('no audio reporter'))
 
     def test_dt_bounds_and_backwards(self):
         a, b = line(ship(px(0.0))), line(ship(px(16777215.0)))
