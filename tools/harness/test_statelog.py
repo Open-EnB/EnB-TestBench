@@ -11,6 +11,8 @@ sys.path.insert(0, HERE)
 import statelog  # noqa: E402
 
 ONE = '3f800000'
+# detclock.c's first line of detclock_frames.txt (C-FRM-4: '#' lines are comments)
+HEADER = '# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits load\n'
 
 
 def obj(f, ms, **over):
@@ -40,7 +42,7 @@ class Files(unittest.TestCase):
         return self.write('state.jsonl', ''.join(json.dumps(o, separators=(',', ':')) + '\n' for o in objs))
 
     def clock(self, n):
-        return self.write('detclock_frames.txt', ''.join(
+        return self.write('detclock_frames.txt', HEADER + ''.join(
             f'{i} {i * 1000 / 60:.3f} 10 0badf00d 0 0 0 0 0\n' for i in range(1, n + 1)))
 
     def probs(self, objs, **kw):
@@ -71,6 +73,16 @@ class Shape(Files):
                           '"ui":{"windows":[],"focus":null,"cursor":[0,0]},"audio":0}\n')
         self.assertIn('key given twice: f', ' '.join(p for _, p in statelog.check(statelog.read(path))))
 
+    def test_duplicate_key_inside(self):
+        path = self.write('state.jsonl', '{"f":1,"ms":0,"task":"none","view":"",'
+                          '"ship":{"pos":["3f800000","3f800000","3f800000"],"pos":["3f800000","3f800000","3f800000"],'
+                          '"rot":["00000000","00000000","00000000","00000000","00000000","00000000","00000000",'
+                          '"00000000","00000000"],"vel":["00000000","00000000","00000000"]},"target":null,'
+                          '"ui":{"windows":[],"focus":null,"focus":"x","cursor":[0,0]},"audio":0,'
+                          '"rng":{"RandomClass":1,"RandomClass":2}}\n')
+        p = ' '.join(p for _, p in statelog.check(statelog.read(path)))
+        for k in ('ship.pos', 'ui.focus', 'rng.RandomClass'):
+            self.assertIn(f'key given twice: {k}', p)
     def test_hex_floats(self):
         self.assertTrue(statelog.is_hex_float('3F800000'))
         for bad in ('3f80000', '3f8000000', 1.0, '0x3f8000', 'zzzzzzzz'):
@@ -123,9 +135,17 @@ class Clock(Files):
         steps = statelog.clock_steps(self.clock(2))
         self.assertIn('no clock record of frame point 6', ' '.join(self.probs([obj(7, 100)], steps=steps)))
 
+    def test_comments_and_blank_lines(self):
+        path = self.write('detclock_frames.txt',
+                          HEADER + '\n# another\n1 16.667 1 0 0 0 0 0 0\n\n2 33.333 1 0 0 0 0 0 0\n')
+        self.assertEqual(statelog.clock_steps(path), {1: 16, 2: 33})
+        bad = self.write('bad_frames.txt', HEADER + '7\n')
+        with self.assertRaises(ValueError):
+            statelog.clock_steps(bad)
+
     def test_a_load_present_that_did_not_step(self):
         # frame point 2 was a load present: no step, the clock where frame 2's sleeps left it
-        path = self.write('detclock_frames.txt', '1 16.667 1 0 0 0 0 0 0\n2 21.667 1 0 5 0 0 0 1\n')
+        path = self.write('detclock_frames.txt', HEADER + '1 16.667 1 0 0 0 0 0 0\n2 21.667 1 0 5 0 0 0 1\n')
         steps = statelog.clock_steps(path)
         self.assertEqual(self.probs([obj(3, 21)], steps=steps), [])
 

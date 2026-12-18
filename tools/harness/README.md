@@ -266,10 +266,14 @@ call: a sleep in frame N does not change it. Frame 1 has 0; without the clock la
   `D3D8SHOT_FRAMES`, and the queue's shot frames (`s F NAME`) read by frame point F - 1. The proxy decides at each
   frame point whether the next frame's call is written. Any other call reads two ints and returns: no lock, no
   allocation, nothing read of its text. A trigger shot's frame gets a line only inside the range.
-- **What is refused:** NULL; more than 16384 characters after leading whitespace; text that does not start with `{`
-  and end with `}` once trailing whitespace is dropped; a second call in a frame (the first line stands). Nothing
-  else is parsed. Inner CR and LF become spaces, so each frame is one line. A refusal is counted and noted in
+- **What is refused:** NULL; more than 16384 characters of leading whitespace, or of text after it (neither is read
+  further); text that does not start with `{` and end with `}` once trailing whitespace is dropped; a second call in
+  a frame (the first line stands). Nothing else is parsed. Inner CR and LF become spaces, so each frame is one line. A refusal is counted and noted in
   `state_diag.txt`, which is opened at the first refusal; it holds at most 200 notes and the counts at detach.
+- **Ordering:** the frame point clears the decision under the state lock before it counts frame N and writes it to
+  the frame map, and sets N + 1's decision and `ms` under the lock at its end. A call writes only under the lock,
+  for the frame it was called in, with the `ms` read there. So a line of frame N is complete before N is published
+  (C-HLD-8) and never carries N + 1's `ms`.
 - **Never the event log:** nothing goes to `d3d8shot.log` or the stamps file, because `wait-quiet` counts every line
   there as activity (C-EVT-1).
 - **The file:** opened at the first accepted call (LF line ends), held through one handle, flushed after each line,

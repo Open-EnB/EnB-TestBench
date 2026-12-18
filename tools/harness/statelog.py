@@ -80,9 +80,10 @@ def _floats(v, n):
 def check_object(obj):
     """C-STA-1's shape of one line: [problem, ...]."""
     p = []
-    dups = getattr(obj, 'dups', [])
-    if dups:
-        p.append(f'key given twice: {", ".join(dups)}')
+    for where, o in (('', obj), ('ship.', obj.get('ship')), ('ui.', obj.get('ui')), ('rng.', obj.get('rng'))):
+        dups = getattr(o, 'dups', [])
+        if dups:
+            p.append(f'key given twice: {", ".join(where + k for k in dups)}')
     order = getattr(obj, 'order', list(obj))
     if order[:2] != ['f', 'ms']:
         p.append(f'"f" and "ms" are not first ({order[:2]})')
@@ -131,13 +132,17 @@ def check_object(obj):
 
 
 def clock_steps(path):
-    """detclock_frames.txt -> {N: floor(virtual ms after frame point N's step)}."""
+    """detclock_frames.txt -> {N: floor(virtual ms after frame point N's step)}. C-FRM-4: each line starts
+    'N virtual_ms'; lines starting '#' (detclock.c writes a header) and blank lines are comments."""
     steps = {}
     with open(path, encoding='latin1') as f:
-        for line in f:
+        for i, line in enumerate(f, 1):
             w = line.split()
-            if len(w) >= 2:
-                steps[int(w[0])] = math.floor(float(w[1]))
+            if not w or w[0].startswith('#'):
+                continue
+            if len(w) < 2:
+                raise ValueError(f'{path}:{i}: not "N virtual_ms ...": {line.rstrip()!r}')
+            steps[int(w[0])] = math.floor(float(w[1]))
     return steps
 
 

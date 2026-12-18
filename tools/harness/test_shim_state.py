@@ -47,8 +47,41 @@ class ShimState(unittest.TestCase):
 
     def test_rechecked_under_the_lock(self):
         lock = self.fn.index('EnterCriticalSection(&StateLock)')
-        self.assertIn('if (!StateReady || f != StateFrame) goto out;', self.fn[lock:])
+        check = self.fn.index('if (!StateReady || f != Presented + 1 || f != StateFrame) goto out;')
+        snap = self.fn.index('ms = StateMs;')
+        self.assertLess(lock, check)
+        self.assertLess(check, snap)
+        self.assertLess(snap, self.fn.index('fprintf(StateFile'))
+        self.assertIn('f, ms);', self.fn)
+        self.assertEqual(self.fn.count('StateMs'), 1)          # read once, under the lock
         self.assertTrue(self.fn.rstrip().endswith('LeaveCriticalSection(&StateLock);'))
+
+    def test_frame_point_order(self):
+        begin = body(self.src, 'static void State_Frame_Begin(void)\n{')
+        self.assertLess(begin.index('EnterCriticalSection(&StateLock)'), begin.index('StateFrame = 0;'))
+        self.assertLess(begin.index('StateFrame = 0;'), begin.index('LeaveCriticalSection(&StateLock)'))
+        fp = body(self.src, 'static void State_Frame_Point(void)\n{')
+        lock = fp.index('EnterCriticalSection(&StateLock)')
+        self.assertLess(lock, fp.index('StateMs = Detclock_Step_Ms();'))
+        self.assertLess(lock, fp.index('StateFrame = State_Wanted(next) ? next : 0;'))
+        self.assertLess(fp.index('StateFrame = State_Wanted'), fp.index('LeaveCriticalSection(&StateLock)'))
+        present = body(self.src, 'static HRESULT STDMETHODCALLTYPE Hook_Present(')
+        self.assertLess(present.index('State_Frame_Begin();'), present.index('Frame_Present(dev);'))
+        self.assertLess(present.index('State_Frame_Begin();'), present.index('*FrameMap = Presented;'))
+        # StateFrame and StateMs are written nowhere else but Init (before StateReady) and detach (under the lock)
+        writes = re.findall(r'^\t+State(?:Frame|Ms) = ', self.src, re.M)
+        self.assertEqual(len(writes), 6)        # Begin 1, Frame_Point 2, Init 2, Close 1
+
+    def test_env_bounded(self):
+        init = body(self.src, 'static void State_Init(void)\n{')
+        self.assertIn('got = GetEnvironmentVariableA("ENB_STATE_LOG", v, sizeof(v));', init)
+        self.assertLess(init.index('if (got >= sizeof(v))'), init.index('sscanf('))
+
+    def test_small_bounds(self):
+        self.assertIn("for (n = 0; n <= STATE_MAX && (json[n] == ' '", self.fn)
+        self.assertIn("if (preview[k] == '\\r' || preview[k] == '\\n') preview[k] = ' ';", self.fn)
+        shot = body(self.src, 'static void State_Shot(int frame)\n{')
+        self.assertLess(shot.index('EnterCriticalSection(&StateLock)'), shot.index('if (StateReady)'))
 
     def test_never_the_event_log(self):
         for name in ('Log(', 'LogFile', 'StampFile', 'D3D8Shot_Event('):
@@ -77,7 +110,7 @@ class ShimState(unittest.TestCase):
         self.assertLess(main_init.index('D3D8SHOT_FRAMES'), main_init.index('State_Init();'))
 
     def test_merge(self):
-        self.assertIn(r'fprintf(StateFile, "{\"f\":%d,\"ms\":%lu", f, StateMs);', self.fn)
+        self.assertIn(r'fprintf(StateFile, "{\"f\":%d,\"ms\":%lu", f, ms);', self.fn)
         self.assertIn("*b != '{' || e[-1] != '}'", self.fn)
         self.assertIn("if (b < e) fputc(',', StateFile);", self.fn)
         self.assertIn(r"*p == '\r' || *p == '\n' ? ' ' : *p", self.fn)
@@ -97,7 +130,6 @@ class ShimState(unittest.TestCase):
     def test_frames_decided_at_the_frame_point(self):
         fp = body(self.src, 'static void State_Frame_Point(void)\n{')
         self.assertIn('StateMs = Detclock_Step_Ms();', fp)
-        self.assertIn('if (State_Wanted(next)) StateFrame = next;', fp)
         present = body(self.src, 'static HRESULT STDMETHODCALLTYPE Hook_Present(')
         self.assertLess(present.index('Schedule_Present(dev);'), present.index('State_Frame_Point();'))
         self.assertLess(present.index('State_Frame_Point();'), present.index('RealPresent('))
