@@ -194,7 +194,8 @@ word and sets `D3D8SHOT_INPUT_TAG=1`: the proxy strips the tag, logs each button
 real cursor crossing the test window does not reach the client, and the result line counts the dropped ones.
 `clientrun.py replay` posts untagged (its `post_step(tag=False)`). The window the input belongs to is known from
 CreateDevice on (the device's top-level window, `input: window H (the device's, before any input)`, a set-up line
-before the first frame; d3d8shot.c `In_Device`), so before the first posted message the cursor is the window's client
+before the first frame; d3d8shot.c `In_Device`; a later device's window replaces it while no message has been
+posted since, or once the window is destroyed), so before the first posted message the cursor is the window's client
 (0, 0) and GetForegroundWindow / GetActiveWindow answer that window (C-INP-5, C-INP-7): until 2026-12-17 they were the
 screen origin, which the client's ScreenToClient turned into minus the window's host position (past the right edge of
 the host's monitors under `D3D8SHOT_DESKTOP=off`), and NULL. `D3D8SHOT_CURSORLOG=N` (diagnostic) writes the first N

@@ -103,9 +103,12 @@
 **   D3D8SHOT_INPUT  1: the program's user32 imports (GetMessageA, PeekMessageA, GetCursorPos, GetKeyState, ...)
 **                   read the messages a harness posts: a virtual cursor and keyboard, the real ones never read
 **                   or moved. The same for the retail client and the project's own builds. The input's window is
-**                   the device's top-level window from CreateDevice on (In_Device), then the posted messages' one
+**                   the device's top-level window from CreateDevice on (In_Device; a later device's window
+**                   replaces it while no message has been posted since, or once it is destroyed), then the posted
+**                   messages' one. A value longer than its buffer is refused and logged ('input: NAME refused')
 **   D3D8SHOT_CURSORLOG N (diagnostic, with D3D8SHOT_INPUT=1): the first N GetCursorPos answers to
-**                   <D3D8SHOT_DIR>\cursor.txt, in screen and in the window's client coordinates; never this log
+**                   <D3D8SHOT_DIR>\cursor.txt, in screen and in the window's client coordinates; never this log.
+**                   Closed when N are written, or at detach
 **   D3D8SHOT_INPUT_TAG 1: only messages carrying the harness's tag (IN_TAG in wParam's high word) are input;
 **                   untagged mouse and key messages, a person's, are dropped and logged 'NOT REPLAYED'
 **   D3D8SHOT_CURSOR off (without D3D8SHOT_INPUT): SetCursorPos and ClipCursor do nothing, so several clients
@@ -3184,10 +3187,16 @@ static POINT In_Cursor = { 0, 0 };
    "is my window active" answers are the window's from the start, not the host's screen origin and NULL until the
    first input (C-INP-5, C-INP-7, C-HST); In_Take still follows the posted messages' window */
 static HWND In_Window = NULL;
+static int In_From_Device = 0;		/* In_Window is In_Device's, no posted message's since */
+static int In_Taken = 0;		/* In_Take has set In_Window at least once */
 static int In_On = 0;			/* D3D8SHOT_INPUT=1 (not the cursor guard) */
 static int In_Trace = 0;		/* D3D8SHOT_CURSORLOG=N: the first N GetCursorPos answers, to cursor.txt */
 static FILE *In_Trace_File = NULL;
 static HWND In_Device_Window = NULL;	/* the device's top-level window (In_Device) */
+/* In_Window's decisions (In_Device on the device's thread, In_Take on the message loop's) and the cursor trace's count
+   and file, initialised in Hook_Input (Init) */
+static CRITICAL_SECTION In_Lock;
+static int In_Lock_Ready = 0;
 static BYTE In_Keys[256];
 typedef BOOL (WINAPI *GetMessageType)(LPMSG, HWND, UINT, UINT);
 typedef BOOL (WINAPI *PeekMessageType)(LPMSG, HWND, UINT, UINT, UINT);
@@ -3247,8 +3256,12 @@ static void In_Take(LPMSG msg)
 	}
 	if ((msg->message >= WM_MOUSEFIRST && msg->message <= WM_MBUTTONDBLCLK) || msg->message == WM_KEYDOWN
 		|| msg->message == WM_CHAR) {
+		EnterCriticalSection(&In_Lock);
 		if (In_Window != msg->hwnd) Log("input: window %p\n", msg->hwnd);
 		In_Window = msg->hwnd;		/* the harness posts to the main window */
+		In_From_Device = 0;
+		In_Taken = 1;
+		LeaveCriticalSection(&In_Lock);
 	}
 	if (msg->message >= WM_MOUSEFIRST && msg->message <= WM_MBUTTONDBLCLK) {
 		In_Cursor.x = (short)LOWORD(msg->lParam);
@@ -3291,20 +3304,35 @@ static BOOL WINAPI In_PeekMessageA(LPMSG msg, HWND w, UINT a, UINT b, UINT f)
    client area (ScreenToClient of the window's root), with the window's screen origin; to cursor.txt, never the log */
 static void In_Trace_Cursor(const POINT *p)
 {
-	HWND w = In_Device_Window;
+	HWND w;
 	POINT c = *p, o = { 0, 0 };
 	char path[MAX_PATH + 16];
-	if (In_Trace <= 0) return;
+	if (In_Trace <= 0 || !In_Lock_Ready) return;
+	EnterCriticalSection(&In_Lock);
+	if (In_Trace <= 0) goto out;
 	In_Trace--;
 	if (!In_Trace_File) {
 		_snprintf(path, sizeof(path) - 1, "%s\\cursor.txt", Dir);
 		path[sizeof(path) - 1] = 0;
-		if (!(In_Trace_File = fopen(path, "w"))) { In_Trace = 0; return; }
+		if (!(In_Trace_File = fopen(path, "w"))) { In_Trace = 0; goto out; }
 	}
+	w = In_Window ? In_Window : In_Device_Window;	/* the window the program's ScreenToClient would use */
 	if (w) { ScreenToClient(w, &c); ClientToScreen(w, &o); }
 	fprintf(In_Trace_File, "frame %d: GetCursorPos screen %ld, %ld; window %s; client %ld, %ld; window origin %ld, %ld\n",
 		Presented + 1, p->x, p->y, In_Window ? "set" : "NULL", c.x, c.y, o.x, o.y);
 	fflush(In_Trace_File);
+	if (In_Trace == 0) { fclose(In_Trace_File); In_Trace_File = NULL; }
+out:
+	LeaveCriticalSection(&In_Lock);
+}
+/* DLL_PROCESS_DETACH: cursor.txt closed if the count was not used up */
+static void In_Close(void)
+{
+	if (!In_Lock_Ready) return;
+	EnterCriticalSection(&In_Lock);
+	In_Trace = 0;
+	if (In_Trace_File) { fclose(In_Trace_File); In_Trace_File = NULL; }
+	LeaveCriticalSection(&In_Lock);
 }
 static BOOL WINAPI In_GetCursorPos(LPPOINT p) { FPUWATCH_HOOK("GetCursorPos"); In_Screen(p); In_Trace_Cursor(p); return TRUE; }
 static DWORD WINAPI In_GetMessagePos(void)
@@ -3336,13 +3364,30 @@ static void In_Device(HWND wnd)
 	typedef HWND (WINAPI *GetAncestorType)(HWND, UINT);
 	GetAncestorType ancestor;
 	HWND root = NULL;
-	if (!In_On || !wnd) return;
+	if (!In_On || !wnd || !In_Lock_Ready) return;
 	ancestor = (GetAncestorType)GetProcAddress(GetModuleHandleA("user32.dll"), "GetAncestor");
 	if (ancestor) root = ancestor(wnd, 2 /* GA_ROOT */);
-	In_Device_Window = root ? root : wnd;
-	if (In_Window) return;
-	In_Window = In_Device_Window;
-	Log("input: window %p (the device's, before any input)\n", In_Window);
+	if (!root) root = wnd;
+	/* decided under the lock, so a window In_Take set is never overwritten while it lives: taken when there is none,
+	   when it is gone (a device re-created on a new window), or when it is an earlier device's with no posted message
+	   since; the same window again is silent */
+	EnterCriticalSection(&In_Lock);
+	In_Device_Window = root;
+	if (In_Window != root && (!In_Window || !IsWindow(In_Window) || In_From_Device)) {
+		In_Window = root;
+		In_From_Device = 1;
+		Log("input: window %p (the device's%s)\n", root, In_Taken ? "" : ", before any input");
+	}
+	LeaveCriticalSection(&In_Lock);
+}
+/* An environment variable into V (SIZE bytes): 1 when set and it fits; a longer value is refused, logged as a set-up
+   line, and V left empty (GetEnvironmentVariableA leaves a too-small buffer as it was) */
+static int In_Env(const char *name, char *v, DWORD size)
+{
+	DWORD got = GetEnvironmentVariableA(name, v, size);
+	if (got >= size) Log("input: %s refused (%lu characters, at most %lu)\n", name, got - 1, size - 1);
+	if (!got || got >= size) { v[0] = 0; return 0; }
+	return 1;
 }
 
 static void Hook_Input(void)
@@ -3356,13 +3401,14 @@ static void Hook_Input(void)
 	/* D3D8SHOT_INPUT=1: the virtual cursor and keyboard. D3D8SHOT_CURSOR=off (without it): only SetCursorPos and
 	   ClipCursor become no-ops, so several clients side by side do not fight over the real cursor (the client
 	   warps it back each frame, 0x431C30) */
-	if (!GetEnvironmentVariableA("D3D8SHOT_INPUT", v, sizeof(v)) || v[0] != '1') {
-		if (!GetEnvironmentVariableA("D3D8SHOT_CURSOR", v, sizeof(v)) || stricmp(v, "off") != 0) return;
+	if (!In_Lock_Ready) { InitializeCriticalSection(&In_Lock); In_Lock_Ready = 1; }
+	if (!In_Env("D3D8SHOT_INPUT", v, sizeof(v)) || v[0] != '1') {
+		if (!In_Env("D3D8SHOT_CURSOR", v, sizeof(v)) || stricmp(v, "off") != 0) return;
 		guard = 1;
 	}
-	In_Tag_Only = GetEnvironmentVariableA("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
+	In_Tag_Only = In_Env("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
 	In_On = !guard;
-	if (GetEnvironmentVariableA("D3D8SHOT_CURSORLOG", v, sizeof(v))) In_Trace = atoi(v);
+	if (In_On && In_Env("D3D8SHOT_CURSORLOG", v, sizeof(v))) In_Trace = atoi(v);
 	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
@@ -3840,6 +3886,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH) State_Close();
+	if (reason == DLL_PROCESS_DETACH) In_Close();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Trace_Close("at detach,");
