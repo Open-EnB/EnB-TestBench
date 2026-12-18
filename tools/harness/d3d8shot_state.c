@@ -76,8 +76,11 @@ static volatile LONG	ShAudioInit = 0;	/* 0 not yet, 1 being initialised, 2 ready
 static unsigned long	ShAudioFrame[16], ShAudioCount[16];
 static unsigned long	ShAudioWritten = 0;	/* the last frame whose line took its count */
 static volatile LONG	ShAudioReported = 0;	/* D3d8shot_Audio_Item has been called: a reporter is there */
-static long				ShAudioLate = 0, ShAudioLateNoted = 0;	/* items logged for a frame after its line */
-static unsigned long	ShAudioLateFrame = 0;
+static long				ShAudioLate = 0;	/* items logged for a frame after its line (ShAudioLock) */
+static unsigned long	ShAudioLateFrame = 0;	/* the first such item's frame (ShAudioLock) */
+#define SH_LATE_NOTES	100		/* late items noted one by one, at most; the total at detach */
+/* Lock order: StateLock may be held when ShAudioLock is taken (Sh_Audio from D3D8Shot_State, Sh_Close_Note from
+   State_Close), never the reverse: D3d8shot_Audio_Item releases ShAudioLock before its note takes StateLock */
 /* the line being built */
 static char				ShBuf[STATE_MAX + 1];
 static int				ShLen = 0, ShOver = 0;
@@ -89,12 +92,13 @@ static int				ShLen = 0, ShOver = 0;
 /* a note of kind (a bit), once a run */
 static void Sh_Note(unsigned kind, const char *format, const char *arg)
 {
-	if (ShNoted & kind) return;
-	ShNoted |= kind;
 	EnterCriticalSection(&StateLock);
-	if (StateReady) {
-		if (kind & SH_ALWAYS) State_Note_Always(format, arg);
-		else State_Note(format, arg);
+	if (!(ShNoted & kind)) {		/* ShNoted under the lock: two threads never both note one kind */
+		ShNoted |= kind;
+		if (StateReady) {
+			if (kind & SH_ALWAYS) State_Note_Always(format, arg);
+			else State_Note(format, arg);
+		}
 	}
 	LeaveCriticalSection(&StateLock);
 }
@@ -138,6 +142,7 @@ static const char *Sh_Class(DWORD object)
 {
 	DWORD vt = Sh_D(object);
 	int lo = 0, hi = ShVtCount - 1;
+	if (ShBad) return NULL;		/* the object's read faulted: no class, not an unnamed one (the caller stops) */
 	while (lo <= hi) {
 		int mid = (lo + hi) / 2;
 		if (ShVt[mid] == vt) return ShVtName[mid];
@@ -263,6 +268,7 @@ static void Sh_Windows(DWORD view)
 		DWORD w = Sh_D(node + 4);
 		if (w && Sh_B(w + 0x7C)) {
 			const char *name = Sh_Class(w);
+			if (ShBad) break;		/* a fault: the list as far as it got (C-STA-3), no stray "?" */
 			if (n++) Sh_Put(",");
 			if (!name) Sh_Note(0x02, "state hook: a window whose vtable the file does not name: \"?\"%s\n", "");
 			Sh_Str(name ? name : "?");
@@ -345,26 +351,34 @@ static int Sh_Audio_Ready(void)
 static unsigned long Sh_Audio(unsigned long frame)
 {
 	unsigned long n = 0;
-	long late;
 	Sh_Audio_Ready();
 	EnterCriticalSection(&ShAudioLock);
 	if (ShAudioFrame[frame & 15] == frame) n = ShAudioCount[frame & 15];
 	ShAudioWritten = frame;
-	late = ShAudioLate;
 	LeaveCriticalSection(&ShAudioLock);
-	if (late != ShAudioLateNoted) {
-		char b[64];
-		ShAudioLateNoted = late;
-		sprintf(b, "%lu (%ld so far)", ShAudioLateFrame, late);
-		Sh_Note(0x800, "audio: an audio item logged for frame %s after the frame's line: its \"audio\" is short "
-			"of the audio log's\n", b);
+	return n;		/* a late item is noted when it comes (D3d8shot_Audio_Item), not here */
+}
+
+/* a late audio item's note, at once (contract O-STA-5; past state_diag.txt's cap): the first SH_LATE_NOTES one by one,
+   then one line that more follow. ShAudioLock not held (the lock order above) */
+static void Sh_Late_Note(unsigned long frame, long count)
+{
+	if (!StateReady) return;		/* StateLock exists from Init on */
+	EnterCriticalSection(&StateLock);
+	if (StateReady) {
+		if (count <= SH_LATE_NOTES)
+			State_Note_Always("audio: an audio item logged for frame %lu after the frame's line (%ld so far): its "
+				"\"audio\" is short of the audio log's\n", frame, count);
+		else if (count == SH_LATE_NOTES + 1)
+			State_Note_Always("audio: more late audio items, not noted one by one (the total at detach)\n");
 	}
-	return n;
+	LeaveCriticalSection(&StateLock);
 }
 
 /* the audio log's item stamped frame (mss32log.c, any thread). Exported by name (run_reference.py's .def) */
 void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 {
+	long late = 0;
 	Sh_Audio_Ready();
 	ShAudioReported = 1;
 	EnterCriticalSection(&ShAudioLock);
@@ -375,9 +389,10 @@ void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 	ShAudioCount[frame & 15]++;
 	if (ShAudioWritten && frame <= ShAudioWritten) {
 		if (!ShAudioLate) ShAudioLateFrame = frame;
-		ShAudioLate++;
+		late = ++ShAudioLate;
 	}
 	LeaveCriticalSection(&ShAudioLock);
+	if (late) Sh_Late_Note(frame, late);		/* noted now: a late item after the last line is noted too */
 }
 
 /* whether an audio reporter is loaded: mss32log, which loads the real Miles as mss32r.dll (the program's static import,
@@ -600,16 +615,17 @@ static void Sh_Close_Note(void)
 {
 	long late;
 	unsigned long lateFrame;
-	if (ShState != 1 || !StateDiag) return;
-	fprintf(StateDiag, "%10lu state hook: %ld lines, %ld faulting reads, %ld nulls written, %ld objects of no "
-		"named vtable\n", GetTickCount(), ShLines, ShFaults, ShNulls, ShUnnamed);
-	/* the total of late audio items: one for the last line, or after the first note, is otherwise never told */
+	if (ShState == 1 && StateDiag)
+		fprintf(StateDiag, "%10lu state hook: %ld lines, %ld faulting reads, %ld nulls written, %ld objects of no "
+			"named vtable\n", GetTickCount(), ShLines, ShFaults, ShNulls, ShUnnamed);
+	/* the total of late audio items, for every writer (the hook's and an export client's lines alike), the file
+	   opened for it if need be (State_Note_Always; StateLock held, then ShAudioLock: the lock order) */
 	Sh_Audio_Ready();
 	EnterCriticalSection(&ShAudioLock);
 	late = ShAudioLate;
 	lateFrame = ShAudioLateFrame;
 	LeaveCriticalSection(&ShAudioLock);
 	if (late)
-		fprintf(StateDiag, "%10lu state hook: %ld audio items logged for a frame after its line (the last for "
-			"frame %lu): those lines' \"audio\" are short of the audio log's\n", GetTickCount(), late, lateFrame);
+		State_Note_Always("audio: %ld audio items logged for a frame after its line (the first for frame %lu): "
+			"those lines' \"audio\" are short of the audio log's\n", late, lateFrame);
 }

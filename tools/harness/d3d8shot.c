@@ -2370,10 +2370,10 @@ static void State_Close(void)
 {
 	if (!StateReady) return;
 	EnterCriticalSection(&StateLock);
-	StateReady = 0;
 	StateFrame = 0;
+	Sh_Close_Note();		/* the hook's counts and the late audio items' total (opens state_diag.txt for those) */
+	StateReady = 0;
 	if (StateDiag) {
-		Sh_Close_Note();
 		fprintf(StateDiag, "%10lu detach: %ld lines written, %ld calls refused, %ld second calls in a frame refused, "
 			"%ld ships whose vel was written as passed\n", GetTickCount(), StateLines, StateRefused, StateRepeats,
 			StateVelBad);
@@ -2391,10 +2391,12 @@ static void State_Close(void)
    alike: what the caller passed is overwritten, so the arithmetic is one. vel = (pos - the previous line's pos) /
    (the line's ms - the previous line's ms), per axis, of the lines written (not every frame: a frame with no line is
    not seen); "00000000" (0) on the first line, on the first line after a null, absent or malformed "ship", when
-   the ms stood, when a position is not finite, when the ms went back or on by 2^24 or more (not exact as a float),
-   and when a result is not finite. Single floats whatever the caller's x87 state: 24-bit precision, round to
-   nearest even, every exception masked, each difference and quotient stored as binary32 (a portable client's
-   arithmetic), the caller's whole x87 state saved and restored around them. StateLock held; the ship found by a
+   the ms stood, when either position is not finite, when the ms went back or on by 2^24 or more (not exact as a
+   float), when a result is not finite, and for a component whose exponent bits are 0 (+-0 or a subnormal: flushed,
+   as a native client under FTZ / DAZ would). The correctly rounded binary32 results whatever the caller's x87
+   state: 53-bit precision, round to nearest even, every exception masked, the difference stored as binary32 and
+   the quotient as a double, each rounded once to binary32 (53 >= 2 * 24 + 2: a portable client's arithmetic), the
+   caller's whole x87 state saved and restored around them. StateLock held; the ship found by a
    bounded scan of the text, [b, e) the object '{' .. '}': nothing allocated, nothing read past e. */
 
 static const char *Js_Ws(const char *p, const char *e)

@@ -298,7 +298,9 @@ call: a sleep in frame N does not change it. Frame 1 has 0; without the clock la
   replaced by the count of the game's audio items mss32log reported for that frame (`D3d8shot_Audio_Item`), as for
   the retail hook, which writes 0 there. A line without the member is written without it and noted. If no audio
   reporter is loaded at the first line written (mss32log, recognised by its `mss32r.dll` or a report), `no audio
-  reporter` is noted; an item reported for a frame whose line is written is noted too. Both make `statelog.py
+  reporter` is noted; an item reported for a frame whose line is already written is noted when it is reported (the
+first 100 one by one, from `D3d8shot_Audio_Item`, ShAudioLock released first), and their total is noted at detach
+for every writer, the hook's lines and an export client's alike. Both make `statelog.py
   compare` NOT COMPARABLE (contract O-STA-5), and both, with the hook's fault notes, are written past the 200-note
   cap. e2e loads mss32log in every virtual-clock run in an instance, without its log unless `--audio`; in a run
   without `--audio` that also turns on its virtual audio positions and early window and dialog hooks, which such a
@@ -351,7 +353,7 @@ compares two logs field by field (O-STA-1), reporting each differing field's cou
 `--e2e` it pairs frames per scenario when the runs' scenario frame ranges differ, and compares no frame after the last
 scenario's `frame_end` (contract O-STA-4: the frames after it are drawn while e2e kills the client, so their number is
 that timing; `--to` lowers the bound, never raises it). A window whose class the hook cannot name (a template's vtable)
-is null in `ui.windows`, and `check` accepts it (C-STA-1). Exit 0 SAME, 1 DIFF, 2 NOT
+is `"?"` in `ui.windows`; `check` requires every window name to be a string, so a null there is a problem (C-STA-1). Exit 0 SAME, 1 DIFF, 2 NOT
 COMPARABLE (a bad line, a frame twice, a frame in the bounds one log lacks, scenarios that do not pair, a scenario
 longer in one run, nothing compared; with `--e2e`, a session that gave no result for a scenario it started, and,
 from the `state_diag.txt` beside each log, a faulting read of the hook or an audio item logged for a frame after its

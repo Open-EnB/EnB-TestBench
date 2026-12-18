@@ -229,14 +229,12 @@ The old method's tools stay for the old store and become reference-data tools fo
 1. The third run of each stored retail scenario, and EA's data set as its own reference (gate G1).
 2. The load events compared per frame (C11; gate G2a), and the scenarios' file patterns on load lines; the
    output-files diff (C4).
-3. The state hook on retail and client-exact, and the transitional client's state through the shim's
-   `D3D8Shot_State` (C15; gate G5 (b)), in Phase 2, before the first re-baseline that changes arithmetic.
-4. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (C8, C11, C18; gate G4).
-5. Test-server scripts for authentication faults and reconnect (C10; gate G3).
-6. Audio status and end-of-sound on the virtual clock (C2); the movie oracle (C16) (gate G5).
-7. Hex floats and the semantic draw log (C3) (gate G5 before Phase 6 starts).
-8. The live sets driven on the test server (C10, phase 8).
-9. The cross-platform harness and CI (C18, C19; gate G7).
+3. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (C8, C11, C18; gate G4).
+4. Test-server scripts for authentication faults and reconnect (C10; gate G3).
+5. Audio status and end-of-sound on the virtual clock (C2); the movie oracle (C16) (gate G5).
+6. Hex floats and the semantic draw log (C3) (gate G5 before Phase 6 starts).
+7. The live sets driven on the test server (C10, phase 8).
+8. The cross-platform harness and CI (C18, C19; gate G7).
 
 ## 4. Test cases
 

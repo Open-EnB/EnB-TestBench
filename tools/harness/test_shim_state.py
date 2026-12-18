@@ -250,6 +250,7 @@ static unsigned long AudioCount = 0;
 static int Reporter = 1;
 static unsigned long Sh_Audio(unsigned long frame) { (void)frame; return AudioCount; }
 static int Sh_Reporter(void) { return Reporter; }
+static void Test_Item(unsigned long f) { (void)f; }
 #include "slice.c"
 
 /* pi and 1.0 live on the x87 stack across the call, compared with the same loads without it; the control word
@@ -289,7 +290,8 @@ int main(int argc, char **argv)
 	while (fgets(line, sizeof(line), in)) {
 		char *j = strchr(line, '\t'), *second = NULL;
 		size_t n = strlen(line);
-		int x87 = 0, twice = 0;
+		int x87 = 0, twice = 0, after = 0;
+		unsigned long afterItems[16];
 		unsigned int saved = _controlfp(0, 0);
 		while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
 		if (!j) return 3;
@@ -304,6 +306,8 @@ int main(int argc, char **argv)
 			else if (!strcmp(j, "@twice")) twice = 1;
 			else if (!strncmp(j, "@audio=", 7)) AudioCount = strtoul(j + 7, NULL, 10);
 			else if (!strcmp(j, "@noreporter")) Reporter = 0;
+			else if (!strncmp(j, "@item=", 6)) Test_Item(strtoul(j + 6, NULL, 10));
+			else if (!strncmp(j, "@itemafter=", 11) && after < 16) afterItems[after++] = strtoul(j + 11, NULL, 10);
 			else return 5;
 			j = t + 1;
 		}
@@ -316,6 +320,7 @@ int main(int argc, char **argv)
 			else D3D8Shot_State(j);
 		}
 		if (second) D3D8Shot_State(second);
+		{ int i; for (i = 0; i < after; i++) Test_Item(afterItems[i]); }
 		_controlfp(saved, _MCW_PC | _MCW_RC);
 		State_Frame_Begin();
 		Presented++;
@@ -326,6 +331,43 @@ int main(int argc, char **argv)
 	return 0;
 }
 """
+
+
+# the same harness with d3d8shot_state.c's own audio count, reporter, late notes and close total in place of the stubs
+# (an export client's run: no hook, ShState 0); @item=F reports an item for frame F before the frame's call,
+# @itemafter=F after it
+HARNESS_REAL = HARNESS.replace(
+    'static void Sh_Close_Note(void) {}', 'static void Sh_Close_Note(void);').replace(
+    'static unsigned long Sh_Audio(unsigned long frame) { (void)frame; return AudioCount; }\n'
+    'static int Sh_Reporter(void) { return Reporter; }\n'
+    'static void Test_Item(unsigned long f) { (void)f; }\n'
+    '#include "slice.c"',
+    'static unsigned long Sh_Audio(unsigned long frame);\n'
+    'static int Sh_Reporter(void);\n'
+    '#include "slice.c"\n'
+    '#include "audio.c"')
+AUDIO_FUNCS = ('static int Sh_Audio_Ready(void)\n{', 'static unsigned long Sh_Audio(unsigned long frame)\n{',
+               'static void Sh_Late_Note(unsigned long frame, long count)\n{',
+               'void WINAPI D3d8shot_Audio_Item(unsigned long frame)\n{', 'static int Sh_Reporter(void)\n{',
+               'static void Sh_Close_Note(void)\n{')
+
+
+def audio_source():
+    """d3d8shot_state.c's audio part, as compiled into the proxy."""
+    src = read('d3d8shot_state.c')
+    out = ['static int ShState = 0;\nstatic long ShLines, ShFaults, ShNulls, ShUnnamed;\n'
+           # VC6's InterlockedCompareExchange takes PVOIDs, as the proxy's source calls it; the SDK's takes LONGs
+           'static PVOID Vc6_Ice(PVOID *d, PVOID e, PVOID c)\n{\n\treturn (PVOID)(LONG_PTR)InterlockedCompareExchange('
+           '(volatile LONG *)d, (LONG)(LONG_PTR)e, (LONG)(LONG_PTR)c);\n}\n#undef InterlockedCompareExchange\n'
+           '#define InterlockedCompareExchange Vc6_Ice\n'
+           # the stub variant's @audio= / @noreporter variables, read here so they count as used
+           'static unsigned long Stub_Vars(void) { return AudioCount + (unsigned long)Reporter; }\n',
+           src[src.index('/* the audio items by frame (D3d8shot_Audio_Item)'):src.index('/* the line being built */')]]
+    for sig in AUDIO_FUNCS:
+        i = src.index(sig)
+        out.append(src[i:src.index('\n}\n', i) + 3])
+    out.append('static void Test_Item(unsigned long f) { D3d8shot_Audio_Item(f); }\n')
+    return '\n'.join(out)
 
 
 def text(path):
@@ -541,6 +583,49 @@ class ShimStateVelCompiled(unittest.TestCase):
         _, diag, _ = self.drive([(16, '@noreporter\t' + j), (33, j), (50, j)])
         self.assertEqual(diag.count('no audio reporter'), 1)
 
+    def test_audio_member_forms(self):
+        # M4: a nested "audio" before the top-level one stays; the value grows in digits; "audio" before "ship" with
+        # the vel replaced after it; a malformed {"audio":} is written as passed and noted
+        nested = ('{"ui":{"windows":[],"focus":null,"cursor":[0,0],"audio":5},"audio":0,"task":"client",'
+                  '"ship":null}')
+        out, _, _ = self.drive([(16, '@audio=123456\t' + nested)])
+        o = json.loads(out[0])
+        self.assertEqual((o['ui']['audio'], o['audio']), (5, 123456))
+        before = ('{"audio":7,"task":"client","ship":{"pos":["00000000","00000000","00000000"],"rot":["3f800000",'
+                  '"0","0","0","0","0","0","0","0"],"vel":["3f800000","3f800000","3f800000"]}}')
+        after = before.replace('"pos":["00000000"', '"pos":["41200000"')
+        out, diag, _ = self.drive([(10, '@audio=9876543\t' + before), (20, '@audio=0\t' + after)])
+        objs = [json.loads(x) for x in out]
+        self.assertEqual([o['audio'] for o in objs], [9876543, 0])
+        self.assertEqual(objs[1]['ship']['vel'], [hx(1.0), '00000000', '00000000'])       # 10 / 10 ms
+        self.assertEqual(diag, '')
+        out, diag, _ = self.drive([(16, '@audio=3\t{"audio":}')])
+        self.assertEqual(out, ['{"f":1,"ms":0,"audio":}'])
+        self.assertIn('no "audio" member (or not well formed)', diag)
+
+    def test_negative_zero_and_negative_subnormal(self):
+        # 80800000 (-2^-126) over 1 ms is the smallest negative normal, kept; 813FFFFF / 3, the negative subnormal
+        # boundary, rounds once to 807FFFFF and is written 0
+        frames = [(1, line(ship(('00000000', '00000000', '00000000')))),
+                  (2, line(ship(('80800000', '00000000', '00000000'))))]
+        out, _, _ = self.drive(frames)
+        self.assertEqual(self.vels(out)[1][0], '80800000')
+        frames = [(3, line(ship(('00000000', '00000000', '00000000')))),
+                  (6, line(ship(('813fffff', '00000000', '00000000'))))]
+        out, _, _ = self.drive(frames)
+        got = self.vels(out)
+        self.assertEqual(got, expected_vel([json.loads(x) for x in out]))
+        self.assertEqual(got[1][0], '00000000')
+        self.assertEqual(hx(r32(f32('813fffff') / 3.0)), '807fffff')
+
+    def test_always_notes_use_no_cap_slot(self):
+        # the no-reporter note first, then 201 refusals: all 200 refusal notes are written before the cap's line
+        frames = [(16, '@noreporter\t' + line(None))] + [(16 * (i + 2), '[]') for i in range(201)]
+        _, diag, _ = self.drive(frames)
+        self.assertEqual(diag.count('refused (not one JSON object'), 200)
+        self.assertEqual(diag.count('(no more lines; the counts at detach)'), 1)
+        self.assertEqual(diag.count('no audio reporter'), 1)
+
     def test_o_sta_5_notes_past_the_cap(self):
         # 205 refused calls fill state_diag.txt's 200 notes; the no-reporter note (O-STA-5) is written all the same
         frames = [(16 * (i + 1), '[]') for i in range(205)]
@@ -656,6 +741,66 @@ class ShimStateVelCompiled(unittest.TestCase):
     def test_compiles_clean(self):
         self.assertTrue(os.path.exists(self.exe), self.build)
         self.assertNotIn('warning', self.build.lower(), self.build)
+
+
+@unittest.skipUnless(_clang_cl(), 'clang-cl not installed')
+class ShimStateAudioCompiled(unittest.TestCase):
+    """The export with d3d8shot_state.c's own audio count, reporter, late-item notes and close total: an export
+    client's run (no hook)."""
+
+    @classmethod
+    def setUpClass(cls):
+        src = read('d3d8shot.c')
+        start = src.index('/* The state log (the D3D8Shot_State export')
+        end = src.index('\n}\n', src.index(SIG)) + 3
+        cls.tmp = tempfile.mkdtemp(prefix='shimaudio-')
+        for name, body_ in (('slice.c', src[start:end]), ('audio.c', audio_source()), ('harness.c', HARNESS_REAL)):
+            with open(os.path.join(cls.tmp, name), 'w', newline='\n') as f:
+                f.write(body_)
+        r = subprocess.run([_clang_cl(), '-m32', '/arch:IA32', '/nologo', '/O2', '/W3', '-Wno-deprecated-declarations',
+                            '-Wno-unused-function', 'harness.c', '/Feharness.exe'],
+                           cwd=cls.tmp, capture_output=True, text=True)
+        cls.build = r.stdout + r.stderr
+        cls.exe = os.path.join(cls.tmp, 'harness.exe')
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    drive = ShimStateVelCompiled.drive
+
+    def test_count_is_the_reported_items(self):
+        j = line(None).replace('"audio":0', '"audio":42')
+        out, diag, _ = self.drive([(16, '@item=1\t@item=1\t' + j), (33, j), (50, '@item=3\t' + j)])
+        self.assertEqual([json.loads(x)['audio'] for x in out], [2, 0, 1])     # the caller's 42 ignored
+        self.assertNotIn('no audio reporter', diag)                            # items reported: a reporter
+
+    def test_no_reporter_for_an_export_client(self):
+        out, diag, _ = self.drive([(16, line(None)), (33, line(None))])
+        self.assertEqual([json.loads(x)['audio'] for x in out], [0, 0])
+        self.assertEqual(diag.count('no audio reporter'), 1)
+
+    def test_late_item_noted_at_once_and_totalled(self):
+        # an item for frame 2 reported after frame 2's line, the last line written: noted then (no later line), and
+        # the total at close for an export client (no hook)
+        j = line(None)
+        out, diag, _ = self.drive([(16, '@item=1\t' + j), (33, '@itemafter=2\t' + j)], state_log='1-2')
+        self.assertEqual(len(out), 2)
+        self.assertIn('audio: an audio item logged for frame 2 after the frame\'s line (1 so far)', diag)
+        self.assertIn('audio: 1 audio items logged for a frame after its line (the first for frame 2)', diag)
+        # statelog reads both as O-STA-5 problems
+        import statelog
+        run = os.path.join(self.tmp, 'late')
+        os.makedirs(run, exist_ok=True)
+        with open(os.path.join(run, 'state_diag.txt'), 'w') as f:
+            f.write(diag)
+        self.assertEqual(len(statelog.diag_problems(os.path.join(run, 'state.jsonl'))), 1)
+        self.assertEqual(statelog.diag_problems(os.path.join(run, 'state.jsonl'), hi=1), [])
+
+    def test_compiles_clean(self):
+        self.assertTrue(os.path.exists(self.exe), self.build)
+        self.assertNotIn('warning', self.build.lower(), self.build)
+
 
 if __name__ == '__main__':
     unittest.main()

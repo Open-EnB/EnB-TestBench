@@ -1370,13 +1370,11 @@ class Session:
             self.note(f'D3D8SHOT_CLOCK={env["D3D8SHOT_CLOCK"]}; {self.inst.det_switches}')
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
         self.audio = bool(getattr(args, 'audio', False)) or os.environ.get('ENB_E2E_AUDIO') == '1'
-        # the proxy itself also under the virtual clock in an instance, with no audio.jsonl unless --audio: the state
-        # log's "audio" counts the game's audio items whether or not the audio log is written (contract C-STA-1)
         import clientrun
-        self.audio_proxy = self.audio or bool(self.clock_virtual and self.inst.name
-                                              and os.path.exists(clientrun.AUDIO_PROXY))
-        if self.clock_virtual and self.inst.name and not self.audio_proxy:
-            self.note(f'no {clientrun.AUDIO_PROXY} (audiolog.py build): the state log\'s "audio" reads 0')
+        self.audio_proxy, why = audio_proxy_wanted(self.audio, self.clock_virtual, self.inst.name,
+                                                   clientrun.AUDIO_PROXY)
+        if why:
+            self.note(why)
         if self.audio_proxy:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
         self.trigger = os.path.join(self.out, 'trigger.txt')
@@ -3065,6 +3063,20 @@ def verdict(res):
     if res['expected_fail'] and (res['failure'] or '').startswith(STANDIN_HIT):
         return 'XFAIL'
     return 'FAIL'
+
+
+def audio_proxy_wanted(audio, clock_virtual, instance, proxy):
+    """(load the mss32log proxy?, a note or None). With --audio always (its log written). Otherwise under the
+    virtual clock in an instance, without its log, when it is built: the state log's "audio" counts the game's audio
+    items whether or not the audio log is written (contract C-STA-1); a missing build is noted, and the proxy then
+    notes "no audio reporter" (O-STA-5: the state log not comparable)."""
+    if audio:
+        return True, None
+    if not (clock_virtual and instance):
+        return False, None
+    if os.path.exists(proxy):
+        return True, None
+    return False, f'no {proxy} (audiolog.py build): the state log\'s "audio" is not the game\'s count (no audio reporter)'
 
 
 def summary_line(res):

@@ -395,8 +395,27 @@ class HookSource(unittest.TestCase):
         self.assertIn('D3d8shot_Audio_Item=_D3d8shot_Audio_Item@4', run_reference.DEF)
         self.assertIn('d3d8shot_state.c', run_reference.SOURCES)
         item = body(self.hook, 'void WINAPI D3d8shot_Audio_Item(unsigned long frame)\n{')
-        self.assertTrue(item.split('{', 1)[1].strip().startswith('Sh_Audio_Ready();'))   # before DllMain too
-        self.assertIn('ShAudioLate++;', item)
+        self.assertTrue(item.split('{', 1)[1].strip().startswith('long late = 0;\n\tSh_Audio_Ready();'))   # before DllMain too
+        self.assertIn('late = ++ShAudioLate;', item)
+        # H2: the late note is written after ShAudioLock is released (never nested in it), at once
+        self.assertLess(item.index('LeaveCriticalSection(&ShAudioLock);'), item.index('Sh_Late_Note(frame, late);'))
+        note = body(self.hook, 'static void Sh_Late_Note(unsigned long frame, long count)\n{')
+        self.assertNotIn('ShAudioLock', note)
+        self.assertIn('State_Note_Always(', note)
+        # the close total for every writer, not only the hook's (ShState), opening the file if need be
+        close_ = body(self.hook, 'static void Sh_Close_Note(void)\n{')
+        self.assertIn('(the first for frame %lu)', close_)
+        self.assertLess(close_.index('if (late)'), close_.index('State_Note_Always('))
+        self.assertNotIn('if (ShState != 1 || !StateDiag) return;', close_)
+        # M3: a fault in a window's class read ends the list there, no stray "?"
+        windows = body(self.hook, 'static void Sh_Windows(DWORD view)\n{')
+        self.assertLess(windows.index('Sh_Class(w);'), windows.index('if (ShBad) break;'))
+        self.assertLess(windows.index('if (ShBad) break;'), windows.index('Sh_Str(name ? name : "?");'))
+        cls_ = body(self.hook, 'static const char *Sh_Class(DWORD object)\n{')
+        self.assertLess(cls_.index('if (ShBad) return NULL;'), cls_.index('ShUnnamed++;'))
+        # Sh_Note: ShNoted read and set under StateLock
+        note_ = body(self.hook, 'static void Sh_Note(unsigned kind, const char *format, const char *arg)\n{')
+        self.assertLess(note_.index('EnterCriticalSection(&StateLock);'), note_.index('ShNoted & kind'))
         close = body(self.hook, 'static void Sh_Close_Note(void)\n{')
         self.assertIn('late = ShAudioLate;', close)                         # the total, at the end too
         mss = read('mss32log.c')
@@ -464,6 +483,75 @@ int main(void)
                 int got = Ev(evs[r], k ? (void *)1 : (void *)0);
                 printf("%%d %%d %%s %%d %%lu %%lu %%d\n", e, k, evs[r], got, Count, Told, Started);
             }
+    /* an older proxy (no D3d8shot_Audio_Item) or none at all (no D3d8shot_Frame): nothing counted, no call made */
+    for (k = 0; k < 2; k++) {
+        Frame = k ? 0 : Frame_Fn;
+        AudioItem = k ? Item_Fn : 0;
+        Enabled = 0; Count = 0;
+        Ev("start", (void *)1);
+        printf("null %%d %%lu\n", k, Count);
+    }
+    return 0;
+}
+'''
+
+# H1: mss32log's own Open_Log and Ev with a real lock and a second thread. MSS32LOG_FILE set: while the first event
+# opens the log (CreateFileA, then the header) another thread's event must wait at the lock and then be logged, never
+# counted unlogged (Item_Unlogged) beside it; unset: off, the items counted unlogged
+MSS_OPEN_HARNESS = r'''
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+static CRITICAL_SECTION Lock;
+static HANDLE LogFile = INVALID_HANDLE_VALUE;
+static LARGE_INTEGER Freq, T0;
+static volatile LONG Count = 0, Started = 0, Racing = 0;
+static unsigned long Index = 0;
+static volatile LONG SeenAtHeader = 99, SeenAtCreate = 99, CountAtCreate = -1, CountAtHeader = -1;
+static int From_Exe(void *caller) { return caller != 0; }
+static void Frame_Look(void) { }
+static unsigned long __stdcall Frame_Fn(void) { return 7; }
+static void __stdcall Item_Fn(unsigned long f) { (void)f; InterlockedIncrement(&Count); }
+typedef unsigned long (__stdcall *FrameFn)(void);
+typedef void (__stdcall *AudioItemFn)(unsigned long);
+static FrameFn Frame = Frame_Fn;
+static AudioItemFn AudioItem = Item_Fn;
+static void Line_Start(const char *ev, unsigned long index) { (void)ev; (void)index; InterlockedIncrement(&Started); }
+static DWORD WINAPI Other(LPVOID p);
+static HANDLE Thread = NULL;
+static void Race(void)
+{
+    if (!Racing) {
+        Racing = 1;
+        Thread = CreateThread(NULL, 0, Other, NULL, 0, NULL);
+    }
+    Sleep(100);       /* the other thread's event, meanwhile */
+}
+static HANDLE WINAPI Test_CreateFileA(LPCSTR a, DWORD b, DWORD c, LPSECURITY_ATTRIBUTES d, DWORD e, DWORD f, HANDLE g)
+{
+    Race();
+    SeenAtCreate = 0; CountAtCreate = Count;
+    return CreateFileA(a, b, c, d, e, f, g);
+}
+static int Enabled_Now(void);
+static void Header(void)
+{
+    Race();
+    SeenAtHeader = Enabled_Now(); CountAtHeader = Count;
+}
+%s
+static int Enabled_Now(void) { return Enabled; }
+static DWORD WINAPI Other(LPVOID p) { (void)p; if (Ev("start", (void *)1)) LeaveCriticalSection(&Lock); return 0; }
+int main(void)
+{
+    int got;
+    InitializeCriticalSection(&Lock);
+    got = Ev("start", (void *)1);
+    if (got) LeaveCriticalSection(&Lock);
+    if (Thread) WaitForSingleObject(Thread, 5000);
+    printf("%%d %%d %%ld %%ld %%ld %%ld %%ld %%ld\n", got, Enabled, Count, Started, SeenAtHeader, CountAtCreate,
+           CountAtHeader, Racing);
+    if (LogFile != INVALID_HANDLE_VALUE) CloseHandle(LogFile);
     return 0;
 }
 '''
@@ -494,6 +582,9 @@ class Mss32logItemsCompiled(unittest.TestCase):
             out = subprocess.run([os.path.join(tmp, 'h.exe')], capture_output=True, text=True).stdout.split()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+        nulls = out[-6:]
+        out = out[:-6]
+        self.assertEqual(nulls, ['null', '0', '0', 'null', '1', '0'])        # Frame or AudioItem NULL: nothing
         rows = [out[i:i + 7] for i in range(0, len(out), 7)]
         self.assertEqual(len(rows), 60)
         items = {'open', 'start', 'stop', 'end', 'pause', 'resume', 'close'}
@@ -505,6 +596,39 @@ class Mss32logItemsCompiled(unittest.TestCase):
                 self.assertEqual(told, '7')                             # the frame being drawn, from the proxy
             self.assertEqual(int(got), 1 if (k and e == 1) else 0, (e, k, ev))
             self.assertEqual(int(started), 1 if (k and e == 1) else 0, (e, k, ev))
+
+
+    def test_open_log_transition(self):
+        """H1: Enabled is -1 until Open_Log's outcome is final; a second thread's event during the open waits at the
+        lock and is then logged (Line_Start), never counted unlogged beside it."""
+        import subprocess
+        import shutil
+        mss = read('mss32log.c')
+        self.assertIn('static volatile int Enabled = -1;', mss)
+        parts = ['static volatile int Enabled = -1;\n']
+        for sig in ('static int Is_Item(const char *ev)\n{', 'static void Item_Unlogged(const char *ev)\n{',
+                    'static void Open_Log(void)\n{', 'static int Ev(const char *ev, void *caller)\n{'):
+            i = mss.index(sig)
+            parts.append(mss[i:mss.index('\n}\n', i) + 3])
+        code = '\n'.join(parts).replace('LogFile = CreateFileA(', 'LogFile = Test_CreateFileA(')
+        tmp = tempfile.mkdtemp(prefix='mssopen-')
+        try:
+            with open(os.path.join(tmp, 'h.c'), 'w', newline='\n') as f:
+                f.write(MSS_OPEN_HARNESS % code)
+            r = subprocess.run([_clang_cl(), '-m32', '/nologo', '/W3', 'h.c', '/Feh.exe'], cwd=tmp, capture_output=True,
+                               text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            on = dict(os.environ, MSS32LOG_FILE=os.path.join(tmp, 'audio.jsonl'))
+            off = {k: v for k, v in os.environ.items() if k != 'MSS32LOG_FILE'}
+            got_on = subprocess.run([os.path.join(tmp, 'h.exe')], env=on, capture_output=True, text=True).stdout.split()
+            got_off = subprocess.run([os.path.join(tmp, 'h.exe')], env=off, capture_output=True, text=True).stdout.split()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        # on: both events logged, none counted unlogged; at the header Enabled was still -1, and the other thread
+        # had counted nothing while the file was being created or the header written
+        self.assertEqual(got_on, ['1', '1', '0', '2', '-1', '0', '0', '1'])
+        # off: decided 0 at once; the event counted unlogged, not logged (no CreateFileA, no header)
+        self.assertEqual(got_off[:4], ['0', '0', '1', '0'])        # one event: nothing raced it
 
 
 if __name__ == '__main__':

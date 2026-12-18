@@ -32,8 +32,9 @@ compared or reported missing (O-STA-4: those frames are drawn while the harness 
 are is its timing); how many each log has after it is printed; --to lowers that bound, never raises it. An e2e.log
 whose sessions did not give a result for every scenario they started (the 'session of N: ...' notes) is NOT
 COMPARABLE: the bound would cut a run that stopped early. state_diag.txt beside each state.jsonl, when there, is read
-(O-STA-5): a faulting read of the retail state hook, or an audio item logged for a frame after its line (one up to
-the bound), makes the comparison NOT COMPARABLE, with the reason.
+(O-STA-5): a faulting read of the retail state hook, an audio item logged for a frame after its line, or no audio
+reporter (mss32log not loaded), each up to the bound by its frame, makes the comparison NOT COMPARABLE, with the
+reason.
 
   python tools/harness/statelog.py compare A\\state.jsonl B\\state.jsonl [--from F] [--to L]
       [--e2e A\\e2e.log B\\e2e.log] [--samples N]
@@ -255,7 +256,7 @@ NOTE_FRAME = re.compile(r'^\s*\d+ frame (\d+): ')
 NO_REPORTER = re.compile(r'no audio reporter')
 FAULTS = re.compile(r'state hook: \d+ lines, (\d+) faulting reads')
 LATE = re.compile(r'an audio item logged for frame (\d+) ')
-LATE_TOTAL = re.compile(r'state hook: (\d+) audio items logged for a frame after its line \(the last for frame (\d+)\)')
+LATE_TOTAL = re.compile(r'audio: (\d+) audio items logged for a frame after its line \(the first for frame (\d+)\)')
 
 
 def sessions_complete(e2e_log):
@@ -295,7 +296,7 @@ def diag_problems(state_path, hi=None):
             elif FAULT.search(line):
                 noted = True
                 faults += 1 if inside else 0
-            if NO_REPORTER.search(line):
+            if NO_REPORTER.search(line) and inside:
                 reporter = True
             m = LATE.search(line) or LATE_TOTAL.search(line)
             if m:
@@ -398,8 +399,15 @@ def compare_main(a):
             if a.hi is None or a.hi > end:
                 print(f'frames bounded by the last scenario\'s frame_end, {end} (O-STA-4)')
                 a.hi = end
+    fp, more = pairs(la, lb, a.lo, a.hi, ranges)
+    if a.e2e:
         if ranges:
-            bounds = tuple(max((x[2] for x in r), default=None) for r in ranges)
+            # each run's own last frame_end; with --to, A's is at most it and B's the last frame paired with it
+            end_a, end_b = (max((x[2] for x in r), default=None) for r in ranges)
+            if a.hi is not None:
+                end_a = a.hi if end_a is None else min(end_a, a.hi)
+                end_b = max((fb for fa, fb in fp), default=end_b if end_b is None else min(end_b, a.hi))
+            bounds = (end_a, end_b)
         else:
             bounds = (a.hi, a.hi)
         for side, log, end in (('A', la, bounds[0]), ('B', lb, bounds[1])):
@@ -407,7 +415,6 @@ def compare_main(a):
                 print(f'  {side}: {sum(1 for f in log if f > end)} frames after the bound ({end}) not compared')
     for path, end in zip((a.a, a.b), bounds):
         probs += diag_problems(path, end)
-    fp, more = pairs(la, lb, a.lo, a.hi, ranges)
     probs += more
     if not ranges:
         inside = lambda f: (a.lo is None or f >= a.lo) and (a.hi is None or f <= a.hi)  # noqa: E731

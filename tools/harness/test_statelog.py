@@ -300,16 +300,20 @@ class Compare(Files):
         return statelog.main(['compare', *paths, *extra])
 
     def test_state_diag(self):
-        """O-STA-5: a faulting read or a late audio item in state_diag.txt makes the comparison NOT COMPARABLE."""
-        clean = '      1000 state hook: off (the program calls D3D8Shot_State itself)\n'
-        fault = '      1000 state hook: the ship not readable (a fault): null\n'
+        """O-STA-5: a faulting read, a late audio item or no audio reporter in state_diag.txt makes the comparison NOT
+        COMPARABLE, each up to the bound by its frame."""
+        clean = '      1000 frame 1: state hook: off (the program calls D3D8Shot_State itself)\n'
+        fault = '      1000 frame 2: state hook: the ship not readable (a fault): null\n'
         close0 = '      9000 state hook: 3 lines, 0 faulting reads, 0 nulls written, 0 objects of no named vtable\n'
         close2 = '      9000 state hook: 3 lines, 2 faulting reads, 2 nulls written, 0 objects of no named vtable\n'
-        late = ('      2000 state hook: an audio item logged for frame 2 (1 so far) after the frame\'s line: its '
+        # the proxy's notes as written (d3d8shot_state.c Sh_Late_Note, Sh_Close_Note): stamped with the frame the
+        # note was written in, the item's frame in the text
+        late = ('      2000 frame 5: audio: an audio item logged for frame 2 after the frame\'s line (1 so far): its '
                 '"audio" is short of the audio log\'s\n')
-        late9 = late.replace('frame 2 ', 'frame 9 ')
-        total = ('      9000 state hook: 1 audio items logged for a frame after its line (the last for frame 2): those '
-                 'lines\' "audio" are short of the audio log\'s\n')
+        late9 = late.replace('for frame 2 ', 'for frame 9 ').replace('frame 5:', 'frame 10:')
+        total = ('      9000 frame 40: audio: 1 audio items logged for a frame after its line (the first for frame 2): '
+                 'those lines\' "audio" are short of the audio log\'s\n')
+        total9 = total.replace('the first for frame 2', 'the first for frame 9')
         self.assertEqual(self.run_dirs(None, None), 0)
         self.assertEqual(self.run_dirs(clean, close0), 0)
         self.assertEqual(self.run_dirs(fault, None), 2)
@@ -317,16 +321,58 @@ class Compare(Files):
         self.assertEqual(self.run_dirs(late, None), 2)
         self.assertEqual(self.run_dirs(None, total), 2)
         self.assertEqual(self.run_dirs(late9, None, '--to', '3'), 0)              # after the bound: not this compare's
+        self.assertEqual(self.run_dirs(None, total9, '--to', '3'), 0)
+        self.assertEqual(self.run_dirs(late, None, '--to', '3'), 2)              # the item's frame, not the note's
         # faults bounded too, by the note's frame; the count at detach only when no note says where
         fault9 = '      1000 frame 9: state hook: the ship not readable (a fault): null\n'
         fault2 = fault9.replace('frame 9:', 'frame 2:')
         self.assertEqual(self.run_dirs(fault9, None, '--to', '3'), 0)
         self.assertEqual(self.run_dirs(fault2, None, '--to', '3'), 2)
         self.assertEqual(self.run_dirs(fault9 + close2, None, '--to', '3'), 0)
-        # F2: no audio reporter (mss32log not loaded)
+        # F2: no audio reporter (mss32log not loaded), bounded by its frame too
         noreport = ('      1000 frame 1: D3D8Shot_State: no audio reporter (mss32log not loaded): "audio" is not the '
                     'game\'s count\n')
         self.assertEqual(self.run_dirs(None, noreport), 2)
+        self.assertEqual(self.run_dirs(None, noreport.replace('frame 1:', 'frame 9:'), '--to', '3'), 0)
+
+    def test_ranges_differ_with_to(self):
+        """M2: scenario ranges that differ, with --to: A bounded at min(its end, --to), B at the last frame paired
+        with A's frames up to --to; the frames after each bound counted against that bound."""
+        a = self.lines([obj(f, 16 * f) for f in range(1, 9)])
+        b = self.lines([obj(f, 16 * max(f - 2, 0)) for f in range(1, 11)])   # B's f + 2 is A's f
+        ea = self.e2e('ea.log', [('s1', 0, 6)])
+        eb = self.e2e('eb.log', [('s1', 2, 8)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.run_cli(a, b, '--e2e', ea, eb, '--to', '4')
+        text = out.getvalue()
+        self.assertIn('A: 4 frames after the bound (4) not compared', text)
+        self.assertIn('B: 4 frames after the bound (6) not compared', text)     # A's 1..4 pair with B's 3..6
+        self.assertEqual(code, 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_cli(a, b, '--e2e', ea, eb)
+        self.assertIn('A: 2 frames after the bound (6) not compared', out.getvalue())
+        self.assertIn('B: 2 frames after the bound (8) not compared', out.getvalue())
+
+    def test_sessions_complete_cases(self):
+        """N6: reordered results, several sessions, a missing 'session of' note."""
+        both = self.e2e('both.log', [('s1', 0, 2), ('s2', 2, 4)])
+        self.assertEqual(statelog.sessions_complete(both), [])
+        swapped = self.e2e('swapped.log', [('s2', 2, 4), ('s1', 0, 2)], planned=['s1', 's2'])
+        self.assertEqual(len(statelog.sessions_complete(swapped)), 1)            # another order
+        two = self.write('two.log', self.read_text(self.e2e('x1.log', [('s1', 0, 2)]))
+                         + self.read_text(self.e2e('x2.log', [('s2', 0, 3)])))
+        self.assertEqual(statelog.sessions_complete(two), [])                    # two sessions, each complete
+        cut = self.write('cut.log', self.read_text(self.e2e('y1.log', [('s1', 0, 2)]))
+                         + self.read_text(self.e2e('y2.log', [], planned=['s2'])))
+        self.assertIn('none for s2', statelog.sessions_complete(cut)[0])
+        bare = self.write('bare.log', '00:00:01 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
+        self.assertEqual(len(statelog.sessions_complete(bare)), 1)              # results with no session note
+
+    def read_text(self, path):
+        with open(path, encoding='utf-8') as f:
+            return f.read()
 
     def test_view_and_task_lists(self):
         """C-STA-1: view one of the fixed names or "none"; task login / client / none."""

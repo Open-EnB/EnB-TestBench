@@ -324,8 +324,8 @@ transitional default set equalled retail's. A native client logging (b) need not
 (`AMDEFAULTSKEL\.ABANIM00-46`) with no `= ok` open at all, so the probe lines had to stay part of the contract. Step
 0 rewrote every file pattern of `tools/harness/e2e/*.scn` (33 patterns in 95 steps, those nine included) onto
 `load:` and `write:` lines, each matching at exactly the frames the old one matched in every stored run (that census
-section, its table e; the two `ABANIM00-46` steps match its `= missing` load line). Moving the scenarios to
-those patterns is harness work (appendix C, 5).
+section, its table e; the two `ABANIM00-46` steps match its `= missing` load line). The scenarios were moved to
+those patterns, and e2e derives load lines as the probe lines come, in PRs #62 and #65 (appendix C, 5).
 
 ## 10. Captures
 
@@ -370,7 +370,7 @@ client-exact by the retail state hook (C-STA-3), and for a client the shim binds
 |---|---|---|
 | C-STA-1 | `state.jsonl` gets one JSON object a frame, for the frames C-STA-2 names: `{"f": N, "ms": virtual ms, "task": ..., "view": ..., "ship": ..., "target": ..., "ui": {"windows": [...], "focus": ..., "cursor": [x, y]}, "audio": ...}`, optionally with `"rng": {...}`: exactly the keys of the fields table below, `rng` the only optional one. Floats are hex bits (C-DRW-3). | shim: the export's write path (`d3d8shot.c:D3D8Shot_State`, `State_Vel`) and the retail hook (`d3d8shot_state.c:Sh_Present`); `rng` is not written by the hook |
 | C-STA-2 | It is sampled at frame point N, before input for N + 1 is delivered: the state that frame N drew. `ms` is the virtual ms the game reads during frame N: the clock as it stands after frame point N - 1's clock step (C-CLK-9, C-FRM-3 (a)), before any main-thread sleep or wait of frame N adds to it (C-CLK-10, C-CLK-11); for frame 1, the clock at activation. The retail hook (C-STA-3), the shim's export (C-STA-4) and a native client stamp this same value. The frames written are those of `ENB_STATE_LOG=A-B` and the frames listed for shots ahead of time (`D3D8SHOT_FRAMES`, and e2e's frame-scheduled shots, `s F NAME` in the queue, C-CAP-3). A trigger shot (C-CAP-4), which is decided inside the frame point, gets a state line only when its frame is in the range. | shim: `State_Frame_Point`, `State_Wanted`, `State_Shot`; `ms` from `detclock.c:Detclock_Step_Ms` |
-| C-STA-3 | The retail source is a proxy hook that reads retail's objects, and client-exact's, at each Present's entry, before the frame point begins (where the transitional client makes its own call), and writes its line through C-STA-4's path, so `f`, `ms`, the frames written and `ship.vel` are the export's. It only reads: no game function is called, and nothing in the program is written. A read that faults is noted in `state_diag.txt` (which makes a comparison NOT COMPARABLE, O-STA-5), and what it was reading is written as far as it got: a scalar field null, `ui.windows` the windows read before the fault (a partial list), `focus` null. It reads by addresses taken from client-exact's map and checked in the exe: client-exact's code and vtables sit at retail's addresses, so the map gives retail's code and vtable addresses, but its `.data` and `.bss` do not yet (EnB#703), so the hook's statics are translated into the exe by matching the relocations that reference them; every member offset is checked in the exe's code first, and any failure leaves the hook off. A program that calls `D3D8Shot_State` itself turns the hook off at its first call. | shim: `d3d8shot_state.c` (PR #73), on when `D3D8SHOT_STATEHOOK` names the file `tools/harness/statehook.py derive` writes for the exe (`detswitches.apply` sets it under the virtual clock) and the run asks for state frames (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`) |
+| C-STA-3 | The retail source is a proxy hook that reads retail's objects, and client-exact's, at each Present's entry, before the frame point begins (where the transitional client makes its own call), and writes its line through C-STA-4's path, so `f`, `ms`, the frames written, `ship.vel` and `audio` are the export's. It only reads: no game function is called, and nothing in the program is written. A read that faults is noted in `state_diag.txt` (which makes a comparison NOT COMPARABLE, O-STA-5), and what it was reading is written as far as it got: a scalar field null, `ui.windows` the windows read before the fault (a partial list), `focus` null. It reads by addresses taken from client-exact's map and checked in the exe: client-exact's code and vtables sit at retail's addresses, so the map gives retail's code and vtable addresses, but its `.data` and `.bss` do not yet (EnB#703), so the hook's statics are translated into the exe by matching the relocations that reference them; every member offset is checked in the exe's code first, and any failure leaves the hook off. A program that calls `D3D8Shot_State` itself turns the hook off at its first call. | shim: `d3d8shot_state.c` (PR #73), on when `D3D8SHOT_STATEHOOK` names the file `tools/harness/statehook.py derive` writes for the exe (`detswitches.apply` sets it under the virtual clock) and the run asks for state frames (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`) |
 | C-STA-4 | Transport under the shim, so that a client the shim binds (EnB-Next's transitional client) writes the state log before its arithmetic first moves from retail's (test plan G5 (b)). The d3d8 proxy exports `void __cdecl D3D8Shot_State(const char *json)`. The client calls it once a frame, after the frame's game update and before its present, with one JSON object holding C-STA-1's fields other than `f` and `ms`. The proxy writes it as one line of `state.jsonl` in the run folder, with `f` (the frame being drawn, C-FRM-1) and `ms` (C-STA-2's value, which the shim records at frame point N - 1's clock step, not the clock at the call) put first, and `ship.vel` and `audio` replaced by its own (the fields table below): a client's values there are ignored. It does so only for C-STA-2's frames; any other call returns at once, without parsing. A second call in a frame is refused and the first line stands. It never writes the event log, whose every line `wait-quiet` counts as activity (C-EVT-1). Looked up as `D3D8Shot_Event` is (appendix A). | shim: `D3D8Shot_State` (PR #64; `ship.vel` PR #75; `audio` in 1.3); its refusals and notes go to `state_diag.txt` |
 
 **The fields (C-STA-1).** Under the shim the retail hook reads each from retail's objects as written below; a
@@ -620,10 +620,10 @@ for each client are in test-status.md.
   (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
   is marked withdrawn, with the version in which it was withdrawn (except a refinement in place, next).
 - **A refinement in place.** An obligation may be refined in place, keeping its ID, in a minor version when no client
-  that declares its profile can fail the refinement: no client declares the profile, or each client that does is
-  shown to meet it. The changelog records each refinement and why.
+  under test (those test-status.md lists) that declares its profile can fail the refinement: none of them declares
+  the profile, or each that does is shown to meet it. The changelog records each refinement and why.
 - **A minor version** (1.1) adds optional keys, obligations or profiles, refines in place (above), or clarifies wording. Every client under test (those test-status.md
-  lists) that conforms to the previous version still conforms. A **major version** (2) is any other change a conforming client could fail, for a
+  lists) that conforms to the previous version still conforms. A **major version** (2) is any other change a conforming client under test (those test-status.md lists) could fail, for a
   profile it declares. The harness accepts
   every minor version of a major it knows and refuses unknown majors (C-DCL-4).
 - A shim obligation moving from proposed to implemented is not a version change. It is noted in the changelog.
@@ -717,7 +717,8 @@ server); this document and the harness's readers do not need it.
   version (section 2).
   - **Refinements in place** (section 15). The state refinements bind a profile no client declared under 1.2 (it
     was proposed in both bindings, and the shim wrote it only since PRs #64 and #73). Two are in core, which the
-    shim declares: C-HLD-8's, a relaxation every client still meets, and C-INP-5's, which the shim meets:
+    shim declares: C-HLD-8's, which relaxes a line's completeness (flushed, not closed) and adds the state line,
+    which every client under test meets, and C-INP-5's, which the shim meets:
     - C-STA-1: the fields defined (section 10.4's fields table, as the retail state hook writes them, PR #73): `f`,
       `ms` and `rng` given rows; `task`, and `view` as a fixed list of names with `"none"` for a writer that cannot
       tell; `ship` null outside the main view, during a sector handoff and whenever the loading view is drawn (as
@@ -804,7 +805,7 @@ older proxy):
   thread. Only lines starting `load: ` or `write: ` are logged; trailing CR and LF are stripped and one newline added,
   an inner CR or LF becomes a space, and a line over 1024 characters is cut there and ends ` (truncated)`. NULL or any
   other line logs `D3D8Shot_Event: refused (REASON)`. Before the proxy's Init, or with no log open, it does nothing.
-- `void __cdecl D3D8Shot_State(const char *json)` (main b27d5c0, PR #64; `ship.vel` PR #75): C-STA-4. Its rules in
+- `void __cdecl D3D8Shot_State(const char *json)` (main b27d5c0, PR #64; `ship.vel` PR #75; `audio` in 1.3): C-STA-4. Its rules in
   full are `d3d8shot.c`'s header and `tools/harness/README.md`, "Client state log".
 
 Two more exports serve mss32log, not a client: `D3d8shot_Frame` (the frame being drawn, C-FRM-1) and
