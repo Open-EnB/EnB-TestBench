@@ -192,7 +192,13 @@ client (`clientrun.py replay --retail`), so one scenario can drive both. e2e pos
 word and sets `D3D8SHOT_INPUT_TAG=1`: the proxy strips the tag, logs each button / key-down as `input: replayed
 ...`, and drops untagged mouse and key messages (`input: NOT REPLAYED (dropped) ...`): a person's click or the
 real cursor crossing the test window does not reach the client, and the result line counts the dropped ones.
-`clientrun.py replay` posts untagged (its `post_step(tag=False)`). Several instances at once: `Inst.prepare()`
+`clientrun.py replay` posts untagged (its `post_step(tag=False)`). The window the input belongs to is known from
+CreateDevice on (the device's top-level window, `input: window H (the device's, before any input)`, a set-up line
+before the first frame; d3d8shot.c `In_Device`), so before the first posted message the cursor is the window's client
+(0, 0) and GetForegroundWindow / GetActiveWindow answer that window (C-INP-5, C-INP-7): until 2026-12-17 they were the
+screen origin, which the client's ScreenToClient turned into minus the window's host position (past the right edge of
+the host's monitors under `D3D8SHOT_DESKTOP=off`), and NULL. `D3D8SHOT_CURSORLOG=N` (diagnostic) writes the first N
+GetCursorPos answers to `cursor.txt` in the run folder, in screen and client coordinates. Several instances at once: `Inst.prepare()`
 gives the instance's COPY of the exe its own mutex name (the string `enb_mutex_lock` rewritten in the copy, same
 length), and without virtual input the proxy's `D3D8SHOT_CURSOR=off` makes SetCursorPos / ClipCursor no-ops. The
 one client build has no stand-in layer either (the stand-in build's read-only registry and its `CRASH:` line went with

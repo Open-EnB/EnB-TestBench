@@ -102,7 +102,10 @@
 **   D3D8SHOT_HOLD_MAX the hold's bound in real ms (default 300000): past it the frame is drawn anyway, logged
 **   D3D8SHOT_INPUT  1: the program's user32 imports (GetMessageA, PeekMessageA, GetCursorPos, GetKeyState, ...)
 **                   read the messages a harness posts: a virtual cursor and keyboard, the real ones never read
-**                   or moved. The same for the retail client and the project's own builds
+**                   or moved. The same for the retail client and the project's own builds. The input's window is
+**                   the device's top-level window from CreateDevice on (In_Device), then the posted messages' one
+**   D3D8SHOT_CURSORLOG N (diagnostic, with D3D8SHOT_INPUT=1): the first N GetCursorPos answers to
+**                   <D3D8SHOT_DIR>\cursor.txt, in screen and in the window's client coordinates; never this log
 **   D3D8SHOT_INPUT_TAG 1: only messages carrying the harness's tag (IN_TAG in wParam's high word) are input;
 **                   untagged mouse and key messages, a person's, are dropped and logged 'NOT REPLAYED'
 **   D3D8SHOT_CURSOR off (without D3D8SHOT_INPUT): SetCursorPos and ClipCursor do nothing, so several clients
@@ -2939,6 +2942,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Reset(void *dev, void *params)
 	return hr;
 }
 
+static void In_Device(HWND wnd);
 static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UINT type, HWND wnd, DWORD flags,
 	void *params, void **device)
 {
@@ -2971,6 +2975,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		}
 		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
 		Title_Window(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
+		In_Device(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
 	}
 	return hr;
 }
@@ -3175,7 +3180,14 @@ static void Hook_Imports(void)
    with D3D8SHOT_INPUT=1 the program's user32 imports read the messages a harness posts, never the real cursor
    or keyboard (an unattended run must not touch the desktop) */
 static POINT In_Cursor = { 0, 0 };
+/* The window the harness posts to. Set at CreateDevice, before the first frame (In_Device), so the cursor and the
+   "is my window active" answers are the window's from the start, not the host's screen origin and NULL until the
+   first input (C-INP-5, C-INP-7, C-HST); In_Take still follows the posted messages' window */
 static HWND In_Window = NULL;
+static int In_On = 0;			/* D3D8SHOT_INPUT=1 (not the cursor guard) */
+static int In_Trace = 0;		/* D3D8SHOT_CURSORLOG=N: the first N GetCursorPos answers, to cursor.txt */
+static FILE *In_Trace_File = NULL;
+static HWND In_Device_Window = NULL;	/* the device's top-level window (In_Device) */
 static BYTE In_Keys[256];
 typedef BOOL (WINAPI *GetMessageType)(LPMSG, HWND, UINT, UINT);
 typedef BOOL (WINAPI *PeekMessageType)(LPMSG, HWND, UINT, UINT, UINT);
@@ -3275,7 +3287,26 @@ static BOOL WINAPI In_PeekMessageA(LPMSG msg, HWND w, UINT a, UINT b, UINT f)
 	if (r && (f & PM_REMOVE)) In_Take(msg);
 	return r;
 }
-static BOOL WINAPI In_GetCursorPos(LPPOINT p) { FPUWATCH_HOOK("GetCursorPos"); In_Screen(p); return TRUE; }
+/* D3D8SHOT_CURSORLOG (diagnostic): each answer in screen coordinates and as the program sees it in its window's
+   client area (ScreenToClient of the window's root), with the window's screen origin; to cursor.txt, never the log */
+static void In_Trace_Cursor(const POINT *p)
+{
+	HWND w = In_Device_Window;
+	POINT c = *p, o = { 0, 0 };
+	char path[MAX_PATH + 16];
+	if (In_Trace <= 0) return;
+	In_Trace--;
+	if (!In_Trace_File) {
+		_snprintf(path, sizeof(path) - 1, "%s\\cursor.txt", Dir);
+		path[sizeof(path) - 1] = 0;
+		if (!(In_Trace_File = fopen(path, "w"))) { In_Trace = 0; return; }
+	}
+	if (w) { ScreenToClient(w, &c); ClientToScreen(w, &o); }
+	fprintf(In_Trace_File, "frame %d: GetCursorPos screen %ld, %ld; window %s; client %ld, %ld; window origin %ld, %ld\n",
+		Presented + 1, p->x, p->y, In_Window ? "set" : "NULL", c.x, c.y, o.x, o.y);
+	fflush(In_Trace_File);
+}
+static BOOL WINAPI In_GetCursorPos(LPPOINT p) { FPUWATCH_HOOK("GetCursorPos"); In_Screen(p); In_Trace_Cursor(p); return TRUE; }
 static DWORD WINAPI In_GetMessagePos(void)
 {
 	POINT p;
@@ -3297,6 +3328,22 @@ static SHORT WINAPI In_GetKeyState(int k) { BYTE s; FPUWATCH_HOOK("GetKeyState")
 static SHORT WINAPI In_GetAsyncKeyState(int k) { FPUWATCH_HOOK("GetAsyncKeyState"); return (SHORT)((In_Keys[k & 0xFF] & 0x80) ? 0x8000 : 0); }
 static BOOL WINAPI In_ClipCursor(const RECT *r) { return TRUE; }
 static BOOL WINAPI In_NoSetCursorPos(int x, int y) { return TRUE; }
+/* At CreateDevice: the window the device draws to (the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow), its
+   top-level one, which is the window the harness posts to (clientrun.find_window: the process's visible top-level
+   window). A set-up line, before the first frame (appendix B.2) */
+static void In_Device(HWND wnd)
+{
+	typedef HWND (WINAPI *GetAncestorType)(HWND, UINT);
+	GetAncestorType ancestor;
+	HWND root = NULL;
+	if (!In_On || !wnd) return;
+	ancestor = (GetAncestorType)GetProcAddress(GetModuleHandleA("user32.dll"), "GetAncestor");
+	if (ancestor) root = ancestor(wnd, 2 /* GA_ROOT */);
+	In_Device_Window = root ? root : wnd;
+	if (In_Window) return;
+	In_Window = In_Device_Window;
+	Log("input: window %p (the device's, before any input)\n", In_Window);
+}
 
 static void Hook_Input(void)
 {
@@ -3314,6 +3361,8 @@ static void Hook_Input(void)
 		guard = 1;
 	}
 	In_Tag_Only = GetEnvironmentVariableA("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
+	In_On = !guard;
+	if (GetEnvironmentVariableA("D3D8SHOT_CURSORLOG", v, sizeof(v))) In_Trace = atoi(v);
 	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
