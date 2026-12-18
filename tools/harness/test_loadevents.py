@@ -464,6 +464,16 @@ class TestLive(unittest.TestCase):
         self.assertEqual([x for f, k, t in later for x in live.feed(f, k, t)], [])
         self.assertIn('binding (b)', live.summary())
 
+    def test_live_summary_counts_each_lookup_once(self):
+        """the summary counts a lookup or open once, not its tags (spans-frames, !abs, ...) beside it"""
+        for lines in (probes('a.ini', frame=1, found=3)[:2] + probes('a.ini', frame=2, found=3)[2:],   # spans frames
+                      [opn('C:\\other\\cfg.ini', frame=2)]):                                         # !abs, direct
+            live = le.Live()
+            for f, k, text in [(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in lines)]:
+                live.feed(f, k, text)
+            live.translator.finish()
+            self.assertIn(': 1 lookups, opens and writes', live.summary(), lines)
+
     def test_live_bounded_and_summary(self):
         """live: no line or lookup kept (bounded memory); the summary reports a failing anomaly apart from `!abs`"""
         live = le.Live()
