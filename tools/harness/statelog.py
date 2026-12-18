@@ -18,6 +18,16 @@ the IEEE-754 binary32 bits. The checks:
 
   python tools/harness/statelog.py check RUN\\state.jsonl [--clock RUN\\detclock_frames.txt] [--range A-B]
       [--frames 1,2,...]
+
+compare: two runs' state logs field by field, frame by frame (O-STA-1: names and integers equal, floats bit-equal),
+over the frames both have (--from / --to bound them). Each field that differs is reported with the number of frames
+it differs in, the first one and a sample of both values; "ship" is compared as null or not, then ship.pos, ship.rot
+and ship.vel where both have a ship; "rng" only by the sources both log (O-STA-3). With --e2e (each run's e2e.log),
+the scenarios' frame ranges (their results' frame_start .. frame_end) are compared first; when they differ, frames
+are paired per scenario from its start instead of by number.
+
+  python tools/harness/statelog.py compare A\\state.jsonl B\\state.jsonl [--from F] [--to L]
+      [--e2e A\\e2e.log B\\e2e.log] [--samples N]
 """
 import argparse
 import json
@@ -190,6 +200,104 @@ def check(lines, steps=None, allowed=None):
     return probs
 
 
+FIELDS = ('ms', 'task', 'view', 'ship', 'ship.pos', 'ship.rot', 'ship.vel', 'target', 'ui.windows', 'ui.focus',
+          'ui.cursor', 'audio')
+
+
+def fields(obj):
+    """{field: value} of one line, the ship's parts only with a ship, "rng" by source."""
+    ship, ui = obj.get('ship'), obj.get('ui') or {}
+    out = {'ms': obj.get('ms'), 'task': obj.get('task'), 'view': obj.get('view'),
+           'ship': 'null' if ship is None else 'ship', 'target': obj.get('target'),
+           'ui.windows': ui.get('windows'), 'ui.focus': ui.get('focus'), 'ui.cursor': ui.get('cursor'),
+           'audio': obj.get('audio')}
+    if isinstance(ship, dict):
+        for k in ('pos', 'rot', 'vel'):
+            out['ship.' + k] = ship.get(k)
+    for k, v in (obj.get('rng') or {}).items():
+        out['rng.' + k] = v
+    return out
+
+
+def scenario_ranges(e2e_log):
+    """[(name, frame_start, frame_end)] of an e2e.log's results, in order."""
+    out = []
+    with open(e2e_log, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            i = line.find(' result: {')
+            if i < 0:
+                continue
+            try:
+                r = json.loads(line[i + len(' result: '):])
+            except ValueError:
+                continue
+            if _int(r.get('frame_start')) and _int(r.get('frame_end')):
+                out.append((r.get('name'), r['frame_start'], r['frame_end']))
+    return out
+
+
+def pairs(a, b, lo=None, hi=None, ranges=None):
+    """[(fa, fb)]: the frames to compare. Without ranges, the frames both logs have; with ranges ((A's, B's), each
+    scenario_ranges()), per scenario from its start, as far as the shorter one."""
+    if not ranges:
+        return [(f, f) for f in sorted(set(a) & set(b)) if (lo is None or f >= lo) and (hi is None or f <= hi)]
+    out = []
+    for (na, sa, ea), (nb, sb, eb) in zip(*ranges):
+        for k in range(1, min(ea - sa, eb - sb) + 1):
+            fa, fb = sa + k, sb + k
+            if fa in a and fb in b and (lo is None or fa >= lo) and (hi is None or fa <= hi):
+                out.append((fa, fb))
+    return out
+
+
+def compare(a, b, frame_pairs, samples=1):
+    """{field: {'count', 'first': (fa, fb), 'samples': [(fa, fb, va, vb)]}} for each field that differs; a field one
+    side lacks (rng's sources, the ship's parts where only one has a ship) is not compared."""
+    diff = {}
+    for fa, fb in frame_pairs:
+        xa, xb = fields(a[fa]), fields(b[fb])
+        for k in sorted(set(xa) & set(xb), key=lambda k: (FIELDS.index(k) if k in FIELDS else len(FIELDS), k)):
+            if xa[k] != xb[k]:
+                d = diff.setdefault(k, {'count': 0, 'first': (fa, fb), 'samples': []})
+                d['count'] += 1
+                if len(d['samples']) < samples:
+                    d['samples'].append((fa, fb, xa[k], xb[k]))
+    return diff
+
+
+def by_frame(path):
+    return {o['f']: o for _, o, e in read(path) if not e and _int(o.get('f'))}
+
+
+def compare_main(a):
+    la, lb = by_frame(a.a), by_frame(a.b)
+    ranges = None
+    if a.e2e:
+        ra, rb = scenario_ranges(a.e2e[0]), scenario_ranges(a.e2e[1])
+        same = [(x[1], x[2]) for x in ra] == [(x[1], x[2]) for x in rb]
+        print(f'scenarios: {len(ra)} and {len(rb)}; frame ranges {"the same" if same else "DIFFER"}')
+        if not same:
+            for x, y in zip(ra, rb):
+                if (x[1], x[2]) != (y[1], y[2]):
+                    print(f'  {x[0]}: {x[1]}..{x[2]} against {y[0]}: {y[1]}..{y[2]}')
+            ranges = (ra, rb)
+    fp = pairs(la, lb, a.lo, a.hi, ranges)
+    only_a = sorted(set(la) - set(lb))
+    only_b = sorted(set(lb) - set(la))
+    if not ranges and (only_a or only_b):
+        print(f'frames in one log only: A {len(only_a)}, B {len(only_b)}')
+    diff = compare(la, lb, fp, a.samples)
+    print(f'{len(fp)} frames compared ({fp[0][0]}..{fp[-1][0]})' if fp else '0 frames compared')
+    for k, d in diff.items():
+        print(f'  {k}: {d["count"]} frames differ, the first {d["first"][0]}'
+              + (f' (B {d["first"][1]})' if d['first'][1] != d['first'][0] else ''))
+        for fa, fb, va, vb in d['samples']:
+            print(f'    frame {fa}: A {json.dumps(va)}')
+            print(f'    frame {fb}: B {json.dumps(vb)}')
+    print('SAME' if not diff else f'DIFF in {len(diff)} fields')
+    return 1 if diff else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -198,7 +306,16 @@ def main(argv=None):
     c.add_argument('--clock', help="the run's detclock_frames.txt: check each ms against C-STA-2")
     c.add_argument('--range', help="ENB_STATE_LOG's A-B")
     c.add_argument('--frames', help='other frames asked for, comma-separated (D3D8SHOT_FRAMES, queued shots)')
+    m = sub.add_parser('compare', help='two state logs, field by field')
+    m.add_argument('a')
+    m.add_argument('b')
+    m.add_argument('--from', dest='lo', type=int)
+    m.add_argument('--to', dest='hi', type=int)
+    m.add_argument('--e2e', nargs=2, metavar=('A_E2E', 'B_E2E'), help="the runs' e2e.log: pair frames per scenario")
+    m.add_argument('--samples', type=int, default=1)
     a = ap.parse_args(argv)
+    if a.cmd == 'compare':
+        return compare_main(a)
     lines = read(a.file)
     steps = clock_steps(a.clock) if a.clock else None
     allowed = None

@@ -5,6 +5,7 @@ D3D8SHOT_CLOCK_REBASE and D3D8SHOT_CLOCK_LOADPRESENT (detclock.c) are
 addresses in the program (and D3D8SHOT_LODTRACE_AT, d3d8shot.c's LOD trace, read only with D3D8SHOT_LODTRACE set), so they differ per exe (ours moves them at every link). `detcensus.py barrier` derives them
 from the exe's code (and the .map beside it); here the answer is cached by the exe's and map's SHA-256 and put into a
 client's environment (clientrun.Inst.use_proxy, so every run with D3D8SHOT_CLOCK=virtual* gets them; detrun.py).
+D3D8SHOT_STATEHOOK, the retail state hook's file (d3d8shot_state.c, C-STA-3), comes from statehook.py, cached there.
 
 A variable already in the environment wins (experiments); an empty one too, which leaves that switch off.
 """
@@ -107,10 +108,17 @@ def derive(exe, map_path=None, cache_path=CACHE, runner=None):
     return dict(env), False
 
 
-def apply(env, exe, cache_path=None, runner=None):
-    """Put into env the switches it does not have, derived from exe (and the .map beside it). Returns one line for
-    the run's log; a switch that could not be derived is named in it after 'WARNING' (the run goes on without it:
-    another build of the program, whose code detcensus.py does not know)."""
+def apply(env, exe, cache_path=None, runner=None, state_dir=None):
+    """Put into env the switches it does not have, derived from exe (and the .map beside it), and the retail state
+    hook's file (D3D8SHOT_STATEHOOK, statehook.py: retail and client-exact only). Returns one line for the run's log;
+    a switch that could not be derived is named in it after 'WARNING' (the run goes on without it: another build of
+    the program, whose code detcensus.py does not know)."""
+    import statehook
+    line = _apply_switches(env, exe, cache_path, runner)
+    return line + '; ' + statehook.apply(env, exe, state_dir or statehook.CACHE_DIR)
+
+
+def _apply_switches(env, exe, cache_path=None, runner=None):
     by_hand = [n for n in NAMES if n in env]
     want = [n for n in NAMES if n not in env]
     hand = '; already set: ' + ' '.join(f'{n}={env[n]}' for n in by_hand) if by_hand else ''

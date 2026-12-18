@@ -1,5 +1,5 @@
 """statelog.py on synthetic state.jsonl lines: C-STA-1's shape, f and ms in order, C-STA-2's ms against
-detclock_frames.txt, the frames asked for."""
+detclock_frames.txt, the frames asked for; compare's fields, ship parts, rng sources and per-scenario pairing."""
 import json
 import os
 import sys
@@ -170,6 +170,41 @@ class Cli(Files):
         clock = self.clock(3)
         self.assertEqual(statelog.main(['check', good, '--clock', clock, '--range', '1-2']), 0)
         self.assertEqual(statelog.main(['check', good, '--frames', '1']), 1)
+
+
+class Compare(unittest.TestCase):
+    def logs(self, a, b):
+        return {o['f']: o for o in a}, {o['f']: o for o in b}
+
+    def test_same_and_fields(self):
+        a, b = self.logs([obj(1, 0), obj(2, 16)], [obj(1, 0), obj(2, 16)])
+        self.assertEqual(statelog.compare(a, b, statelog.pairs(a, b)), {})
+        b[2] = obj(2, 16, ui={'windows': [], 'focus': 'x', 'cursor': [320, 240]}, audio=1)
+        d = statelog.compare(a, b, statelog.pairs(a, b))
+        self.assertEqual(list(d), ['ui.windows', 'ui.focus', 'audio'])
+        self.assertEqual(d['audio']['first'], (2, 2))
+        self.assertEqual(d['audio']['samples'], [(2, 2, 0, 1)])
+
+    def test_ship_parts_only_where_both_have_one(self):
+        a, b = self.logs([obj(1, 0), obj(2, 16)], [obj(1, 0, ship=None), obj(2, 16)])
+        b[2]['ship'] = dict(b[2]['ship'], vel=[ONE] * 3)
+        d = statelog.compare(a, b, statelog.pairs(a, b))
+        self.assertEqual(d['ship']['count'], 1)
+        self.assertEqual(d['ship.vel']['first'], (2, 2))
+        self.assertNotIn('ship.pos', d)
+
+    def test_rng_only_by_shared_sources(self):
+        a, b = self.logs([obj(1, 0, rng={'RandomClass': 3})], [obj(1, 0)])
+        self.assertEqual(statelog.compare(a, b, statelog.pairs(a, b)), {})
+        b[1]['rng'] = {'RandomClass': 4}
+        self.assertEqual(list(statelog.compare(a, b, statelog.pairs(a, b))), ['rng.RandomClass'])
+
+    def test_bounds_and_scenario_pairing(self):
+        a, b = self.logs([obj(f, 0) for f in range(1, 11)], [obj(f, 0) for f in range(1, 13)])
+        self.assertEqual(statelog.pairs(a, b, 3, 4), [(3, 3), (4, 4)])
+        ranges = ([('s1', 0, 4), ('s2', 4, 10)], [('s1', 0, 5), ('s2', 5, 12)])
+        self.assertEqual(statelog.pairs(a, b, ranges=ranges),
+                         [(1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (6, 7), (7, 8), (8, 9), (9, 10), (10, 11)])
 
 
 if __name__ == '__main__':
