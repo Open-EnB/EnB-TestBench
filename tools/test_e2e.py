@@ -298,6 +298,60 @@ class EventsTest(unittest.TestCase):
         self.assertEqual(s.quiet_frame(b.src_frames['proxy'], 5), 26)
         self.assertEqual(b.src_frames['proxy'], [5, 21])
 
+    def test_binding_b_not_from_a_realtime_line(self):
+        """a real-time thread's ('@N/t') load line does not switch to binding (b): its frame varies run to run"""
+        ev, t, p = self._stamps('  1 @3/t load: x.mp3 = ok data:x.mp3 1 0123456789abcdef\n'
+                                '  2 @4 CreateFileA(".\\a.ini", R, disposition 3) = ok\n')
+        t[0] = 1.0
+        ev.poll()
+        self.assertEqual((ev.file_events, ev.file_events_at), ('probes', None))
+        self.assertEqual(ev.src_frames['proxy'], [4])          # the probe still activity
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write('  3 @6 write: exe:x.log = ok\n')
+        ev.poll()
+        self.assertEqual((ev.file_events, ev.file_events_at[0]), ('load', 6))
+
+    def test_binding_b_write_alone_is_loading(self):
+        """a write line alone switches to binding (b) and sets the loading (last_open)"""
+        ev, t, p = self._stamps('  1 @2 input: replayed click\n')
+        t[0] = 1.0
+        ev.poll()
+        self.assertEqual(ev.last_open, 0.0)
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write('  2 @5 write: data:client\\output\\b.ini = ok\n')
+        t[0] = 4.0
+        ev.poll()
+        self.assertEqual((ev.file_events, ev.last_open), ('load', 4.0))
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write('  3 @6 CreateFileA("..\\data\\client\\output\\b.ini", W, disposition 2) = ok\n')
+        t[0] = 6.0
+        ev.poll()
+        self.assertEqual(ev.last_open, 4.0)                     # the probe after it: not the loading
+
+    def test_binding_b_note_once_in_e2e_log(self):
+        """e2e.log notes the switch once, when it happens (no wait-quiet needed, scheduled or not)"""
+        import io
+        ev, t, p = self._stamps('  1 @2 CreateFileA(".\\a.ini", R, disposition 3) = ok\n'
+                                '  2 @3 load: a.ini = ok exe:a.ini 4 0123456789abcdef\n'
+                                '  3 @4 load: b.ini = missing\n')
+        s = e2e.Session.__new__(e2e.Session)
+        s.elog = io.StringIO()
+        ev.on_file_events = s._note_file_events
+        ev.poll()
+        with open(p, 'a', encoding='utf-8') as f:
+            f.write('  4 @5 write: exe:x.log = ok\n')
+        ev.poll()
+        notes = [l for l in s.elog.getvalue().splitlines() if 'file events:' in l]
+        self.assertEqual(len(notes), 1)
+        self.assertIn('from frame 3 (load: a.ini = ok', notes[0])
+
+    def test_no_note_without_load_lines(self):
+        ev, t, p = self._stamps('  1 @2 CreateFileA(".\\a.ini", R, disposition 3) = ok\n')
+        calls = []
+        ev.on_file_events = lambda *a: calls.append(a)
+        ev.poll()
+        self.assertEqual(calls, [])
+
     def test_file_event_test_is_loadevents_binding(self):
         for line, want in (('load: a = missing', True), ('load: a = ok exe:a 1 0123456789abcdef', True),
                            ('write: exe:x.log = ok', True), ('load: a', False), ('loaded: a = missing', False),

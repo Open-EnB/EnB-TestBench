@@ -1020,6 +1020,7 @@ class Events:
         # "File events (interim declaration)"; loadevents.binding reads a whole log the same way)
         self.file_events = 'probes'
         self.file_events_at = None              # (frame, line) of the first load / write line
+        self.on_file_events = None              # fn(frame, line) called once, at the switch to 'load' (e2e.log note)
         self.stable_n = -1                      # the event index of the newest draws-stable line
         self.input_n = -1                       # the event index of the newest 'input: replayed' line
         self.tag_hook = False
@@ -1125,8 +1126,12 @@ class Events:
                                     self.stable_frames.append(self._frame)
                                 if l.startswith('draws-stable event on'):
                                     self.stable_on = True
-                                if self.file_events == 'probes' and _file_event(l):
+                                # the switch on a frame-thread line only: a real-time thread's ('@N/t') frame
+                                # varies run to run, and so would the frame binding (b) begins at
+                                if self.file_events == 'probes' and not realtime and _file_event(l):
                                     self.file_events, self.file_events_at = 'load', (self._frame, l)
+                                    if self.on_file_events:
+                                        self.on_file_events(self._frame, l)
                                 probe = l.startswith('CreateFileA(')
                                 if self.file_events == 'load':
                                     # binding (b): the load events are the file layer (C-EVT-1, C-EVT-6). The
@@ -1381,6 +1386,7 @@ class Session:
                                                           extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
                          frame=self.sched.frame if self.sched else None)
+        self.ev.on_file_events = self._note_file_events
         self.gate = GateRows(os.path.join(self.out, 'detnet_gate.txt'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
@@ -1411,7 +1417,6 @@ class Session:
         self.mark_time = 0.0
         self.drawn_after = 0        # wait-quiet proxy: a draws-stable line at this event index or later counts
         self.logged_in = False      # a scenario's includes ran in this session
-        self.file_events_noted = False  # the binding (b) note (Events.file_events_at) written once
         self.gen_before = []        # the generated stand-ins hit before the first scenario's own steps
         self.marker = None          # does the exe export Stub_Log_Mark? (None: not asked yet)
         self.dead = None
@@ -1442,6 +1447,12 @@ class Session:
                 f.write(f'-- avatar {av}\n' + _db_run(db_dump_cmd(av, DB_AVATAR_TABLES)))
         self.note(f'  db-avatars: avatars {new} to {path}')
         return None
+
+    def _note_file_events(self, frame, line):
+        """e2e.log, once, when the proxy's first load / write line takes the run as binding (b) (Events.file_events;
+        scheduled or not)"""
+        self.note(f'  file events: load lines (contract 1.2 C-EVT-6 (b)) from frame {frame} ({line}): CreateFileA '
+                  f'lines are no activity from there on')
 
     def note(self, s):
         self.elog.write(f'{time.strftime("%H:%M:%S")} {s}\n')
@@ -1845,11 +1856,6 @@ class Session:
                         if drawn and now > at:
                             sched.waited(at)
                             note(f'  quiet at frame {at} (client at {now}, last input {sched.end})')
-                            if ev.file_events_at and not self.file_events_noted:
-                                self.file_events_noted = True
-                                note(f'  file events: load lines (contract 1.2 C-EVT-6 (b)) from frame '
-                                     f'{ev.file_events_at[0]} ({ev.file_events_at[1]}): CreateFileA lines are no '
-                                     f'activity from there on')
                             break
                         if time.time() > end:
                             fail = (f'{st["line"]}: wait-quiet {src} {st["quiet"]:g}: not quiet within '

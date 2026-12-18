@@ -1173,8 +1173,9 @@ on the virtual clock:
   without) and the loading (`last_open`, the `files` end of a real-time wait-quiet's note) comes from its `load:` and
   `write:` lines; the `CreateFileA(` lines stay events of the `proxy` source, so a step can still match them. Lines
   before the first load line were read as binding (a)'s and stay counted: the decision is not applied backwards, so a
-  quiet already decided stands (in practice the first lookup's own probes, at the frame of its load line). e2e.log
-  notes it once (`file events: load lines ... from frame F`). Retail and client-exact (binding (a), no load line)
+  quiet already decided stands (in practice the first lookup's own probes, at the frame of its load line). Only a
+  frame thread's line switches: a real-time thread's (`@N/t`) load line does not (its frame varies run to run). e2e.log
+  notes the switch once, when it happens, scheduled or not (`file events: load lines ... from frame F`). Retail and client-exact (binding (a), no load line)
   are read as before. Once the client's VFS no longer probes, its wait-quiet sees the load lines alone.
 
 * **d3d8 proxies.** d3d8 keeps a writable copy of the device vtable per device and rewrites some
