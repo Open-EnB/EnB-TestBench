@@ -113,6 +113,8 @@ def apply(env, exe, cache_path=None, runner=None, state_dir=None):
     hook's file (D3D8SHOT_STATEHOOK, statehook.py: retail and client-exact only). Returns one line for the run's log;
     a switch that could not be derived is named in it after 'WARNING' (the run goes on without it: another build of
     the program, whose code detcensus.py does not know)."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)        # statehook.py is beside this file, whoever imported it
     import statehook
     line = _apply_switches(env, exe, cache_path, runner)
     return line + '; ' + statehook.apply(env, exe, state_dir or statehook.CACHE_DIR)

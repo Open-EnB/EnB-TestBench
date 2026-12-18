@@ -19,10 +19,12 @@ the IEEE-754 binary32 bits. The checks:
   python tools/harness/statelog.py check RUN\\state.jsonl [--clock RUN\\detclock_frames.txt] [--range A-B]
       [--frames 1,2,...]
 
-compare: two runs' state logs field by field, frame by frame (O-STA-1: names and integers equal, floats bit-equal),
-over the frames both have (--from / --to bound them). Each field that differs is reported with the number of frames
+compare: two runs' state logs field by field, frame by frame (O-STA-1: names and integers equal, floats bit-equal,
+hex digits in either case), over the frames --from / --to bound (default: all). Exit 0 SAME, 1 DIFF, 2 NOT
+COMPARABLE: a line that does not parse, a frame given twice, a frame in the bounds one log lacks, scenarios that do
+not pair, a scenario longer in one run, or nothing compared; never SAME then. Each field that differs is reported with the number of frames
 it differs in, the first one and a sample of both values; "ship" is compared as null or not, then ship.pos, ship.rot
-and ship.vel where both have a ship; "rng" only by the sources both log (O-STA-3). With --e2e (each run's e2e.log),
+and ship.vel where both have a ship; "rng" by the sources both log; one only one logs is reported NOT COMPARED (O-STA-3). With --e2e (each run's e2e.log),
 the scenarios' frame ranges (their results' frame_start .. frame_end) are compared first; when they differ, frames
 are paired per scenario from its start instead of by number.
 
@@ -212,8 +214,9 @@ def fields(obj):
            'ui.windows': ui.get('windows'), 'ui.focus': ui.get('focus'), 'ui.cursor': ui.get('cursor'),
            'audio': obj.get('audio')}
     if isinstance(ship, dict):
-        for k in ('pos', 'rot', 'vel'):
-            out['ship.' + k] = ship.get(k)
+        for k in ('pos', 'rot', 'vel'):     # hex bits compared as bits: case is not a difference
+            v = ship.get(k)
+            out['ship.' + k] = [x.lower() if isinstance(x, str) else x for x in v] if isinstance(v, list) else v
     for k, v in (obj.get('rng') or {}).items():
         out['rng.' + k] = v
     return out
@@ -237,56 +240,94 @@ def scenario_ranges(e2e_log):
 
 
 def pairs(a, b, lo=None, hi=None, ranges=None):
-    """[(fa, fb)]: the frames to compare. Without ranges, the frames both logs have; with ranges ((A's, B's), each
-    scenario_ranges()), per scenario from its start, as far as the shorter one."""
+    """([(fa, fb)], [problem]): the frames to compare. Without ranges, the frames both logs have; with ranges ((A's,
+    B's), each scenario_ranges()), per scenario from its start. Problems: scenarios that do not pair (another count
+    or name), and the frames of a scenario one run drew and the other did not (a longer scenario's tail)."""
+    inside = lambda f: (lo is None or f >= lo) and (hi is None or f <= hi)  # noqa: E731
     if not ranges:
-        return [(f, f) for f in sorted(set(a) & set(b)) if (lo is None or f >= lo) and (hi is None or f <= hi)]
-    out = []
-    for (na, sa, ea), (nb, sb, eb) in zip(*ranges):
+        return [(f, f) for f in sorted(set(a) & set(b)) if inside(f)], []
+    ra, rb = ranges
+    out, probs = [], []
+    if [x[0] for x in ra] != [x[0] for x in rb]:
+        probs.append(f'scenarios differ: A {len(ra)} ({", ".join(str(x[0]) for x in ra)}), '
+                     f'B {len(rb)} ({", ".join(str(x[0]) for x in rb)})')
+    for (na, sa, ea), (nb, sb, eb) in zip(ra, rb):
+        if ea - sa != eb - sb:
+            probs.append(f'{na}: {ea - sa} frames in A, {eb - sb} in B: the last {abs((ea - sa) - (eb - sb))} of '
+                         f'the longer one not compared')
         for k in range(1, min(ea - sa, eb - sb) + 1):
             fa, fb = sa + k, sb + k
-            if fa in a and fb in b and (lo is None or fa >= lo) and (hi is None or fa <= hi):
+            if not inside(fa):
+                continue
+            if fa in a and fb in b:
                 out.append((fa, fb))
-    return out
+            else:
+                probs.append(f'{na}: frame {fa} (B {fb}) is in {"neither log" if fa not in a and fb not in b else "one log only"}')
+    return out, probs
 
 
 def compare(a, b, frame_pairs, samples=1):
-    """{field: {'count', 'first': (fa, fb), 'samples': [(fa, fb, va, vb)]}} for each field that differs; a field one
-    side lacks (rng's sources, the ship's parts where only one has a ship) is not compared."""
-    diff = {}
+    """({field: {'count', 'first': (fa, fb), 'samples': [(fa, fb, va, vb)]}} for each field that differs, {field:
+    frames} of the fields one side lacks where the other has them: rng's sources (O-STA-3: NOT COMPARED). The ship's
+    parts are compared where both have a ship (where one has none, "ship" differs)."""
+    diff, one_sided = {}, {}
     for fa, fb in frame_pairs:
         xa, xb = fields(a[fa]), fields(b[fb])
+        for k in set(xa) ^ set(xb):
+            if k.startswith('rng.'):
+                one_sided[k] = one_sided.get(k, 0) + 1
         for k in sorted(set(xa) & set(xb), key=lambda k: (FIELDS.index(k) if k in FIELDS else len(FIELDS), k)):
             if xa[k] != xb[k]:
                 d = diff.setdefault(k, {'count': 0, 'first': (fa, fb), 'samples': []})
                 d['count'] += 1
                 if len(d['samples']) < samples:
                     d['samples'].append((fa, fb, xa[k], xb[k]))
-    return diff
+    return diff, one_sided
 
 
 def by_frame(path):
-    return {o['f']: o for _, o, e in read(path) if not e and _int(o.get('f'))}
+    """({f: object}, [problem]): a line that is not one JSON object with a frame number, and a frame given twice
+    (the later line dropped), are problems."""
+    out, probs = {}, []
+    for i, o, e in read(path):
+        if e or not _int(o.get('f')):
+            probs.append(f'{path}:{i}: {e or "no frame number"}')
+        elif o['f'] in out:
+            probs.append(f'{path}:{i}: frame {o["f"]} given twice')
+        else:
+            out[o['f']] = o
+    return out, probs
 
 
 def compare_main(a):
-    la, lb = by_frame(a.a), by_frame(a.b)
+    """Exit 0 SAME, 1 DIFF, 2 NOT COMPARABLE (a bad line, frames one log lacks, scenarios that do not pair, or
+    nothing compared): never SAME unless every frame asked for was compared."""
+    (la, pa), (lb, pb) = by_frame(a.a), by_frame(a.b)
+    probs = pa + pb
     ranges = None
     if a.e2e:
         ra, rb = scenario_ranges(a.e2e[0]), scenario_ranges(a.e2e[1])
-        same = [(x[1], x[2]) for x in ra] == [(x[1], x[2]) for x in rb]
+        same = [(x[0], x[1], x[2]) for x in ra] == [(x[0], x[1], x[2]) for x in rb]
         print(f'scenarios: {len(ra)} and {len(rb)}; frame ranges {"the same" if same else "DIFFER"}')
+        if not ra or not rb:
+            probs.append('an e2e.log with no scenario result')
         if not same:
             for x, y in zip(ra, rb):
-                if (x[1], x[2]) != (y[1], y[2]):
+                if x != y:
                     print(f'  {x[0]}: {x[1]}..{x[2]} against {y[0]}: {y[1]}..{y[2]}')
             ranges = (ra, rb)
-    fp = pairs(la, lb, a.lo, a.hi, ranges)
-    only_a = sorted(set(la) - set(lb))
-    only_b = sorted(set(lb) - set(la))
-    if not ranges and (only_a or only_b):
-        print(f'frames in one log only: A {len(only_a)}, B {len(only_b)}')
-    diff = compare(la, lb, fp, a.samples)
+    fp, more = pairs(la, lb, a.lo, a.hi, ranges)
+    probs += more
+    if not ranges:
+        inside = lambda f: (a.lo is None or f >= a.lo) and (a.hi is None or f <= a.hi)  # noqa: E731
+        only_a = sorted(f for f in set(la) - set(lb) if inside(f))
+        only_b = sorted(f for f in set(lb) - set(la) if inside(f))
+        for side, fs in (('A', only_a), ('B', only_b)):
+            if fs:
+                probs.append(f'{len(fs)} frames in {side} only (the first {fs[0]}, the last {fs[-1]})')
+    if not fp:
+        probs.append('nothing compared')
+    diff, one_sided = compare(la, lb, fp, a.samples)
     print(f'{len(fp)} frames compared ({fp[0][0]}..{fp[-1][0]})' if fp else '0 frames compared')
     for k, d in diff.items():
         print(f'  {k}: {d["count"]} frames differ, the first {d["first"][0]}'
@@ -294,6 +335,15 @@ def compare_main(a):
         for fa, fb, va, vb in d['samples']:
             print(f'    frame {fa}: A {json.dumps(va)}')
             print(f'    frame {fb}: B {json.dumps(vb)}')
+    for k, n in sorted(one_sided.items()):
+        print(f'  {k}: NOT COMPARED (one log has it, in {n} frames; O-STA-3)')
+    for p in probs[:20]:
+        print(f'  problem: {p}')
+    if len(probs) > 20:
+        print(f'  ... {len(probs) - 20} more problems')
+    if probs:
+        print(f'NOT COMPARABLE ({len(probs)} problems)' + (f'; DIFF in {len(diff)} fields' if diff else ''))
+        return 2
     print('SAME' if not diff else f'DIFF in {len(diff)} fields')
     return 1 if diff else 0
 

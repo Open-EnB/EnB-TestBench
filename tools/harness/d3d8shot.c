@@ -307,8 +307,10 @@ static void State_Frame_Point(void);
 static void Sh_Present(void);
 static void Sh_Attach(void);
 static void Sh_Close_Note(void);
-static volatile int		ShCalling = 0, ShExternal = 0;
+static volatile DWORD	ShCalling = 0;		/* the thread of the hook's own call, else 0 */
+static volatile int		ShExternal = 0;
 static volatile DWORD	ShGuard = 0;
+static HWND				ShDeviceWindow = NULL;	/* the device's window, for the cursor without the virtual input */
 /* the hold: a limit is set (the frame map's second LONG) */
 #define HOLDING()		(FrameMapLongs > 1 && FrameMap[1] > 0)
 static void Hold_Wait(void);
@@ -2352,7 +2354,7 @@ void __cdecl D3D8Shot_State(const char *json)
 	size_t n;
 	int f;
 	unsigned long ms;
-	if (!ShCalling) ShExternal = 1;		/* the program writes its own state log: the retail hook goes off */
+	if (ShCalling != GetCurrentThreadId()) ShExternal = 1;	/* the program writes its own state log: the hook goes off */
 	if (!StateReady) return;
 	f = Presented + 1;
 	if (!StateFrame || f != StateFrame) return;		/* not a state frame: nothing read, nothing locked */
@@ -2998,6 +3000,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
 		Title_Window(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
 		In_Device(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
+		ShDeviceWindow = wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL;
 	}
 	return hr;
 }

@@ -293,9 +293,11 @@ write no state log, so the proxy reads their objects itself (`d3d8shot_state.c`)
 same object EnB-Next's transitional client builds (`statelog_source.cpp`, field by field), at each Present's entry
 before the frame point begins: `f`, `ms` and the frames written are the export's. It only reads (no game function is
 called; a vtable slot's `As_Login_Task` answer is read from its code), every read under `__try` with the crash log
-told to keep out, the x87 environment saved and restored; a field it cannot read is written null and noted in
-`state_diag.txt` (once per kind; the counts at detach). The ship's `vel` is tracked at every Present, as the client
-tracks it. `audio` is the audio log's items with the frame: mss32log calls the proxy's `D3d8shot_Audio_Item(f)` for
+told to keep out of that read alone, the whole x87 state saved (`fnsave`) and restored with exceptions masked in
+between; a field it cannot read is written null and noted in `state_diag.txt` (once per kind; the counts at
+detach). The ship's `vel` is tracked at every Present, as the client tracks it, as (pos - pos') / (ms - ms') of the
+lines' own `ms` (EnB-Next divides by `ClientClass::CurrentTime`; the two agree on all 31861 ship frames of the
+default set). An audio item stamped with a frame after that frame's line was written is noted too. `audio` is the audio log's items with the frame: mss32log calls the proxy's `D3d8shot_Audio_Item(f)` for
 each open, start, stop, end, pause, resume and close it logs (0 without the audio log). `rng` is not written (O-STA-3:
 NOT COMPARED). The hook is on when `D3D8SHOT_STATEHOOK` names its file and the run asks for state frames
 (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`, as the client's own log); a program that calls the export
@@ -305,8 +307,11 @@ itself turns it off at its first call.
   client-exact's map (`build/programs/client-exact/client-exact.map` in the EnB tree). client-exact's `.text` and
   `.rdata` sit at retail's addresses but its `.data` / `.bss` do not yet (`_ActiveUI` 0xBE6678 there, 0xBE66C0 in
   retail), so each address is translated into the exe by a vote of the places client-exact's `.reloc` says hold it.
-  Every member offset the hook reads is checked in the exe's own code first (`CHECKS`); any failure: no file, the
-  hook off. Another build with a map beside it (EnB-Next's) gets none. `detswitches.apply` sets the variable under
+  Only references from code vote, and only for an address in the exe's section of the same kind; a vtable whose
+  first slot is not code in the exe, or two vtables translated to one address, are left unnamed. Every member offset
+  the hook reads is checked in the exe's own code first (`CHECKS`, each function's patterns in order and within the
+  function), the task vtables' slots (`SLOTS`), and each static where a function of client-exact's references it
+  (`STATIC_REFS`); any failure: no file, the hook off. Another build with a map beside it (EnB-Next's) gets none. `detswitches.apply` sets the variable under
   the virtual clock, the file cached in `.work/state-hook` by the exe's, the map's and the tool's SHA-256; one set
   in the environment wins (empty: off).
 
@@ -316,7 +321,9 @@ itself turns it off at its first call.
 `--clock` it checks each `ms` against C-STA-2 (floor of frame point f - 1's record). With a range or list it checks
 that no line is for a frame nobody asked for. `statelog.py compare A B [--from F] [--to L] [--e2e A_E2E B_E2E]`
 compares two logs field by field (O-STA-1), reporting each differing field's count, first frame and a sample; with
-`--e2e` it pairs frames per scenario when the runs' scenario frame ranges differ. Tests: `test_statelog.py`
+`--e2e` it pairs frames per scenario when the runs' scenario frame ranges differ. Exit 0 SAME, 1 DIFF, 2 NOT
+COMPARABLE (a bad line, a frame twice, a frame in the bounds one log lacks, scenarios that do not pair, a scenario
+longer in one run, nothing compared). An `rng` source one log lacks is reported NOT COMPARED (O-STA-3). Tests: `test_statelog.py`
 (synthetic lines), `test_shim_state.py` (the proxy's source, as `test_shim_event.py` does) and `test_statehook.py`
 (the derivation, on synthetic PE images and, when present, on retail and client-exact; the hook's source).
 

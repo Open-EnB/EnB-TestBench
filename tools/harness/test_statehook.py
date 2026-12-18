@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -78,8 +79,8 @@ class Translate(unittest.TestCase):
     def test_vote_follows_the_moved_static(self):
         t1, sites = code([0x500000, 0x500000, 0x500000, 0x500010])
         t2, _ = code([0x500040, 0x500040, 0x500040, 0x500010])
-        a = statehook.Image(pe([('.text', 0x1000, t1)], sites))
-        b = statehook.Image(pe([('.text', 0x1000, t2)], sites))
+        a = statehook.Image(pe([('.text', 0x1000, t1), ('.data', 0x100000, b'\0' * 0x100)], sites))
+        b = statehook.Image(pe([('.text', 0x1000, t2), ('.data', 0x100000, b'\0' * 0x100)], sites))
         self.assertEqual(sorted(a.relocs()), sorted(sites))
         tr = statehook.translate(a, b, [0x500000, 0x500010, 0x500020])
         self.assertEqual(tr[0x500000], 0x500040)
@@ -90,14 +91,50 @@ class Translate(unittest.TestCase):
     def test_split_vote_and_other_instruction_refused(self):
         t1, sites = code([0x500000] * 4)
         t2, _ = code([0x500040, 0x500040, 0x500080, 0x500080])
-        a = statehook.Image(pe([('.text', 0x1000, t1)], sites))
-        b = statehook.Image(pe([('.text', 0x1000, t2)], sites))
+        a = statehook.Image(pe([('.text', 0x1000, t1), ('.data', 0x100000, b'\0' * 0x100)], sites))
+        b = statehook.Image(pe([('.text', 0x1000, t2), ('.data', 0x100000, b'\0' * 0x100)], sites))
         self.assertIsNone(statehook.translate(a, b, [0x500000])[0x500000])
         t3 = bytearray(t2)
         for i in range(4):
             t3[i * 0x10] = 0x8B         # another instruction before each operand: no vote at all
-        c = statehook.Image(pe([('.text', 0x1000, bytes(t3))], sites))
+        c = statehook.Image(pe([('.text', 0x1000, bytes(t3)), ('.data', 0x100000, b'\0' * 0x100)], sites))
         self.assertIsNone(statehook.translate(a, c, [0x500000])[0x500000])
+
+
+class ImageChecks(unittest.TestCase):
+    def test_not_a_pe32(self):
+        for bad in (b'', b'XX' + b'\0' * 100, pe([('.text', 0x1000, b'\x90')])[:0x40] + b'\0' * 0x400):
+            with self.assertRaises(ValueError):
+                statehook.Image(bad)
+        good = bytearray(pe([('.text', 0x1000, b'\x90')]))
+        struct.pack_into('<H', good, 0x58, 0x20b)      # PE32+
+        with self.assertRaises(ValueError):
+            statehook.Image(bytes(good))
+
+    def test_read_stays_in_its_section(self):
+        img = statehook.Image(pe([('.text', 0x1000, b'\x90' * 0x10), ('.data', 0x2000, b'\x11' * 0x10)]))
+        self.assertEqual(len(img.read(0x4011FC, 0x100)), 4)      # .text's raw data ends at 0x200 (file alignment)
+        self.assertEqual(img.section(0x402000), '.data')
+
+    def test_patterns_in_order_and_anchored(self):
+        self.assertTrue(statehook.patterns_in(b'\x01\x02\x03', [rb'\x01', rb'\x03']))
+        self.assertFalse(statehook.patterns_in(b'\x01\x02\x03', [rb'\x03', rb'\x01']))
+        self.assertFalse(statehook.patterns_in(b'\x00\x01', [rb'^\x01']))
+        self.assertEqual(statehook.code_extents({'a': 0x100, 'b': 0x110, 'c': 0x5000}),
+                         {0x100: 0x10, 0x110: 0x2000, 0x5000: 0x2000})
+
+    def test_votes_only_from_code_into_the_same_section(self):
+        t1, sites = code([0x403000] * 3)
+        t2, _ = code([0x401004] * 3)            # the "same" static now points into .text: refused
+        sec = [('.text', 0x1000, t1), ('.data', 0x3000, b'\0' * 0x10)]
+        a = statehook.Image(pe(sec, sites))
+        b = statehook.Image(pe([('.text', 0x1000, t2), ('.data', 0x3000, b'\0' * 0x10)], sites))
+        self.assertIsNone(statehook.translate(a, b, [0x403000])[0x403000])
+        rd = bytearray(16)
+        struct.pack_into('<I', rd, 0, 0x403000)
+        c = statehook.Image(pe([('.text', 0x1000, b'\x90' * 0x10), ('.rdata', 0x2000, bytes(rd)),
+                                ('.data', 0x3000, b'\0' * 0x10)], [0x402000]))
+        self.assertIsNone(statehook.translate(c, c, [0x403000], 1)[0x403000])     # a reference from .rdata: no vote
 
 
 class Derive(unittest.TestCase):
@@ -136,6 +173,38 @@ class Derive(unittest.TestCase):
         self.assertEqual(env, {})
 
 
+    def test_cache_and_a_simultaneous_writer(self):
+        lines = [statehook.FORMAT, 'pe 0 0']
+        with mock.patch.object(statehook, 'build', return_value=(lines, ['built'])) as b:
+            exe = self.file('client.exe')
+            exact = (self.file('client-exact.exe'), self.file('client-exact.map'))
+            cache = os.path.join(self.tmp.name, 'c')
+            path, rep = statehook.derive(exe, cache, exact)
+            self.assertEqual(rep, ['built'])
+            self.assertEqual(statehook.derive(exe, cache, exact), (path, ['cached']))
+            self.assertEqual(b.call_count, 1)
+            os.remove(path)
+            real = os.replace
+
+            def other_wins(tmp, dst):           # another run's file is there first, and the replace is refused
+                real(tmp, dst)
+                raise PermissionError('in use')
+            with mock.patch.object(statehook.os, 'replace', side_effect=other_wins):
+                p2, rep = statehook.derive(exe, cache, exact)
+            self.assertEqual(p2, path)
+            self.assertIn('another run', rep[-1])
+            self.assertEqual([f for f in os.listdir(cache) if f.endswith('.tmp')], [])
+
+    def test_detswitches_apply_adds_the_hook_line(self):
+        import detswitches
+        env = {}
+        with mock.patch.object(statehook, 'derive', return_value=(None, ['why'])), \
+                mock.patch.object(detswitches, '_apply_switches', return_value='det switches'):
+            line = detswitches.apply(env, 'x.exe')
+        self.assertEqual(line, 'det switches; state hook: off (why)')
+        self.assertEqual(env, {})
+
+
 class Real(unittest.TestCase):
     """The derivation on this machine's retail and client-exact, when both are there."""
 
@@ -151,7 +220,8 @@ class Real(unittest.TestCase):
         self.assertEqual(lines[0], statehook.FORMAT)
         for k, v in statics.items():
             self.assertIn(f'S {k} {v:X}', lines)
-        self.assertEqual(len([c for c in report if c.startswith('checked ')]), len(statehook.CHECKS))
+        self.assertEqual(len([c for c in report if c.startswith('checked ')]),
+                         len(statehook.CHECKS) + len(statehook.SLOTS))
         names = {ln.split()[1]: ln.split()[2] for ln in lines if ln.startswith('V ')}
         for va, n in ((0xAFDA10, 'FontSysEditGadget'), (0xAF99D8, 'ChatGadgetClass'), (0xAFB3D4, 'TextEditorGadget'),
                       (0xAECF78, 'MainViewClass')):
@@ -166,6 +236,56 @@ class Real(unittest.TestCase):
     def test_client_exact(self):
         syms = statehook.map_symbols(self.exact_map)
         self.check(self.exact_exe, {k: syms[v] for k, v in statehook.STATICS.items()})
+
+    def tampered(self, offset_va, data):
+        """a copy of retail with data at offset_va"""
+        img = statehook.Image(statehook.read_bytes(self.retail))
+        raw = bytearray(img.data)
+        o, _ = img.offset(offset_va)
+        raw[o:o + len(data)] = data
+        p = os.path.join(self.tmp.name, 'client.exe')
+        with open(p, 'wb') as f:
+            f.write(raw)
+        return p
+
+    def setUpTmp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_a_failed_check_means_no_file(self):
+        self.setUpTmp()
+        syms = statehook.map_symbols(self.exact_map)
+        a = syms['?Get_Game_ID@ClientObjectClass@@QAEIXZ']
+        lines, report = statehook.build(self.tampered(a, b'\x8b\x81\x94'), self.exact_exe, self.exact_map)
+        self.assertIsNone(lines)
+        self.assertIn('GameID', report[-1])
+
+    def test_a_static_not_referenced_means_no_file(self):
+        self.setUpTmp()
+        syms = statehook.map_symbols(self.exact_map)
+        f = syms['?Get_Instance@KernelClass@@SAPAV1@XZ']
+        lines, report = statehook.build(self.tampered(f + 1, struct.pack('<I', 0xBDADC0)), self.exact_exe,
+                                        self.exact_map)
+        self.assertIsNone(lines)
+        self.assertIn('KernelInstance', report[-1])
+
+    def test_a_slot_elsewhere_means_no_file(self):
+        self.setUpTmp()
+        syms = statehook.map_symbols(self.exact_map)
+        vt = syms['??_7LoginTaskClass@@6B@']
+        lines, report = statehook.build(self.tampered(vt + 8, struct.pack('<I', syms[
+            '?As_Login_Task@KernelTaskClass@@UAEPAVLoginTaskClass@@XZ'])), self.exact_exe, self.exact_map)
+        self.assertIsNone(lines)
+        self.assertIn('LoginTaskClass', report[-1])
+
+    def test_a_symbol_missing_from_the_map_means_no_file(self):
+        self.setUpTmp()
+        m = os.path.join(self.tmp.name, 'client-exact.map')
+        with open(self.exact_map, encoding='latin1') as f, open(m, 'w', encoding='latin1') as g:
+            g.write(''.join(ln for ln in f if '?_ActiveUI@TextGadgetClass' not in ln))
+        lines, report = statehook.build(self.retail, self.exact_exe, m)
+        self.assertIsNone(lines)
+        self.assertIn('not in the map', report[-1])
 
 
 def read(name):
@@ -191,11 +311,12 @@ class HookSource(unittest.TestCase):
 
     def test_writes_through_the_export(self):
         sh = body(self.hook, 'static void Sh_Present(void)\n{')
-        self.assertIn('ShCalling = 1;\n\tD3D8Shot_State(ShBuf);\n\tShCalling = 0;', sh)
+        self.assertIn('ShCalling = GetCurrentThreadId();\n\tD3D8Shot_State(ShBuf);\n\tShCalling = 0;', sh)
         self.assertIn('write = StateReady && StateFrame == f;', sh)
         self.assertNotIn('fopen', sh)
         export = body(self.shot, 'void __cdecl D3D8Shot_State(const char *json)\n{')
-        self.assertLess(export.index('if (!ShCalling) ShExternal = 1;'), export.index('if (!StateReady) return;'))
+        self.assertLess(export.index('if (ShCalling != GetCurrentThreadId()) ShExternal = 1;'),
+                        export.index('if (!StateReady) return;'))
 
     def test_only_reads(self):
         # no call through a pointer read from the program (a vtable slot's code is read, never called), every
@@ -204,12 +325,18 @@ class HookSource(unittest.TestCase):
         reads = re.findall(r'\*\(\s*(?:const\s+)?(?:DWORD|int|char|unsigned char|float)\s*\*\)\s*(\w+)', self.hook)
         self.assertTrue(set(reads) <= {'a', 'b', 'c', 'pos', 'ShShipPos', 'v'}, reads)
         get = body(self.hook, 'static int Sh_Get(DWORD addr, void *out, int n)\n{')
-        self.assertIn('__try', get)
+        # the crash log is told to keep out for the read alone
+        self.assertLess(get.index('ShGuard = GetCurrentThreadId();'), get.index('__try'))
+        self.assertLess(get.index('__except'), get.index('ShGuard = 0;'))
+        self.assertEqual(self.hook.count('ShGuard = GetCurrentThreadId();'), 1)
         crash = body(self.shot, 'static LONG CALLBACK Safe_Crash_Log(EXCEPTION_POINTERS *info)\n{')
         self.assertIn('if (ShGuard && ShGuard == GetCurrentThreadId()) return EXCEPTION_CONTINUE_SEARCH;', crash)
         sh = body(self.hook, 'static void Sh_Present(void)\n{')
-        self.assertLess(sh.index('__asm fnstenv fpu'), sh.index('ShGuard = GetCurrentThreadId();'))
-        self.assertLess(sh.index('ShGuard = 0;'), sh.index('__asm fldenv fpu'))
+        # the whole x87 state saved first and restored before the line is written; exceptions masked in between
+        self.assertLess(sh.index('__asm fnsave fpu'), sh.index('kernel = Sh_D(ShKernel);'))
+        self.assertIn('cw = (WORD)(*(WORD *)fpu | 0x3F);\n\t__asm fldcw cw', sh)
+        self.assertLess(sh.index('__asm frstor fpu'), sh.index('D3D8Shot_State(ShBuf);'))
+        self.assertNotIn('fnstenv', self.hook)
 
     def test_the_load_is_gated(self):
         load = body(self.hook, 'static void Sh_Load(void)\n{')
@@ -217,25 +344,57 @@ class HookSource(unittest.TestCase):
         self.assertIn('Sh_Env("ENB_STATE_LOG") || Sh_Env("D3D8SHOT_FRAMES") || Sh_Env("D3D8SHOT_QUEUE")', load)
         self.assertIn('nt->FileHeader.TimeDateStamp', load)
 
+    # every member offset the hook reads (Sh_D / Sh_B / Sh_Get of 'x + OFF'), and the CHECKS that show it in retail
+    OFFSETS = ('0x04', '0x10', '0x78', '0x1350', '0x1354', '0x1358', '0x135C', '0x1360', '0x1364', '0x1368', '0x1198',
+               '0x68', '0x112C', '0x38', '0x14', '0x18', '0xAC', '0x1C', '0x1D0', '0xD4', '0x88', '0x90', '0x0C', '0x7C',
+               '0x24')
+
     def test_offsets_are_the_checked_ones(self):
-        for off in ('0x112C', '0x38', '0x14', '0x18', '0x10', '0x1D0', '0xD4', '0x88', '0x90', '0x0C', '0x7C', '0x1C',
-                    '0x1198', '0x1350', '0x1354', '0x1368', '0x68', '0x10BC', '0xAC', '0x78', '0x24'):
-            self.assertIn(off, self.hook)
+        read = set(re.findall(r'Sh_(?:D|B|Get)\(\w+ \+ (0x[0-9A-F]+)', self.hook))
+        # + 4 written in decimal: Current_Task and a node's next / data
+        self.assertIn('Sh_D(kernel + 4)', self.hook)
+        self.assertIn('Sh_D(node + 4)', self.hook)
+        self.assertEqual(read | {'0x04'}, set(self.OFFSETS))
         doc = ' '.join(c[2] for c in statehook.CHECKS)
-        for off in ('+0x112C', '+0x38', '+0x1D0', '+0xD4', '+0x88', '+0x0C', '+0x7C', '+0x1C', '+0x1198', '+0x1350',
-                    '+0x10BC', '+0x1368', '+0x68'):
-            self.assertIn(off, doc)
+        for off in self.OFFSETS:
+            self.assertIn('+' + off if off != '0x04' else '+0x04', doc, off)
+        self.assertNotIn('0x10BC', self.hook.split('*/', 1)[1])         # vel by the line's ms, not CurrentTime
+        slots = {(v, o) for v, o, _ in statehook.SLOTS}
+        self.assertEqual(slots, {(v, o) for v in ('??_7LoginTaskClass@@6B@', '??_7ClientTaskClass@@6B@')
+                                 for o in (0x08, 0x0C)})
+        self.assertIn('Sh_Self(task, 2)', self.hook)
+        self.assertIn('Sh_Self(task, 3)', self.hook)
+
+    def test_focus_fault_and_empty_tip(self):
+        fo = body(self.hook, 'static void Sh_Focus(void)\n{')
+        self.assertEqual(fo.count('if (ShBad) goto fault;'), 4)
+        self.assertIn('if (text[0]) {', fo)
+        self.assertTrue(fo.rstrip().endswith('Sh_Name(NULL);'))     # null, counted in ShNulls
+
+    def test_ship_time_and_fault(self):
+        sf = body(self.hook, 'static void Sh_Ship_Field(DWORD client, int write)\n{')
+        self.assertIn('Sh_Ship(avatar, pos, (DWORD)StateMs, vel);', sf)
+        self.assertLess(sf.index('if (!ro || ShBad) {'), sf.index('Sh_Ship(avatar'))
+
+    def test_load_frees_on_failure(self):
+        load = body(self.hook, 'static void Sh_Load(void)\n{')
+        self.assertEqual(load.count('Sh_Free();'), 3)
+        self.assertIn('if (oom) {', load)
 
     def test_audio_items(self):
         import run_reference
         self.assertIn('D3d8shot_Audio_Item=_D3d8shot_Audio_Item@4', run_reference.DEF)
         self.assertIn('d3d8shot_state.c', run_reference.SOURCES)
-        self.assertIn('void WINAPI D3d8shot_Audio_Item(unsigned long frame)', self.hook)
+        item = body(self.hook, 'void WINAPI D3d8shot_Audio_Item(unsigned long frame)\n{')
+        self.assertTrue(item.split('{', 1)[1].strip().startswith('Sh_Audio_Ready();'))   # before DllMain too
+        self.assertIn('ShAudioLate++;', item)
         mss = read('mss32log.c')
         line = body(mss, 'static void Line_Start(const char *ev, unsigned long index)\n{')
         for ev in ('open', 'start', 'stop', 'end', 'pause', 'resume', 'close'):
             self.assertIn(f'!strcmp(ev, "{ev}")', line)
-        self.assertIn('AudioItem(f);', line)
+        self.assertIn('item(f);', line)
+        look = body(mss, 'static void Frame_Look(void)\n{')
+        self.assertLess(look.index('AudioItem = '), look.index('Frame = f;'))
         self.assertIn('GetProcAddress(d3d, "D3d8shot_Audio_Item")', mss)
 
 

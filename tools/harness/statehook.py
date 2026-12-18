@@ -39,7 +39,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 CACHE_DIR = os.path.join(REPO, '.work', 'state-hook')
 FORMAT = '# d3d8shot-statehook 1'
 VOTES_MIN = 2
-VTABLE_VOTES_MIN = 1      # a vtable is referenced by its class's constructor and destructor alone
+VTABLE_VOTES_MIN = 1      # a vtable is referenced by its class's constructor and destructor alone; build() also
+                          # requires its first slot to be code in the exe, so one vote is not taken blind
 VOTES_SHARE = 0.9
 
 # The statics the hook reads, by their client-exact map symbols
@@ -50,18 +51,22 @@ STATICS = {
 }
 
 # The functions whose code shows the offsets the hook reads (retail's bytes; d3d8shot_state.c's header has the
-# meaning). Each: (map symbol, [regex over the function's first 0x400 bytes], what it shows).
+# meaning). Each: (map symbol, [regex, ...], what it shows). The patterns are searched in order, each after the end
+# of the one before, and only within the function: from its map address to the next code symbol's (at most
+# CHECK_SPAN bytes), so a pattern cannot match in a neighbouring function.
+CHECK_SPAN = 0x2000
 CHECKS = [
     ('?Get_Avatar@ClientClass@@UAEPAVClientObjectClass@@XZ',
-     [rb'\x8b\xb9\x2c\x11\x00\x00\x33\xd2\x8b\xc7\xbe\x01\x01\x00\x00\xf7\xf6\x8b\x54\x91\x38',
-      rb'\x39\x7a\x14', rb'\x8b\x42\x18\xd1\xe8\xa8\x01', rb'\x8b\x52\x04', rb'\x8b\x42\x10'],
+     [rb'\x8b\xb9\x2c\x11\x00\x00\x33\xd2\x8b\xc7\xbe\x01\x01\x00\x00\xf7\xf6\x8b\x54\x91\x38\x85\xd2\x74.'
+      rb'\x39\x7a\x14\x74.\x8b\x42\x18\xd1\xe8\xa8\x01\x75.\x8b\x52\x04\x39\x7a\x14\x75.',
+      rb'\x8b\x42\x10\x5f\x5e\xc3'],
      'AvatarID +0x112C, ObjectList: 257 buckets at +0x38, a node\'s key +0x14, flags +0x18 (bit 1 the last of its '
      'bucket), next +0x04, record +0x10'),
     ('?Get_Target_Object@MainViewClass@@UAEPAVClientObjectClass@@XZ',
-     [rb'^\x8b\x81\xd0\x01\x00\x00\x85\xc0\x74.\x8b\x80\xd4\x00\x00\x00\x85\xc0\x74.\x8b\x80\x88\x00\x00\x00'],
+     [rb'^\x8b\x81\xd0\x01\x00\x00\x85\xc0\x74.\x8b\x80\xd4\x00\x00\x00\x85\xc0\x74.\x8b\x80\x88\x00\x00\x00\xc3'],
      'the cockpit +0x1D0, its scanner +0xD4, the scanner\'s object +0x88'),
     ('?Process@ViewClass@@UAEXXZ',
-     [rb'\x8b\x79\x0c', rb'\x8b\x77\x04\x8a\x46\x7c', rb'\x8b\x3f'],
+     [rb'\x8b\x79\x0c\x85\xff\x74.', rb'\x8b\x77\x04\x8a\x46\x7c\x84\xc0', rb'\x8b\x3f\x85\xff\x75.'],
      'a view\'s InterfaceObjects head +0x0C, a node\'s data +0x04 and next +0x00, a window\'s Active +0x7C'),
     ('?Set_Position@RenderObjClass@@UAEXABVVector3@@@Z',
      [rb'\x89\x51\x28', rb'\x89\x51\x38', rb'\x89\x41\x48'],
@@ -70,12 +75,46 @@ CHECKS = [
      [rb'\x8a\x86\x98\x11\x00\x00', rb'\x8b\x8e\x50\x13\x00\x00', rb'\x89\x86\xbc\x10\x00\x00'],
      'IsInitializing +0x1198, CurrentView +0x1350, CurrentTime +0x10BC'),
     ('?Render@SpaceClientClass@@UAEXXZ',
-     [rb'\x8b\x86\x68\x13\x00\x00\x8a\x48\x68'],
+     [rb'\x8b\x86\x68\x13\x00\x00\x8a\x48\x68\x84\xc9'],
      'LoadingView +0x1368, its IsLoading +0x68'),
+    ('?Shutdown@SpaceClientClass@@UAEXXZ',
+     [rb'\x8b\x8f\x54\x13\x00\x00', rb'\x8b\x8f\x58\x13\x00\x00', rb'\x8b\x8f\x5c\x13\x00\x00',
+      rb'\x8b\x8f\x60\x13\x00\x00', rb'\x8b\x8f\x64\x13\x00\x00'],
+     'the views MainView +0x1354, +0x1358, StarbaseView +0x135C, Movie3DView +0x1360, ScriptedMovieView +0x1364'),
+    ('?Get_Focus_Task@KernelClass@@QBEPAVKernelTaskClass@@XZ', [rb'^\x8b\x41\x04\xc3'],
+     'KernelClass::Current_Task +0x04'),
+    ('?Render@LoginTaskClass@@UAEXXZ', [rb'\x8b\x4e\x10\x85\xc9\x75.\x68\x07\x01\x00\x00'],
+     'LoginTaskClass::CharacterView +0x10 (its FAIL_IF, line 0x107)'),
+    ('?Render@ClientTaskClass@@UAEXXZ',
+     [rb'^\x56\x8b\xf1\x8b\x46\x78\x85\xc0', rb'\x8b\x46\x78\x8b\x88\x68\x13\x00\x00\x8a\x41\x68'],
+     'ClientTaskClass::Client +0x78 (its assert \'Client\'; then the client\'s LoadingView and IsLoading)'),
+    ('?Get_Render_Object@ClientObjectClass@@QAEPAVRenderObjClass@@XZ', [rb'^\x8b\x81\xac\x00\x00\x00\x85\xc0'],
+     'ClientObjectClass::RenderObject +0xAC'),
+    ('?Get_Game_ID@ClientObjectClass@@QAEIXZ', [rb'^\x8b\x81\x90\x00\x00\x00\xc3'], 'ClientObjectClass::GameID +0x90'),
+    ('?Set_Tooltip_Name@GadgetClass@@SAXPAV1@PBDZZ', [rb'\x8b\x45\x24', rb'\x89\x45\x24'],
+     'GadgetClass\'s tooltip name +0x24 (read, then set)'),
     ('?As_Login_Task@LoginTaskClass@@UAEPAV1@XZ', [rb'^\x8b\xc1\xc3'], 'As_Login_Task returns this'),
     ('?As_Client_Task@ClientTaskClass@@UAEPAV1@XZ', [rb'^\x8b\xc1\xc3'], 'As_Client_Task returns this'),
     ('?As_Login_Task@KernelTaskClass@@UAEPAVLoginTaskClass@@XZ', [rb'^\x33\xc0\xc3'], 'the base answers 0'),
+    ('?As_Client_Task@KernelTaskClass@@UAEPAVClientTaskClass@@XZ', [rb'^\x33\xc0\xc3'], 'the base answers 0'),
 ]
+
+# The vtable slots the hook reads a task's answer from: (vtable, slot byte offset, the function the slot reaches,
+# through incremental-link thunks), checked in the exe at the translated vtable
+SLOTS = [
+    ('??_7LoginTaskClass@@6B@', 0x08, '?As_Login_Task@LoginTaskClass@@UAEPAV1@XZ'),
+    ('??_7LoginTaskClass@@6B@', 0x0C, '?As_Client_Task@KernelTaskClass@@UAEPAVClientTaskClass@@XZ'),
+    ('??_7ClientTaskClass@@6B@', 0x08, '?As_Login_Task@KernelTaskClass@@UAEPAVLoginTaskClass@@XZ'),
+    ('??_7ClientTaskClass@@6B@', 0x0C, '?As_Client_Task@ClientTaskClass@@UAEPAV1@XZ'),
+]
+
+# Where each translated static must be referenced: a function of client-exact's that holds the static's map address;
+# the exe's same function must hold the translated address at the same places
+STATIC_REFS = {
+    'KernelInstance': '?Get_Instance@KernelClass@@SAPAV1@XZ',
+    'ActiveUI': '?Activate@TextGadgetClass@@UAEX_N@Z',
+    'LeftStuckOn': '?Update_Held_Buttons@StarbaseAvatarCreationInterface@@QAEXXZ',
+}
 
 
 def sha256_file(path):
@@ -101,11 +140,15 @@ def exact_paths():
 
 
 class Image:
-    """A PE image's bytes, by virtual address (sections as on disk)."""
+    """A PE32 image's bytes, by virtual address (sections as on disk). ValueError when it is not one."""
 
     def __init__(self, data):
         self.data = data
+        if len(data) < 0x40 or data[:2] != b'MZ':
+            raise ValueError('not an MZ image')
         pe = struct.unpack_from('<I', data, 0x3c)[0]
+        if data[pe:pe + 4] != b'PE\0\0' or struct.unpack_from('<H', data, pe + 24)[0] != 0x10B:
+            raise ValueError('not a PE32 image')
         ns = struct.unpack_from('<H', data, pe + 6)[0]
         osz = struct.unpack_from('<H', data, pe + 20)[0]
         self.stamp = struct.unpack_from('<I', data, pe + 8)[0]
@@ -118,17 +161,27 @@ class Image:
             name, vs, va, rs, ra = struct.unpack_from('<8sIIII', data, opt + osz + i * 40)
             self.sections.append((name.rstrip(b'\0').decode('latin1'), va, max(vs, rs), ra, rs))
 
+    def section(self, va):
+        """The name of the section holding va, or None."""
+        rva = va - self.base
+        for name, v, size, _, _ in self.sections:
+            if v <= rva < v + size:
+                return name
+        return None
+
     def offset(self, va):
+        """(file offset of va, bytes of its section's raw data from there), or (None, 0)."""
         rva = va - self.base
         for _, v, size, ra, rs in self.sections:
             if v <= rva < v + size:
                 o = rva - v
-                return ra + o if o < rs else None
-        return None
+                return (ra + o, rs - o) if o < rs else (None, 0)
+        return None, 0
 
     def read(self, va, n):
-        o = self.offset(va)
-        return self.data[o:o + n] if o is not None else b''
+        """n bytes at va, never past its section's raw data (fewer, or b'', there)."""
+        o, left = self.offset(va)
+        return self.data[o:o + min(n, left)] if o is not None else b''
 
     def dword(self, va):
         b = self.read(va, 4)
@@ -138,7 +191,7 @@ class Image:
         """The virtual addresses of the image's HIGHLOW relocations: where it holds an absolute address."""
         rva, size = self.reloc_dir
         out = []
-        o = self.offset(self.base + rva) if rva else None
+        o = self.offset(self.base + rva)[0] if rva else None
         if o is None:
             return out
         end = o + size
@@ -173,6 +226,33 @@ def map_symbols(path):
     return out
 
 
+def code_extents(syms):
+    """{address: bytes to the next code symbol (at most CHECK_SPAN)} of a map's symbols."""
+    addrs = sorted(set(syms.values()))
+    return {a: min(b - a, CHECK_SPAN) for a, b in zip(addrs, addrs[1:] + [addrs[-1] + CHECK_SPAN])} if addrs else {}
+
+
+def patterns_in(code, pats):
+    """Whether every pattern matches code, in order, each after the end of the one before."""
+    at = 0
+    for p in pats:
+        m = re.compile(p, re.S).search(code, at) if not p.startswith(b'^') else re.match(p[1:], code[at:], re.S)
+        if not m:
+            return False
+        at = (m.end() if not p.startswith(b'^') else at + m.end())
+    return True
+
+
+def thunk_target(img, va, hops=4):
+    """va past up to hops jmp rel32 thunks."""
+    for _ in range(hops):
+        b = img.read(va, 5)
+        if len(b) != 5 or b[0] != 0xE9:
+            break
+        va = (va + 5 + struct.unpack('<i', b[1:])[0]) & 0xFFFFFFFF
+    return va
+
+
 def vtable_name(symbol):
     """A vtable symbol's class as EnB-Next's state log writes it (statelog_format.cpp, a decorated name split at
     '@', outermost first, joined by '::'), or None: '??_7Name@Outer@@6B@' and '??_7Name@@6BBase@@@' (a vtable of a
@@ -186,18 +266,27 @@ def vtable_name(symbol):
 
 def translate(src, dst, addrs, votes_min=VOTES_MIN):
     """{address: dst's address or None}: each address of src (client-exact) to the one dst (retail) holds where src
-    holds it, by the vote of its absolute references (the module docstring)."""
+    holds it, by the vote of its absolute references (the module docstring). Only references from src's code
+    (.text) vote, only where dst has the same two bytes before them, and only for an address of dst's section of the
+    same name (a static of .data or .bss in .data or .bss, a vtable of .rdata in .rdata)."""
     want = set(addrs)
     votes = {a: {} for a in want}
     for site in src.relocs():
+        if src.section(site) != '.text':
+            continue
         v = src.dword(site)
         if v not in want:
             continue
-        if src.read(site - 2, 2) != dst.read(site - 2, 2) or len(dst.read(site - 2, 2)) != 2:
+        before = dst.read(site - 2, 2)
+        if len(before) != 2 or src.read(site - 2, 2) != before:
             continue
         w = dst.dword(site)
-        if w is not None:
-            votes[v][w] = votes[v].get(w, 0) + 1
+        if w is None:
+            continue
+        sa, sw = src.section(v), dst.section(w)
+        if sw is None or sw != sa and not ({sa, sw} <= {'.data', '.bss'}):
+            continue
+        votes[v][w] = votes[v].get(w, 0) + 1
     out = {}
     for a in want:
         tally = votes[a]
@@ -212,6 +301,7 @@ def build(exe, exact_exe, exact_map):
     report = []
     ex = Image(read_bytes(exe))
     syms = map_symbols(exact_map)
+    extents = code_extents(syms)
     same = os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(exact_exe))
     src = ex if same else Image(read_bytes(exact_exe))
     vt = {}
@@ -221,57 +311,80 @@ def build(exe, exact_exe, exact_map):
             vt.setdefault(a, set()).add(n)
     need = {k: syms.get(v) for k, v in STATICS.items()}
     funcs = {c[0]: syms.get(c[0]) for c in CHECKS}
-    missing = [k for k, v in list(need.items()) + list(funcs.items()) if v is None]
+    funcs.update({f: syms.get(f) for f in STATIC_REFS.values()})
+    funcs.update({f: syms.get(f) for _, _, f in SLOTS})
+    slot_vts = {v: syms.get(v) for v, _, _ in SLOTS}
+    missing = [k for k, v in list(need.items()) + list(funcs.items()) + list(slot_vts.items()) if v is None]
     if missing:
         return None, report + [f'not in the map: {" ".join(missing)}']
     if same or ex.data == src.data:
-        tr = {a: a for a in list(need.values()) + list(funcs.values()) + list(vt)}
+        tr = {a: a for a in list(need.values()) + list(vt)}
         report.append('the map\'s own exe: addresses as the map gives them')
     else:
         tr = translate(src, ex, list(need.values()))
         tr.update(translate(src, ex, list(vt), VTABLE_VOTES_MIN))
-        tr.update({a: a for a in funcs.values()})       # code: the map's address, then CHECKS on the exe's bytes
         report.append(f'translated from {exact_exe} by its absolute references')
     lines = [FORMAT, f'pe {ex.stamp:08X} {ex.size:08X}']
+    # code: at the map's address (referenced through thunks, so no votes), each checked in the exe's bytes
+    for name, pats, what in CHECKS:
+        a = funcs[name]
+        if not patterns_in(ex.read(a, extents.get(a, CHECK_SPAN)), pats):
+            return None, report + [f'{name} at {a:X}: not as expected ({what})']
+        report.append(f'checked {name} at {a:X}: {what}')
     for k, a in need.items():
         t = tr.get(a)
         if t is None:
             return None, report + [f'{k} ({STATICS[k]} {a:X}): no agreed address in this exe']
-        report.append(f'{k} {t:X} (map {a:X})')
+        f = funcs[STATIC_REFS[k]]
+        n = extents.get(f, CHECK_SPAN)
+        sc, dc = src.read(f, n), ex.read(f, n)
+        at = [m.start() for m in re.finditer(re.escape(struct.pack('<I', a)), sc)]
+        if not at or any(dc[o:o + 4] != struct.pack('<I', t) or dc[o - 1:o] != sc[o - 1:o] for o in at):
+            return None, report + [f'{k} {t:X}: not referenced where {STATIC_REFS[k]} references {a:X}']
+        report.append(f'{k} {t:X} (map {a:X}; referenced {len(at)} times in {STATIC_REFS[k]})')
         lines.append(f'S {k} {t:X}')
-    for name, pats, what in CHECKS:
-        a = tr.get(funcs[name])
-        if a is None:
-            return None, report + [f'{name}: no agreed address in this exe']
-        code = ex.read(a, 0x400)
-        bad = [p for p in pats if not re.search(p, code, re.S)]
-        if bad:
-            return None, report + [f'{name} at {a:X}: not as expected ({what})']
-        report.append(f'checked {name} at {a:X}: {what}')
-    named = skipped = 0
+    # vtables: one name per exe address (two names translated to one address: neither)
+    named = {}
     for a, names in sorted(vt.items()):
         t = tr.get(a)
-        if t is None or len(names) != 1:
-            skipped += 1
-            continue
-        lines.append(f'V {t:X} {next(iter(names))}')
-        named += 1
-    report.append(f'{named} vtables named, {skipped} not (no agreed address, or two names at one address)')
+        # one vote suffices (VTABLE_VOTES_MIN) only where the exe holds a vtable there: its first slot is code
+        if t is not None and len(names) == 1 and ex.section(ex.dword(t) or 0) == '.text':
+            named.setdefault(t, set()).update(names)
+    for v, off, f in SLOTS:
+        t = tr.get(slot_vts[v])
+        slot = ex.dword(t + off) if t is not None else None
+        if slot is None or thunk_target(ex, slot) != funcs[f]:
+            return None, report + [f'{v} +0x{off:X}: not {f} in this exe']
+        report.append(f'checked {v} at {t:X} +0x{off:X}: {f}')
+    kept = sorted((t, next(iter(n))) for t, n in named.items() if len(n) == 1)
+    for t, n in kept:
+        lines.append(f'V {t:X} {n}')
+    report.append(f'{len(kept)} vtables named, {len(vt) - len(kept)} not (no agreed address, or two names at one '
+                  f'address)')
     return lines, report
+
+
+def sources(exe, exact=None):
+    """((client-exact's exe, its map), None) to derive exe's file from, or (None, why there is none)."""
+    exact_exe, exact_map = exact or exact_paths()
+    beside = os.path.splitext(exe)[0] + '.map'
+    if os.path.isfile(beside):
+        if os.path.basename(exe).lower() != 'client-exact.exe':
+            return None, 'another build of ours (a map beside it): it writes its own state log or none (C-STA-4)'
+        exact_exe, exact_map = exe, beside
+    for p in (exe, exact_exe, exact_map):
+        if not os.path.isfile(p):
+            return None, f'missing: {p}'
+    return (exact_exe, exact_map), None
 
 
 def derive(exe, cache_dir=CACHE_DIR, exact=None):
     """(path of the hook's file for exe, report lines); the path is None when there is none. Cached by the exe's,
     the map's and this tool's SHA-256."""
-    exact_exe, exact_map = exact or exact_paths()
-    beside = os.path.splitext(exe)[0] + '.map'
-    if os.path.isfile(beside):
-        if os.path.basename(exe).lower() != 'client-exact.exe':
-            return None, ['another build of ours (a map beside it): it writes its own state log or none (C-STA-4)']
-        exact_exe, exact_map = exe, beside
-    for p in (exe, exact_exe, exact_map):
-        if not os.path.isfile(p):
-            return None, [f'missing: {p}']
+    got, why = sources(exe, exact)
+    if not got:
+        return None, [why]
+    exact_exe, exact_map = got
     key = hashlib.sha256(':'.join((sha256_file(exe), sha256_file(exact_map), sha256_file(exact_exe),
                                    sha256_file(os.path.abspath(__file__)))).encode()).hexdigest()[:24]
     path = os.path.join(cache_dir, f'{key}.txt')
@@ -284,7 +397,16 @@ def derive(exe, cache_dir=CACHE_DIR, exact=None):
     tmp = f'{path}.{os.getpid()}.tmp'
     with open(tmp, 'w', encoding='ascii', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except OSError:     # another run wrote it at the same moment (Windows refuses a replace of a file being read)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if not os.path.isfile(path):
+            raise
+        return path, report + ['written by another run at the same time']
     return path, report
 
 
@@ -323,11 +445,11 @@ def main(argv=None):
     a = ap.parse_args(argv)
     exe = a.exe or _retail_exe()
     if a.cmd == 'show':
-        exact_exe, exact_map = exact_paths()
-        beside = os.path.splitext(exe)[0] + '.map'
-        if os.path.isfile(beside) and os.path.basename(exe).lower() == 'client-exact.exe':
-            exact_exe, exact_map = exe, beside
-        lines, report = build(exe, exact_exe, exact_map)
+        got, why = sources(exe)
+        if not got:
+            print(why)
+            return 1
+        lines, report = build(exe, *got)
         print('\n'.join(report))
         return 0 if lines else 1
     path, report = derive(exe)

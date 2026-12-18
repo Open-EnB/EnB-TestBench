@@ -1019,12 +1019,12 @@ static HMODULE Real = 0;
 static char Line[4096];
 static int Len = 0;
 typedef unsigned long (__stdcall *FrameFn)(void);
-static FrameFn Frame = 0;
+static FrameFn volatile Frame = 0;     /* published after AudioItem (Frame_Look) */
 /* d3d8shot's D3d8shot_Audio_Item: each audio item (C-AUD-4: open, start, stop, end, pause, resume, close) with its
    frame, the retail state hook's "audio" (d3d8shot_state.c); looked up beside D3d8shot_Frame, absent in older proxies */
 typedef void (__stdcall *AudioItemFn)(unsigned long);
-static AudioItemFn AudioItem = 0;
-static int FrameState = 0;          /* 0 look again, 1 found, 2 d3d8.dll has no such export */
+static AudioItemFn volatile AudioItem = 0;
+static volatile int FrameState = 0; /* 0 look again, 1 found, 2 d3d8.dll has no such export */
 
 static void Put(const char *s)
 {
@@ -1106,9 +1106,15 @@ static void Frame_Look(void)
     d3d = GetModuleHandleA("d3d8.dll");
     if (!d3d)
         return;
-    Frame = (FrameFn)GetProcAddress(d3d, "D3d8shot_Frame");
-    AudioItem = (AudioItemFn)GetProcAddress(d3d, "D3d8shot_Audio_Item");
-    FrameState = Frame ? 1 : 2;
+    /* any thread, unlocked (Virt_Units too): each pointer is the same whoever looks it up, and AudioItem is published
+       before Frame, so Line_Start (which tests Frame) never sees Frame without AudioItem; FrameState last. The proxy's
+       export initialises its own lock on its first call, so a d3d8.dll still in its DllMain is no problem */
+    {
+        FrameFn f = (FrameFn)GetProcAddress(d3d, "D3d8shot_Frame");
+        AudioItem = (AudioItemFn)GetProcAddress(d3d, "D3d8shot_Audio_Item");
+        Frame = f;
+        FrameState = f ? 1 : 2;
+    }
 }
 
 static void Check_Virtual_Audio(void)
@@ -1166,11 +1172,12 @@ static void Line_Start(const char *ev, unsigned long index)
     Put(b);
     if (Frame) {
         unsigned long f = Frame();
+        AudioItemFn item = AudioItem;
         sprintf(b, ",\"f\":%lu", f);
         Put(b);
-        if (AudioItem && (!strcmp(ev, "open") || !strcmp(ev, "start") || !strcmp(ev, "stop") || !strcmp(ev, "end")
+        if (item && (!strcmp(ev, "open") || !strcmp(ev, "start") || !strcmp(ev, "stop") || !strcmp(ev, "end")
                           || !strcmp(ev, "pause") || !strcmp(ev, "resume") || !strcmp(ev, "close")))
-            AudioItem(f);
+            item(f);
     }
     Kv_S("ev", ev);
 }

@@ -27,8 +27,9 @@
 **           in ObjectList (257 buckets at +0x38: key % 257; a node's key +0x14, flags +0x18 with bit 1 the last of
 **           its bucket, next +0x04, record +0x10; Get_Avatar's own walk) with a RenderObject (+0xAC). pos and rot
 **           from its Transform (+0x1C, three rows of four floats: rot the 3x3, pos the fourth column), as bits. vel:
-**           (pos - the previous Present's pos) / (CurrentTime (+0x10BC) - the previous one's), x87 at the program's
-**           precision, as StateLog_Ship: 0 on a ship's first frame (another object, or after a null ship), the
+**           (pos - the previous Present's pos) / (the line's ms - the previous Present's), x87 at the program's
+**           precision and rounding (exceptions masked), as StateLog_Ship, which divides by ClientClass::CurrentTime
+**           (+0x10BC; equal to the lines' ms deltas on every ship frame of the default set, 31861): 0 on a ship's first frame (another object, or after a null ship), the
 **           previous vel when the time stood, 0 when a position is not finite or the time went back by 2^24 or more.
 **           Tracked at every Present while the hook is on, as the transitional client calls its source every frame
 **   target  MainView's cockpit (+0x1D0) -> scanner (+0xD4) -> object (+0x88) -> GameID (+0x90)
@@ -36,19 +37,23 @@
 **   windows the current view's InterfaceObjects (head +0x0C; a node's next +0x00, data +0x04) whose Active (+0x7C) is
 **           set, in list order (ViewClass::Process), each by its vtable's class
 **   focus   TextGadgetClass::_ActiveUI (S ActiveUI), else LeftStuckOn (S LeftStuckOn): its tooltip name (+0x24, a
-**           char *) or, without one, its vtable's class; null without either gadget
+**           char *) or, without one or with an empty one, its vtable's class; null without either gadget, or when
+**           a read of it faults
 **   cursor  the virtual input's cursor (D3D8SHOT_INPUT=1: In_Cursor, the client pixels the program's GetCursorPos
 **           and ScreenToClient give; (0, 0) until the first mouse message, C-INP-5); without the virtual input the
-**           real cursor in the device window's client pixels
+**           real cursor in the client pixels of the device's top-level window (the one CreateDevice got)
 **   audio   the audio log's items stamped with the frame (open, start, stop, end, pause, resume, close: mss32log.c
-**           calls D3d8shot_Audio_Item with each one's "f"); 0 without the audio log
+**           calls D3d8shot_Audio_Item with each one's "f"); 0 without the audio log. An item stamped with a frame
+**           after that frame's line was written (another thread, between this hook and the frame count's step) is
+**           noted in state_diag.txt: none in the default set's runs (every line equals audio.jsonl's count)
 **   rng     not written (C-STA-1's optional counts: retail's generators are not hooked; O-STA-3 NOT COMPARED)
 ** Strings as statelog_format.cpp writes them: '"' and '\' escaped, a byte below 0x20 or from 0x7F as \u00XX.
 **
 ** Only reads: no game function is called, nothing is written in the program. Every read goes through Sh_Get, under
-** __try with this thread marked so that Safe_Crash_Log leaves the fault alone; a field whose read faults, or whose
-** class no vtable names, is written null and noted in state_diag.txt (once per kind, the counts at detach). The x87
-** environment is saved and restored around the hook. Nothing is allocated after the first Present's load.
+** __try with this thread marked for that read only, so that Safe_Crash_Log leaves its fault alone; a field whose
+** read faults, or whose class no vtable names, is written null and noted in state_diag.txt (once per kind, the counts
+** at detach). The x87 state is saved whole (fnsave) and restored (frstor) around the hook. Nothing is allocated after
+** the first Present's load; a load that fails frees what it took.
 */
 
 #define SH_WINDOWS		512			/* statelog_format.h STATELOG_MAX_WINDOWS: a frame with more is not written */
@@ -68,8 +73,11 @@ static int				ShShipKnown = 0;
 static DWORD			ShShipObject = 0, ShShipTime = 0, ShShipPos[3], ShShipVel[3];
 /* the audio items by frame (D3d8shot_Audio_Item): a ring of 16 frames, each slot tagged with its frame */
 static CRITICAL_SECTION	ShAudioLock;
-static int				ShAudioReady = 0;
+static volatile LONG	ShAudioInit = 0;	/* 0 not yet, 1 being initialised, 2 ready (Sh_Audio_Ready) */
 static unsigned long	ShAudioFrame[16], ShAudioCount[16];
+static unsigned long	ShAudioWritten = 0;	/* the last frame whose line took its count */
+static long				ShAudioLate = 0, ShAudioLateNoted = 0;	/* items logged for a frame after its line */
+static unsigned long	ShAudioLateFrame = 0;
 /* the line being built */
 static char				ShBuf[STATE_MAX + 1];
 static int				ShLen = 0, ShOver = 0;
@@ -89,11 +97,13 @@ static int Sh_Get(DWORD addr, void *out, int n)
 {
 	int ok = 1;
 	if (addr < 0x10000 || addr > 0x7FFF0000) { ShBad = 1; return 0; }
+	ShGuard = GetCurrentThreadId();		/* Safe_Crash_Log leaves this read's fault alone, and only this read's */
 	__try {
 		memcpy(out, (const void *)addr, n);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		ok = 0;
 	}
+	ShGuard = 0;
 	if (!ok) { ShBad = 1; ShFaults++; }
 	return ok;
 }
@@ -134,14 +144,16 @@ static const char *Sh_Class(DWORD object)
 /* a vtable slot's answer, read from its code: 1 'mov eax, ecx; ret' (the object), 0 'xor eax, eax; ret', -1 else */
 static int Sh_Self(DWORD object, int slot)
 {
-	DWORD at = Sh_D(Sh_D(object) + 4 * slot);
-	unsigned char c[5];
+	DWORD at = Sh_D(Sh_D(object) + 4 * slot), rel;
+	unsigned char c[3];
 	int hops;
 	for (hops = 0; hops < 4; hops++) {
-		if (!Sh_Get(at, c, 5)) return -1;
+		if (!Sh_Get(at, c, 1)) return -1;
 		if (c[0] != 0xE9) break;
-		at = at + 5 + *(DWORD *)(c + 1);		/* an incremental-link thunk */
+		if (!Sh_Get(at + 1, &rel, 4)) return -1;
+		at = at + 5 + rel;		/* an incremental-link thunk */
 	}
+	if (!Sh_Get(at, c, 3)) return -1;		/* the 3-byte answers below: no read past them */
 	if (c[0] == 0x8B && c[1] == 0xC1 && c[2] == 0xC3) return 1;
 	if (c[0] == 0x33 && c[1] == 0xC0 && c[2] == 0xC3) return 0;
 	return -1;
@@ -261,7 +273,7 @@ static void Sh_Ship_Field(DWORD client, int write)
 		for (c = 0; c < 3; c++) rot[r * 3 + c] = m[r * 4 + c];
 		pos[r] = m[r * 4 + 3];
 	}
-	Sh_Ship(avatar, pos, Sh_D(client + 0x10BC), vel);
+	Sh_Ship(avatar, pos, (DWORD)StateMs, vel);	/* the line's own ms: vel = (pos - pos') / (ms - ms') */
 	if (!write) return;
 	Sh_Put("{\"pos\":");
 	Sh_Floats(pos, 3);
@@ -289,26 +301,39 @@ static void Sh_Windows(DWORD view)
 	if (n > SH_WINDOWS) ShOver = 1;
 }
 
-/* the focused gadget: its tooltip name, else its class */
+/* the focused gadget: its tooltip name, else (none, or an empty one) its class; null on any fault */
 static void Sh_Focus(void)
 {
-	DWORD kb = Sh_D(ShActiveUI), held = Sh_D(ShLeftStuckOn), g = kb ? kb : held, tip;
+	DWORD kb, held, g, tip;
 	char text[SH_TEXT + 1];
+	const char *name;
 	int i;
+	ShBad = 0;
+	kb = Sh_D(ShActiveUI);
+	held = Sh_D(ShLeftStuckOn);
+	g = kb ? kb : held;
+	if (ShBad) goto fault;
 	if (!g) { Sh_Put("null"); return; }
 	tip = Sh_D(g + 0x24);
+	if (ShBad) goto fault;
 	if (tip) {
 		for (i = 0; i < SH_TEXT && Sh_Get(tip + i, text + i, 1) && text[i]; i++) ;
+		if (ShBad) goto fault;
 		if (i == SH_TEXT) Sh_Note(0x04, "state hook: a tooltip name over %s characters: cut\n", "256");
 		text[i] = 0;
-		Sh_Str(text);
-		return;
+		if (text[0]) {
+			Sh_Str(text);
+			return;
+		}
 	}
-	{
-		const char *name = Sh_Class(g);
-		if (!name) Sh_Note(0x08, "state hook: a focused gadget whose vtable the file does not name: null%s\n", "");
-		Sh_Name(name);
-	}
+	name = Sh_Class(g);
+	if (ShBad) goto fault;
+	if (!name) Sh_Note(0x08, "state hook: a focused gadget whose vtable the file does not name: null%s\n", "");
+	Sh_Name(name);
+	return;
+fault:
+	Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
+	Sh_Name(NULL);
 }
 
 static void Sh_Cursor(void)
@@ -318,41 +343,75 @@ static void Sh_Cursor(void)
 	if (In_On) {
 		p = In_Cursor;
 	} else {
-		HWND w = In_Device_Window ? In_Device_Window : TitleWindow;
+		HWND w = ShDeviceWindow;
+		if (w) {		/* the top-level window, as In_Device takes it */
+			typedef HWND (WINAPI *GetAncestorType)(HWND, UINT);
+			GetAncestorType ancestor = (GetAncestorType)GetProcAddress(GetModuleHandleA("user32.dll"), "GetAncestor");
+			HWND root = ancestor ? ancestor(w, 2 /* GA_ROOT */) : NULL;
+			if (root) w = root;
+		}
 		if (!GetCursorPos(&p) || !w || !ScreenToClient(w, &p)) p.x = p.y = 0;
 	}
 	sprintf(b, "\"cursor\":[%ld,%ld]", (long)p.x, (long)p.y);
 	Sh_Put(b);
 }
 
+/* the audio count's lock, initialised once by whichever thread comes first: mss32log may find d3d8.dll loaded and call
+   before its DllMain ran (GetModuleHandleA sees a module the loader is still initialising) */
+static int Sh_Audio_Ready(void)
+{
+	if (ShAudioInit == 2) return 1;
+	if (InterlockedCompareExchange((PVOID *)&ShAudioInit, (PVOID)1, (PVOID)0) == (PVOID)0) {
+		InitializeCriticalSection(&ShAudioLock);
+		ShAudioInit = 2;
+		return 1;
+	}
+	while (ShAudioInit != 2) Sleep(0);		/* another thread is initialising it now: microseconds */
+	return 1;
+}
+
+/* frame's count, for its line (main thread, before frame point frame begins); an item logged for it later is late */
 static unsigned long Sh_Audio(unsigned long frame)
 {
 	unsigned long n = 0;
-	if (!ShAudioReady) return 0;
+	long late;
+	Sh_Audio_Ready();
 	EnterCriticalSection(&ShAudioLock);
 	if (ShAudioFrame[frame & 15] == frame) n = ShAudioCount[frame & 15];
+	ShAudioWritten = frame;
+	late = ShAudioLate;
 	LeaveCriticalSection(&ShAudioLock);
+	if (late != ShAudioLateNoted) {
+		char b[64];
+		ShAudioLateNoted = late;
+		sprintf(b, "%lu (%ld so far)", ShAudioLateFrame, late);
+		Sh_Note(0x800, "state hook: an audio item logged for frame %s after the frame's line: its \"audio\" is short "
+			"of the audio log's\n", b);
+	}
 	return n;
 }
 
 /* the audio log's item stamped frame (mss32log.c, any thread). Exported by name (run_reference.py's .def) */
 void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 {
-	if (!ShAudioReady) return;
+	Sh_Audio_Ready();
 	EnterCriticalSection(&ShAudioLock);
 	if (ShAudioFrame[frame & 15] != frame) {
 		ShAudioFrame[frame & 15] = frame;
 		ShAudioCount[frame & 15] = 0;
 	}
 	ShAudioCount[frame & 15]++;
+	if (ShAudioWritten && frame <= ShAudioWritten) {
+		if (!ShAudioLate) ShAudioLateFrame = frame;
+		ShAudioLate++;
+	}
 	LeaveCriticalSection(&ShAudioLock);
 }
 
-/* DllMain: the audio count's lock, before any thread can log a Miles call */
+/* DllMain: the audio count's lock, before any thread can log a Miles call (Sh_Audio_Ready covers the earlier ones) */
 static void Sh_Attach(void)
 {
-	InitializeCriticalSection(&ShAudioLock);
-	ShAudioReady = 1;
+	Sh_Audio_Ready();
 }
 
 static int Sh_Env(const char *name)
@@ -362,12 +421,24 @@ static int Sh_Env(const char *name)
 }
 
 /* the first Present: on or off, the file read */
+/* the vtable table, freed (a load that fails leaves nothing behind) */
+static void Sh_Free(void)
+{
+	int i;
+	for (i = 0; i < ShVtCount; i++) free(ShVtName[i]);
+	free(ShVt);
+	free(ShVtName);
+	ShVt = NULL;
+	ShVtName = NULL;
+	ShVtCount = 0;
+}
+
 static void Sh_Load(void)
 {
 	char path[MAX_PATH], line[512], name[400];
 	DWORD got, a, stamp = 0, size = 0;
 	FILE *f;
-	int cap = 0, header = 0, pe = 0;
+	int cap = 0, header = 0, pe = 0, oom = 0;
 	unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
 	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
 	ShState = -1;
@@ -382,7 +453,7 @@ static void Sh_Load(void)
 		Sh_Note(0x10, "state hook: off (%s can't be read)\n", path);
 		return;
 	}
-	while (fgets(line, sizeof(line), f)) {
+	while (!oom && fgets(line, sizeof(line), f)) {
 		if (!header) {
 			header = strncmp(line, "# d3d8shot-statehook 1", 22) == 0;
 			if (!header) break;
@@ -398,28 +469,37 @@ static void Sh_Load(void)
 			if (ShVtCount == cap) {
 				int c2 = cap ? cap * 2 : 1024;
 				DWORD *v = (DWORD *)realloc(ShVt, c2 * sizeof(DWORD));
-				char **s = v ? (char **)realloc(ShVtName, c2 * sizeof(char *)) : NULL;
+				char **s;
 				if (v) ShVt = v;
-				if (!v || !s) break;
-				ShVtName = s;
+				s = v ? (char **)realloc(ShVtName, c2 * sizeof(char *)) : NULL;
+				if (s) ShVtName = s;
+				if (!v || !s) { oom = 1; break; }
 				cap = c2;
 			}
 			ShVt[ShVtCount] = a;
-			ShVtName[ShVtCount] = _strdup(name);
-			if (ShVtName[ShVtCount]) ShVtCount++;
+			if (!(ShVtName[ShVtCount] = _strdup(name))) { oom = 1; break; }
+			ShVtCount++;
 		}
 	}
 	fclose(f);
+	if (oom) {
+		Sh_Free();
+		Sh_Note(0x10, "state hook: off (no memory for the vtables of %s)\n", path);
+		return;
+	}
 	if (!header || !pe || !ShKernel || !ShActiveUI || !ShLeftStuckOn) {
+		Sh_Free();
 		Sh_Note(0x10, "state hook: off (%s is not this exe's: no header, another exe's 'pe' line, or a static "
 			"missing)\n", path);
 		return;
 	}
 	{	/* sorted by address, for Sh_Class */
-		int *order = (int *)malloc(ShVtCount * sizeof(int)), i;
-		DWORD *v = (DWORD *)malloc(ShVtCount * sizeof(DWORD));
-		char **s = (char **)malloc(ShVtCount * sizeof(char *));
+		int *order = (int *)malloc((ShVtCount + 1) * sizeof(int)), i;
+		DWORD *v = (DWORD *)malloc((ShVtCount + 1) * sizeof(DWORD));
+		char **s = (char **)malloc((ShVtCount + 1) * sizeof(char *));
 		if (!order || !v || !s) {
+			free(order); free(v); free(s);
+			Sh_Free();
 			Sh_Note(0x10, "state hook: off (no memory for the vtables)%s\n", "");
 			return;
 		}
@@ -442,7 +522,8 @@ static void Sh_Present(void)
 	DWORD kernel, task, login = 0, game = 0, client = 0, view = 0;
 	const char *taskname = "none", *viewname = "none";
 	char b[64];
-	unsigned char fpu[28];
+	unsigned char fpu[108];
+	WORD cw;
 	if (ShState == 0) Sh_Load();
 	if (ShState != 1) return;
 	if (ShExternal) {
@@ -451,9 +532,12 @@ static void Sh_Present(void)
 		return;
 	}
 	write = StateReady && StateFrame == f;
-	__asm fnstenv fpu				/* the program's x87 environment (fnstenv masks every exception after) */
-	__asm fldcw word ptr [fpu]		/* its own control word again: the vel arithmetic at its precision */
-	ShGuard = GetCurrentThreadId();
+	/* the program's whole x87 state (registers, status flags, control word; fnsave then initialises the FPU), and
+	   its control word again with every exception masked: the vel arithmetic at the program's precision and
+	   rounding, and no exception it could raise */
+	__asm fnsave fpu
+	cw = (WORD)(*(WORD *)fpu | 0x3F);
+	__asm fldcw cw
 	ShBad = 0;
 	ShLen = 0;
 	ShOver = 0;
@@ -534,21 +618,20 @@ static void Sh_Present(void)
 		Sh_Put("],\"focus\":");
 		ShBad = 0;
 		Sh_Focus();
-		if (bad || ShBad) Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
+		if (bad) Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
 		Sh_Put(",");
 		Sh_Cursor();
 		sprintf(b, "},\"audio\":%lu}", Sh_Audio((unsigned long)f));
 		Sh_Put(b);
 	}
-	ShGuard = 0;
-	__asm fldenv fpu
+	__asm frstor fpu
 	if (!write) return;
 	if (ShOver) {
 		Sh_Note(0x400, "state hook: a frame over 16384 characters or 512 windows: not written%s\n", "");
 		return;
 	}
 	ShBuf[ShLen] = 0;
-	ShCalling = 1;
+	ShCalling = GetCurrentThreadId();
 	D3D8Shot_State(ShBuf);
 	ShCalling = 0;
 	ShLines++;
