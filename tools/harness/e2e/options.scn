@@ -6,7 +6,7 @@ include _login
 click gadget hud.options
 expect-event proxy '^input: replayed mouse 0x202 at 176, 933'
 # the main page's Unknown_54 (0x5CE350) loads its model 'opt01a' with 'fa_opt01a.ini' (the proxy's file-open log)
-expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot options_open
 click gadget hud.options

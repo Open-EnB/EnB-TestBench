@@ -6,33 +6,33 @@ name: the options window's pages (ui_option_main.cpp's buttons): Interface, Grap
 timeout: 400
 include _login
 click gadget hud.options
-expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optmain.interface
-expect-event proxy 'fa_opt04a-interface\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-interface\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot options_interface
 click gadget optslider.cancel
-expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optmain.graphics
-expect-event proxy 'fa_opt04a-graphics\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-graphics\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot options_graphics
 click gadget optslider.cancel
-expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optmain.sound
-expect-event proxy 'fa_opt04a-sound\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-sound\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot options_sound
 click gadget optslider.cancel
-expect-event proxy 'fa_opt01a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optmain.fonts
-expect-event proxy 'fc_option_font\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot options_fonts
 click gadget optfont.cancel
-expect-event proxy 'fc_option_font\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15

@@ -415,5 +415,69 @@ class TestContent(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(d, 'cache.json')))
 
 
+
+class TestLive(unittest.TestCase):
+    """Translator(live=True) and Live: each load / write line given at the line that makes it final, the same lines
+    and frames as the batch translation."""
+
+    def lines(self):
+        return ([opn('..\\data\\client\\mixfiles\\global.th6', frame=1)]
+                + probes('a.ini', frame=2, found=5) + [opn('..\\data\\client\\ini\\a.ini', frame=3)]
+                + probes('t.dds', frame=4, kind='l', n=14)
+                + probes('m.w3d', frame=4)                                  # the main thread's walk, missing
+                + [opn('..\\data\\client\\mixfiles\\m.mix', frame=5, kind='l'),
+                   opn('..\\data\\client\\mixfiles\\m.mix', frame=5, kind='l')]
+                + [opn('..\\data\\client\\output\\p_options.ini', frame=6, access='W')]
+                + probes('x.ini', frame=7, n=3)                             # a partial walk: closed by the next open
+                + [opn('tutorial.dat', frame=8, res='failed')])
+
+    def test_live_lines_at_resolution(self):
+        parsed = [(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in self.lines())]
+        t = le.Translator(live=True)
+        at = []                                     # (index of the line that made it final, frame, line)
+        for i, (f, k, text) in enumerate(parsed):
+            for fr, kind, line in t.feed(f, k, text):
+                at.append((i, fr, line))
+        at += [(len(parsed), fr, line) for fr, _, line in t.finish()]
+        batch = [(f, x) for f, _, x in le.translate_lines(parsed, None, None, 'drop') if le.parse_event(x)]
+        self.assertEqual([(f, x) for _, f, x in at], batch)
+        first = {line: i for i, _, line in reversed(at)}
+        self.assertEqual(first['load: a.ini = ok data:client\\ini\\a.ini ? ?'], 1 + 5)         # its `= ok` probe
+        self.assertEqual(first['load: m.w3d = missing'], 1 + 6 + 1 + 14 + 14)                    # its 15th probe
+        self.assertEqual(first['load: t.dds = ok mix:client\\mixfiles\\m.mix ? ?'], 1 + 6 + 1 + 14 + 15)
+        self.assertEqual(first['write: data:client\\output\\p_options.ini = ok'], 1 + 6 + 1 + 14 + 15 + 2)
+        self.assertEqual(first['load: x.ini = missing'], len(parsed) - 1)    # given when tutorial.dat ends it
+        self.assertEqual(first['load: tutorial.dat = missing'], len(parsed) - 1)
+
+    def test_live_binding(self):
+        live = le.Live()
+        out = []
+        for f, k, text in [(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in probes('a.ini', found=5))]:
+            out += live.feed(f, k, text)
+        self.assertEqual([x for _, _, x in out], ['load: a.ini = ok data:client\\ini\\a.ini ? ?'])
+        # a client's own line is not derived from and does not switch the binding: the caller decides (e2e.Events)
+        self.assertEqual(live.feed(5, 't', 'load: x.mp3 = ok data:x.mp3 1 0123456789abcdef'), [])
+        self.assertEqual(live.binding, 'derived')
+        live.to_logged(5, 'load: a.ini = ok data:client\\ini\\a.ini 1 0123456789abcdef')
+        self.assertEqual((live.binding, live.logged_at[0]), ('logged', 5))
+        later = [(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in probes('b.ini', found=5))]
+        self.assertEqual([x for f, k, t in later for x in live.feed(f, k, t)], [])
+        self.assertIn('binding (b)', live.summary())
+
+    def test_live_bounded_and_summary(self):
+        """live: no line or lookup kept (bounded memory); the summary reports a failing anomaly apart from `!abs`"""
+        live = le.Live()
+        lines = (probes('x.ini', frame=1, n=3) + [opn('C:\\other\\cfg.ini', frame=2)]   # !missing-partial, !abs
+                 + probes('a.ini', frame=3, found=5))
+        for f, k, text in [(int(f), k, t) for f, k, t in (le._STAMP.match(l).groups() for l in lines)]:
+            live.feed(f, k, text)
+        self.assertEqual((live.translator.out, live.report.lookups), ([], []))
+        self.assertEqual([(f, c) for f, _, c, _ in live.report.anomaly_list], [(1, '!missing-partial'), (2, '!abs')])
+        text = live.summary()
+        self.assertIn("ANOMALIES {'!missing-partial': 1}", text)
+        self.assertIn("reported {'!abs': 1}", text)
+        self.assertNotIn("'!abs': 1} (lookups", text)
+
+
 if __name__ == '__main__':
     unittest.main()

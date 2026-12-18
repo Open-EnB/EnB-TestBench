@@ -13,8 +13,12 @@ for SIZE, HASH and the archive indexes.
      and transitional against retail on default.
   c. every mix load's NAME (basename, case-insensitive) is an entry of the archive it opened.
   d. every lookup with no open (`= missing`), classified.
-  e. the scenarios' proxy patterns that match CreateFileA lines: each one's load / write rewrite matches at the
-     same frames in every stored run.
+  e. the scenarios' file patterns: each of the 33 patterns (95 steps) that matched CreateFileA lines before the
+     rewrite (OLD_PATTERNS, contract 1.1's form) and its load / write rewrite match at the same frames in every
+     stored run, and the scenarios now hold exactly the rewrites (no CreateFileA pattern left).
+  f. e2e's live derivation (loadevents.Live, which the scenarios' load patterns are matched against on a probe-line
+     run): fed each run's lines one at a time, it gives the batch translation's load and write lines, in the same
+     order and at the same frames (SIZE and HASH aside: e2e reads no game data).
 
 The exit status is 1 when a check fails: no runs, an empty group (a unit with fewer than 2 runs, no transitional or
 retail default run), no scenario folder, a changed active frame, a self-exact difference, a `!` anomaly, a missing
@@ -36,6 +40,44 @@ import e2e  # noqa: E402
 import machine  # noqa: E402
 
 _SCN_PAT = re.compile(r"proxy '([^']*)'")
+
+# the scenarios' file patterns before the rewrite onto load lines (contract 1.1: they matched CreateFileA lines),
+# with their steps; check e: each rewrite() matches where it did, and the scenarios hold the rewrites
+OLD_PATTERNS = {
+    '(?i)fa_jweb00\\.ini", R, disposition 3\\) = ok': 1,
+    'AMDEFAULTSKEL\\.ABANIM00-46': 2,
+    'cht01\\.ini", R, disposition 3\\) = ok': 5,
+    'cht03\\.ini", R, disposition 3\\) = ok': 1,
+    'fa_ce02a\\.ini': 3,
+    'fa_fe01a\\.ini': 1,
+    'fa_hsi01a\\.ini", R, disposition 3\\) = ok': 11,
+    'fa_hsi02a\\.ini", R, disposition 3\\) = ok': 3,
+    'fa_hsi03a\\.ini", R, disposition 3\\) = ok': 1,
+    'fa_hsi04a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_log00a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_opt01a\\.ini': 1,
+    'fa_opt01a\\.ini", R, disposition 3\\) = ok': 6,
+    'fa_opt02a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_opt03a-chat\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_opt04a-graphics\\.ini", R, disposition 3\\) = ok': 3,
+    'fa_opt04a-interface\\.ini", R, disposition 3\\) = ok': 3,
+    'fa_opt04a-sound\\.ini", R, disposition 3\\) = ok': 3,
+    'fa_opt06a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_tsi25a\\.ini", R, disposition 3\\) = ok': 4,
+    'fa_tsi27a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_tsi28a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_tsi29a\\.ini", R, disposition 3\\) = ok': 2,
+    'fa_tsi36a\\.ini", R, disposition 3\\) = ok': 1,
+    'fc_jweb01\\.ini", R, disposition 3\\) = ok': 12,
+    'fc_map_load00': 1,
+    'fc_option_font\\.ini", R, disposition 3\\) = ok': 4,
+    'ini.fc_map_load00[.]ini.*= ok': 6,
+    'mixfile_sound_01\\.mix': 1,
+    'opt06a\\.ini", R, disposition 3\\) = ok': 2,
+    'player117440576_options\\.ini': 1,
+    'player\\d+_options\\.ini", W': 2,
+    'slash_commands\\.ini", R, disposition 3\\) = ok': 1,
+}
 
 
 def counted(frame, kind, text):
@@ -264,14 +306,16 @@ def main(argv=None):
     if not os.path.isdir(os.path.join(HERE, 'e2e')):
         failed.append('no scenario folder')
     pats = scenario_patterns()
+    left = sorted(p for p in pats if p in OLD_PATTERNS or (not re.match(r'(\(\?i\))?\^', p)
+                                                           and re.search(r'disposition|\.ini|\.mix|ABANIM|CreateFile', p)))
+    if left:
+        failed.append(f'scenario patterns on CreateFileA lines: {left}')
     nsteps, npats = 0, 0
-    for pat, where in sorted(pats.items()):
+    for pat, steps in sorted(OLD_PATTERNS.items()):
         rx = re.compile(pat)
         hits = [r for r in runs if any(rx.search(t) for _, _, t in orig[r] if t.startswith('CreateFileA('))]
-        if not hits and not re.search(r'disposition|\\\.(ini|mix)|\.ini|\.mix|ABANIM', pat):
-            continue
         new = rewrite(pat)
-        nsteps += len(where)
+        nsteps += steps
         npats += 1
         same, differ = 0, []
         if new:
@@ -285,19 +329,52 @@ def main(argv=None):
                     same += 1
                 else:
                     differ.append(f'{os.path.relpath(r, args.store)}: only old {sorted(fa - fb)[:5]} only new {sorted(fb - fa)[:5]}')
+        held = len(pats.get(new, ())) if new else 0
         other = sum(1 for r in runs for _, _, t in orig[r] if not t.startswith('CreateFileA(') and rx.search(t))
-        print(f'  {len(where):2} steps  {pat!r} -> {new!r}: runs with matches {len(hits)}, same frames {same}, '
-              f'differ {len(differ)}' + (f', also matches {other} non-CreateFileA lines' if other else ''))
+        print(f'  {steps:2} steps  {pat!r} -> {new!r}: runs with matches {len(hits)}, same frames {same}, '
+              f'differ {len(differ)}; steps holding the rewrite {held}'
+              + (f', also matches {other} non-CreateFileA lines' if other else ''))
         for d in differ[:5]:
             print(f'      {d}')
         if differ or not new:
             failed.append(f'scenario pattern {pat!r}')
-    print(f'  {npats} patterns, {nsteps} steps')
+    new_steps = sum(len(pats.get(n, ())) for n in {rewrite(p) for p in OLD_PATTERNS})
+    print(f'  {npats} patterns, {nsteps} steps; the scenarios hold the rewrites in {new_steps} steps')
+    if new_steps != nsteps:
+        failed.append(f'the scenarios hold the rewrites in {new_steps} steps, not {nsteps}')
+
+    # f. e2e's live derivation
+    print('\n## f. live derivation (e2e: loadevents.Live)')
+    bad = 0
+    for r in runs:
+        live = le.Live(le.run_roots(r, content))
+        got = []
+        for fr, k, t in orig[r]:
+            got += live.feed(fr, k, t)
+        got += live.translator.finish()
+        want = [(fr, k, t) for fr, k, t in trans[r] if le.parse_event(t) is not None]
+        got_k = [(fr, k, no_content(t)) for fr, k, t in got]
+        want_k = [(fr, k, no_content(t)) for fr, k, t in want]
+        if got_k != want_k or live.binding != 'derived':
+            bad += 1
+            i = next((i for i, (x, y) in enumerate(zip(got_k, want_k)) if x != y), min(len(got_k), len(want_k)))
+            print(f'  DIFF {os.path.relpath(r, args.store)}: line {i} live {got_k[i:i + 1]} batch {want_k[i:i + 1]}')
+    print(f'  {len(runs) - bad} of {len(runs)} runs: the live lines are the batch lines, order and frames')
+    if bad:
+        failed.append(f'live derivation differs in {bad} runs')
     print('\n## verdict')
     for f in failed:
         print(f'  FAIL: {f}')
     print('  FAIL' if failed else '  every check holds')
     return 1 if failed else 0
+
+
+def no_content(text):
+    """A load line without SIZE and HASH (e2e's live derivation reads no game data: `? ?`)."""
+    e = le.parse_event(text)
+    if e and e['ev'] == 'load' and e['ok']:
+        return f'load: {e["name"]} = ok {e["src"]}'
+    return text
 
 
 def per_frame_count(events):

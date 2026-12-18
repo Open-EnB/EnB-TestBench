@@ -126,7 +126,7 @@ move 1000,880
 wait-quiet proxy 0.5 within 10
 pose
 shot room3_web
-click 631,614 until proxy '(?i)fa_jweb00\.ini", R, disposition 3\) = ok' every 2 within 20
+click 631,614 until proxy '(?i)^load: .*fa_jweb00\.ini = ok ' every 2 within 20
 wait-quiet proxy 2.0 within 30
 shot term_web
 click 1259,215

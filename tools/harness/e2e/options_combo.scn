@@ -4,37 +4,37 @@ name: the chat panel's Options tab: Interface, Graphics, Sound and Chat Font pic
 # (ui_option_font.cpp). Control is _wip_option_control's; Credits (the pop-up browser) is browser_credits'.
 timeout: 400
 include _login
-expect-no proxy 'fa_opt01a\.ini'
+expect-no proxy '^load: .*fa_opt01a\.ini = '
 click gadget chat.tab.options
 alive 0.5
 click gadget options.interface
-expect-event proxy 'fa_opt04a-interface\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-interface\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot combo_interface
 click gadget optslider.cancel
-expect-event proxy 'fa_opt04a-interface\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-interface\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.options
 alive 0.5
 click gadget options.graphics
-expect-event proxy 'fa_opt04a-graphics\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-graphics\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optslider.cancel
-expect-event proxy 'fa_opt04a-graphics\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-graphics\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.options
 alive 0.5
 click gadget options.sound
-expect-event proxy 'fa_opt04a-sound\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-sound\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optslider.cancel
-expect-event proxy 'fa_opt04a-sound\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt04a-sound\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.options
 alive 0.5
 click gadget options.chatfont
-expect-event proxy 'fc_option_font\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget optfont.cancel
-expect-event proxy 'fc_option_font\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15

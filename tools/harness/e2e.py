@@ -993,8 +993,12 @@ class GateRows:
 
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
-    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None):
+    def __init__(self, files, clock=time.time, log=None, window=4096, frame=None, roots=()):
         self.files = dict(files)                # source -> path
+        # the proxy's load events (contract 1.2 section 9.1) for the scenarios' file patterns: derived from its
+        # CreateFileA lines as they are read (loadevents.Live; binding (a)), or the client's own (binding (b)), from
+        # the switch file_events below decides (the one decision: Live follows it, to_logged)
+        self.loads = loadevents.Live(roots)
         # frame-scheduled runs (framesched.py): frame() the client's frame now; each line's frame (the proxy's from its
         # '@N' stamp, another source's the frame it was read at), per source for wait-quiet, and the stable lines'
         self.frame_fn = frame
@@ -1110,7 +1114,9 @@ class Events:
                         *done, self.part[src] = text.split('\n')
                         now = self.clock() - self.t0
                         kept = False
+                        derived = []
                         for l in done:
+                            self._derived(now, src, derived)
                             l = l.rstrip('\r')
                             self._frame = self.frame_fn() if self.frame_fn else 0
                             if src == 'proxy':      # d3d8shot.log: '%10lu ' (GetTickCount) before each line
@@ -1120,7 +1126,7 @@ class Events:
                                     self._frame = int(m.group(1))
                                     realtime = m.group(2) in REALTIME_THREADS
                                 l = re.sub(r'^\s*\d+ (?:@\d+(?:/[a-z])? )?', '', l, count=1)
-                                if _OWN_OPEN.match(l):
+                                if _OWN_OPEN.match(l):      # the harness's open, never the client's: not derived
                                     continue
                                 if self.frame_fn and _STABLE_LINE.match(l):
                                     self.stable_frames.append(self._frame)
@@ -1130,8 +1136,12 @@ class Events:
                                 # varies run to run, and so would the frame binding (b) begins at
                                 if self.file_events == 'probes' and not realtime and _file_event(l):
                                     self.file_events, self.file_events_at = 'load', (self._frame, l)
+                                    self.loads.to_logged(self._frame, l)
                                     if self.on_file_events:
                                         self.on_file_events(self._frame, l)
+                                # binding (a): its load and write lines, if this line made one final (loadevents.Live,
+                                # nothing from the switch above on): put after it (_derived)
+                                derived = self.loads.feed(self._frame, m.group(2) if m else None, l)
                                 probe = l.startswith('CreateFileA(')
                                 if self.file_events == 'load':
                                     # binding (b): the load events are the file layer (C-EVT-1, C-EVT-6). The
@@ -1164,6 +1174,7 @@ class Events:
                                 self.src_frames.setdefault(src, []).append(self._frame)
                             self._emit(now, src, l)
                             kept = True
+                        self._derived(now, src, derived)
                         if kept:
                             self.last[src] = now
                         if len(data) < _POLL_CHUNK:
@@ -1172,6 +1183,19 @@ class Events:
                 continue
         self._flush_log()
         return self.total
+
+    def _derived(self, now, src, derived):
+        """The load and write lines derived from the proxy line just read (binding (a); loadevents.Live), each at
+        its lookup's frame: events of the `proxy` source the scenarios' file patterns match (`^load: `, `^write: `),
+        never wait-quiet's activity (the CreateFileA lines they come from are that, as before) nor the newest line."""
+        if not derived:
+            return
+        frame = self._frame
+        for f, _, text in derived:
+            self._frame = f
+            self._emit(now, src, text)
+        derived.clear()
+        self._frame = frame
 
     def now(self):
         return self.clock() - self.t0
@@ -1385,7 +1409,8 @@ class Session:
             self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
                                                           extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
-                         frame=self.sched.frame if self.sched else None)
+                         frame=self.sched.frame if self.sched else None,
+                         roots=[('exe', self.inst.dir), ('data', os.path.join(os.path.dirname(self.inst.dir), 'Data'))])
         self.ev.on_file_events = self._note_file_events
         self.gate = GateRows(os.path.join(self.out, 'detnet_gate.txt'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
@@ -2354,6 +2379,7 @@ class Session:
             self.cp.guard_relaunch(self.inst.base, log=os.path.join(self.out, 'relaunch_guard.log'))
         self.cp.stop_listener(self.listener, self.inst, self.out if self.messages else None)
         self.ev.poll()
+        self.note(self.ev.loads.summary())
         self.ev.close()
         self.gate.close()
         if self.sched:

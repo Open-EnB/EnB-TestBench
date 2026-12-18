@@ -14,12 +14,12 @@ include _login
 click gadget chat.tab.help
 alive 0.5
 click gadget help.selfhelp
-expect-event proxy 'fc_jweb01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fc_jweb01\.ini = ok ' within 10
 wait-quiet proxy 2.0 within 30
 alive 3
 shot browser_selfhelp
 click gadget browser.close
-expect-event proxy 'fc_jweb01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fc_jweb01\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot browser_selfhelp_closed
 key 0xC0

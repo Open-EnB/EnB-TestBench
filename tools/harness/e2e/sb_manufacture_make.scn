@@ -82,7 +82,7 @@ click 1005,400 until antprox 'sent TALK_TREE' every 2 within 20
 wait-quiet proxy 1.0 within 20
 click 438,887
 wait-event antprox 'sent ITEM_BASE' within 20
-wait-event proxy 'fa_ce02a\.ini' within 40
+wait-event proxy '^load: .*fa_ce02a\.ini = ' within 40
 wait-quiet proxy 1.0 within 20
 click 136,600
 wait-quiet proxy 0.5 within 10

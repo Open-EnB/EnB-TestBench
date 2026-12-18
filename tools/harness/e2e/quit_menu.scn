@@ -4,9 +4,9 @@ name: the quit menu by Esc (control_keys.ini [Activate/Deactivate Quit], hard co
 timeout: 400
 include _login
 key 0x1B
-expect-event proxy 'fa_opt02a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt02a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot quit_menu
 click gadget quit.cancel
-expect-event proxy 'fa_opt02a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt02a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15

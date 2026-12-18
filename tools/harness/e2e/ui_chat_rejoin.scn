@@ -24,7 +24,7 @@ expect-event antprox '18 bytes(?::| on channel \d+ \|) [0-9a-f]{8}1d000000' with
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.channels
-expect-event proxy 'opt06a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*opt06a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click 572,347
 alive 0.5
@@ -57,7 +57,7 @@ wait-quiet proxy 1.0 within 15
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.channels
-expect-event proxy 'opt06a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*opt06a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click 572,347
 alive 0.5

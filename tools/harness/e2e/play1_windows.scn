@@ -69,7 +69,7 @@ expect-event proxy '^input: replayed mouse 0x205 at 480, 788'
 wait-quiet proxy 0.7 within 15
 shot w_equip_details
 key 0x49
-expect-event proxy 'player\d+_options\.ini", W'
+expect-event proxy '^write: .*player\d+_options\.ini = '
 wait-quiet proxy 0.7 within 15
 # O: [Cargo], the details of the first slot's item, closed with the window
 key 0x4F
@@ -81,7 +81,7 @@ expect-event proxy '^input: replayed mouse 0x205 at 56, 442'
 wait-quiet proxy 0.7 within 15
 shot w_cargo_details
 key 0x4F
-expect-event proxy 'player\d+_options\.ini", W'
+expect-event proxy '^write: .*player\d+_options\.ini = '
 wait-quiet proxy 0.7 within 15
 shot w_closed
 # The group window (TSI03A): the recording's PilotData names a member, Pehuo (GroupInfo.Members). A right-click on

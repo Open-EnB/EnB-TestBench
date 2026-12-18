@@ -222,10 +222,84 @@ class EventsTest(unittest.TestCase):
                     '  410680080 @197/t CreateFileA("c.mp3", R, disposition 3) = ok\n'
                     '  410680081 @198/r CreateFileA("d.wav", R, disposition 3) = ok\n')
         ev.poll()
-        self.assertEqual([x[2] for x in ev.lines], [f'CreateFileA("{n}", R, disposition 3) = ok'
-                                                    for n in ('a.dds', 'b.dds', 'c.mp3', 'd.wav')])
-        self.assertEqual(ev.line_frames, [195, 196, 197, 198])
-        self.assertEqual(ev.src_frames['proxy'], [195, 196, 198])
+        # each open (a direct one: no `.\\` probe before it) and, after it, its derived load line at its frame
+        want = []
+        for n in ('a.dds', 'b.dds', 'c.mp3', 'd.wav'):
+            want += [f'CreateFileA("{n}", R, disposition 3) = ok', f'load: {n} = ok exe:{n} ? ?']
+        self.assertEqual([x[2] for x in ev.lines], want)
+        self.assertEqual(ev.line_frames, [195, 195, 196, 196, 197, 197, 198, 198])
+        self.assertEqual(ev.src_frames['proxy'], [195, 196, 198])      # derived lines are no activity
+
+    @staticmethod
+    def _walk(name, frame, found=None, kind=''):
+        """retail's probe lines of one lookup: its walk up to `found` (a SEARCH index; None: all 15 failed)."""
+        import loadevents
+        k = '/' + kind if kind else ''
+        out = []
+        for i, e in enumerate(loadevents.SEARCH):
+            ok = i == found
+            out.append(f'  1 @{frame}{k} CreateFileA("{e}{name}", R, disposition 3) = {"ok" if ok else "failed"}\n')
+            if ok:
+                break
+        return ''.join(out)
+
+    def test_scenario_load_patterns_on_probe_lines(self):
+        """binding (a) (retail): the scenarios' load patterns match the derivation of the probe lines, at the frame
+        of the lookup's resolution, the line after the probe that resolved it; the loader's probes interleave by
+        thread kind"""
+        text = (self._walk('fa_hsi01a.ini', 40, found=5)
+                + '  1 @40 CreateFileA("..\\data\\client\\ini\\fa_hsi01a.ini", R, disposition 3) = ok\n'
+                + self._walk('AMDEFAULTSKEL.ABANIM00-46', 41) + self._walk('bg01.dds', 41, kind='l'))
+        ev, _, _ = self._stamps(text)
+        ev.poll()
+        loads = [(ev.line_frames[i], x[2]) for i, x in enumerate(ev.lines) if x[2].startswith('load: ')]
+        self.assertEqual(loads, [(40, 'load: fa_hsi01a.ini = ok data:client\\ini\\fa_hsi01a.ini ? ?'),
+                                 (41, 'load: AMDEFAULTSKEL.ABANIM00-46 = missing'), (41, 'load: bg01.dds = missing')])
+        i = next(i for i, x in enumerate(ev.lines) if x[2].startswith('load: fa_hsi01a'))
+        self.assertIn('client\\ini\\fa_hsi01a.ini", R, disposition 3) = ok', ev.lines[i - 1][2])
+        for pat in (r'^load: .*fa_hsi01a\.ini = ok ', r'^load: .*AMDEFAULTSKEL\.ABANIM00-46'):
+            self.assertIsNotNone(ev.find('proxy', re.compile(pat)), pat)
+        self.assertEqual(ev.loads.binding, 'derived')
+        self.assertEqual(ev.loads.report.anomalies(), {})
+        self.assertEqual(ev.src_frames['proxy'], [40] * 7 + [41] * 30)    # the probes, as before; no load line
+
+    def test_scenario_load_patterns_mix_and_write(self):
+        text = (self._walk('select.wav', 7)[:-1].rsplit('\n', 1)[0] + '\n'       # 14 failed probes
+                + '  1 @7 CreateFileA("..\\data\\client\\mixfiles\\mixfile_sound_01.mix", R, disposition 3) = ok\n'
+                + '  1 @7 CreateFileA("..\\data\\client\\mixfiles\\mixfile_sound_01.mix", R, disposition 3) = ok\n'
+                + '  1 @9 CreateFileA("..\\data\\client\\output\\player12_options.ini", W, disposition 2) = ok\n')
+        ev, _, _ = self._stamps(text)
+        ev.poll()
+        w = ev.watch('proxy', re.compile(r'^load: .* = ok mix:.*mixfile_sound_01\.mix '))
+        self.assertEqual(ev.frame_of(w.hit), 7)
+        self.assertEqual(w.hit[2], 'load: select.wav = ok mix:client\\mixfiles\\mixfile_sound_01.mix ? ?')
+        w = ev.watch('proxy', re.compile(r'^write: .*player\d+_options\.ini = '))
+        self.assertEqual((ev.frame_of(w.hit), w.hit[2]), (9, 'write: data:client\\output\\player12_options.ini = ok'))
+
+    def test_scenario_load_patterns_binding_b(self):
+        """binding (b): the client's own load lines; from the first, its probe lines are not derived"""
+        text = (self._walk('a.ini', 3, found=5) + '  1 @3 load: a.ini = ok data:client\\ini\\a.ini 4 0123456789abcdef\n'
+                + self._walk('b.ini', 4, found=5) + '  1 @4 load: b.ini = ok data:client\\ini\\b.ini 4 0123456789abcdef\n')
+        ev, _, _ = self._stamps(text)
+        ev.poll()
+        loads = [x[2] for x in ev.lines if x[2].startswith('load: ')]
+        # a.ini's lookup was derived before the client's first line told its binding; b.ini's is the client's alone
+        self.assertEqual(loads, ['load: a.ini = ok data:client\\ini\\a.ini ? ?',
+                                 'load: a.ini = ok data:client\\ini\\a.ini 4 0123456789abcdef',
+                                 'load: b.ini = ok data:client\\ini\\b.ini 4 0123456789abcdef'])
+        self.assertEqual(ev.loads.binding, 'logged')
+        self.assertEqual(ev.loads.logged_at, ev.file_events_at)      # the one decision, Events'
+
+    def test_scenario_load_patterns_stub_log_not_derived(self):
+        """the harness's own open of stubs.log (_OWN_OPEN) is not the client's: no write line derived from it, and
+        it does not end a walk it falls inside (no `!missing-partial`)"""
+        walk = self._walk('fa_opt01a.ini', 10, found=5).splitlines(True)     # .\ ... ..\data\client\ini\ = ok
+        ev, _, _ = self._stamps(walk[0] + '  1 @10 CreateFileA("stubs.log", W, disposition 4) = ok\n'
+                                + ''.join(walk[1:]))
+        ev.poll()
+        derived = [x[2] for x in ev.lines if x[2].startswith(('load: ', 'write: '))]
+        self.assertEqual(derived, ['load: fa_opt01a.ini = ok data:client\\ini\\fa_opt01a.ini ? ?'])
+        self.assertEqual(ev.loads.report.anomalies(), {})
 
     def _stamps(self, text):
         d = tempfile.mkdtemp()
@@ -306,10 +380,14 @@ class EventsTest(unittest.TestCase):
         ev.poll()
         self.assertEqual((ev.file_events, ev.file_events_at), ('probes', None))
         self.assertEqual(ev.src_frames['proxy'], [4])          # the probe still activity
+        # nor does it stop the derivation (Live follows Events' decision): the probe's lookup is derived
+        self.assertEqual(ev.loads.binding, 'derived')
+        self.assertIn('load: a.ini = ok exe:a.ini ? ?', [x[2] for x in ev.lines])
         with open(p, 'a', encoding='utf-8') as f:
             f.write('  3 @6 write: exe:x.log = ok\n')
         ev.poll()
         self.assertEqual((ev.file_events, ev.file_events_at[0]), ('load', 6))
+        self.assertEqual((ev.loads.binding, ev.loads.logged_at[0]), ('logged', 6))
 
     def test_binding_b_write_alone_is_loading(self):
         """a write line alone switches to binding (b) and sets the loading (last_open)"""

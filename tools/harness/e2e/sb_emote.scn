@@ -13,7 +13,7 @@ expect-event antprox 'received AVATAR_EMOTE\b' within 10
 # the server's AVATAR_EMOTE_RESPONSE (opcode 95, cpacket.cpp's MESSAGE_CHATSTREAM 0x736F10) plays the stream on the
 # avatar: retail loads the bow's animation (avatar 6, male: ABANIM00-46) right after it
 expect-event antprox 'sent AVATAR_EMOTE_RESPONSE' within 10
-expect-event proxy 'AMDEFAULTSKEL\.ABANIM00-46' within 5
+expect-event proxy '^load: .*AMDEFAULTSKEL\.ABANIM00-46' within 5
 alive 1
 shot emote_bow
 alive 5

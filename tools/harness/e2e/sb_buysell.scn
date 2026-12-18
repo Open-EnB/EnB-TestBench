@@ -25,7 +25,7 @@ wait-quiet proxy 1.0 within 20
 # the reply that opens trade
 click 438,887
 wait-event antprox 'sent ITEM_BASE' within 20
-wait-event proxy 'fa_ce02a\.ini' within 40
+wait-event proxy '^load: .*fa_ce02a\.ini = ' within 40
 wait-quiet proxy 1.0 within 20
 # buy: the vendor list's first row (Mi MXM Warhead), then Buy (Buy Stack beside it buys 240)
 click 1060,440

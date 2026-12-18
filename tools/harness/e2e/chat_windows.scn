@@ -6,33 +6,33 @@ include _login
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.channels
-expect-event proxy 'fa_opt06a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt06a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 shot chat_channels
 click gadget channels.cancel
-expect-event proxy 'fa_opt06a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt06a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.messages
-expect-event proxy 'fa_opt03a-chat\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt03a-chat\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget messages.cancel
-expect-event proxy 'fa_opt03a-chat\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_opt03a-chat\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.ignore
-expect-event proxy 'fa_tsi27a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_tsi27a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget ignore.close
-expect-event proxy 'fa_tsi27a\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*fa_tsi27a\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget chat.tab.chat
 alive 0.5
 click gadget chat.private
-expect-event proxy 'cht01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*cht01\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
 click gadget private.cancel
-expect-event proxy 'cht01\.ini", R, disposition 3\) = ok' within 10
+expect-event proxy '^load: .*cht01\.ini = ok ' within 10
 wait-quiet proxy 1.0 within 15
