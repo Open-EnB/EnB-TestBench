@@ -3326,9 +3326,12 @@ out:
 	LeaveCriticalSection(&In_Lock);
 }
 /* DLL_PROCESS_DETACH: cursor.txt closed if the count was not used up */
-static void In_Close(void)
+static void In_Close(int exiting)
 {
-	if (!In_Lock_Ready) return;
+	if (!In_Lock_Ready || !In_Trace_File) return;
+	/* at process exit the other threads are gone and may have died holding In_Lock: every line is already flushed,
+	   so the file is left to the system rather than waiting on a lock no one will release */
+	if (exiting) return;
 	EnterCriticalSection(&In_Lock);
 	In_Trace = 0;
 	if (In_Trace_File) { fclose(In_Trace_File); In_Trace_File = NULL; }
@@ -3401,7 +3404,7 @@ static void Hook_Input(void)
 	/* D3D8SHOT_INPUT=1: the virtual cursor and keyboard. D3D8SHOT_CURSOR=off (without it): only SetCursorPos and
 	   ClipCursor become no-ops, so several clients side by side do not fight over the real cursor (the client
 	   warps it back each frame, 0x431C30) */
-	if (!In_Lock_Ready) { InitializeCriticalSection(&In_Lock); In_Lock_Ready = 1; }
+	/* In_Lock is initialised in DllMain's DLL_PROCESS_ATTACH, before any thread of the program can call a hook */
 	if (!In_Env("D3D8SHOT_INPUT", v, sizeof(v)) || v[0] != '1') {
 		if (!In_Env("D3D8SHOT_CURSOR", v, sizeof(v)) || stricmp(v, "off") != 0) return;
 		guard = 1;
@@ -3877,6 +3880,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		   (WW3D::Shutdown) while D3D objects are still used */
 		char self[MAX_PATH];
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
+		InitializeCriticalSection(&In_Lock);		/* the virtual input's lock (In_Device, In_Take, the cursor trace) */
+		In_Lock_Ready = 1;
 		Hook_Safety();
 		Fpuwatch_Init();		/* before the clock layer, whose hooks check the word; off without D3D8SHOT_FPUWATCH */
 		Detclock_Init(inst);
@@ -3886,7 +3891,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH) State_Close();
-	if (reason == DLL_PROCESS_DETACH) In_Close();
+	if (reason == DLL_PROCESS_DETACH) In_Close(reserved != NULL);
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Trace_Close("at detach,");

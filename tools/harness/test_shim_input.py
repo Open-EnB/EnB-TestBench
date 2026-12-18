@@ -39,7 +39,7 @@ class ShimInputWindow(unittest.TestCase):
         cls.take = body(cls.src, 'static void In_Take(LPMSG msg)\n{')
         cls.hook = body(cls.src, 'static void Hook_Input(void)\n{')
         cls.trace = body(cls.src, 'static void In_Trace_Cursor(const POINT *p)\n{')
-        cls.close = body(cls.src, 'static void In_Close(void)\n{')
+        cls.close = body(cls.src, 'static void In_Close(int exiting)\n{')
         cls.env = body(cls.src, 'static int In_Env(const char *name, char *v, DWORD size)\n{')
 
     def test_body_stops_at_the_function(self):
@@ -74,8 +74,13 @@ class ShimInputWindow(unittest.TestCase):
         self.assertEqual(self.device.count('Log('), 1)
 
     def test_lock_initialised_at_init(self):
-        self.assertIn('if (!In_Lock_Ready) { InitializeCriticalSection(&In_Lock); In_Lock_Ready = 1; }', self.hook)
-        self.assertLess(self.hook.index('InitializeCriticalSection(&In_Lock)'), self.hook.index('In_Env('))
+        # in DllMain's DLL_PROCESS_ATTACH, before any program thread can reach a hook, not lazily in Init()
+        self.assertNotIn('InitializeCriticalSection(&In_Lock)', self.hook)
+        attach = self.src.index('if (reason == DLL_PROCESS_ATTACH) {')
+        init = self.src.index('InitializeCriticalSection(&In_Lock);')
+        self.assertLess(attach, init)
+        self.assertLess(init, self.src.index('In_Lock_Ready = 1;', init))
+        self.assertLess(init, self.src.index('Hook_Safety();', attach))
         self.assertLess(self.src.index('\tHook_Input();'), self.src.index('\tHook_Desktop();'))
 
     def test_in_take_still_follows_the_posted_window(self):
@@ -123,7 +128,9 @@ class ShimInputWindow(unittest.TestCase):
                         self.trace.index('if (In_Trace == 0) { fclose(In_Trace_File); In_Trace_File = NULL; }'))
         self.assertTrue(self.trace.rstrip('}').rstrip().endswith('LeaveCriticalSection(&In_Lock);'))
         self.assertIn('if (In_Trace_File) { fclose(In_Trace_File); In_Trace_File = NULL; }', self.close)
-        self.assertIn('if (reason == DLL_PROCESS_DETACH) In_Close();', self.src)
+        self.assertIn('if (reason == DLL_PROCESS_DETACH) In_Close(reserved != NULL);', self.src)
+        # at process exit the lock may be held by a thread that is gone: no EnterCriticalSection then
+        self.assertLess(self.close.index('if (exiting) return;'), self.close.index('EnterCriticalSection(&In_Lock);'))
 
 
 if __name__ == '__main__':
