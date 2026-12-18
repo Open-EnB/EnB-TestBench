@@ -142,7 +142,9 @@
 ** detclock_frames.txt), names the caller so that a DLL relocated by ASLR hashes the same
 ** in every run: client.exe's (never relocated) by its address, any other module's by its identity and the
 ** RVA (its name's FNV-1a ^ (ra - base)). "relocated" (per_module, detclock.log) compares the base with the
-** ImageBase in the module's file on disk: ASLR rewrites the in-memory header's to the random base.
+** ImageBase in the module's file on disk: ASLR rewrites the in-memory header's to the random base. The file is read
+** late, with no lock held (Read_Disk_Bases at the main thread's Present): Patch_All runs under the loader lock (at
+** Init, inside DllMain) and must do no file I/O; until the read, "relocated" is null.
 ** "ra" is the return address of the call;
 ** "ra2" the first word above it on the stack that is a return address in a patched module (preceded by a call
 ** instruction): the caller's caller when the caller is a small wrapper such as Get_Milliseconds 0x4A3B40.
@@ -189,6 +191,8 @@ typedef struct {
 	DWORD base, lo, hi, size;
 	DWORD disk_base;		/* ImageBase in its file on disk (0: not read): loaded elsewhere, it was relocated (a clash, or
 							   ASLR, which also rewrites the in-memory header's ImageBase, so only the file says) */
+	int disk_state;			/* 0: the file not read yet (Read_Disk_Bases, outside every lock), 1 read, -1 unreadable */
+	WCHAR path[MAX_PATH];	/* its file, from the loader's list */
 	unsigned long tag;		/* FNV-1a of its name, lower case: its identity in the frame hash */
 	int exe;				/* the program's own module */
 	int dead;
@@ -1340,24 +1344,51 @@ static void Patch_Seed(Module *mod)
 }
 
 /* every module of the program's folder in the loader's list, patched once; one no longer listed marked dead */
-/* the ImageBase a module's file on disk names (the loader rewrites the in-memory header's under ASLR); 0 when unread */
-static DWORD Disk_Image_Base(const WCHAR *full, int len)
+/* the ImageBase a module's file on disk names (the loader rewrites the in-memory header's under ASLR); 0 when unread.
+   File I/O: never called under the loader lock or Lock (Read_Disk_Bases) */
+static DWORD Disk_Image_Base(const WCHAR *path)
 {
-	WCHAR path[MAX_PATH];
-	unsigned char h[1024];
+	unsigned char h[4096];
 	DWORD n = 0, pe;
-	HANDLE f;
-	if (len <= 0 || len >= MAX_PATH) return 0;
-	memcpy(path, full, len * sizeof(WCHAR));
-	path[len] = 0;
-	f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		0, NULL);
 	if (f == INVALID_HANDLE_VALUE) return 0;
 	if (!ReadFile(f, h, sizeof(h), &n, NULL)) n = 0;
 	CloseHandle(f);
-	if (n < 0x40) return 0;
-	pe = *(DWORD *)(h + 0x3C);
-	if (pe + 24 + 32 > n || *(DWORD *)(h + pe) != IMAGE_NT_SIGNATURE) return 0;
+	if (n < 64) return 0;
+	pe = *(DWORD *)(h + 0x3C);						/* e_lfanew */
+	if (pe > n - 56 || *(DWORD *)(h + pe) != IMAGE_NT_SIGNATURE) return 0;	/* signature, file header, ImageBase */
 	return *(DWORD *)(h + pe + 24 + 28);			/* IMAGE_OPTIONAL_HEADER32.ImageBase */
+}
+
+/* the on-disk ImageBase of every module registered since the last call (relocated, for the census and the log only;
+   nothing on the hot path reads it). Patch_All runs under the loader lock and Lock, at Init inside DllMain, so it
+   only notes the paths; the files are read here, with neither lock held: at the main thread's Present and before a
+   census rewrite at a Present (never at exit, which is DLL_PROCESS_DETACH under the loader lock). A module whose
+   file is not read yet reads "relocated": null */
+static void Read_Disk_Bases(void)
+{
+	static WCHAR paths[MODULES][MAX_PATH];
+	DWORD bases[MODULES];
+	int idx[MODULES], n = 0, i;
+	EnterCriticalSection(&Lock);
+	for (i = 0; i < ModuleCount; i++) {
+		if (Modules[i].disk_state || Modules[i].dead) continue;
+		memcpy(paths[n], Modules[i].path, sizeof(paths[n]));
+		idx[n++] = i;
+	}
+	LeaveCriticalSection(&Lock);
+	if (!n) return;
+	for (i = 0; i < n; i++) bases[i] = Disk_Image_Base(paths[i]);
+	EnterCriticalSection(&Lock);
+	for (i = 0; i < n; i++) {
+		Module *m = &Modules[idx[i]];
+		m->disk_base = bases[i];
+		m->disk_state = bases[i] ? 1 : -1;
+		Clog("module %s: its file's ImageBase %08lX, loaded at %08lX%s\n", m->name, bases[i], m->base,
+			!bases[i] ? " (the file unreadable)" : bases[i] != m->base ? ": relocated" : "");
+	}
+	LeaveCriticalSection(&Lock);
 }
 
 static void Patch_All(void)
@@ -1397,7 +1428,8 @@ static void Patch_All(void)
 			for (j = 0; name[j] && name + j < full + len / 2 && j < 63; j++) m->name[j] = (char)name[j];
 			m->name[j] = 0;
 			m->base = base;
-			m->disk_base = Disk_Image_Base(full, len / 2);
+			for (j = 0; j < (int)(len / 2) && j < MAX_PATH - 1; j++) m->path[j] = full[j];
+			m->path[j] = 0;							/* its file: read later, with no lock held (Read_Disk_Bases) */
 			m->exe = (HMODULE)base == GetModuleHandleA(NULL);
 			m->tag = 2166136261UL;
 			for (j = 0; m->name[j]; j++) {
@@ -1410,8 +1442,8 @@ static void Patch_All(void)
 			if (!nt->OptionalHeader.SizeOfCode) { m->lo = base; m->hi = base + size; }
 			seen[ModuleCount] = 1;
 			ModuleCount++;
-			Clog("module %s at %08lX (code %08lX-%08lX%s): %d imports patched\n", m->name, base, m->lo, m->hi,
-				m->disk_base && m->disk_base != base ? ", relocated from its file's base" : "", Patch_Module(m));
+			Clog("module %s at %08lX (code %08lX-%08lX): %d imports patched\n", m->name, base, m->lo, m->hi,
+				Patch_Module(m));
 			if (Mode == 2 && (HMODULE)base == GetModuleHandleA(NULL)) Patch_Seed(m);
 		}
 	}
@@ -1535,9 +1567,10 @@ static void Write_Census(void)
 		DWORD *c = i < ModuleCount ? Modules[i].calls : OtherCalls, total = 0;
 		int f, any = 0;
 		for (f = 0; f < F_COUNT; f++) total += c[f];
-		Census_Add("%s\n {\"module\": \"%s\", \"relocated\": %d, \"total\": %lu, \"calls\": {", i ? "," : "",
+		Census_Add("%s\n {\"module\": \"%s\", \"relocated\": %s, \"total\": %lu, \"calls\": {", i ? "," : "",
 			i < ModuleCount ? Modules[i].name : "(outside the patched modules)",
-			i < ModuleCount && Modules[i].disk_base && Modules[i].disk_base != Modules[i].base, total);
+			i < ModuleCount && Modules[i].disk_state != 1 ? "null"
+				: i < ModuleCount && Modules[i].disk_base != Modules[i].base ? "1" : "0", total);
 		for (f = 0; f < F_COUNT; f++) {
 			if (!c[f]) continue;
 			Census_Add("%s\"%s\": %lu", any ? ", " : "", Funcs[f].name, c[f]);
@@ -1920,6 +1953,7 @@ void Detclock_Present(void)
 	unsigned __int64 before;
 	int load;
 	if (!Mode) return;
+	if (tid == MainTid) Read_Disk_Bases();		/* new modules' files, with no lock held */
 	load = Mode == 2 && tid == MainTid && Load_Present();
 	Barrier();
 	Workers_Finish();

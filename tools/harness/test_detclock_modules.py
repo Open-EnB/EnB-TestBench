@@ -80,6 +80,13 @@ class SecondModule(unittest.TestCase):
         # module+offset, the offset from the load base: the same at every base
         self.assertEqual(offsets['plain'], offsets['block'])
         self.assertEqual(offsets['plain'], offsets['aslr'])
+        # the file's ImageBase is read late, with no lock held (Read_Disk_Bases at the first Present), and logged
+        for mode in self.runs:
+            with open(os.path.join(self.runs[mode][0], 'detclock.log'), encoding='latin1') as f:
+                log = f.read()
+            self.assertIn("module modprobe_dll.dll: its file's ImageBase 30000000, loaded at ", log, mode)
+            self.assertEqual(': relocated' in log.split("module modprobe_dll.dll: its file's ImageBase")[1].split('\n')[0],
+                             mode != 'plain', mode)
         self.assertFalse(detcensus.per_module(self.census('plain'))['modprobe_dll.dll'][2])
         self.assertTrue(detcensus.per_module(self.census('block'))['modprobe_dll.dll'][2])
 
