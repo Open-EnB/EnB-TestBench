@@ -22,6 +22,10 @@
     python tools/harness/detcensus.py releases RUN RUN...
         the WWAudio delayed-release thread's passes (detclock.c's release barrier, detclock.log's "release: pass"
         lines) of each run: frame and virtual ms per pass, and whether every run's passes fall on the first run's frames
+    python tools/harness/detcensus.py modules RUN [RUN...] [--module NAME] [--expect-zero]
+        detclock.json's per_module: each patched module's hooked calls, per function (every module listed, 0 too);
+        --module NAME only that one; --expect-zero: exit 1 unless NAME made no hooked call (a gate: "0 calls from
+        enb_vfs.dll"), and also when the run's census has no per_module (a proxy before it) or NAME was not patched
     python tools/harness/detcensus.py shots RUN_A RUN_B
         every shot_*.json / *.png / frame_*.bmp pair of the two runs by name: draw logs byte for byte, pixels exactly
         (the PNG's decoded rows), and the frame numbers.
@@ -92,6 +96,35 @@ class Namer:
 def load(run):
     p = run if run.endswith('.json') else os.path.join(run, 'detclock.json')
     return json.load(open(p, encoding='latin1'))
+
+
+def per_module(census):
+    """{module: (total, {function: count}, relocated)} of a census's per_module (None: a census without one)."""
+    rows = census.get('per_module')
+    if rows is None:
+        return None
+    return {r['module']: (r['total'], dict(r.get('calls', {})), bool(r.get('relocated'))) for r in rows}
+
+
+def modules(a):
+    bad = 0
+    for run in a.runs:
+        pm = per_module(load(run))
+        if pm is None:
+            print(f'{run}: no per_module in detclock.json (a proxy before it)')
+            bad += 1
+            continue
+        names = [m for m in pm if not a.module or m.lower() == a.module.lower()]
+        if a.module and not names:
+            print(f'{run}: {a.module} was not patched (not in the census\'s modules)')
+            bad += a.expect_zero
+        for m in names:
+            total, calls, reloc = pm[m]
+            print(f'{run}: {m}: {total} hooked calls' + (' (relocated)' if reloc else '')
+                  + (': ' + ', '.join(f'{f} {n}' for f, n in sorted(calls.items(), key=lambda x: -x[1])) if calls else ''))
+            if a.expect_zero and total:
+                bad += 1
+    return 1 if bad else 0
 
 
 def hexint(s):
@@ -645,7 +678,7 @@ def _retail_release():
         return r'C:\Program Files (x86)\EA GAMES\Earth & Beyond\release'
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest='cmd', required=True)
     s = sub.add_parser('show')
@@ -667,13 +700,17 @@ def main():
     br.add_argument('--map')
     rl = sub.add_parser('releases')
     rl.add_argument('runs', nargs='+')
+    md = sub.add_parser('modules')
+    md.add_argument('runs', nargs='+')
+    md.add_argument('--module')
+    md.add_argument('--expect-zero', action='store_true')
     h = sub.add_parser('shots')
     h.add_argument('a')
     h.add_argument('b')
-    a = ap.parse_args()
-    {'show': show, 'frames': frames, 'shots': shots, 'barrier': barrier, 'align': align, 'draws': draws,
-     'releases': releases}[a.cmd](a)
+    a = ap.parse_args(argv)
+    return {'show': show, 'frames': frames, 'shots': shots, 'barrier': barrier, 'align': align, 'draws': draws,
+            'releases': releases, 'modules': modules}[a.cmd](a)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

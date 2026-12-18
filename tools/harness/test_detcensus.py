@@ -172,5 +172,42 @@ class DrawKeys(unittest.TestCase):
         self.assertEqual((x[1] == y[1], views), (True, False))       # the world rounds to 3 places, as before
 
 
+class PerModule(unittest.TestCase):
+    """detclock.json's per_module (detclock.c Count_Locked, Write_Census) and the modules gate"""
+
+    def census(self, rows):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:
+            f.write('{"mode": "virtual", "per_module": [' + ','.join(rows) + ']}')
+        return d
+
+    def run_main(self, argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = detcensus.main(argv)
+        return code, out.getvalue()
+
+    def test_gate(self):
+        run = self.census(['{"module": "client.exe", "relocated": 0, "total": 5, "calls": {"timeGetTime": 4, "Sleep": 1}}',
+                           '{"module": "enb_vfs.dll", "relocated": 1, "total": 0, "calls": {}}'])
+        self.assertEqual(detcensus.per_module(detcensus.load(run))['client.exe'], (5, {'timeGetTime': 4, 'Sleep': 1}, False))
+        code, out = self.run_main(['modules', run, '--module', 'enb_vfs.dll', '--expect-zero'])
+        self.assertEqual(code, 0)
+        self.assertIn('enb_vfs.dll: 0 hooked calls (relocated)', out)
+        code, out = self.run_main(['modules', run, '--module', 'client.exe', '--expect-zero'])
+        self.assertEqual(code, 1)
+        self.assertIn('client.exe: 5 hooked calls: timeGetTime 4, Sleep 1', out)
+        self.assertEqual(self.run_main(['modules', run, '--module', 'other.dll', '--expect-zero'])[0], 1)
+
+    def test_no_per_module(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:
+            f.write('{"mode": "virtual"}')
+        self.assertIsNone(detcensus.per_module(detcensus.load(d)))
+        self.assertEqual(self.run_main(['modules', d])[0], 1)
+
+
 if __name__ == '__main__':
     unittest.main()

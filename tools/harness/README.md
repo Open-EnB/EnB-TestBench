@@ -814,6 +814,20 @@ schedule's). `hold.txt` in the run folder lists each hold (frame, the limit that
 and names textures by their creation serial, not their pointer (the slot-click split of `ts_account`:
 docs/determinism-census.md, "The one-frame jitter").
 
+**The clock layer's calls per module (2026-12-17).** Every module of the program's folder that detclock patches, not
+client.exe alone, is counted by the caller's module. Retail's DLLs (binkw32, Mss32, authlogin, BrowserEngine, the Miles
+providers) are among them, and so is EnB-Next's `enb_vfs.dll` once it sits beside the exe. detclock.json's
+`per_module` lists each module with its hooked calls per function, every module with its total (0 too), and the calls
+from outside the patched modules apart. detclock.log repeats it every 3000 Presents and at exit (`calls at Present N
+from MODULE: TOTAL (...)`). `python tools/harness/detcensus.py modules RUN --module enb_vfs.dll --expect-zero` is the
+gate "0 calls from enb_vfs.dll": it exits 1 on a call, an unpatched module or a census without `per_module`.
+
+detclock treats a call from a second module exactly as one from client.exe (detclock.c's header):
+- **Decisions.** Every decision is made by thread (main, loader, release) or by an exact return address, never by
+  module. The one exception is Miles' own waits, which go by module name.
+- **The frame hash.** `detclock_frames.txt`'s hash takes the caller as if its module sat at its preferred base, so a
+  DLL relocated by ASLR hashes the same in every run. Modules at their preferred bases hash as before.
+
 Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
 `input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
 account pages). The first login page's backdrop picture differs run to run with equal draw logs (frames 4650 / 4700,

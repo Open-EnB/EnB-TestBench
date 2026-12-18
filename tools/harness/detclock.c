@@ -130,7 +130,17 @@
 ** (detrun's health line, baseline.py's copy, detcensus.py). It holds: the modules patched, every thread (start
 ** address, crt_start, creator, whether it ran before Init, the process's whole thread list from a snapshot), and per
 ** (function, thread, caller, outer caller)
-** the count and, for Sleep / waits, the zero, INFINITE and finite-ms sums. "ra" is the return address of the call;
+** the count and, for Sleep / waits, the zero, INFINITE and finite-ms sums; and per_module: each patched module's
+** hooked calls (by the caller ra's module) per function, every module listed with its total, 0 included, and the
+** calls from outside them apart (detclock.log repeats it every 3000 Presents and at exit: "calls at Present N from
+** MODULE: TOTAL (function count, ...)"; detcensus.py modules --expect-zero is the gate on a module's calls).
+** A second module of the program's folder (EnB-Next's enb_vfs.dll) is patched and counted as client.exe is: every
+** decision is by thread (MainTid, LoaderTid, RelTid) or by an exact return address (SITE, the no-advance and release
+** sites, the load-present words), never by module, but for Miles' own waits (Miles_Wait: the caller's module name),
+** so a hooked call from it moves the virtual clock, the spin guard, FrameCalls and the barrier exactly as the same call
+** from client.exe would. The one place a module's load address entered a run's record, the frame hash (FrameHash,
+** detclock_frames.txt), takes the caller as if its module sat at its preferred base, so a DLL relocated by ASLR hashes
+** the same in every run; client.exe and retail's DLLs, at their preferred bases, hash as before. "ra" is the return address of the call;
 ** "ra2" the first word above it on the stack that is a return address in a patched module (preceded by a call
 ** instruction): the caller's caller when the caller is a small wrapper such as Get_Milliseconds 0x4A3B40.
 ** tools/harness/detcensus.py names them (client.py for retail, the map for ours). detclock_frames.txt: per Present
@@ -174,8 +184,10 @@ static const char *Families[3] = { "kernel32", "winmm", "user32" };
 #define MODULES		48
 typedef struct {
 	DWORD base, lo, hi, size;
+	DWORD pref;				/* its preferred base (ImageBase): a module loaded elsewhere is relocated (ASLR, a clash) */
 	int dead;
 	char name[64];
+	DWORD calls[F_COUNT];	/* the hooked calls whose caller (ra) is in it, per function: the per-module census */
 } Module;
 
 #define THREADS		256
@@ -221,6 +233,7 @@ static FILE *			FrameFile = NULL;
 static Func				Funcs[F_COUNT];
 static Module			Modules[MODULES];
 static int				ModuleCount = 0;
+static DWORD			OtherCalls[F_COUNT];	/* hooked calls from outside every patched module (a dynamic hook's caller) */
 static Thread			Threads[THREADS];
 static int				ThreadCount = 0, ThreadLost = 0;
 static Entry			Entries[ENTRIES];
@@ -414,6 +427,8 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 		if (m >= 0 && *p != ra && Looks_Like_Return(*p, m)) { ra2 = *p; ra2mod = m; break; }
 	}
 	Threads[slot].calls++;
+	if (ramod >= 0) Modules[ramod].calls[fn]++;
+	else OtherCalls[fn]++;
 	if (LoaderSite && !LoaderTid && fn == F_WAITFORSINGLEOBJECT && ra2 == LoaderSite && Threads[slot].tid != MainTid) {
 		LoaderTid = Threads[slot].tid;
 		Clog("barrier: the texture loader is thread %lu (its wait at %08lX)\n", LoaderTid, ra);
@@ -447,8 +462,11 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 	}
 	if (Threads[slot].tid == MainTid) {
 		unsigned char k[8];
+		/* the caller as if its module sat at its preferred base: a relocated module (a DLL under ASLR) hashes the same
+		   in every run; one at its preferred base (client.exe, retail's DLLs) hashes its address as before */
+		DWORD hra = ramod >= 0 ? ra - Modules[ramod].base + Modules[ramod].pref : ra;
 		FrameCalls++;
-		memcpy(k, &ra, 4);
+		memcpy(k, &hra, 4);
 		k[4] = (unsigned char)fn; k[5] = (unsigned char)(arg & 0xFF); k[6] = (unsigned char)((arg >> 8) & 0xFF); k[7] = 0;
 		for (i = 0; i < 8; i++) { FrameHash ^= k[i]; FrameHash *= 16777619UL; }
 		if (CallFile && Presents + 1 >= TraceFrom && Presents + 1 <= TraceTo) {
@@ -1350,13 +1368,15 @@ static void Patch_All(void)
 			for (j = 0; name[j] && name + j < full + len / 2 && j < 63; j++) m->name[j] = (char)name[j];
 			m->name[j] = 0;
 			m->base = base;
+			m->pref = nt->OptionalHeader.ImageBase;
 			m->size = size;
 			m->lo = base + nt->OptionalHeader.BaseOfCode;
 			m->hi = m->lo + nt->OptionalHeader.SizeOfCode;
 			if (!nt->OptionalHeader.SizeOfCode) { m->lo = base; m->hi = base + size; }
 			seen[ModuleCount] = 1;
 			ModuleCount++;
-			Clog("module %s at %08lX (code %08lX-%08lX): %d imports patched\n", m->name, base, m->lo, m->hi, Patch_Module(m));
+			Clog("module %s at %08lX (code %08lX-%08lX%s): %d imports patched\n", m->name, base, m->lo, m->hi,
+				m->pref != base ? ", relocated from its preferred base" : "", Patch_Module(m));
 			if (Mode == 2 && (HMODULE)base == GetModuleHandleA(NULL)) Patch_Seed(m);
 		}
 	}
@@ -1414,6 +1434,32 @@ static void Census_Add(const char *format, ...)
 	}
 }
 
+/* detclock.log: the hooked calls per module (the census's per_module), one line each, every module patched with its
+   total, 0 included, so a gate can read "0 calls from X" (at every 3000th Present and at exit: an e2e run is killed
+   by PID, so the last of these lines, like detclock.json's last rewrite, is what remains) */
+static void Log_Modules(void)
+{
+	char line[1024];
+	int i, f, n, any;
+	EnterCriticalSection(&Lock);
+	for (i = 0; i <= ModuleCount; i++) {
+		DWORD *c = i < ModuleCount ? Modules[i].calls : OtherCalls, total = 0;
+		for (f = 0; f < F_COUNT; f++) total += c[f];
+		if (i == ModuleCount && !total) break;
+		n = _snprintf(line, sizeof(line) - 1, "calls at Present %lu from %s: %lu", Presents,
+			i < ModuleCount ? Modules[i].name : "(outside the patched modules)", total);
+		for (f = 0, any = 0; f < F_COUNT && n > 0 && n < (int)sizeof(line) - 64; f++) {
+			if (!c[f]) continue;
+			n += _snprintf(line + n, sizeof(line) - 1 - n, "%s%s %lu", any ? ", " : " (", Funcs[f].name, c[f]);
+			any = 1;
+		}
+		if (any && n > 0 && n < (int)sizeof(line) - 2) { line[n++] = ')'; line[n] = 0; }
+		line[sizeof(line) - 1] = 0;
+		Clog("%s\n", line);
+	}
+	LeaveCriticalSection(&Lock);
+}
+
 static void Write_Census(void)
 {
 	char path[MAX_PATH + 32], w1[128], w2[128];
@@ -1448,6 +1494,21 @@ static void Write_Census(void)
 	for (i = 0; i < ModuleCount; i++) {
 		Census_Add("%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
 			Modules[i].name, Modules[i].base, Modules[i].lo, Modules[i].hi, Modules[i].dead);
+	}
+	Census_Add("],\n\"per_module\": [");
+	for (i = 0; i <= ModuleCount; i++) {
+		DWORD *c = i < ModuleCount ? Modules[i].calls : OtherCalls, total = 0;
+		int f, any = 0;
+		for (f = 0; f < F_COUNT; f++) total += c[f];
+		Census_Add("%s\n {\"module\": \"%s\", \"relocated\": %d, \"total\": %lu, \"calls\": {", i ? "," : "",
+			i < ModuleCount ? Modules[i].name : "(outside the patched modules)",
+			i < ModuleCount && Modules[i].pref != Modules[i].base, total);
+		for (f = 0; f < F_COUNT; f++) {
+			if (!c[f]) continue;
+			Census_Add("%s\"%s\": %lu", any ? ", " : "", Funcs[f].name, c[f]);
+			any = 1;
+		}
+		Census_Add("}}");
 	}
 	Census_Add("],\n\"threads\": [");
 	for (i = 0; i < ThreadCount; i++) {
@@ -1879,7 +1940,10 @@ void Detclock_Present(void)
 		real_ms = (t.QuadPart - first.QuadPart) * 1000 / RealFreq.QuadPart;
 		if (due_ms > real_ms) REAL(F_SLEEP, void (WINAPI *)(DWORD))((DWORD)(due_ms - real_ms));
 	}
-	if (Presents % 300 == 0) Write_Census();
+	if (Presents % 300 == 0) {
+		Write_Census();
+		if (Presents % 3000 == 0) Log_Modules();
+	}
 }
 
 void Detclock_Exit(void)
@@ -1888,6 +1952,7 @@ void Detclock_Exit(void)
 	if (FrameFile) { fflush(FrameFile); fclose(FrameFile); FrameFile = NULL; }
 	if (CallFile) { fflush(CallFile); fclose(CallFile); CallFile = NULL; }
 	Write_Census();
+	Log_Modules();
 	if (CensusFile != INVALID_HANDLE_VALUE) { CloseHandle(CensusFile); CensusFile = INVALID_HANDLE_VALUE; }
 	Clog("detclock: exit after %lu Presents, virtual %.3f ms\n", Presents, (double)(__int64)Now / U_PER_MS);
 	if (LogFile) { fclose(LogFile); LogFile = NULL; }
