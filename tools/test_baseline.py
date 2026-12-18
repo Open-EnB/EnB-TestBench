@@ -20,6 +20,9 @@ import bmp2png  # noqa: E402
 import builds as buildinfo  # noqa: E402
 import e2e  # noqa: E402
 import machine  # noqa: E402
+import loadevents  # noqa: E402
+
+baseline._CONTENT[:] = [loadevents.NoContent()]     # the load events' SIZE / HASH: no game data read (`? ?`)
 
 
 class Resolution(unittest.TestCase):
@@ -138,6 +141,25 @@ def png(path, w, h, value=0, box=None):
     bmp2png.write_png(path, w, h, rows)
 
 
+def stamps(d, lines=('@1 CreateFileA(".\\a.ini", R, disposition 3) = ok',)):
+    """The session's d3d8shot_stamps.log: by default one load event (a.ini found in the exe folder), the same in
+    every run (the file layers' comparison needs a file event: none reads NOTHING COMPARED)."""
+    with open(os.path.join(d, 'd3d8shot_stamps.log'), 'w') as f:
+        f.write(''.join(f'  1 {x}\n' for x in lines))
+
+
+_ONE_STAMPS = []
+
+
+def one_stamps():
+    """A stamps file with the default load event (stamps()), for a scenario dict built by hand."""
+    if not _ONE_STAMPS:
+        d = tempfile.mkdtemp()
+        stamps(d)
+        _ONE_STAMPS.append(os.path.join(d, 'd3d8shot_stamps.log'))
+    return _ONE_STAMPS[0]
+
+
 def make_run(scen_dir, run, scenario='scn', box=None, packets=('A 4', 'B 8'), drawlog=None):
     d = os.path.join(scen_dir, run)
     os.makedirs(d)
@@ -149,6 +171,7 @@ def make_run(scen_dir, run, scenario='scn', box=None, packets=('A 4', 'B 8'), dr
     with open(os.path.join(d, f'result-{scenario}.json'), 'w') as f:
         json.dump({'name': scenario, 'passed': True, 'expected_fail': None}, f)
     baseline.write_json(os.path.join(d, 'packets.json'), {scenario: list(packets)})
+    stamps(d)
     files = {f: {'sha256': baseline.sha256_file(os.path.join(d, f)), 'bytes': os.path.getsize(os.path.join(d, f))}
              for f in sorted(os.listdir(d))}
     baseline.write_json(os.path.join(d, 'manifest.json'),
@@ -445,7 +468,7 @@ class SkinRule(unittest.TestCase):
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(lg, f)
         return {'verdict': verdict, 'packets_2way': [], 'packets_1way': [], 'shots': {}, 'drawlogs': {'bought': path},
-                'audio_by_cut': {'stored': None}, 'db': {}, 'build': None}
+                'audio_by_cut': {'stored': None}, 'db': {}, 'build': None, 'stamps': one_stamps()}
 
     def test_note_on_same_and_diff_lines(self):
         a, b = self.run_of(skin_log()), self.run_of(skin_log(order=self.MOVED))
@@ -968,7 +991,7 @@ class TextureMatrices(unittest.TestCase):
                 lg['draws'].append(dict(lg['draws'][0]))
             return {'verdict': 'PASS', 'unread': [], 'packets_2way': [], 'packets_1way': [], 'shots': {},
                     'drawlogs': {'x': write(f'v{value}{shot_extra}.json', lg)}, 'audio_by_cut': {}, 'db': [],
-                    'frames': 0}
+                    'frames': 0, 'stamps': one_stamps()}
         total = {}
         same, diffs, summary = baseline.exact_compare_scenario(run(0.25), run(0.5), mask={}, draw_masked=total)
         self.assertTrue(same, diffs)
@@ -990,7 +1013,7 @@ class TextureMatrices(unittest.TestCase):
 
         def run(crash):
             return {'verdict': 'PASS', 'unread': [], 'packets_2way': [], 'packets_1way': [], 'shots': {},
-                    'drawlogs': {}, 'audio_by_cut': {}, 'db': [], 'frames': 0, 'crash': crash}
+                    'drawlogs': {}, 'audio_by_cut': {}, 'db': [], 'frames': 0, 'crash': crash, 'stamps': one_stamps()}
         same, diffs, summary = baseline.exact_compare_scenario(run(rec), run(rec), mask={})
         self.assertTrue(same, diffs)
         self.assertIn('crashed as expected (expect-crash): code C0000005 at 0075CC75 (address 00000005)', summary)
@@ -1142,6 +1165,7 @@ def make_set_run(sdir, run, order=('a', 'b'), box=None, packets=None, stored=Tru
     with open(os.path.join(d, 'e2e.log'), 'w') as fh:
         fh.write('\n'.join(lines) + '\n')
     baseline.write_json(os.path.join(d, 'packets.json'), packets or {n: [f'{n.upper()} 4'] for n in order})
+    stamps(d)
     if stored:
         files = {f: {'sha256': baseline.sha256_file(os.path.join(d, f)), 'bytes': os.path.getsize(os.path.join(d, f))}
                  for f in sorted(os.listdir(d))}
@@ -1835,6 +1859,7 @@ class ExactMode(unittest.TestCase):
             f.write(json.dumps({'ev': 'load', 'hash': 'aa', 'size': 10, 'type': 'click.wav'}) + '\n')
             for ev in audio_items:
                 f.write(json.dumps(ev) + '\n')
+        stamps(d)
         if stored:
             aud_file = f'audio-{scenario}.json'
             summ = baseline.session_audio(d, [(scenario, {'tick_end': 500})], 'end')[0][scenario]
@@ -2043,6 +2068,7 @@ class VirtualClock(unittest.TestCase):
             baseline.write_json(os.path.join(d, stem + '.json'), drawlog())
         self._audio(d, audio if audio is not None else
                     [('open', 100, 'a.mp3'), ('start', 100, 'a.mp3'), ('stop', 500, 'a.mp3')])
+        stamps(d)
         return d
 
     def _compare(self, a, b):
@@ -2130,7 +2156,7 @@ class VirtualClock(unittest.TestCase):
         open(os.path.join(a, 'events.log'), 'w').close()
         store = os.path.join(self.tmp.name, 'store')
         common = {'exe_sha256': '0' * 64, 'data': {}, 'registry': {}, 'machine': {}, 'proxy': {}, 'antprox': {},
-                  'enb': {}, 'server': {}}
+                  'enb': {}, 'server': {}, 'method': 'det', 'contract': {}, 'builds': {}}     # det: stamps kept
         res = baseline.read_json(os.path.join(a, 'result-_det_idle.json'))
         dest = baseline.store_run(store, 'retail-00000000', 'box', '_det_idle', a, res, 0, common, {}, None,
                                   lambda s: None)
@@ -2343,33 +2369,36 @@ class DetCapture(unittest.TestCase):
             self.assertIn('not built', buildinfo.copied_build(dll, [src])['stale'][0])
 
 
+def walk(name, frame, found=5):
+    """A lookup's probe lines in retail's search order, NAME found at entry FOUND (5: client\\ini)."""
+    return [f'@{frame} CreateFileA("{e}{name}", R, disposition 3) = {"ok" if i == found else "failed"}'
+            for i, e in enumerate(loadevents.SEARCH[:found + 1])]
+
+
 class FileLayersTest(unittest.TestCase):
     """baseline.file_layers: the load events per scenario (derived for binding (a), logged for (b)), SRC within one
-    build kind; the probe lines for two binding (a) runs, NOT COMPARED for a binding (b) run; a missing stamps file
-    said, never 'equal'."""
+    build kind; the probe lines for two binding (a) runs, NOT COMPARED for a binding (b) run; a stamps file in one
+    run only, or a Git LFS pointer, a difference; none in either run, or a session without a file event, NOTHING
+    COMPARED, never SAME; the derivation's anomalies a difference, each `abs:` occurrence a note."""
 
     def setUp(self):
-        import loadevents
         self.le = loadevents
         self.tmp = tempfile.mkdtemp()
-        baseline._CONTENT[:] = [loadevents.NoContent()]
-        self.addCleanup(baseline._CONTENT.clear)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def run_dir(self, name, lines, log=''):
         d = os.path.join(self.tmp, name)
         os.makedirs(d)
-        with open(os.path.join(d, 'd3d8shot_stamps.log'), 'w') as f:
-            f.write(''.join(f'  1 {x}\n' for x in lines))
+        stamps(d, lines)
         with open(os.path.join(d, 'e2e.log'), 'w') as f:
             f.write(log)
         return os.path.join(d, 'd3d8shot_stamps.log')
 
     def walk(self, name, frame, found=5):
-        return [f'@{frame} CreateFileA("{e}{name}", R, disposition 3) = {"ok" if i == found else "failed"}'
-                for i, e in enumerate(self.le.SEARCH[:found + 1])]
+        return walk(name, frame, found)
 
-    def side(self, stamps, kind, name='two'):
-        return {'stamps': stamps, 'name': name, 'build': baseline.deviations.Build(kind=kind)}
+    def side(self, stamps_file, kind, name='two'):
+        return {'stamps': stamps_file, 'name': name, 'build': baseline.deviations.Build(kind=kind)}
 
     LOG = ('00:00:01 scenario one\n00:00:02   frames 5-6 (client at 4)\n'
            '00:00:03 scenario two (own steps only)\n00:00:04   frames 100-106 (client at 99)\n')
@@ -2393,13 +2422,181 @@ class FileLayersTest(unittest.TestCase):
         self.assertTrue(notes[1].startswith('probe lines NOT COMPARED (binding (b) in the first run'), notes)
 
     def test_missing_stamps(self):
+        """one run without a stamps file: a difference (as a shot or the audio missing in one run); neither run: NOTHING
+        COMPARED, a difference too (never SAME)"""
         a = self.run_dir('m', self.walk('x.ini', 10))
-        diffs, notes = baseline.file_layers(self.side(a, 'retail'), self.side(None, 'retail'))
-        self.assertEqual((diffs, notes), ([], ['load events NOT COMPARED (no d3d8shot_stamps.log in the second run)']))
+        nowhere = os.path.join(self.tmp, 'none', 'd3d8shot_stamps.log')
+        self.assertEqual(baseline.file_layers(self.side(a, 'retail'), self.side(nowhere, 'retail')),
+                         (['file layers: d3d8shot_stamps.log missing in the second run'], []))
+        self.assertEqual(baseline.file_layers(self.side(None, 'retail'), self.side(a, 'retail')),
+                         (['file layers: d3d8shot_stamps.log missing in the first run'], []))
+        self.assertEqual(baseline.file_layers(self.side(None, 'retail'), self.side(nowhere, 'retail')),
+                         (['file layers: NOTHING COMPARED (no d3d8shot_stamps.log in either run)'], []))
+
+    def test_empty_lfs_and_eventless_sessions(self):
+        a = self.run_dir('full', self.walk('x.ini', 10))
+        for name, text, want in (
+                ('empty', '', 'file layers: NOTHING COMPARED (no file event in the second run\'s session)'),
+                ('quiet', '  1 @3 input: replayed click\n  2 @4 frame 4: mark\n',
+                 'file layers: NOTHING COMPARED (no file event in the second run\'s session)'),
+                ('lfs', 'version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n',
+                 'file layers: d3d8shot_stamps.log of the second run is a Git LFS pointer, not the file: run git lfs '
+                 'pull')):
+            d = os.path.join(self.tmp, name)
+            os.makedirs(d)
+            p = os.path.join(d, 'd3d8shot_stamps.log')
+            with open(p, 'w') as f:
+                f.write(text)
+            self.assertEqual(baseline.file_layers(self.side(a, 'retail'), self.side(p, 'retail')), ([want], []))
+        empty = os.path.join(self.tmp, 'empty', 'd3d8shot_stamps.log')
+        self.assertEqual(baseline.file_layers(self.side(empty, 'retail'), self.side(empty, 'retail'))[0],
+                         ['file layers: NOTHING COMPARED (no file event in the first and second run\'s session)'])
+
+    def test_a_scenario_without_events_in_a_session_with_some(self):
+        """a scenario's slice with no file event, inside a session that has some: compared, equal"""
+        log = self.LOG + '00:00:05 scenario three\n00:00:06   frames 300-306 (client at 299)\n'
+        a = self.run_dir('a', self.walk('x.ini', 10), log)
+        b = self.run_dir('b', self.walk('x.ini', 10), log)
+        diffs, notes = baseline.file_layers(self.side(a, 'retail', 'three'), self.side(b, 'retail', 'three'))
+        self.assertEqual((diffs, notes[0]), ([], 'load events equal (0, with SRC; derived / derived)'))
+
+    def test_anomalies_and_abs(self):
+        """a derivation anomaly makes the layer differ, in the scenario it falls in; each `abs:` occurrence, derived or
+        logged, is a note and no difference (compared by its last component, O-EVT-1)"""
+        a = self.run_dir('a', self.walk('x.ini', 10) + self.walk('y.ini', 120), self.LOG)
+        b = self.run_dir('b', self.walk('x.ini', 10) + self.walk('y.ini', 120)
+                         + ['@121 CreateFileA("..\\data\\client\\mixfiles\\m.mix", R, disposition 3) = ok'], self.LOG)
+        diffs, notes = baseline.file_layers(self.side(a, 'retail', 'two'), self.side(b, 'retail', 'two'))
+        self.assertTrue(any(d.startswith('load event anomalies in the second run: !archive-outside-lookup 1; first at '
+                                         'frame 121') for d in diffs), diffs)
+        diffs, _ = baseline.file_layers(self.side(a, 'retail', 'one'), self.side(b, 'retail', 'one'))
+        self.assertEqual(diffs, [])                         # not in scenario one's frames
+        c = self.run_dir('c', self.walk('x.ini', 10) + ['@20 CreateFileA("C:\\Other\\z.txt", R, disposition 3) = ok'])
+        e = self.run_dir('e', ['@10 load: x.ini = ok data:client\\ini\\x.ini ? ?',
+                               '@20 load: C:\\Else\\z.txt = ok abs:C:\\Else\\z.txt ? ?'])
+        diffs, notes = baseline.file_layers(self.side(e, 'next-transitional'), self.side(c, 'retail'))
+        self.assertEqual(diffs, [])
+        self.assertEqual([n for n in notes if n.startswith('abs:')], [
+            'abs: in the first run at frame 20 (compared by its last component, O-EVT-1): load: C:\\Else\\z.txt = ok '
+            'abs:C:\\Else\\z.txt ? ?',
+            'abs: in the second run at frame 20 (compared by its last component, O-EVT-1): load: C:\\Other\\z.txt = ok '
+            'abs:C:\\Other\\z.txt ? ?'])
+
+    def test_writable_size_hash(self):
+        """a writable root's SIZE / HASH: compared within one build kind between two logged runs (SRC compared),
+        never when one run's events are derived"""
+        w = '@5 load: o.ini = ok data:client\\output\\o.ini {} {}'
+        a = self.run_dir('a', [w.format(4, '0123456789abcdef')])
+        b = self.run_dir('b', [w.format(5, 'fedcba9876543210')])
+        kind = 'next-transitional'
+        self.assertTrue(baseline.file_layers(self.side(a, kind), self.side(b, kind))[0][0].startswith(
+            'load events: 1 frame(s) differ (with SRC)'))
+        self.assertEqual(baseline.file_layers(self.side(a, kind), self.side(b, 'retail'))[0], [])
+        d = self.run_dir('d', [f'@5 CreateFileA("{e}o.ini", R, disposition 3) = {"ok" if i == 12 else "failed"}'
+                               for i, e in enumerate(self.le.SEARCH[:13])])
+        self.assertEqual(baseline.file_layers(self.side(a, kind), self.side(d, kind))[0], [])
+
+    def test_stub_log_opens_are_no_events(self):
+        """the stub log's opens (the harness's, C-EVT-1): neither probe lines nor load / write events"""
+        a = self.run_dir('a', self.walk('x.ini', 10) + ['@11 CreateFileA(".\\stubs.log", W, disposition 4) = ok'])
+        b = self.run_dir('b', self.walk('x.ini', 10))
+        self.assertEqual(baseline.file_layers(self.side(a, 'retail'), self.side(b, 'retail'))[0], [])
+        self.assertFalse(any('stubs' in t for _, _, t in self.le.run_files(a).events))
+
+    def test_run_files_cache_key(self):
+        """read again when e2e.log or the content changes (the scenarios, the roots, SIZE / HASH)"""
+        a = self.run_dir('a', self.walk('x.ini', 10), self.LOG)
+        one = self.le.run_files(a, self.le.NoContent())
+        self.assertIs(self.le.run_files(a, self.le.NoContent()), one)
+        with open(os.path.join(os.path.dirname(a), 'e2e.log'), 'a') as f:
+            f.write('00:00:05 scenario three\n00:00:06   frames 300-306 (client at 299)\n')
+        two = self.le.run_files(a, self.le.NoContent())
+        self.assertIsNot(two, one)
+        self.assertEqual([n for _, n in two.marks], ['one', 'two', 'three'])
+        other = self.le.Content(self.tmp, self.tmp, cache=os.path.join(self.tmp, 'c.json'))
+        self.assertIsNot(self.le.run_files(a, other), two)
 
     def test_scenario_starts(self):
         a = self.run_dir('s', [], self.LOG + '00:00:05 scenario three\n00:00:06   shot x at frame 300\n')
         self.assertEqual(self.le.scenario_starts(os.path.dirname(a)), [(0, 'one'), (100, 'two'), (300, 'three')])
+
+    def test_scenario_starts_from_results_and_pilot_steps(self):
+        """a scenario's first frame from its result line's frame_start; without one, from its first step's fixed frame,
+        a frame pilot's mark and pose among them (sb_dismantle's own steps)"""
+        log = ('00:00:01 scenario world_entry\n00:00:02   frames 120-126 (client at 2)\n'
+               '00:00:03 result: {"name": "world_entry", "passed": true, "frame_start": 0, "frame_end": 1494}\n'
+               '00:00:04 scenario sb_dismantle (own steps only: the session is in the world)\n'
+               '00:00:05 step sb_dismantle:3: walk-to 10 20\n'
+               '00:00:06   marked at 1.0, 2.0 heading 90 z 3.0 (frame 1500)\n'
+               '00:00:07   frames 1600-1606 (client at 1599)\n'
+               '00:00:08 result: {"name": "sb_dismantle", "passed": true, "frame_start": 1494, "frame_end": 2000}\n'
+               '00:00:09 scenario sb_pose (own steps only: the session is in the world)\n'
+               '00:00:10   pose: 1.0, 2.0 heading 90 (frame 2050)\n'
+               '00:00:11 scenario sb_alive (own steps only: the session is in the world)\n'
+               '00:00:12 step sb_alive:2: alive\n'
+               '00:00:13 result: {"name": "sb_alive", "passed": true, "frame_start": 2100, "frame_end": 2200}\n')
+        a = self.run_dir('p', [], log)
+        self.assertEqual(self.le.scenario_starts(os.path.dirname(a)),
+                         [(0, 'world_entry'), (1494, 'sb_dismantle'), (2050, 'sb_pose'), (2100, 'sb_alive')])
+
+    def test_same_line_keeps_another_runs_not_compared(self):
+        plain = ({'run': 'a'}, True, [], '149 packets, load events equal (3, with SRC; derived / derived), probe '
+                 'lines equal (9)', {})
+        left = ({'run': 'b'}, True, [], '149 packets, load events equal (3, cross-client key; logged / derived), '
+                'probe lines NOT COMPARED (binding (b) in the second run: its CreateFileA lines are neither compared '
+                'nor derived (contract 1.2 O-EVT-3))', {})
+        line = baseline.same_line(plain, [plain, left])
+        self.assertTrue(line.startswith(plain[3]), line)
+        self.assertIn(', against b: probe lines NOT COMPARED (binding (b) in the second run', line)
+        self.assertEqual(baseline.same_line(left, [plain, left]), left[3])
+        self.assertEqual(baseline.same_line(left, [left, left]), left[3])
+
+
+class FileLayersCli(unittest.TestCase):
+    """compare-runs and verify --exact fail on a load-event difference and on a probe-line difference."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def run_dir(self, parent, name, lines=None, stored=False):
+        d = ExactMode._run_dir(self, parent, name, stored=stored)
+        if lines is not None:
+            stamps(d, lines)
+        return d
+
+    def cli(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main(list(argv))
+        return rc, out.getvalue()
+
+    def test_exit_1_on_load_and_probe_differences(self):
+        base = walk('x.ini', 10)
+        a = self.run_dir(self.tmp.name, 'a', base)
+        moved = self.run_dir(self.tmp.name, 'moved', walk('x.ini', 11))           # load events and probes
+        reprobed = self.run_dir(self.tmp.name, 'reprobed', base + base[-1:])     # a re-open (a fold): probes only
+        rc, out = self.cli('compare-runs', a, self.run_dir(self.tmp.name, 'same', base))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('load events equal (1, cross-client key; derived / derived), probe lines equal (6)', out)
+        rc, out = self.cli('compare-runs', a, moved)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('load events: 2 frame(s) differ', out)
+        rc, out = self.cli('compare-runs', a, reprobed)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('probe lines: 1 frame(s) differ', out)
+        self.assertNotIn('load events: ', out.split('probe lines')[0].split('DIFF')[1])
+        store = os.path.join(self.tmp.name, 'store')
+        scen_dir = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        self.run_dir(scen_dir, '20261216-000001', base, stored=True)
+        for mine, want in ((moved, 'load events: 2 frame(s) differ'), (reprobed, 'probe lines: 1 frame(s) differ')):
+            rc, out = self.cli('verify', '--exact', '--store', store, '--run', mine, '--client', 'retail-00000000',
+                               '--env', 'box-64x64')
+            self.assertEqual(rc, 1, out)
+            self.assertIn(want, out)
+        rc, out = self.cli('verify', '--exact', '--store', store, '--run', a, '--client', 'retail-00000000',
+                           '--env', 'box-64x64')
+        self.assertEqual(rc, 0, out)
 
 
 if __name__ == '__main__':

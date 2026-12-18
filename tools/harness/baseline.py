@@ -52,7 +52,9 @@ scenario (its frames from its first fixed frame in e2e.log to the next scenario'
 (loadevents.py: derived from a binding (a) run's CreateFileA lines, a binding (b) run's own load / write lines),
 with SRC when both runs are one build kind (O-EVT-2), by the cross-client key otherwise (O-EVT-1); for two binding
 (a) runs also the CreateFileA lines per frame, reported apart; a binding (b) run's probe layer reads NOT COMPARED
-(O-EVT-3), and a run without d3d8shot_stamps.log reads 'load events NOT COMPARED', never equal.
+(O-EVT-3). A derivation anomaly (a `!` class) is a difference, an `abs:` occurrence a note (O-EVT-1). A stamps file in
+one run only, or a Git LFS pointer, is a DIFF; none in either run, or a session without a file event, reads 'file
+layers: NOTHING COMPARED' and is never SAME (C-DCL-4).
 A build may declare that it differs from retail on purpose (deviations.py: its contract.json, or deviations.json):
 between that build and retail or client-exact, and nowhere else, such a difference reads 'SAME (N declared
 deviation(s))' with the bytes and the client's reference, counted apart from SAME.
@@ -3797,27 +3799,34 @@ def file_layers(a, b):
     events per frame (loadevents.compare_files: derived from the probe lines for a binding (a) run, the client's own
     for binding (b)); SRC too when both runs are one client (the same build kind, O-EVT-2), else the cross-client key
     (O-EVT-1). For two binding (a) runs the probe lines per frame too, and reported apart; for a binding (b) run
-    the probe layer is NOT COMPARED (O-EVT-3). A run without a stamps file: NOT COMPARED, said, never 'equal'."""
-    sa, sb = a.get('stamps'), b.get('stamps')
-    missing = [side for side, x in (('first', sa), ('second', sb)) if not x or not os.path.isfile(x)]
-    if missing:
-        return [], [f'load events NOT COMPARED (no {loadevents.STAMPS} in the {" and ".join(missing)} run)']
+    the probe layer is NOT COMPARED (O-EVT-3). The anomalies of the derivation or the logged lines (a `!` class) make
+    the layer differ, but `!abs` occurrences, each reported (O-EVT-1). A stamps file in one run only, or a Git LFS
+    pointer, is a difference; none in either run, or a session without a file event: 'NOTHING COMPARED', a
+    difference too, never SAME (C-DCL-4; loadevents.sessions)."""
+    content = load_content()
+    runs, problem = loadevents.sessions((a.get('stamps'), b.get('stamps')), content)
+    if problem:
+        state, text = problem
+        return [f'file layers: NOTHING COMPARED ({text})' if state == 'nothing' else f'file layers: {text}'], []
     ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
     src = ka is not None and ka == kb
-    content = load_content()
-    res = loadevents.compare_files(loadevents.run_files(sa, content), loadevents.run_files(sb, content),
-                                   a.get('name'), src)
+    res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src)
     return loadevents.files_text(res)
 
 
 def same_line(most, outcomes):
     """verify --exact --run's SAME line: MOST's summary, with the skin rule's note of any other stored run's compare
-    when MOST's has none (the rule used against another stored run is said all the same). outcomes: (entry, same,
-    diffs, summary, declared)."""
+    when MOST's has none (the rule used against another stored run is said all the same), and every NOT COMPARED
+    note of another stored run's compare that MOST's lacks (a layer left out against one stored run is said, with
+    the run). outcomes: (entry, same, diffs, summary, declared)."""
     line = most[3]
     skin = next((o[3] for o in outcomes if SKIN_NOTE in o[3]), None)
     if skin and SKIN_NOTE not in line:
         line += ', ' + skin[skin.index(SKIN_NOTE):]
+    for o in outcomes:
+        for part in o[3].split(', '):
+            if 'NOT COMPARED' in part and part not in line:
+                line += f', against {o[0].get("run", "another stored run")}: {part}'
     return line
 
 

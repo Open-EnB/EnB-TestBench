@@ -12,10 +12,15 @@
         client); and for two binding (a) sessions also the probe lines themselves (d3d8shot_stamps.log's
         'CreateFileA("...", ...) = ok|failed' lines, stricter: retail's search order), reported apart. A binding (b)
         session's probe layer is NOT COMPARED (O-EVT-3), and said so. The order inside a frame is the texture
-        loader's interleaving with the main thread and is not compared; which events a frame has is
+        loader's interleaving with the main thread and is not compared; which events a frame has is. The stub log's
+        opens are no events (C-EVT-1). A derivation anomaly (a `!` class) is listed and differs; each `abs:`
+        occurrence is listed (O-EVT-1). A stamps file in one session only, or a Git LFS pointer: DIFF; none in
+        either, or a session without a file event: NOTHING COMPARED
     python tools/harness/disccmp.py --against RETAIL OLD NEW
         the regression check of a primitive change: what NEW newly differs in against RETAIL that OLD did not (and
-        what it newly matches): scenarios, shots and their draws, audio frames
+        what it newly matches): scenarios, shots and their draws, audio frames, load-event frames and anomalies,
+        probe-line frames. A file layer either compare left out (a binding (b) session's probe lines, a session
+        problem) is neither new nor fixed: NOT COMPARED, said once; the load layer's fails the check
 
 A camera that differs by an ulp makes every float differ; this says whether anything discrete moved
 (unit tests: tools/harness/test_disccmp.py).
@@ -100,20 +105,22 @@ def _frames_diff(diffs, counts, keep=5):
 
 
 def file_layers(a, b, src=False, content=None):
-    """The file layers of sessions a and b (G2a): ({'files': the load events' differing frames or None, 'files_total',
-    'probes': the probe lines' or None, or {'not_compared': why}, 'files_realtime': probe lines of threads on real
-    time (not compared), 'binding'}). No stamps file: {'files': {'missing': [...]}}, never 'equal'."""
-    pa, pb = (os.path.join(d, loadevents.STAMPS) for d in (a, b))
-    missing = [side for side, p in (('ours', pa), ('theirs', pb)) if not os.path.isfile(p)]
-    if missing:
-        return {'files': {'missing': missing}, 'files_realtime': None, 'probes': None}
+    """The file layers of sessions a and b (G2a): {'files': the load events' differing frames or None, 'files_total':
+    (events a, events b), 'files_src', 'binding', 'anomalies': {'failing': [text], 'abs': [text]} (a failing class makes
+    the layer differ; each `abs:` occurrence is reported, O-EVT-1), 'probes': the probe lines' differing frames or None,
+    or {'not_compared': why}, 'files_realtime': probe lines of threads on real time (not compared)}. A session problem
+    (loadevents.sessions): {'files': {'problem': text, 'state': 'diff' or 'nothing'}}, never 'equal'."""
     content = content if content is not None else CONTENT if CONTENT is not None else baseline.load_content()
-    ra, rb = loadevents.run_files(pa, content), loadevents.run_files(pb, content)
-    res = loadevents.compare_files(ra, rb, None, src)
+    runs, problem = loadevents.sessions([os.path.join(d, loadevents.STAMPS) for d in (a, b)], content,
+                                        ('ours', 'theirs'))
+    if problem:
+        return {'files': {'problem': problem[1], 'state': problem[0]}, 'files_realtime': None, 'probes': None}
+    res = loadevents.compare_files(runs[0], runs[1], None, src)
     ld, pr = res['load'], res['probes']
-    out = {'files': _frames_diff(ld['diffs'], ld['events']),
-           'files_total': (ld['events'][0], ld['events'][1], len(ra.per_frame(src, False))),
-           'files_src': src, 'binding': (ra.binding, rb.binding)}
+    out = {'files': _frames_diff(ld['diffs'], ld['events']), 'files_total': ld['events'], 'files_src': src,
+           'binding': (runs[0].binding, runs[1].binding),
+           'anomalies': {k: [f'{side}: frame {f}: {c} {e}' for side, s in zip(('ours', 'theirs'), ld[k])
+                             for f, c, e in s] for k in ('failing', 'abs')}}
     if 'not_compared' in pr:
         out['probes'], out['files_realtime'] = {'not_compared': pr['not_compared']}, None
     else:
@@ -150,20 +157,35 @@ def _frame_key(f):
     return -1 if f is None else f
 
 
+def _not_compared(old, new):
+    """(load layer, probe layer): why each is NOT COMPARED in a regression check, or None. A layer either compare did
+    not compare (a session problem, a binding (b) session's probe lines) is neither new nor fixed: its frames on the
+    other side mean nothing against it."""
+    files = [f'{w}: {"NOTHING COMPARED (" + p["problem"] + ")" if p["state"] == "nothing" else p["problem"]}'
+             for w, r in (('OLD', old), ('NEW', new)) for p in [(r.get('files') or {})] if 'problem' in p]
+    probes = [f'{w}: {r["probes"]["not_compared"]}' for w, r in (('OLD', old), ('NEW', new))
+              if 'not_compared' in (r.get('probes') or {})]
+    files = '; '.join(files) or None
+    return files, files or '; '.join(probes) or None
+
+
 def regression(old, new):
-    """What new differs in that old did not ('new'), and what old differed in that new does not ('fixed')."""
-    out = {}
+    """What new differs in that old did not ('new'), and what old differed in that new does not ('fixed'); and
+    'not_compared': {'files', 'probes'}, the layers either compare left out (_not_compared), reported apart."""
+    nc_files, nc_probes = _not_compared(old, new)
+    out = {'not_compared': {'files': nc_files, 'probes': nc_probes}}
     for kind, pick in (('new', lambda x, y: (x, y)), ('fixed', lambda x, y: (y, x))):
         n, o = pick(new, old)
         r = {'packets': sorted(set(n['packets']) - set(o['packets'])), 'draws': {}, 'audio': {},
-             'files': sorted(set((n.get('files') or {}).get('frames', {})) - set((o.get('files') or {}).get('frames', {})),
-                             key=_frame_key),
-             'files_missing': (n.get('files') or {}).get('missing', []),
-             'probes': sorted(set((n.get('probes') or {}).get('frames', {}))
-                              - set((o.get('probes') or {}).get('frames', {})), key=_frame_key),
-             'probes_not_compared': (n.get('probes') or {}).get('not_compared'),
+             'files': [] if nc_files else sorted(set((n['files'] or {}).get('frames', {}))
+                                                  - set((o['files'] or {}).get('frames', {})), key=_frame_key),
+             'anomalies': [] if nc_files else sorted(set(n.get('anomalies', {}).get('failing', []))
+                                                     - set(o.get('anomalies', {}).get('failing', []))),
+             'probes': [] if nc_probes else sorted(set((n.get('probes') or {}).get('frames', {}))
+                                                   - set((o.get('probes') or {}).get('frames', {})), key=_frame_key),
              # opens a thread on real time made: the build's side (index 0) of each compare, new ones only
-             'files_realtime': max(0, ((n.get('files_realtime') or (0, 0))[0]) - ((o.get('files_realtime') or (0, 0))[0]))}
+             'files_realtime': 0 if nc_probes else max(0, ((n.get('files_realtime') or (0, 0))[0])
+                                                       - ((o.get('files_realtime') or (0, 0))[0]))}
         for s, d in n['draws'].items():
             od = o['draws'].get(s, {'draws': {}})
             idx = sorted(int(i) for i in d['draws'] if str(i) not in {str(k) for k in od['draws']})
@@ -172,6 +194,7 @@ def regression(old, new):
         for label in n['audio']:
             r['audio'][label] = sorted(set(n['audio'][label]) - set(o['audio'].get(label, [])))
         out[kind] = r
+    out['abs'] = sorted(set(new.get('anomalies', {}).get('abs', [])))
     return out
 
 
@@ -188,8 +211,9 @@ def main(argv=None):
     if a.against:
         res = regression(compare(a.runs[0], a.against, a.src), compare(a.runs[1], a.against, a.src))
         if a.json:
-            print(json.dumps(res, indent=1))
+            print(json.dumps(res, indent=1, default=str))
             return 0
+        nc = res['not_compared']
         for kind in ('new', 'fixed'):
             r = res[kind]
             print(f'{kind}: packets {r["packets"] or "-"}')
@@ -197,19 +221,25 @@ def main(argv=None):
                 print(f'{kind}: shot {s}: draws {d["draws"]}' + (f', count {d["count"]}' if 'count' in d else ''))
             for label, frames in r['audio'].items():
                 print(f'{kind}: audio {label}: {len(frames)} frame(s) {frames[:20]}')
-            print(f'{kind}: load events: {len(r["files"])} frame(s) {r["files"][:20]}')
-            if r['files_missing']:
-                print(f'{kind}: file layers: NOTHING COMPARED (no d3d8shot_stamps.log in {" and ".join(r["files_missing"])})')
-            elif r['probes_not_compared']:
-                if kind == 'new':
-                    print(f'{kind}: probe lines: NOT COMPARED ({r["probes_not_compared"]})')
-            else:
+            if not nc['files']:
+                print(f'{kind}: load events: {len(r["files"])} frame(s) {r["files"][:20]}')
+                for x in r['anomalies'][:5]:
+                    print(f'{kind}: load event anomaly: {x}')
+            if not nc['probes']:
                 print(f'{kind}: probe lines: {len(r["probes"])} frame(s) {r["probes"][:20]}')
-            if r['files_realtime']:
-                print(f'{kind}: probe lines on a thread on real time: {r["files_realtime"]} more')
+                if r['files_realtime']:
+                    print(f'{kind}: probe lines on a thread on real time: {r["files_realtime"]} more')
+        if nc['files']:
+            print(f'load events: NOT COMPARED, neither new nor fixed ({nc["files"]})')
+        if nc['probes'] and nc['probes'] != nc['files']:
+            print(f'probe lines: NOT COMPARED, neither new nor fixed ({nc["probes"]})')
+        for x in res['abs']:
+            print(f'NEW: abs: {x} (compared by its last component, O-EVT-1)')
         new = res['new']
+        # the load layer is the core one: NOT COMPARED never passes (C-DCL-4); the probe layer is left out by design
+        # for a binding (b) client (O-EVT-3)
         return 1 if (new['packets'] or new['draws'] or new['audio'].get('events') or new['files']
-                     or new['files_missing'] or new['probes'] or new['files_realtime']) else 0
+                     or new['anomalies'] or nc['files'] or new['probes'] or new['files_realtime']) else 0
     res = compare(*a.runs, src=a.src)
     if a.json:
         print(json.dumps(res, indent=1, default=str))
@@ -228,13 +258,21 @@ def main(argv=None):
 
 def files_text(res, show=3):
     """The file layers' lines of a compare (G2a): the load events (the count of differing frames, the first SHOW with
-    what each side alone had there), then the probe lines (compared, or NOT COMPARED and why), and the probe lines of
-    threads on real time (not compared)."""
+    what each side alone had there; the failing anomalies, each `abs:` occurrence), then the probe lines (compared, or
+    NOT COMPARED and why), and the probe lines of threads on real time (not compared). A session problem: one line,
+    DIFF or NOTHING COMPARED."""
     f = res.get('files')
-    if f and 'missing' in f:
-        return f'file layers: NOTHING COMPARED (no d3d8shot_stamps.log in {" and ".join(f["missing"])})'
+    if f and 'problem' in f:
+        return (f'file layers: NOTHING COMPARED ({f["problem"]})' if f['state'] == 'nothing'
+                else f'file layers: DIFF: {f["problem"]}')
     key = 'with SRC' if res.get('files_src') else 'cross-client key'
     lines = [_layer_text('load events', f, res.get('files_total'), key, show)]
+    an = res.get('anomalies') or {}
+    if an.get('failing'):
+        lines.append(f'load event anomalies: {len(an["failing"])} (the layer differs): ' + '; '.join(an['failing'][:show])
+                     + (' ...' if len(an['failing']) > show else ''))
+    for x in an.get('abs', ()):
+        lines.append(f'abs: {x} (compared by its last component, O-EVT-1)')
     p = res.get('probes')
     if p and 'not_compared' in p:
         lines.append(f'probe lines: NOT COMPARED ({p["not_compared"]})')
@@ -242,7 +280,7 @@ def files_text(res, show=3):
         rt = res.get('files_realtime') or (0, 0)
         tail = f'; on real-time threads {rt[0]} / {rt[1]} (not compared)' if any(rt) else ''
         pt = res.get('probes_total')
-        lines.append(_layer_text('probe lines', p, (pt[0], pt[1], None) if pt else None, None, show) + tail)
+        lines.append(_layer_text('probe lines', p, pt, None, show) + tail)
     return '\n'.join(lines)
 
 

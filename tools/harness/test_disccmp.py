@@ -77,9 +77,9 @@ class CompareTests(unittest.TestCase):
         self._stamps(self.retail, [f'@195 {a_}', f'@195/l {b_}', f'@195 {c_}', '@195 input: replayed mouse 0x201 at 1, 2',
                                    '@196 CreateFileA(".\\\\stubs.log", W, disposition 4) = ok', f'@197/t {a_}'])
         same = make(self.root, 'same', [draw(), draw(tex=(1,))], BASE_AUDIO)
-        # another order inside frame 195 (the loader's interleaving), the real-time thread's open elsewhere
-        self._stamps(same, [f'@195 {c_}', f'@195/l {b_}', f'@195 {a_}', f'@199/t {a_}',
-                            '@196 CreateFileA(".\\\\stubs.log", W, disposition 4) = ok'])
+        # another order inside frame 195 (the loader's interleaving), the real-time thread's open elsewhere; no
+        # stubs.log open: the retail session's is the harness's, neither a probe line nor a write event (C-EVT-1)
+        self._stamps(same, [f'@195 {c_}', f'@195/l {b_}', f'@195 {a_}', f'@199/t {a_}'])
         res = disccmp.compare(same, self.retail)
         self.assertIsNone(res['files'])
         self.assertIsNone(res['probes'])
@@ -88,7 +88,7 @@ class CompareTests(unittest.TestCase):
         moved = make(self.root, 'moved', [draw(), draw(tex=(1,))], BASE_AUDIO)
         self._stamps(moved, [f'@195 {a_}', f'@196/l {b_}', f'@195 {c_}', f'@195 {c_}'])
         res = disccmp.compare(moved, self.retail)
-        # the probe lines: c.dat twice is two opens; as load events the second is a fold of the first
+        # the probe lines: c.dat twice is two opens; and two load events: a direct open starts no fold (section 9.1)
         self.assertEqual(res['probes']['frames'], {195: ([c_], [b_]), 196: ([b_], [])})
         self.assertEqual(res['probes']['counts'], (4, 3))
         self.assertEqual(set(res['files']['frames']), {None, 195, 196})
@@ -112,18 +112,121 @@ class CompareTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(disccmp.main(['--against', self.retail, ours, ours]), 0)
-        self.assertIn('new: probe lines: NOT COMPARED', out.getvalue())
+        self.assertIn('probe lines: NOT COMPARED, neither new nor fixed', out.getvalue())
+        self.assertNotIn('new: probe lines', out.getvalue())
 
-    def test_file_opens_missing_is_never_equal(self):
+    def _mixed(self):
+        """retail; OLD a binding (a) session whose probe lines differ from retail's at frame 20 (a re-open
+        of the found file: a fold, no other load event); NEW a binding (b) session with retail's events"""
+        walk = [f'@20 CreateFileA("{e}x.ini", R, disposition 3) = {"ok" if i == 5 else "failed"}'
+                for i, e in enumerate(loadevents.SEARCH[:6])]
+        self._stamps(self.retail, walk)
+        old = make(self.root, 'old_a', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(old, walk + ['@20 CreateFileA("..\\data\\client\\ini\\x.ini", R, disposition 3) = ok'])
+        new = make(self.root, 'new_b', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(new, walk[:1] + ['@20 load: x.ini = ok data:client\\ini\\x.ini ? ?'])
+        return old, new
+
+    def test_against_mixed_bindings_probe_layer_not_compared(self):
+        """--against with OLD binding (a) and NEW binding (b), and the other way round: the probe layer is NOT
+        COMPARED in one compare, so its frames are neither fixed nor new"""
+        old, new = self._mixed()
+        self.assertIsNotNone(disccmp.compare(old, self.retail)['probes'])     # OLD's probe lines differ from retail's
+        for o, n in ((old, new), (new, old)):
+            res = disccmp.regression(disccmp.compare(o, self.retail), disccmp.compare(n, self.retail))
+            self.assertEqual((res['new']['probes'], res['fixed']['probes']), ([], []))
+            self.assertIn('binding (b) in the first run', res['not_compared']['probes'])
+            self.assertIsNone(res['not_compared']['files'])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = disccmp.main(['--against', self.retail, o, n])
+            self.assertNotIn('fixed: probe lines', out.getvalue())
+            self.assertNotIn('new: probe lines', out.getvalue())
+            self.assertIn('probe lines: NOT COMPARED, neither new nor fixed', out.getvalue())
+            self.assertEqual(code, 0, out.getvalue())       # the fold re-open is no new load event either way
+
+    def test_session_problems_are_never_equal(self):
+        """a stamps file in one session only, or a Git LFS pointer: DIFF; none in either, an empty one, or one without
+        a file event: NOTHING COMPARED"""
         ours = make(self.root, 'nostamps', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        res = disccmp.compare(ours, self.retail)
+        self.assertEqual(res['files'], {'problem': 'no d3d8shot_stamps.log in either run', 'state': 'nothing'})
+        self.assertEqual(disccmp.files_text(res), 'file layers: NOTHING COMPARED (no d3d8shot_stamps.log in either run)')
         self._stamps(self.retail, ['@195 CreateFileA("a.dds", R, disposition 3) = ok'])
         res = disccmp.compare(ours, self.retail)
-        self.assertEqual(res['files'], {'missing': ['ours']})
-        self.assertEqual(disccmp.files_text(res), 'file layers: NOTHING COMPARED (no d3d8shot_stamps.log in ours)')
+        self.assertEqual(res['files']['state'], 'diff')
+        self.assertEqual(disccmp.files_text(res), 'file layers: DIFF: d3d8shot_stamps.log missing in the ours run')
+        for text, want in (('', 'NOTHING COMPARED (no file event in the ours run\'s session)'),
+                           ('  1 @5 input: replayed click\n', 'NOTHING COMPARED (no file event in the ours run\'s session)'),
+                           ('version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 9\n',
+                            'DIFF: d3d8shot_stamps.log of the ours run is a Git LFS pointer, not the file: run git lfs pull')):
+            with open(os.path.join(ours, 'd3d8shot_stamps.log'), 'w') as f:
+                f.write(text)
+            self.assertEqual(disccmp.files_text(disccmp.compare(ours, self.retail)), 'file layers: ' + want)
         self._stamps(ours, ['@195 CreateFileA("a.dds", R, disposition 3) = ok'])
         res = disccmp.compare(ours, self.retail)
         self.assertEqual(disccmp.files_text(res), 'load events: every frame the same multiset (1, cross-client key)\n'
                                                   'probe lines: every frame the same multiset (1)')
+
+    def test_anomalies_differ_and_abs_is_reported(self):
+        """a derivation anomaly (a `!` class) makes the load layer differ; each `abs:` occurrence is reported (O-EVT-1),
+        derived or logged, compared by its last component"""
+        a_ = '@5 CreateFileA("a.dds", R, disposition 3) = ok'
+        self._stamps(self.retail, [a_, '@6 CreateFileA("C:\\Other\\x.txt", R, disposition 3) = ok'])
+        ours = make(self.root, 'anom', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(ours, [a_, '@6 CreateFileA("C:\\Else\\x.txt", R, disposition 3) = ok',
+                            '@7 CreateFileA("..\\data\\client\\mixfiles\\m.mix", R, disposition 3) = ok'])
+        res = disccmp.compare(ours, self.retail)
+        self.assertIsNone(res['files'])                     # the events themselves equal: x.txt by its last component
+        self.assertEqual(len(res['anomalies']['failing']), 1)
+        self.assertIn('!archive-outside-lookup', res['anomalies']['failing'][0])
+        self.assertEqual(len(res['anomalies']['abs']), 2)
+        text = disccmp.files_text(res)
+        self.assertIn('load event anomalies: 1 (the layer differs): ours: frame 7: !archive-outside-lookup', text)
+        self.assertIn('abs: ours: frame 6: !abs load: C:\\Else\\x.txt = ok abs:C:\\Else\\x.txt ? ?', text)
+        self.assertIn('abs: theirs: frame 6: !abs', text)
+        logged = make(self.root, 'logged_abs', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(logged, ['@5 load: a.dds = ok exe:a.dds ? ?', '@6 load: C:\\Else\\x.txt = ok abs:C:\\Else\\x.txt ? ?'])
+        res = disccmp.compare(logged, self.retail)
+        self.assertIsNone(res['files'])
+        self.assertEqual(res['anomalies']['failing'], [])
+        self.assertIn('ours: frame 6: !abs load: C:\\Else\\x.txt', res['anomalies']['abs'][0])
+        old = make(self.root, 'clean', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(old, [a_, '@6 CreateFileA("C:\\Other\\x.txt", R, disposition 3) = ok'])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(disccmp.main(['--against', self.retail, old, ours]), 1)
+        self.assertIn('new: load event anomaly: ours: frame 7: !archive-outside-lookup', out.getvalue())
+
+    def test_src(self):
+        """--src: SRC compared too (one client): the same name served from another place differs only with it"""
+        self._stamps(self.retail, ['@5 load: a.ini = ok exe:a.ini 4 0123456789abcdef'])
+        ours = make(self.root, 'src', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(ours, ['@5 load: a.ini = ok data:client\\ini\\a.ini 4 0123456789abcdef'])
+        self.assertIsNone(disccmp.compare(ours, self.retail)['files'])
+        res = disccmp.compare(ours, self.retail, src=True)
+        self.assertEqual(list(res['files']['frames']), [5])
+        self.assertIn('with SRC', disccmp.files_text(res))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            disccmp.main([ours, self.retail, '--src'])
+        self.assertIn('load events: 1 frame(s) differ (1 / 1, with SRC)', out.getvalue())
+
+    def test_writable_size_hash_only_logged_with_src(self):
+        """a writable root's SIZE / HASH: compared only with --src between two logged (binding (b)) sessions, never
+        when either side is derived"""
+        w = '@5 load: opts.ini = ok data:client\\output\\opts.ini {} {}'
+        self._stamps(self.retail, [w.format(4, '0123456789abcdef')])
+        ours = make(self.root, 'wr', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(ours, [w.format(5, 'fedcba9876543210')])
+        self.assertIsNone(disccmp.compare(ours, self.retail)['files'])
+        self.assertEqual(list(disccmp.compare(ours, self.retail, src=True)['files']['frames']), [5])
+        derived = make(self.root, 'wr_a', [draw(), draw(tex=(1,))], BASE_AUDIO)
+        self._stamps(derived, [f'@5 CreateFileA("{e}opts.ini", R, disposition 3) = {"ok" if i == 12 else "failed"}'
+                               for i, e in enumerate(loadevents.SEARCH[:13])])
+        res = disccmp.compare(derived, self.retail, src=True)
+        self.assertEqual(res['binding'], ('derived', 'logged'))
+        self.assertIsNone(res['files'])                     # SRC equal, SIZE / HASH left out: one side derived
 
     def test_regression_fails_on_file_layers(self):
         a_ = 'CreateFileA("a.dds", R, disposition 3) = ok'
@@ -138,7 +241,8 @@ class CompareTests(unittest.TestCase):
         for new, line in ((moved, 'new: load events: 2 frame(s) [195, 196]'),
                           (moved, 'new: probe lines: 2 frame(s) [195, 196]'),
                           (realtime, 'new: probe lines on a thread on real time: 1 more'),
-                          (nostamps, 'new: file layers: NOTHING COMPARED (no d3d8shot_stamps.log in ours)')):
+                          (nostamps, 'load events: NOT COMPARED, neither new nor fixed (NEW: d3d8shot_stamps.log '
+                                     'missing in the ours run)')):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = disccmp.main(['--against', self.retail, old, new])

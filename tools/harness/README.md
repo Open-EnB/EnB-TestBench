@@ -356,11 +356,17 @@ interleaving with the main thread and is not compared, which events a frame has 
   `load:` / `write:` lines for binding (b). The default is the cross-client key; `--src` adds SRC (O-EVT-2: within
   one client).
 - **Probe lines** (two binding (a) sessions only): `d3d8shot_stamps.log`'s `CreateFileA("...", ...) = ok|failed`
-  lines, the stub log's own left out. Lines of a thread on real time, `@N/t`, are counted apart and not compared. A
-  binding (b) session's probe layer reads `NOT COMPARED` (O-EVT-3).
+  lines. Lines of a thread on real time, `@N/t`, are counted apart and not compared. A binding (b) session's probe
+  layer reads `NOT COMPARED` (O-EVT-3).
 
-A session without `d3d8shot_stamps.log` reads NOTHING COMPARED, naming the side, never "equal". `--against` fails on
-new load-event frames, new probe-line frames, a missing stamps file and new real-time-thread opens.
+The stub log's own opens (`stubs.log`) are the harness's (C-EVT-1): neither probe lines nor load or write events. A
+derivation anomaly (`loadevents.py`'s `!` classes) is listed and makes the load layer differ; each `abs:` occurrence
+(`!abs`) is listed and compared by its last component (O-EVT-1). A stamps file in one session only, or a Git LFS
+pointer, reads `file layers: DIFF`; none in either session, or a session without one file event (an empty stamps
+file, a client that logged none), reads `file layers: NOTHING COMPARED`, never "equal". `--against` fails on new
+load-event frames, new anomalies, new probe-line frames and new real-time-thread opens, and when the load layer is
+not compared in either compare. A layer that either compare left out (a session problem; a binding (b) session's
+probe lines, OLD's or NEW's) is neither new nor fixed: it reads `NOT COMPARED, neither new nor fixed`.
 `disccmp.py --against RETAIL OLD NEW` is the regression check of a primitive change: what NEW newly differs in that
 OLD did not (exit 1), and what it newly matches (unit tests: `tools/harness/test_disccmp.py`).
 **LOD trace over a range of frames (2026-12-16):** `D3D8SHOT_LODTRACE=FIRST-LAST` writes every call of
@@ -884,9 +890,11 @@ stopped reproducing shows without the game. `verify --run` on a `--det` store co
 that was not taken under `--det` reads NOT COMPARABLE.
 
 **The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
-events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from the first frame its
-steps fixed in e2e.log (an input's `frames N-`, an anchor, a quiet, a shot) to the next scenario's; the session's
-first scenario starts at frame 0 and also takes the real-time threads' frame-less loads. Two layers:
+events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from its result line's
+`frame_start` in e2e.log (the schedule's frame when it began, the previous scenario's `frame_end`) to the next
+scenario's; a scenario without one (its client died, or no frame schedule) starts at the first frame its steps fixed
+(an input's `frames N-`, an anchor, a quiet, a shot, a frame pilot's mark or pose). The session's first scenario starts
+at frame 0 and also takes the real-time threads' frame-less loads. Two layers:
 - **Load events** (O-EVT-1): per frame, as multisets. A binding (a) run's events are derived from its CreateFileA
   lines (`loadevents.py`, SIZE and HASH from the game data). A binding (b) run, one whose log holds a `load: ` or
   `write: ` line, contributes its own lines. SRC is compared when both runs are one build kind (`retail`,
@@ -896,8 +904,13 @@ first scenario starts at frame 0 and also takes the real-time threads' frame-les
   ...: O-EVT-3)`.
 
 A difference in either layer makes the scenario DIFF. The SAME line names both layers (`load events equal (929, with
-SRC; derived / derived), probe lines equal (14829)`). A run without `d3d8shot_stamps.log` reads `load events NOT
-COMPARED`, never equal.
+SRC; derived / derived), probe lines equal (14829)`); `verify --exact` adds any other stored run's NOT COMPARED note
+(`against RUN: ...`). The stub log's opens are no events (C-EVT-1). A derivation anomaly (a `!` class of
+`loadevents.py`, in the scenario's frames) is a difference; each `abs:` occurrence is a note on the line (O-EVT-1:
+compared by its last component). A stamps file in one run only (`file layers: d3d8shot_stamps.log missing in the
+second run`) or a Git LFS pointer (`run git lfs pull`) is a difference; none in either run, or a session without one
+file event, reads `file layers: NOTHING COMPARED (...)`: a difference too, never SAME (C-DCL-4). A scenario with no
+file event in its own frames, in a session that has some, is compared (equal when both have none).
 
 **The old method (`capture --live`).** The local Net-7 server through antprox on the real clock, judged by the runs'
 spread (`noise.json`): still the way to take a live set until it moves to the test server. It needs `--store` naming a
