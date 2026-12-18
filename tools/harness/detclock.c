@@ -136,7 +136,10 @@
 ** tools/harness/detcensus.py names them (client.py for retail, the map for ours). detclock_frames.txt: per Present
 ** the frame, the virtual ms, the main thread's hooked calls in the frame (count and an FNV hash of their (function,
 ** caller) sequence), its Sleep ms, the spin guard's advances and the other threads' calls: two runs are compared
-** line by line to find the first frame where they part.
+** line by line to find the first frame where they part. Each Present's line is flushed at that Present (one handle,
+** one write a frame): the harness ends a session with taskkill /F, which skips DLL_PROCESS_DETACH and Detclock_Exit,
+** so a buffer flushed only every 300 Presents lost the session's last frames. detclock.json is still rewritten every
+** 300 Presents and at exit: its counts can stop up to 299 Presents short of the frame record's.
 **
 ** C89 for VC6; no SDK beyond windows.h and tlhelp32.h.
 */
@@ -1847,7 +1850,9 @@ void Detclock_Present(void)
 	if (FrameFile) {
 		fprintf(FrameFile, "%lu %.3f %lu %08lx %lu %lu %lu %lu %d\n", Presents, (double)(__int64)Now / U_PER_MS, FrameCalls, FrameHash,
 			FrameSleepMs, SpinAdvances, FrameOther, FrameBarrierWaits, load);
+		fflush(FrameFile);		/* complete at a taskkill /F (no Detclock_Exit): the file-head comment */
 	}
+	if (CallFile) fflush(CallFile);
 	FrameCalls = 0;
 	FrameBarrierWaits = 0;
 	FrameOther = 0;
@@ -1874,11 +1879,7 @@ void Detclock_Present(void)
 		real_ms = (t.QuadPart - first.QuadPart) * 1000 / RealFreq.QuadPart;
 		if (due_ms > real_ms) REAL(F_SLEEP, void (WINAPI *)(DWORD))((DWORD)(due_ms - real_ms));
 	}
-	if (Presents % 300 == 0) {
-		if (FrameFile) fflush(FrameFile);
-		if (CallFile) fflush(CallFile);
-		Write_Census();
-	}
+	if (Presents % 300 == 0) Write_Census();
 }
 
 void Detclock_Exit(void)
