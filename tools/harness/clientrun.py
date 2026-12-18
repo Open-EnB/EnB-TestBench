@@ -252,6 +252,32 @@ def window_tag(exe, ea=False):
     return found.pop() if len(found) == 1 else None
 
 
+# beside a build's exe, DLLs the harness never takes from there: its own proxies win (d3d8.dll: use_proxy; Mss32.dll:
+# the audio log, with the real one renamed mss32r.dll)
+EXE_DLL_SKIP = ('d3d8.dll', 'mss32.dll', 'mss32r.dll')
+
+
+def exe_dlls(exe, retail=False):
+    """The DLLs a non-retail build brings beside its exe (EnB-Next's VFS bridge enb_vfs.dll, ...): every *.dll in the
+    exe's folder but EXE_DLL_SKIP, sorted by name; [] for retail (or an exe that runs as retail), which takes its DLLs
+    from the release folder only."""
+    if retail or not exe or runs_as_retail(exe):
+        return []
+    d = os.path.dirname(os.path.abspath(exe))
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    return sorted((os.path.join(d, n) for n in names
+                   if n.lower().endswith('.dll') and n.lower() not in EXE_DLL_SKIP and os.path.isfile(os.path.join(d, n))),
+                  key=lambda p: os.path.basename(p).lower())
+
+
+def exe_dll_record(exe, retail=False):
+    """[{'file', 'sha256'}] of exe_dlls: what a run's manifest names beside the exe's own hash."""
+    return [{'file': os.path.basename(p), 'sha256': _sha256_file(p)} for p in exe_dlls(exe, retail)]
+
+
 class Inst:
     """Where a run happens: the release folder, or CLIENT_DATA_ROOT\\inst\\NAME\\release filled from it."""
     def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None):
@@ -270,6 +296,7 @@ class Inst:
         self.det_switches = None    # use_proxy under the virtual clock: what it set (one log line)
         self.mutex_name = None      # this launch's mutex name (own_mutex)
         self.stale_killed = []      # prepare(): clients of this instance found running and killed
+        self.exe_dlls = []          # prepare(): [{'file', 'sha256'}] of the DLLs copied from beside src_exe
         # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log); the exact
         # image, ours by default (D326), always runs so
         self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
@@ -317,6 +344,7 @@ class Inst:
                 if f.lower() not in skip and os.path.isfile(os.path.join(self.source, f)):
                     self._copy(os.path.join(self.source, f), os.path.join(self.dir, f))
         self._copy(self.src_exe, self.exe)
+        self._exe_dlls()
         if self.name and not self.retail:
             self._own_mutex()
         if not self.retail:
@@ -335,6 +363,28 @@ class Inst:
             info['snapshot'] = True
         self.last_restore = info
         return info
+
+    def _exe_dlls(self):
+        """A non-retail build's own DLLs (exe_dlls) into the instance beside its client.exe, recorded in exe_dlls. They
+        are the run's binaries like the exe: never in the pristine snapshot (_managed), so the next prepare's restore
+        deletes them and a later run of another exe, or of retail, does not inherit them. Without an instance they are
+        not copied into the shared release folder: said, and the run goes on without them."""
+        self.exe_dlls = []
+        dlls = exe_dlls(self.src_exe, self.retail)
+        if not dlls:
+            return
+        if not self.name:
+            print(f'{", ".join(os.path.basename(p) for p in dlls)} beside {self.src_exe}: not copied (no --instance: '
+                  'the shared release folder is not changed)', flush=True)
+            return
+        for p in dlls:
+            self._copy(p, os.path.join(self.dir, os.path.basename(p)))
+            self.exe_dlls.append({'file': os.path.basename(p), 'sha256': _sha256_file(p)})
+
+    def _managed(self):
+        """The instance paths (base-relative, lower case) that are the run's binaries, not its files: out of the
+        pristine snapshot and its restore."""
+        return self.MANAGED_REL | {'release/' + d['file'].lower() for d in self.exe_dlls}
 
     def _reset_untracked_instance(self):
         """If an instance directory already exists without a pristine snapshot, clear owned Data subtrees and
@@ -368,7 +418,7 @@ class Inst:
                 full = os.path.join(dirpath, fn)
                 rel = os.path.relpath(full, self.base).replace('\\', '/')
                 k = rel.lower()
-                if k in self.MANAGED_REL:
+                if k in self._managed():
                     continue
                 dst = os.path.join(files_dir, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)

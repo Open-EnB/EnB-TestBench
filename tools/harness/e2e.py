@@ -1323,6 +1323,9 @@ class Session:
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
                       f'restored={len(restore_info["restored"])}, deleted={len(restore_info["deleted"])}')
+        if self.inst.exe_dlls:
+            self.note('exe DLLs (copied from beside the exe): '
+                      + ', '.join(f'{d["file"]} {d["sha256"]}' for d in self.inst.exe_dlls))
         # 'tutorial: fresh': TutorialManagerClass::Read_Completed_File (0x6AD4B0) marks every character-creation
         # tutorial step completed (ClassSelectionIntro ... ShipCreationGeometry ... ChooseShard) while tutorial.dat
         # exists, so none of their voice lines play; without it the client runs as on a first start. Only the
@@ -3586,7 +3589,9 @@ def main(argv=None):
     bad = sum(verdict(res) in ('FAIL', 'XPASS') for res in results)
     if args.manifest:
         with open(args.manifest, 'w', encoding='utf-8') as f:
+            import clientrun
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
+                       'exe_dlls': clientrun.exe_dll_record(args.exe, bool(args.retail)) if args.exe else [],
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
                                      for r in results]}, f, indent=1)

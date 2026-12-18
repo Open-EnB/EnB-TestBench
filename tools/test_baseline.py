@@ -2257,11 +2257,17 @@ class CaptureExe(unittest.TestCase):
         sha = baseline.sha256_file(self.exe)
         client, exe, exe_sha, info = baseline.capture_client(self.exe)
         self.assertEqual((client, exe, exe_sha), (f'next-transitional-{sha[:8]}', self.exe, sha))
-        self.assertEqual(info, {'file': 'enb_transitional_client.exe', 'revision': None, 'map_sha256': None})
+        self.assertEqual(info, {'file': 'enb_transitional_client.exe', 'revision': None, 'map_sha256': None,
+                                'dlls': []})
         self.write(os.path.join('bin', 'REVISION.txt'), b'\xef\xbb\xbf8d16e046\r\n')
         m = self.write(os.path.join('bin', 'enb_transitional_client.map'), b'map')
         info = baseline.capture_client(self.exe)[3]
         self.assertEqual((info['revision'], info['map_sha256']), ('8d16e046', baseline.sha256_file(m)))
+        # every DLL the build brings beside its exe (clientrun.exe_dlls), by name and SHA-256; the proxies' names not
+        v = self.write(os.path.join('bin', 'enb_vfs.dll'), b'VFS')
+        self.write(os.path.join('bin', 'd3d8.dll'), b'proxy')
+        self.assertEqual(baseline.capture_client(self.exe)[3]['dlls'],
+                         [{'file': 'enb_vfs.dll', 'sha256': baseline.sha256_file(v)}])
 
     def test_refused(self):
         other = self.write(os.path.join('bin', 'something.exe'), b'MZ')

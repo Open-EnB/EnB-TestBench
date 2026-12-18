@@ -155,6 +155,67 @@ class InstPristineTest(unittest.TestCase):
         self.assertFalse(os.path.exists(inst.base))
         self.assertTrue(os.path.isfile(os.path.join(self.data, 'client', 'art', 'shared.mix')))
 
+    def build(self, folder, dlls):
+        """A non-retail build's exe (EnB-Next's name) with DLLs beside it."""
+        exe = os.path.join(self.tmp.name, folder, 'enb_transitional_client.exe')
+        _touch(exe, b'MZ_BUILD_' + folder.encode(), 1700000020)
+        for n, data in dlls.items():
+            _touch(os.path.join(os.path.dirname(exe), n), data, 1700000021)
+        return exe
+
+    def test_exe_dlls_copied_recorded_and_not_inherited(self):
+        exe = self.build('b1', {'enb_vfs.dll': b'VFS1', 'd3d8.dll': b'NOT_THE_PROXY', 'MSS32.DLL': b'NO',
+                                'mss32r.dll': b'NO', 'notes.txt': b'not a dll'})
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None):
+            inst = self.cp.Inst('d1', exe=exe)
+            info = inst.prepare()
+            self.assertTrue(info['snapshot'])
+            self.assertEqual(_read(os.path.join(inst.dir, 'enb_vfs.dll')), b'VFS1')
+            self.assertEqual(inst.exe_dlls, [{'file': 'enb_vfs.dll', 'sha256': self.cp._sha256_file(
+                os.path.join(os.path.dirname(exe), 'enb_vfs.dll'))}])
+            self.assertEqual(self.cp.exe_dll_record(exe), inst.exe_dlls)
+            # the proxies and the release folder's Mss32.dll win; other files beside the exe are not copied
+            self.assertFalse(os.path.exists(os.path.join(inst.dir, 'd3d8.dll')))
+            self.assertEqual(_read(os.path.join(inst.dir, 'Mss32.dll')), b'MSS')
+            self.assertFalse(os.path.exists(os.path.join(inst.dir, 'notes.txt')))
+            # not in the pristine snapshot: a run binary, like the exe
+            import json
+            with open(os.path.join(inst.pristine, 'manifest.json'), encoding='utf-8') as f:
+                self.assertNotIn('release/enb_vfs.dll', json.load(f)['files'])
+            # another build of the same instance: its own DLL, the first one's gone
+            exe2 = self.build('b2', {'enb_other.dll': b'OTHER'})
+            inst2 = self.cp.Inst('d1', exe=exe2)
+            info2 = inst2.prepare()
+            self.assertIn('release/enb_vfs.dll', info2['deleted'])
+            self.assertFalse(os.path.exists(os.path.join(inst2.dir, 'enb_vfs.dll')))
+            self.assertEqual(_read(os.path.join(inst2.dir, 'enb_other.dll')), b'OTHER')
+        # retail in that instance: no build DLL left, nothing recorded
+        inst3 = self.cp.Inst('d1', retail=True)
+        inst3.prepare()
+        self.assertEqual(inst3.exe_dlls, [])
+        self.assertEqual(sorted(f for f in os.listdir(inst3.dir) if f.lower().endswith('.dll')), ['Mss32.dll'])
+
+    def test_retail_and_exact_image_take_no_exe_dlls(self):
+        _touch(os.path.join(os.path.dirname(self.exe_a), 'enb_vfs.dll'), b'VFS')
+        self.assertEqual(self.cp.exe_dlls(self.exe_a, retail=True), [])
+        exact = os.path.join(self.tmp.name, 'exact', 'client-exact.exe')
+        _touch(exact, b'MZ_EXACT')
+        _touch(os.path.join(self.tmp.name, 'exact', 'x.dll'), b'X')
+        self.assertEqual(self.cp.exe_dlls(exact), [])
+        inst = self.cp.Inst('d2', retail=True)
+        inst.prepare()
+        self.assertEqual(inst.exe_dlls, [])
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'enb_vfs.dll')))
+
+    def test_no_instance_copies_nothing_into_release(self):
+        exe = self.build('b3', {'enb_vfs.dll': b'VFS'})
+        inst = self.cp.Inst(None, exe=exe)
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None), \
+                mock.patch('sys.stdout') as out:
+            inst.prepare()
+        self.assertEqual(inst.exe_dlls, [])
+        self.assertFalse(os.path.exists(os.path.join(self.rel, 'enb_vfs.dll')))
+
 
 class WindowTagTest(unittest.TestCase):
     """The build tag in the client's title bar (clientrun.window_tag, D3D8SHOT_TITLE_TAG)."""

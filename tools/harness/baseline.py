@@ -38,7 +38,8 @@ SHA-256, the server scenario, the det switches, the run's health and whether the
 
 capture --exe PATH stores that build's runs, under the same method and rules: what is compared before storing is the
 build against itself, so no declared deviation applies. The exe needs its .map's det switches (detswitches.py), and
-the manifest's client names the exe's file, SHA-256, .map's SHA-256 and the REVISION.txt beside it, if any. A run
+the manifest's client names the exe's file, SHA-256, .map's SHA-256, the REVISION.txt beside it, if any, and each DLL
+beside it the run copied (name and SHA-256: clientrun.exe_dlls). A run
 compared with the store without --client is compared with the retail baselines only (a stored run of a build of ours
 too): name a stored build with --client to compare with it.
 
@@ -815,7 +816,8 @@ def capture_client(exe=None):
             text = f.read().strip() or None
     mapfile = os.path.splitext(path)[0] + '.map'
     return f'{kind}-{sha[:8]}', path, sha, {'file': os.path.basename(path), 'revision': text,
-                                             'map_sha256': sha256_file(mapfile) if os.path.isfile(mapfile) else None}
+                                             'map_sha256': sha256_file(mapfile) if os.path.isfile(mapfile) else None,
+                                             'dlls': clientrun.exe_dll_record(path)}
 
 
 def oracle_only(holders, client):
