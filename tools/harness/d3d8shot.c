@@ -102,7 +102,13 @@
 **   D3D8SHOT_HOLD_MAX the hold's bound in real ms (default 300000): past it the frame is drawn anyway, logged
 **   D3D8SHOT_INPUT  1: the program's user32 imports (GetMessageA, PeekMessageA, GetCursorPos, GetKeyState, ...)
 **                   read the messages a harness posts: a virtual cursor and keyboard, the real ones never read
-**                   or moved. The same for the retail client and the project's own builds
+**                   or moved. The same for the retail client and the project's own builds. The input's window is
+**                   the device's top-level window from CreateDevice on (In_Device; a later device's window
+**                   replaces it while no message has been posted since, or once it is destroyed), then the posted
+**                   messages' one. A value longer than its buffer is refused and logged ('input: NAME refused')
+**   D3D8SHOT_CURSORLOG N (diagnostic, with D3D8SHOT_INPUT=1): the first N GetCursorPos answers to
+**                   <D3D8SHOT_DIR>\cursor.txt, in screen and in the window's client coordinates; never this log.
+**                   Closed when N are written, or at detach
 **   D3D8SHOT_INPUT_TAG 1: only messages carrying the harness's tag (IN_TAG in wParam's high word) are input;
 **                   untagged mouse and key messages, a person's, are dropped and logged 'NOT REPLAYED'
 **   D3D8SHOT_CURSOR off (without D3D8SHOT_INPUT): SetCursorPos and ClipCursor do nothing, so several clients
@@ -2939,6 +2945,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Reset(void *dev, void *params)
 	return hr;
 }
 
+static void In_Device(HWND wnd);
 static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UINT type, HWND wnd, DWORD flags,
 	void *params, void **device)
 {
@@ -2971,6 +2978,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UIN
 		}
 		/* the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow (its 7th DWORD) */
 		Title_Window(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
+		In_Device(wnd ? wnd : params ? (HWND)((DWORD *)params)[6] : NULL);
 	}
 	return hr;
 }
@@ -3175,7 +3183,20 @@ static void Hook_Imports(void)
    with D3D8SHOT_INPUT=1 the program's user32 imports read the messages a harness posts, never the real cursor
    or keyboard (an unattended run must not touch the desktop) */
 static POINT In_Cursor = { 0, 0 };
+/* The window the harness posts to. Set at CreateDevice, before the first frame (In_Device), so the cursor and the
+   "is my window active" answers are the window's from the start, not the host's screen origin and NULL until the
+   first input (C-INP-5, C-INP-7, C-HST); In_Take still follows the posted messages' window */
 static HWND In_Window = NULL;
+static int In_From_Device = 0;		/* In_Window is In_Device's, no posted message's since */
+static int In_Taken = 0;		/* In_Take has set In_Window at least once */
+static int In_On = 0;			/* D3D8SHOT_INPUT=1 (not the cursor guard) */
+static int In_Trace = 0;		/* D3D8SHOT_CURSORLOG=N: the first N GetCursorPos answers, to cursor.txt */
+static FILE *In_Trace_File = NULL;
+static HWND In_Device_Window = NULL;	/* the device's top-level window (In_Device) */
+/* In_Window's decisions (In_Device on the device's thread, In_Take on the message loop's) and the cursor trace's count
+   and file, initialised in Hook_Input (Init) */
+static CRITICAL_SECTION In_Lock;
+static int In_Lock_Ready = 0;
 static BYTE In_Keys[256];
 typedef BOOL (WINAPI *GetMessageType)(LPMSG, HWND, UINT, UINT);
 typedef BOOL (WINAPI *PeekMessageType)(LPMSG, HWND, UINT, UINT, UINT);
@@ -3235,8 +3256,12 @@ static void In_Take(LPMSG msg)
 	}
 	if ((msg->message >= WM_MOUSEFIRST && msg->message <= WM_MBUTTONDBLCLK) || msg->message == WM_KEYDOWN
 		|| msg->message == WM_CHAR) {
+		EnterCriticalSection(&In_Lock);
 		if (In_Window != msg->hwnd) Log("input: window %p\n", msg->hwnd);
 		In_Window = msg->hwnd;		/* the harness posts to the main window */
+		In_From_Device = 0;
+		In_Taken = 1;
+		LeaveCriticalSection(&In_Lock);
 	}
 	if (msg->message >= WM_MOUSEFIRST && msg->message <= WM_MBUTTONDBLCLK) {
 		In_Cursor.x = (short)LOWORD(msg->lParam);
@@ -3275,7 +3300,44 @@ static BOOL WINAPI In_PeekMessageA(LPMSG msg, HWND w, UINT a, UINT b, UINT f)
 	if (r && (f & PM_REMOVE)) In_Take(msg);
 	return r;
 }
-static BOOL WINAPI In_GetCursorPos(LPPOINT p) { FPUWATCH_HOOK("GetCursorPos"); In_Screen(p); return TRUE; }
+/* D3D8SHOT_CURSORLOG (diagnostic): each answer in screen coordinates and as the program sees it in its window's
+   client area (ScreenToClient of the window's root), with the window's screen origin; to cursor.txt, never the log */
+static void In_Trace_Cursor(const POINT *p)
+{
+	HWND w;
+	POINT c = *p, o = { 0, 0 };
+	char path[MAX_PATH + 16];
+	if (In_Trace <= 0 || !In_Lock_Ready) return;
+	EnterCriticalSection(&In_Lock);
+	if (In_Trace <= 0) goto out;
+	In_Trace--;
+	if (!In_Trace_File) {
+		_snprintf(path, sizeof(path) - 1, "%s\\cursor.txt", Dir);
+		path[sizeof(path) - 1] = 0;
+		if (!(In_Trace_File = fopen(path, "w"))) { In_Trace = 0; goto out; }
+	}
+	w = In_Window ? In_Window : In_Device_Window;	/* the window the program's ScreenToClient would use */
+	if (w) { ScreenToClient(w, &c); ClientToScreen(w, &o); }
+	fprintf(In_Trace_File, "frame %d: GetCursorPos screen %ld, %ld; window %s; client %ld, %ld; window origin %ld, %ld\n",
+		Presented + 1, p->x, p->y, In_Window ? "set" : "NULL", c.x, c.y, o.x, o.y);
+	fflush(In_Trace_File);
+	if (In_Trace == 0) { fclose(In_Trace_File); In_Trace_File = NULL; }
+out:
+	LeaveCriticalSection(&In_Lock);
+}
+/* DLL_PROCESS_DETACH: cursor.txt closed if the count was not used up */
+static void In_Close(int exiting)
+{
+	if (!In_Lock_Ready || !In_Trace_File) return;
+	/* at process exit the other threads are gone and may have died holding In_Lock: every line is already flushed,
+	   so the file is left to the system rather than waiting on a lock no one will release */
+	if (exiting) return;
+	EnterCriticalSection(&In_Lock);
+	In_Trace = 0;
+	if (In_Trace_File) { fclose(In_Trace_File); In_Trace_File = NULL; }
+	LeaveCriticalSection(&In_Lock);
+}
+static BOOL WINAPI In_GetCursorPos(LPPOINT p) { FPUWATCH_HOOK("GetCursorPos"); In_Screen(p); In_Trace_Cursor(p); return TRUE; }
 static DWORD WINAPI In_GetMessagePos(void)
 {
 	POINT p;
@@ -3297,6 +3359,39 @@ static SHORT WINAPI In_GetKeyState(int k) { BYTE s; FPUWATCH_HOOK("GetKeyState")
 static SHORT WINAPI In_GetAsyncKeyState(int k) { FPUWATCH_HOOK("GetAsyncKeyState"); return (SHORT)((In_Keys[k & 0xFF] & 0x80) ? 0x8000 : 0); }
 static BOOL WINAPI In_ClipCursor(const RECT *r) { return TRUE; }
 static BOOL WINAPI In_NoSetCursorPos(int x, int y) { return TRUE; }
+/* At CreateDevice: the window the device draws to (the focus window, else D3DPRESENT_PARAMETERS' hDeviceWindow), its
+   top-level one, which is the window the harness posts to (clientrun.find_window: the process's visible top-level
+   window). A set-up line, before the first frame (appendix B.2) */
+static void In_Device(HWND wnd)
+{
+	typedef HWND (WINAPI *GetAncestorType)(HWND, UINT);
+	GetAncestorType ancestor;
+	HWND root = NULL;
+	if (!In_On || !wnd || !In_Lock_Ready) return;
+	ancestor = (GetAncestorType)GetProcAddress(GetModuleHandleA("user32.dll"), "GetAncestor");
+	if (ancestor) root = ancestor(wnd, 2 /* GA_ROOT */);
+	if (!root) root = wnd;
+	/* decided under the lock, so a window In_Take set is never overwritten while it lives: taken when there is none,
+	   when it is gone (a device re-created on a new window), or when it is an earlier device's with no posted message
+	   since; the same window again is silent */
+	EnterCriticalSection(&In_Lock);
+	In_Device_Window = root;
+	if (In_Window != root && (!In_Window || !IsWindow(In_Window) || In_From_Device)) {
+		In_Window = root;
+		In_From_Device = 1;
+		Log("input: window %p (the device's%s)\n", root, In_Taken ? "" : ", before any input");
+	}
+	LeaveCriticalSection(&In_Lock);
+}
+/* An environment variable into V (SIZE bytes): 1 when set and it fits; a longer value is refused, logged as a set-up
+   line, and V left empty (GetEnvironmentVariableA leaves a too-small buffer as it was) */
+static int In_Env(const char *name, char *v, DWORD size)
+{
+	DWORD got = GetEnvironmentVariableA(name, v, size);
+	if (got >= size) Log("input: %s refused (%lu characters, at most %lu)\n", name, got - 1, size - 1);
+	if (!got || got >= size) { v[0] = 0; return 0; }
+	return 1;
+}
 
 static void Hook_Input(void)
 {
@@ -3309,11 +3404,14 @@ static void Hook_Input(void)
 	/* D3D8SHOT_INPUT=1: the virtual cursor and keyboard. D3D8SHOT_CURSOR=off (without it): only SetCursorPos and
 	   ClipCursor become no-ops, so several clients side by side do not fight over the real cursor (the client
 	   warps it back each frame, 0x431C30) */
-	if (!GetEnvironmentVariableA("D3D8SHOT_INPUT", v, sizeof(v)) || v[0] != '1') {
-		if (!GetEnvironmentVariableA("D3D8SHOT_CURSOR", v, sizeof(v)) || stricmp(v, "off") != 0) return;
+	/* In_Lock is initialised in DllMain's DLL_PROCESS_ATTACH, before any thread of the program can call a hook */
+	if (!In_Env("D3D8SHOT_INPUT", v, sizeof(v)) || v[0] != '1') {
+		if (!In_Env("D3D8SHOT_CURSOR", v, sizeof(v)) || stricmp(v, "off") != 0) return;
 		guard = 1;
 	}
-	In_Tag_Only = GetEnvironmentVariableA("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
+	In_Tag_Only = In_Env("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
+	In_On = !guard;
+	if (In_On && In_Env("D3D8SHOT_CURSORLOG", v, sizeof(v))) In_Trace = atoi(v);
 	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
@@ -3782,6 +3880,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		   (WW3D::Shutdown) while D3D objects are still used */
 		char self[MAX_PATH];
 		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
+		InitializeCriticalSection(&In_Lock);		/* the virtual input's lock (In_Device, In_Take, the cursor trace) */
+		In_Lock_Ready = 1;
 		Hook_Safety();
 		Fpuwatch_Init();		/* before the clock layer, whose hooks check the word; off without D3D8SHOT_FPUWATCH */
 		Detclock_Init(inst);
@@ -3791,6 +3891,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
 	if (reason == DLL_PROCESS_DETACH) State_Close();
+	if (reason == DLL_PROCESS_DETACH) In_Close(reserved != NULL);
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Trace_Close("at detach,");
