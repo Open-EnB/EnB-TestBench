@@ -27,11 +27,10 @@
 **           in ObjectList (257 buckets at +0x38: key % 257; a node's key +0x14, flags +0x18 with bit 1 the last of
 **           its bucket, next +0x04, record +0x10; Get_Avatar's own walk) with a RenderObject (+0xAC). pos and rot
 **           from its Transform (+0x1C, three rows of four floats: rot the 3x3, pos the fourth column), as bits. vel:
-**           (pos - the previous Present's pos) / (the line's ms - the previous Present's), x87 at the program's
-**           precision and rounding (exceptions masked), as StateLog_Ship, which divides by ClientClass::CurrentTime
-**           (+0x10BC; equal to the lines' ms deltas on every ship frame of the default set, 31861): 0 on a ship's first frame (another object, or after a null ship), the
-**           previous vel when the time stood, 0 when a position is not finite or the time went back by 2^24 or more.
-**           Tracked at every Present while the hook is on, as the transitional client calls its source every frame
+**           not the hook's: it writes "00000000" three times and D3D8Shot_State puts the proxy's own in their place,
+**           (pos - the previous line's pos) / (this line's ms - the previous line's ms), the same for every writer
+**           (d3d8shot.c, State_Vel). EnB-Next's StateLog_Ship divides by ClientClass::CurrentTime (+0x10BC); the
+**           two agree on every ship line of the default set (31871 in retail's)
 **   target  MainView's cockpit (+0x1D0) -> scanner (+0xD4) -> object (+0x88) -> GameID (+0x90)
 **           (MainViewClass::Get_Target_Object), null without one
 **   windows the current view's InterfaceObjects (head +0x0C; a node's next +0x00, data +0x04) whose Active (+0x7C) is
@@ -52,7 +51,8 @@
 ** Only reads: no game function is called, nothing is written in the program. Every read goes through Sh_Get, under
 ** __try with this thread marked for that read only, so that Safe_Crash_Log leaves its fault alone; a field whose
 ** read faults, or whose class no vtable names, is written null and noted in state_diag.txt (once per kind, the counts
-** at detach). The x87 state is saved whole (fnsave) and restored (frstor) around the hook. Nothing is allocated after
+** at detach). Nothing read on a frame with no line, and no float arithmetic (the export's State_Vel saves the x87
+** state around its own). Nothing is allocated after
 ** the first Present's load; a load that fails frees what it took.
 */
 
@@ -68,9 +68,6 @@ static int				ShVtCount = 0;
 static int				ShBad = 0;			/* a read of this pass faulted */
 static long				ShFaults = 0, ShNulls = 0, ShUnnamed = 0, ShLines = 0;
 static unsigned			ShNoted = 0;		/* the kinds of note already written */
-/* the ship at the previous Present (StateLog_Ship) */
-static int				ShShipKnown = 0;
-static DWORD			ShShipObject = 0, ShShipTime = 0, ShShipPos[3], ShShipVel[3];
 /* the audio items by frame (D3d8shot_Audio_Item): a ring of 16 frames, each slot tagged with its frame */
 static CRITICAL_SECTION	ShAudioLock;
 static volatile LONG	ShAudioInit = 0;	/* 0 not yet, 1 being initialised, 2 ready (Sh_Audio_Ready) */
@@ -201,38 +198,6 @@ static void Sh_Floats(const DWORD *bits, int n)
 	Sh_Put("]");
 }
 
-static int Sh_Finite(DWORD bits) { return (bits & 0x7F800000) != 0x7F800000; }
-
-/* StateLog_Ship: vel from the previous Present's position and clock */
-static void Sh_Ship(DWORD object, const DWORD *pos, DWORD time, DWORD *vel)
-{
-	DWORD out[3] = { 0, 0, 0 };
-	int k;
-	if (ShShipKnown && object == ShShipObject) {
-		DWORD dt = time - ShShipTime;
-		int finite = 1;
-		for (k = 0; k < 3; k++) finite = finite && Sh_Finite(pos[k]) && Sh_Finite(ShShipPos[k]);
-		if (!finite) {
-		} else if (dt == 0) {
-			for (k = 0; k < 3; k++) out[k] = ShShipVel[k];
-		} else if (dt < 0x01000000) {
-			float ms = (float)(int)dt;
-			for (k = 0; k < 3; k++) {
-				float v = (*(const float *)&pos[k] - *(const float *)&ShShipPos[k]) / ms;
-				out[k] = *(DWORD *)&v;
-			}
-		}
-	}
-	for (k = 0; k < 3; k++) {
-		vel[k] = out[k];
-		ShShipPos[k] = pos[k];
-		ShShipVel[k] = out[k];
-	}
-	ShShipObject = object;
-	ShShipTime = time;
-	ShShipKnown = 1;
-}
-
 /* the avatar (ClientClass::Get_Avatar's walk of ObjectList), or 0 */
 static DWORD Sh_Avatar(DWORD client)
 {
@@ -246,10 +211,11 @@ static DWORD Sh_Avatar(DWORD client)
 	return 0;
 }
 
-/* the ship's part of the line, null or {"pos":..,"rot":..,"vel":..}; tracked at every Present (write 0: no text) */
-static void Sh_Ship_Field(DWORD client, int write)
+/* the ship's part of the line, null or {"pos":..,"rot":..,"vel":..}; vel "00000000" each: D3D8Shot_State writes the
+   proxy's own there (State_Vel), as for every writer */
+static void Sh_Ship_Field(DWORD client)
 {
-	DWORD view, main, loading, avatar = 0, ro = 0, m[12], pos[3], rot[9], vel[3];
+	DWORD view, main, loading, avatar = 0, ro = 0, m[12], pos[3], rot[9];
 	int r, c;
 	ShBad = 0;
 	view = Sh_D(client + 0x1350);
@@ -265,23 +231,18 @@ static void Sh_Ship_Field(DWORD client, int write)
 			Sh_Note(0x01, "state hook: the ship not readable (a fault): null%s\n", "");
 			ShNulls++;
 		}
-		ShShipKnown = 0;
-		if (write) Sh_Put("null");
+		Sh_Put("null");
 		return;
 	}
 	for (r = 0; r < 3; r++) {
 		for (c = 0; c < 3; c++) rot[r * 3 + c] = m[r * 4 + c];
 		pos[r] = m[r * 4 + 3];
 	}
-	Sh_Ship(avatar, pos, (DWORD)StateMs, vel);	/* the line's own ms: vel = (pos - pos') / (ms - ms') */
-	if (!write) return;
 	Sh_Put("{\"pos\":");
 	Sh_Floats(pos, 3);
 	Sh_Put(",\"rot\":");
 	Sh_Floats(rot, 9);
-	Sh_Put(",\"vel\":");
-	Sh_Floats(vel, 3);
-	Sh_Put("}");
+	Sh_Put(",\"vel\":[\"00000000\",\"00000000\",\"00000000\"]}");
 }
 
 static void Sh_Windows(DWORD view)
@@ -515,15 +476,14 @@ static void Sh_Load(void)
 	Sh_Note(0x20, "state hook: on (%s)\n", line);
 }
 
-/* Hook_Present's entry, the main thread: the frame's line when it is a state frame; the ship tracked always */
+/* Hook_Present's entry, the main thread: the frame's line when it is a state frame (nothing read on any other: the
+   ship's vel is the export's, from the lines it writes) */
 static void Sh_Present(void)
 {
-	int f = Presented + 1, write;
-	DWORD kernel, task, login = 0, game = 0, client = 0, view = 0;
+	int f = Presented + 1, bad;
+	DWORD kernel, task, login = 0, game = 0, client = 0, view = 0, mv, obj = 0, id = 0;
 	const char *taskname = "none", *viewname = "none";
 	char b[64];
-	unsigned char fpu[108];
-	WORD cw;
 	if (ShState == 0) Sh_Load();
 	if (ShState != 1) return;
 	if (ShExternal) {
@@ -531,13 +491,7 @@ static void Sh_Present(void)
 		Sh_Note(0x10, "state hook: off (the program calls D3D8Shot_State itself)%s\n", "");
 		return;
 	}
-	write = StateReady && StateFrame == f;
-	/* the program's whole x87 state (registers, status flags, control word; fnsave then initialises the FPU), and
-	   its control word again with every exception masked: the vel arithmetic at the program's precision and
-	   rounding, and no exception it could raise */
-	__asm fnsave fpu
-	cw = (WORD)(*(WORD *)fpu | 0x3F);
-	__asm fldcw cw
+	if (!StateReady || StateFrame != f) return;
 	ShBad = 0;
 	ShLen = 0;
 	ShOver = 0;
@@ -554,14 +508,12 @@ static void Sh_Present(void)
 	}
 	if (login) {
 		taskname = "login";
-		ShShipKnown = 0;
 		view = Sh_D(login + 0x10);
 		if (view) viewname = "CharacterViewClass";
 	} else if (game) {
 		taskname = "client";
 		client = Sh_D(game + 0x78);
-		if (!client) ShShipKnown = 0;
-		else {
+		if (client) {
 			DWORD cur = Sh_D(client + 0x1350);
 			view = cur;
 			if (!cur) viewname = "none";
@@ -572,60 +524,49 @@ static void Sh_Present(void)
 			else if (cur == Sh_D(client + 0x1364)) viewname = "ScriptedMovieViewClass";
 			else if (cur == Sh_D(client + 0x1368)) viewname = "LoadingViewClass";
 		}
-	} else {
-		ShShipKnown = 0;
 	}
 	if (ShBad) {
 		Sh_Note(0x80, "state hook: task or view not readable (a fault): null%s\n", "");
 		taskname = viewname = NULL;
 		view = client = 0;
-		ShShipKnown = 0;
 	}
-	if (write) {
-		Sh_Put("{\"task\":");
-		Sh_Name(taskname);
-		Sh_Put(",\"view\":");
-		Sh_Name(viewname);
-		Sh_Put(",\"ship\":");
+	Sh_Put("{\"task\":");
+	Sh_Name(taskname);
+	Sh_Put(",\"view\":");
+	Sh_Name(viewname);
+	Sh_Put(",\"ship\":");
+	if (client) Sh_Ship_Field(client);
+	else Sh_Put("null");
+	Sh_Put(",\"target\":");
+	ShBad = 0;
+	mv = client ? Sh_D(client + 0x1354) : 0;
+	if (mv) {
+		DWORD cpit = Sh_D(mv + 0x1D0), scan = cpit ? Sh_D(cpit + 0xD4) : 0;
+		obj = scan ? Sh_D(scan + 0x88) : 0;
+		if (obj) id = Sh_D(obj + 0x90);
 	}
-	if (client) Sh_Ship_Field(client, write);
-	else if (write) Sh_Put("null");
-	if (write) {
-		DWORD mv, obj = 0, id = 0;
-		int bad;
-		Sh_Put(",\"target\":");
-		ShBad = 0;
-		mv = client ? Sh_D(client + 0x1354) : 0;
-		if (mv) {
-			DWORD cpit = Sh_D(mv + 0x1D0), scan = cpit ? Sh_D(cpit + 0xD4) : 0;
-			obj = scan ? Sh_D(scan + 0x88) : 0;
-			if (obj) id = Sh_D(obj + 0x90);
-		}
-		if (ShBad) {
-			Sh_Note(0x100, "state hook: the target not readable (a fault): null%s\n", "");
-			Sh_Put("null");
-			ShNulls++;
-		} else if (obj) {
-			sprintf(b, "%lu", id);
-			Sh_Put(b);
-		} else {
-			Sh_Put("null");
-		}
-		Sh_Put(",\"ui\":{\"windows\":[");
-		ShBad = 0;
-		Sh_Windows(view);
-		bad = ShBad;
-		Sh_Put("],\"focus\":");
-		ShBad = 0;
-		Sh_Focus();
-		if (bad) Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
-		Sh_Put(",");
-		Sh_Cursor();
-		sprintf(b, "},\"audio\":%lu}", Sh_Audio((unsigned long)f));
+	if (ShBad) {
+		Sh_Note(0x100, "state hook: the target not readable (a fault): null%s\n", "");
+		Sh_Put("null");
+		ShNulls++;
+	} else if (obj) {
+		sprintf(b, "%lu", id);
 		Sh_Put(b);
+	} else {
+		Sh_Put("null");
 	}
-	__asm frstor fpu
-	if (!write) return;
+	Sh_Put(",\"ui\":{\"windows\":[");
+	ShBad = 0;
+	Sh_Windows(view);
+	bad = ShBad;
+	Sh_Put("],\"focus\":");
+	ShBad = 0;
+	Sh_Focus();
+	if (bad) Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
+	Sh_Put(",");
+	Sh_Cursor();
+	sprintf(b, "},\"audio\":%lu}", Sh_Audio((unsigned long)f));
+	Sh_Put(b);
 	if (ShOver) {
 		Sh_Note(0x400, "state hook: a frame over 16384 characters or 512 windows: not written%s\n", "");
 		return;

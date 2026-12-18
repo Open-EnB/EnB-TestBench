@@ -317,7 +317,9 @@ class HookSource(unittest.TestCase):
     def test_writes_through_the_export(self):
         sh = body(self.hook, 'static void Sh_Present(void)\n{')
         self.assertIn('ShCalling = GetCurrentThreadId();\n\tD3D8Shot_State(ShBuf);\n\tShCalling = 0;', sh)
-        self.assertIn('write = StateReady && StateFrame == f;', sh)
+        # nothing read on a frame with no line: the early return comes before the first read
+        self.assertLess(sh.index('if (!StateReady || StateFrame != f) return;'), sh.index('kernel = Sh_D(ShKernel);'))
+        self.assertLess(sh.index('if (ShExternal) {'), sh.index('if (!StateReady || StateFrame != f) return;'))
         self.assertNotIn('fopen', sh)
         export = body(self.shot, 'void __cdecl D3D8Shot_State(const char *json)\n{')
         self.assertLess(export.index('if (ShCalling != GetCurrentThreadId()) ShExternal = 1;'),
@@ -328,7 +330,7 @@ class HookSource(unittest.TestCase):
         # program read through Sh_Get's guard
         self.assertNotRegex(self.hook, r'\)\)\s*\(')
         reads = re.findall(r'\*\(\s*(?:const\s+)?(?:DWORD|int|char|unsigned char|float)\s*\*\)\s*(\w+)', self.hook)
-        self.assertTrue(set(reads) <= {'a', 'b', 'c', 'pos', 'ShShipPos', 'v'}, reads)
+        self.assertTrue(set(reads) <= {'a', 'b', 'c'}, reads)
         get = body(self.hook, 'static int Sh_Get(DWORD addr, void *out, int n)\n{')
         # the crash log is told to keep out for the read alone
         self.assertLess(get.index('ShGuard = GetCurrentThreadId();'), get.index('__try'))
@@ -336,12 +338,10 @@ class HookSource(unittest.TestCase):
         self.assertEqual(self.hook.count('ShGuard = GetCurrentThreadId();'), 1)
         crash = body(self.shot, 'static LONG CALLBACK Safe_Crash_Log(EXCEPTION_POINTERS *info)\n{')
         self.assertIn('if (ShGuard && ShGuard == GetCurrentThreadId()) return EXCEPTION_CONTINUE_SEARCH;', crash)
-        sh = body(self.hook, 'static void Sh_Present(void)\n{')
-        # the whole x87 state saved first and restored before the line is written; exceptions masked in between
-        self.assertLess(sh.index('__asm fnsave fpu'), sh.index('kernel = Sh_D(ShKernel);'))
-        self.assertIn('cw = (WORD)(*(WORD *)fpu | 0x3F);\n\t__asm fldcw cw', sh)
-        self.assertLess(sh.index('__asm frstor fpu'), sh.index('D3D8Shot_State(ShBuf);'))
-        self.assertNotIn('fnstenv', self.hook)
+        # no float arithmetic and no x87 state of its own: the export's State_Vel keeps the program's around vel
+        code = re.sub(r'/\*.*?\*/', '', self.hook, flags=re.S)
+        for word in ('__asm', 'fnsave', 'frstor', 'fldcw', 'float ', 'double '):
+            self.assertNotIn(word, code, word)
 
     def test_the_load_is_gated(self):
         load = body(self.hook, 'static void Sh_Load(void)\n{')
@@ -376,10 +376,14 @@ class HookSource(unittest.TestCase):
         self.assertIn('if (text[0]) {', fo)
         self.assertTrue(fo.rstrip().endswith('Sh_Name(NULL);'))     # null, counted in ShNulls
 
-    def test_ship_time_and_fault(self):
-        sf = body(self.hook, 'static void Sh_Ship_Field(DWORD client, int write)\n{')
-        self.assertIn('Sh_Ship(avatar, pos, (DWORD)StateMs, vel);', sf)
-        self.assertLess(sf.index('if (!ro || ShBad) {'), sf.index('Sh_Ship(avatar'))
+    def test_ship_vel_is_the_exports(self):
+        sf = body(self.hook, 'static void Sh_Ship_Field(DWORD client)\n{')
+        # vel written as zeros for D3D8Shot_State to fill (State_Vel, the same arithmetic as for the program's lines)
+        self.assertIn('Sh_Put(",\\"vel\\":[\\"00000000\\",\\"00000000\\",\\"00000000\\"]}");', sf)
+        self.assertLess(sf.index('if (!ro || ShBad) {'), sf.index('Sh_Put("{\\"pos\\":");'))
+        for gone in ('Sh_Ship(', 'ShShip', 'StateMs', 'StateVel'):
+            self.assertNotIn(gone, self.hook, gone)
+        self.assertIn('State_Vel(pos, ms, vel);', body(self.shot, 'void __cdecl D3D8Shot_State(const char *json)\n{'))
 
     def test_load_frees_on_failure(self):
         load = body(self.hook, 'static void Sh_Load(void)\n{')

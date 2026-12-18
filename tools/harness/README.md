@@ -275,8 +275,16 @@ call: a sleep in frame N does not change it. Frame 1 has 0; without the clock la
   allocation, nothing read of its text. A trigger shot's frame gets a line only inside the range.
 - **What is refused:** NULL; more than 16384 characters of leading whitespace, or of text after it (neither is read
   further); text that does not start with `{` and end with `}` once trailing whitespace is dropped; a second call in
-  a frame (the first line stands). Nothing else is parsed. Inner CR and LF become spaces, so each frame is one line. A refusal is counted and noted in
+  a frame (the first line stands). Nothing else is checked. Inner CR and LF become spaces, so each frame is one line. A refusal is counted and noted in
   `state_diag.txt`, which is opened at the first refusal; it holds at most 200 notes and the counts at detach.
+- **`ship.vel` is the proxy's** (2026-12-18), whatever the caller passed, so the program's lines and the retail state
+  hook's share one arithmetic (`State_Vel`): a bounded scan finds `"ship"`, and a ship whose `pos` and `vel` are three
+  hex floats each gets vel = (pos - the previous line's pos) / (this line's `ms` - the previous line's `ms`) per axis.
+  Only written lines count: a frame without a line is not seen. The floats are singles at the caller's x87 precision
+  and rounding with exceptions masked, its x87 state saved and restored around them. vel is `00000000` on the first
+  line, on the first line after a null or absent ship, when the `ms` stood (so always without the clock layer), and
+  when a position is not finite or the `ms` moved by 2^24 or more. A ship of any other form keeps the vel it was
+  passed, noted and counted at detach. Contract 1.2's C-STA-1 does not say this yet; 1.3 will.
 - **Ordering:** the frame point clears the decision under the state lock before it counts frame N and writes it to
   the frame map, and sets N + 1's decision and `ms` under the lock at its end. A call writes only under the lock,
   for the frame it was called in, with the `ms` read there. So a line of frame N is complete before N is published
@@ -293,11 +301,10 @@ write no state log, so the proxy reads their objects itself (`d3d8shot_state.c`)
 same object EnB-Next's transitional client builds (`statelog_source.cpp`, field by field), at each Present's entry
 before the frame point begins: `f`, `ms` and the frames written are the export's. It only reads (no game function is
 called; a vtable slot's `As_Login_Task` answer is read from its code), every read under `__try` with the crash log
-told to keep out of that read alone, the whole x87 state saved (`fnsave`) and restored with exceptions masked in
-between; a field it cannot read is written null and noted in `state_diag.txt` (once per kind; the counts at
-detach). The ship's `vel` is tracked at every Present, as the client tracks it, as (pos - pos') / (ms - ms') of the
-lines' own `ms` (EnB-Next divides by `ClientClass::CurrentTime`; the two agree on all 31861 ship frames of the
-default set). An audio item stamped with a frame after that frame's line was written is noted too. `audio` is the audio log's items with the frame: mss32log calls the proxy's `D3d8shot_Audio_Item(f)` for
+told to keep out of that read alone; a field it cannot read is written null and noted in `state_diag.txt` (once per
+kind; the counts at detach). It reads nothing on a frame that gets no line. It writes the ship's `vel` as
+`00000000` and the export puts its own there, as for every writer (above). EnB-Next's client divides by
+`ClientClass::CurrentTime`, which agrees with the lines' `ms` on all 31871 ship lines of retail's default set. An audio item stamped with a frame after that frame's line was written is noted too. `audio` is the audio log's items with the frame: mss32log calls the proxy's `D3d8shot_Audio_Item(f)` for
 each open, start, stop, end, pause, resume and close it logs (0 without the audio log). `rng` is not written (O-STA-3:
 NOT COMPARED). The hook is on when `D3D8SHOT_STATEHOOK` names its file and the run asks for state frames
 (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`, as the client's own log); a program that calls the export
