@@ -177,6 +177,7 @@ import camchan
 import detswitches
 import framepilot
 import framesched
+import loadevents
 import tail
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -897,6 +898,12 @@ REALTIME_THREADS = ('t',)
 _HARNESS_LINE = re.compile(r'^frame \d+: (?:%s)\b' % '|'.join(framesched.EXCLUDED))
 
 
+def _file_event(line):
+    """A load or write line of contract 1.2 section 9.1 (C-EVT-6 (b)): a client that logs one is taken as logging its
+    file layer this way (appendix A, interim declaration), by loadevents.binding's own test."""
+    return line.startswith(('load: ', 'write: ')) and loadevents.parse_event(line) is not None
+
+
 def _assert_key(src, text):
     """For repeated G_ASSERT / FAIL_IF lines on msg, stubs or antprox (stderr tee), source + message without timestamp."""
     if src not in ('msg', 'stubs', 'antprox'):
@@ -1007,7 +1014,13 @@ class Events:
         self.last = {}                          # source -> the time its newest line was read
         self.stable_at = 0.0                    # the time the newest draws-stable line of the proxy was read
         self.stable_on = False                  # the proxy logs draws-stable lines (D3D8SHOT_STABLE)
-        self.last_open = 0.0                    # the time the newest file open of the proxy was read
+        self.last_open = 0.0                    # the time the newest file open (binding (b): load) of the proxy was read
+        # the client's file events (contract 1.2 C-EVT-6): 'probes' (binding (a), retail's CreateFileA lines) until the
+        # proxy's first `load: ` or `write: ` line, 'load' (binding (b)) from that line on, decided once (appendix A,
+        # "File events (interim declaration)"; loadevents.binding reads a whole log the same way)
+        self.file_events = 'probes'
+        self.file_events_at = None              # (frame, line) of the first load / write line
+        self.on_file_events = None              # fn(frame, line) called once, at the switch to 'load' (e2e.log note)
         self.stable_n = -1                      # the event index of the newest draws-stable line
         self.input_n = -1                       # the event index of the newest 'input: replayed' line
         self.tag_hook = False
@@ -1113,7 +1126,25 @@ class Events:
                                     self.stable_frames.append(self._frame)
                                 if l.startswith('draws-stable event on'):
                                     self.stable_on = True
-                                if l.startswith('CreateFileA('):
+                                # the switch on a frame-thread line only: a real-time thread's ('@N/t') frame
+                                # varies run to run, and so would the frame binding (b) begins at
+                                if self.file_events == 'probes' and not realtime and _file_event(l):
+                                    self.file_events, self.file_events_at = 'load', (self._frame, l)
+                                    if self.on_file_events:
+                                        self.on_file_events(self._frame, l)
+                                probe = l.startswith('CreateFileA(')
+                                if self.file_events == 'load':
+                                    # binding (b): the load events are the file layer (C-EVT-1, C-EVT-6). The
+                                    # CreateFileA lines the shim still logs stay matchable events, but are not
+                                    # activity: not wait-quiet's (src_frames, last) and not the loading (last_open).
+                                    # Lines before the first load / write line were taken as binding (a)'s and
+                                    # stay counted (not rewritten afterwards: a quiet already decided stands)
+                                    if _file_event(l):
+                                        self.last_open = now
+                                    if probe:
+                                        self._emit(now, src, l)
+                                        continue
+                                elif probe:
                                     self.last_open = now
                                 if l.startswith('input: replayed'):
                                     self.input_n = self.total
@@ -1355,6 +1386,7 @@ class Session:
                                                           extra=() if live_mode(args) else replay_extra(args))
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
                          frame=self.sched.frame if self.sched else None)
+        self.ev.on_file_events = self._note_file_events
         self.gate = GateRows(os.path.join(self.out, 'detnet_gate.txt'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
@@ -1415,6 +1447,12 @@ class Session:
                 f.write(f'-- avatar {av}\n' + _db_run(db_dump_cmd(av, DB_AVATAR_TABLES)))
         self.note(f'  db-avatars: avatars {new} to {path}')
         return None
+
+    def _note_file_events(self, frame, line):
+        """e2e.log, once, when the proxy's first load / write line takes the run as binding (b) (Events.file_events;
+        scheduled or not)"""
+        self.note(f'  file events: load lines (contract 1.2 C-EVT-6 (b)) from frame {frame} ({line}): CreateFileA '
+                  f'lines are no activity from there on')
 
     def note(self, s):
         self.elog.write(f'{time.strftime("%H:%M:%S")} {s}\n')
