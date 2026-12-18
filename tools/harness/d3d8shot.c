@@ -155,6 +155,34 @@
 ** GetProcAddress(GetModuleHandleA("d3d8.dll"), "D3D8Shot_Event"), and logs nothing when it is absent (retail's
 ** d3d8.dll, an older proxy).
 **
+** D3D8Shot_State, void __cdecl D3D8Shot_State(const char *json) (docs/client-contract.md C-STA-1, C-STA-2, C-STA-4):
+** the state log, state.jsonl in D3D8SHOT_DIR, one line a frame for these frames only: ENB_STATE_LOG=A-B (inclusive,
+** frames numbered as the shots are; read once at Init; absent, or not A-B with 1 <= A <= B: no range), the
+** D3D8SHOT_FRAMES list, and the frames of the queue's shots (D3D8SHOT_QUEUE 's F NAME') whose line was read by the
+** frame point before frame F (C-FRM-3 (e): e2e queues them then; a trigger shot is not ahead of time). Which frame
+** a call may write is decided at that frame point, so any other call reads two ints and returns: no lock, no
+** allocation, nothing read of its text. The client calls it once a frame, after its update and before its Present,
+** with one JSON object of C-STA-1's fields other than "f" and "ms". The rules:
+**   - leading whitespace and then the text are each at most STATE_MAX (16384) characters, read no further; the text
+**     to its NUL starts '{' and ends '}' (trailing whitespace and CR/LF ignored). Nothing else of it is parsed or
+**     checked (statelog.py does);
+**   - the line written is '{"f":N,"ms":M,' then the text after its '{' (leading whitespace dropped), every inner CR
+**     or LF a space, and '\n' ('{"f":N,"ms":M}' for '{}'). N is the frame being drawn at the call (the stamps file's
+**     @F: frames presented + 1); M is detclock's Detclock_Step_Ms() as frame point N - 1 left it (C-STA-2: the clock
+**     after that step, not at the call; 0 for frame 1, the clock at activation; 0 with the clock layer off);
+**   - one line a frame: a second call in a frame is refused and the first line stands;
+**   - refused (NULL, too long, not '{' .. '}', a second call) is counted and noted in state_diag.txt (at most 200
+**     lines, the counts at detach), opened at the first refusal. Never d3d8shot.log or the stamps file: wait-quiet
+**     counts every line of those as activity (C-EVT-1);
+**   - state.jsonl is opened at the first accepted call ("wb": LF only), kept open through one handle, flushed after
+**     each line, and closed under the lock at detach: a run whose client never calls (retail) writes no file.
+** Any thread may call; the frame is the one being drawn when it calls. Before Init and after detach it does nothing.
+** The frame point clears the decision under the state lock before it counts the frame and publishes it on the frame
+** map, and sets the next one under the lock at its end; a call writes only under the lock, for the frame it was
+** called in, with the ms read there: a line of frame N is whole before frame N is published (C-HLD-8), and never
+** carries N + 1's ms (the ordering, above STATE_MAX).
+** Looked up as D3D8Shot_Event is; tools/harness/statelog.py reads and checks the file.
+**
 ** The draw dump (D3D8SHOT_DUMP): every vertex and index buffer the program locks is shadowed (the
 ** bytes it wrote are copied at Unlock, so dynamic write-only buffers can be read back), and each
 ** DrawIndexedPrimitive of a chosen frame writes one record to draws_NNNNN.bin (little endian):
@@ -174,6 +202,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
+#include <errno.h>
 #include "detclock.h"		/* the clock layer (D3D8SHOT_CLOCK, test-plan section 11) */
 #include "fpuwatch.h"		/* the x87 control word watch (D3D8SHOT_FPUWATCH) */
 
@@ -255,6 +284,9 @@ static FILE *			StampFile = NULL;		/* D3D8SHOT_STAMPS */
 static volatile LONG *	FrameMap = NULL;		/* D3D8SHOT_FRAMEMAP */
 static int				FrameMapLongs = 0;		/* its LONGs: 2 with the hold's limit, 1 from an older harness */
 static void Schedule_Present(void *dev);
+static void State_Shot(int frame);			/* the state log (D3D8Shot_State): a queued shot's frame */
+static void State_Frame_Begin(void);
+static void State_Frame_Point(void);
 /* the hold: a limit is set (the frame map's second LONG) */
 #define HOLDING()		(FrameMapLongs > 1 && FrameMap[1] > 0)
 static void Hold_Wait(void);
@@ -2133,6 +2165,231 @@ void __cdecl D3D8Shot_Event(const char *line)
 	Log("%s%s\n", buf, cut ? " (truncated)" : "");
 }
 
+/* The state log (the D3D8Shot_State export; docs/client-contract.md C-STA-1, C-STA-2, C-STA-4; the header has the
+   rules). Which frame a call may write is decided at the frame point before it (State_Frame_Point, main thread):
+   StateFrame is that frame or 0, StateMs its "ms". A call for any other frame reads two ints and returns: no lock,
+   no allocation, no look at the text.
+   The ordering, so a line of frame N carries N's ms and is written before frame point N publishes N (FrameMap[0],
+   C-HLD-8): StateFrame and StateMs change only under StateLock, and only on the main thread. Frame point N begins
+   (State_Frame_Begin, first in Hook_Present, before Presented++ and the frame map) by setting StateFrame to 0 under
+   the lock: a call that holds the lock finishes its line first, and no call gets one after. The point ends
+   (State_Frame_Point) by setting N + 1's StateMs and StateFrame under the lock. A call takes the lock, reads the
+   frame (Presented + 1) again, and writes only if it is still the frame it was called in and equals StateFrame; it
+   copies StateMs there and writes the whole line before it lets go. So the unlocked fast path may only be wrong
+   towards locking needlessly or returning for a frame whose point has begun, never towards a wrong line.
+   Nothing here writes d3d8shot.log or the stamps file: wait-quiet counts
+   every line of them as activity (C-EVT-1). Refusals go to state_diag.txt, opened at the first one. */
+#define STATE_MAX		16384		/* the client's object, at most, from its '{' to its NUL */
+#define STATE_SHOTS		512			/* queued shot frames not yet passed (QUEUE_MAX) */
+#define STATE_NOTES		200			/* state_diag.txt lines, at most, before the count at detach */
+static CRITICAL_SECTION	StateLock;
+static volatile int		StateReady = 0;		/* Init has run and detach has not: StateLock is usable */
+static FILE *			StateFile = NULL;	/* <D3D8SHOT_DIR>\state.jsonl, opened at the first accepted call, kept */
+static int				StateOpenFailed = 0;
+static FILE *			StateDiag = NULL;	/* <D3D8SHOT_DIR>\state_diag.txt, opened at the first refusal, kept */
+static int				StateNotes = 0;
+static int				StateFirst = 0, StateLast = 0;	/* ENB_STATE_LOG=A-B; 0: no range */
+static int				StateShots[STATE_SHOTS];		/* the queue's 's F NAME' frames, F not yet drawn */
+static int				StateShotCount = 0, StateShotsFull = 0;
+static volatile int		StateFrame = 0;		/* the frame being drawn, when its call is to be written; else 0 */
+static volatile unsigned long StateMs = 0;	/* its "ms": the virtual clock after the previous frame point's step */
+static int				StateDone = 0;		/* the last frame a line was written for */
+static long				StateLines = 0, StateRefused = 0, StateRepeats = 0;
+
+/* a line of state_diag.txt; StateLock held */
+static void State_Note(const char *format, ...)
+{
+	va_list va;
+	char path[MAX_PATH];
+	if (StateNotes > STATE_NOTES) return;
+	if (!StateDiag) {
+		_snprintf(path, sizeof(path) - 1, "%s\\state_diag.txt", Dir);
+		path[sizeof(path) - 1] = 0;
+		if (!(StateDiag = fopen(path, "w"))) {
+			StateNotes = STATE_NOTES + 1;		/* not tried again */
+			return;
+		}
+	}
+	if (StateNotes++ == STATE_NOTES) {
+		fprintf(StateDiag, "%10lu (no more lines; the counts at detach)\n", GetTickCount());
+	} else {
+		fprintf(StateDiag, "%10lu frame %d: ", GetTickCount(), Presented + 1);
+		va_start(va, format);
+		vfprintf(StateDiag, format, va);
+		va_end(va);
+	}
+	fflush(StateDiag);
+}
+
+/* the queue's shot 's FRAME NAME' (Schedule_Read, main thread): its frame gets a state line when the call comes */
+static void State_Shot(int frame)
+{
+	int i;
+	if (!StateReady || frame <= Presented) return;		/* drawn already, or this one: not ahead of time */
+	for (i = 0; i < StateShotCount; i++) if (StateShots[i] == frame) return;
+	if (StateShotCount < STATE_SHOTS) {
+		StateShots[StateShotCount++] = frame;
+	} else if (!StateShotsFull) {
+		StateShotsFull = 1;
+		EnterCriticalSection(&StateLock);
+		if (StateReady)		/* detach may have closed the files while this waited */
+			State_Note("D3D8Shot_State: %d queued shot frames pending; frame %d and later ones get no state line "
+				"unless ENB_STATE_LOG has them\n", STATE_SHOTS, frame);
+		LeaveCriticalSection(&StateLock);
+	}
+}
+
+static int State_Wanted(int frame)
+{
+	int i;
+	if (StateFirst && frame >= StateFirst && frame <= StateLast) return 1;
+	for (i = 0; i < FrameCount; i++) if (Frames[i] == frame) return 1;		/* D3D8SHOT_FRAMES */
+	for (i = 0; i < StateShotCount; i++) if (StateShots[i] == frame) return 1;
+	return 0;
+}
+
+/* the start of the frame point (Hook_Present, before Frame_Present's Presented++ and the frame map's write), main
+   thread: no call writes a line from here until State_Frame_Point decides the next frame */
+static void State_Frame_Begin(void)
+{
+	if (!StateReady) return;
+	EnterCriticalSection(&StateLock);
+	StateFrame = 0;
+	LeaveCriticalSection(&StateLock);
+}
+
+/* at the end of the frame point (Hook_Present, after the queue is read: C-FRM-3 (e)), main thread: whether the next
+   frame's call is written, with the ms the clock step left (detclock.c records it at the step, under its lock) */
+static void State_Frame_Point(void)
+{
+	int i, j, next = Presented + 1;
+	if (!StateReady) return;
+	for (i = j = 0; i < StateShotCount; i++) if (StateShots[i] >= next) StateShots[j++] = StateShots[i];
+	StateShotCount = j;
+	if (j < STATE_SHOTS) StateShotsFull = 0;
+	EnterCriticalSection(&StateLock);
+	if (StateReady) {
+		StateMs = Detclock_Step_Ms();
+		StateFrame = State_Wanted(next) ? next : 0;
+	}
+	LeaveCriticalSection(&StateLock);
+}
+
+/* Init: ENB_STATE_LOG, the lock, and frame 1's decision (its ms: the clock at activation, 0) */
+static void State_Init(void)
+{
+	char v[64];
+	DWORD got;
+	int a = 0, b = 0;
+	static int done = 0;
+	if (done) return;
+	done = 1;
+	InitializeCriticalSection(&StateLock);
+	got = GetEnvironmentVariableA("ENB_STATE_LOG", v, sizeof(v));
+	if (got >= sizeof(v)) {		/* too long: the buffer holds nothing usable; not parsed */
+		State_Note("D3D8Shot_State: ENB_STATE_LOG is %lu characters, more than %u: no range\n", (unsigned long)got,
+			(unsigned)sizeof(v) - 1);
+	} else if (got && v[0]) {
+		char tail = 0;
+		if (sscanf(v, "%d-%d%c", &a, &b, &tail) == 2 && a >= 1 && b >= a) {
+			StateFirst = a;
+			StateLast = b;
+		} else {
+			State_Note("D3D8Shot_State: ENB_STATE_LOG '%s' is not A-B (1 <= A <= B): no range\n", v);
+		}
+	}
+	StateMs = 0;
+	StateFrame = State_Wanted(1) ? 1 : 0;
+	StateReady = 1;
+}
+
+/* DLL_PROCESS_DETACH: the counts to state_diag.txt when it exists, both files closed under the lock */
+static void State_Close(void)
+{
+	if (!StateReady) return;
+	EnterCriticalSection(&StateLock);
+	StateReady = 0;
+	StateFrame = 0;
+	if (StateDiag) {
+		fprintf(StateDiag, "%10lu detach: %ld lines written, %ld calls refused, %ld second calls in a frame refused\n",
+			GetTickCount(), StateLines, StateRefused, StateRepeats);
+		fclose(StateDiag);
+		StateDiag = NULL;
+	}
+	if (StateFile) {
+		fclose(StateFile);
+		StateFile = NULL;
+	}
+	LeaveCriticalSection(&StateLock);
+}
+
+void __cdecl D3D8Shot_State(const char *json)
+{
+	const char *b, *e, *p;
+	size_t n;
+	int f;
+	unsigned long ms;
+	if (!StateReady) return;
+	f = Presented + 1;
+	if (!StateFrame || f != StateFrame) return;		/* not a state frame: nothing read, nothing locked */
+	EnterCriticalSection(&StateLock);
+	/* under the lock (the ordering above): detached, or a frame point begun while this waited, writes nothing */
+	if (!StateReady || f != Presented + 1 || f != StateFrame) goto out;
+	ms = StateMs;
+	if (f == StateDone) {
+		StateRepeats++;
+		State_Note("D3D8Shot_State: refused (a second call in the frame; the first one's line stands)\n");
+		goto out;
+	}
+	if (!json) {
+		StateRefused++;
+		State_Note("D3D8Shot_State: refused (NULL)\n");
+		goto out;
+	}
+	for (n = 0; n <= STATE_MAX && (json[n] == ' ' || json[n] == '\t' || json[n] == '\r' || json[n] == '\n'); n++) ;
+	b = json + n;		/* bounded: whitespace past STATE_MAX is refused below as too long */
+	if (n <= STATE_MAX) for (n = 0; n <= STATE_MAX && b[n]; n++) ;		/* bounded: not read to its end */
+	if (n > STATE_MAX) {
+		StateRefused++;
+		State_Note("D3D8Shot_State: refused (over %d characters)\n", STATE_MAX);
+		goto out;
+	}
+	e = b + n;
+	while (e > b && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) e--;
+	if (e - b < 2 || *b != '{' || e[-1] != '}') {
+		char preview[41];
+		size_t k = n < 40 ? n : 40;
+		memcpy(preview, b, k);
+		preview[k] = 0;
+		for (k = 0; preview[k]; k++)		/* one note, one line */
+			if (preview[k] == '\r' || preview[k] == '\n') preview[k] = ' ';
+		StateRefused++;
+		State_Note("D3D8Shot_State: refused (not one JSON object: '{' .. '}'): \"%s%s\"\n", preview, n > 40 ? "..." : "");
+		goto out;
+	}
+	if (!StateFile && !StateOpenFailed) {
+		char path[MAX_PATH];
+		_snprintf(path, sizeof(path) - 1, "%s\\state.jsonl", Dir);
+		path[sizeof(path) - 1] = 0;
+		if (!(StateFile = fopen(path, "wb"))) {
+			StateOpenFailed = 1;
+			State_Note("D3D8Shot_State: cannot open %s (%d): no state log this run\n", path, errno);
+		}
+	}
+	if (!StateFile) goto out;
+	/* {"f":N,"ms":M, then the client's members as written; an empty object gives {"f":N,"ms":M} */
+	fprintf(StateFile, "{\"f\":%d,\"ms\":%lu", f, ms);
+	for (b++, e--; b < e && (*b == ' ' || *b == '\t' || *b == '\r' || *b == '\n'); b++) ;
+	if (b < e) fputc(',', StateFile);
+	for (p = b; p < e; p++) fputc(*p == '\r' || *p == '\n' ? ' ' : *p, StateFile);	/* one frame, one line */
+	fputs("}\n", StateFile);
+	fflush(StateFile);
+	StateDone = f;
+	StateLines++;
+out:
+	LeaveCriticalSection(&StateLock);
+}
+
 static void Patch(void **slot, void *value)
 {
 	DWORD old;
@@ -2420,6 +2677,7 @@ static void Schedule_Read(void)
 		} else if (line[0] == 's' && sscanf(line + 1, "%d %63s", &frame, name) == 2) {
 			e->Shot = 1;
 			strcpy(e->Name, name);
+			State_Shot(frame);
 		} else {
 			Log("schedule: bad queue line: %s", line);
 			continue;
@@ -2638,10 +2896,12 @@ static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const 
 		if (!TitleWindow) Title_Window(wnd);
 		else if ((Presented & 63) == 0) Title_Apply();
 	}
+	State_Frame_Begin();		/* the state log: no line from here until State_Frame_Point (the ordering at it) */
 	Frame_Present(dev);
 	if (FrameMap) *FrameMap = Presented;
 	if (FrameMap) Hold_Wait();
 	if (Queue[0]) Schedule_Present(dev);
+	State_Frame_Point();		/* the state log: whether the next frame's D3D8Shot_State call is written */
 	if (Fpuwatch_On) Fpuwatch_Check("the real Present (entry)", ra);
 	if (LoseState == 1) hr = D3DERR_DEVICELOST_;			/* the simulated loss lasts until the program resets */
 	else hr = RealPresent(dev, src, dst, wnd, dirty);
@@ -3315,6 +3575,7 @@ static void Init(void)
 			Frames[FrameCount++] = atoi(p);
 		}
 	}
+	State_Init();		/* after D3D8SHOT_FRAMES: frame 1 may be listed */
 	if (!GetEnvironmentVariableA("D3D8SHOT_TRIGGER", Trigger, sizeof(Trigger))) Trigger[0] = 0;
 	{
 		DWORD got = GetEnvironmentVariableA("D3D8SHOT_CREATOR_DIR", CreatorDir, sizeof(CreatorDir));
@@ -3529,6 +3790,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 	}
 	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
+	if (reason == DLL_PROCESS_DETACH) State_Close();
 	if (reason == DLL_PROCESS_DETACH && LogFile) {
 		Close_Dump();
 		Trace_Close("at detach,");
