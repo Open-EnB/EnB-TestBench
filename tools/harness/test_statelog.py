@@ -311,9 +311,9 @@ class Compare(Files):
         late = ('      2000 frame 5: audio: an audio item logged for frame 2 after the frame\'s line (1 so far): its '
                 '"audio" is short of the audio log\'s\n')
         late9 = late.replace('for frame 2 ', 'for frame 9 ').replace('frame 5:', 'frame 10:')
-        total = ('      9000 frame 40: audio: 1 audio items logged for a frame after its line (the first for frame 2): '
+        total = ('      9000 frame 40: audio: 1 audio items logged for a frame after its line (the earliest frame 2): '
                  'those lines\' "audio" are short of the audio log\'s\n')
-        total9 = total.replace('the first for frame 2', 'the first for frame 9')
+        total9 = total.replace('the earliest frame 2', 'the earliest frame 9')
         self.assertEqual(self.run_dirs(None, None), 0)
         self.assertEqual(self.run_dirs(clean, close0), 0)
         self.assertEqual(self.run_dirs(fault, None), 2)

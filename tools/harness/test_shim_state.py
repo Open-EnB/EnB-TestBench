@@ -787,7 +787,7 @@ class ShimStateAudioCompiled(unittest.TestCase):
         out, diag, _ = self.drive([(16, '@item=1\t' + j), (33, '@itemafter=2\t' + j)], state_log='1-2')
         self.assertEqual(len(out), 2)
         self.assertIn('audio: an audio item logged for frame 2 after the frame\'s line (1 so far)', diag)
-        self.assertIn('audio: 1 audio items logged for a frame after its line (the first for frame 2)', diag)
+        self.assertIn('audio: 1 audio items logged for a frame after its line (the earliest frame 2)', diag)
         # statelog reads both as O-STA-5 problems
         import statelog
         run = os.path.join(self.tmp, 'late')
@@ -796,6 +796,13 @@ class ShimStateAudioCompiled(unittest.TestCase):
             f.write(diag)
         self.assertEqual(len(statelog.diag_problems(os.path.join(run, 'state.jsonl'))), 1)
         self.assertEqual(statelog.diag_problems(os.path.join(run, 'state.jsonl'), hi=1), [])
+
+    def test_late_total_names_the_lowest_frame(self):
+        # late items for frame 3, then for frame 2: the total names frame 2, the earliest line short of its items
+        j = line(None)
+        out, diag, _ = self.drive([(16, j), (33, j), (50, '@itemafter=3\t@itemafter=2\t' + j)], state_log='1-3')
+        self.assertEqual(len(out), 3)
+        self.assertIn('audio: 2 audio items logged for a frame after its line (the earliest frame 2)', diag)
 
     def test_compiles_clean(self):
         self.assertTrue(os.path.exists(self.exe), self.build)

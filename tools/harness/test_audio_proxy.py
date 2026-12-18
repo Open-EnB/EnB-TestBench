@@ -1,6 +1,7 @@
 """e2e's choice of the mss32log proxy (audio_proxy_wanted) and clientrun's use_audio_log without a log: the proxy in
 every virtual-clock run in an instance, its log only with --audio (contract C-STA-1 "audio")."""
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ import clientrun  # noqa: E402
 class AudioProxyWanted(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.built = os.path.join(self.tmp, 'mss32.dll')
         open(self.built, 'wb').close()
         self.missing = os.path.join(self.tmp, 'none.dll')
@@ -33,6 +35,7 @@ class AudioProxyWanted(unittest.TestCase):
 class UseAudioLogWithoutLog(unittest.TestCase):
     def test_pops_the_log_variable(self):
         tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         src, inst = os.path.join(tmp, 'src'), os.path.join(tmp, 'inst')
         os.makedirs(src)
         os.makedirs(inst)

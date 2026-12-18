@@ -256,7 +256,7 @@ NOTE_FRAME = re.compile(r'^\s*\d+ frame (\d+): ')
 NO_REPORTER = re.compile(r'no audio reporter')
 FAULTS = re.compile(r'state hook: \d+ lines, (\d+) faulting reads')
 LATE = re.compile(r'an audio item logged for frame (\d+) ')
-LATE_TOTAL = re.compile(r'audio: (\d+) audio items logged for a frame after its line \(the first for frame (\d+)\)')
+LATE_TOTAL = re.compile(r'audio: (\d+) audio items logged for a frame after its line \(the earliest frame (\d+)\)')
 
 
 def sessions_complete(e2e_log):

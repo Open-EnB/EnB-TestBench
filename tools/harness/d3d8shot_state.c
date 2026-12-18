@@ -77,7 +77,7 @@ static unsigned long	ShAudioFrame[16], ShAudioCount[16];
 static unsigned long	ShAudioWritten = 0;	/* the last frame whose line took its count */
 static volatile LONG	ShAudioReported = 0;	/* D3d8shot_Audio_Item has been called: a reporter is there */
 static long				ShAudioLate = 0;	/* items logged for a frame after its line (ShAudioLock) */
-static unsigned long	ShAudioLateFrame = 0;	/* the first such item's frame (ShAudioLock) */
+static unsigned long	ShAudioLateFrame = 0;	/* the lowest such item's frame (ShAudioLock): the earliest line short */
 #define SH_LATE_NOTES	100		/* late items noted one by one, at most; the total at detach */
 /* Lock order: StateLock may be held when ShAudioLock is taken (Sh_Audio from D3D8Shot_State, Sh_Close_Note from
    State_Close), never the reverse: D3d8shot_Audio_Item releases ShAudioLock before its note takes StateLock */
@@ -86,8 +86,9 @@ static char				ShBuf[STATE_MAX + 1];
 static int				ShLen = 0, ShOver = 0;
 
 /* the kinds a comparison reads (contract O-STA-5): a faulting read (the ship 0x01, task or view 0x80, the target
-   0x100, a window or the focus 0x200) and a late audio item (0x800); written past state_diag.txt's cap */
-#define SH_ALWAYS		(0x01 | 0x80 | 0x100 | 0x200 | 0x800)
+   0x100, a window or the focus 0x200); written past state_diag.txt's cap. A late audio item is noted by Sh_Late_Note,
+   always too */
+#define SH_ALWAYS		(0x01 | 0x80 | 0x100 | 0x200)
 
 /* a note of kind (a bit), once a run */
 static void Sh_Note(unsigned kind, const char *format, const char *arg)
@@ -388,7 +389,7 @@ void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 	}
 	ShAudioCount[frame & 15]++;
 	if (ShAudioWritten && frame <= ShAudioWritten) {
-		if (!ShAudioLate) ShAudioLateFrame = frame;
+		if (!ShAudioLate || frame < ShAudioLateFrame) ShAudioLateFrame = frame;
 		late = ++ShAudioLate;
 	}
 	LeaveCriticalSection(&ShAudioLock);
@@ -610,7 +611,8 @@ static void Sh_Present(void)
 	ShLines++;
 }
 
-/* State_Close (detach, StateLock held, state_diag.txt open): the hook's counts */
+/* State_Close (detach, StateLock held): the hook's counts when state_diag.txt is open, and the late audio items'
+   total, which opens it if need be */
 static void Sh_Close_Note(void)
 {
 	long late;
@@ -626,6 +628,6 @@ static void Sh_Close_Note(void)
 	lateFrame = ShAudioLateFrame;
 	LeaveCriticalSection(&ShAudioLock);
 	if (late)
-		State_Note_Always("audio: %ld audio items logged for a frame after its line (the first for frame %lu): "
+		State_Note_Always("audio: %ld audio items logged for a frame after its line (the earliest frame %lu): "
 			"those lines' \"audio\" are short of the audio log's\n", late, lateFrame);
 }

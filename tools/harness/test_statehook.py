@@ -404,7 +404,7 @@ class HookSource(unittest.TestCase):
         self.assertIn('State_Note_Always(', note)
         # the close total for every writer, not only the hook's (ShState), opening the file if need be
         close_ = body(self.hook, 'static void Sh_Close_Note(void)\n{')
-        self.assertIn('(the first for frame %lu)', close_)
+        self.assertIn('(the earliest frame %lu)', close_)
         self.assertLess(close_.index('if (late)'), close_.index('State_Note_Always('))
         self.assertNotIn('if (ShState != 1 || !StateDiag) return;', close_)
         # M3: a fault in a window's class read ends the list there, no stray "?"
@@ -437,7 +437,7 @@ class HookSource(unittest.TestCase):
         state = read('d3d8shot.c')
         self.assertIn('sprintf(count, "%lu", Sh_Audio((unsigned long)f));', state)
         # O-STA-5's notes are written past state_diag.txt's cap: the faults and the late items
-        self.assertIn('#define SH_ALWAYS\t\t(0x01 | 0x80 | 0x100 | 0x200 | 0x800)', self.hook)
+        self.assertIn('#define SH_ALWAYS\t\t(0x01 | 0x80 | 0x100 | 0x200)', self.hook)
         self.assertIn('if (kind & SH_ALWAYS) State_Note_Always(format, arg);', self.hook)
 
 
