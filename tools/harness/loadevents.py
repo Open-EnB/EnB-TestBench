@@ -657,7 +657,9 @@ class Live:
         """One line for e2e.log: the binding, what was derived, any anomaly (never silent): the failing ones apart
         from `!abs` (INFO_ANOMALIES: reported, compared by the last component, O-EVT-1)."""
         rep = self.report
-        n = sum(v for k, v in rep.counts.items() if k != 'logged')
+        # the classes that cover lines (a lookup, an open, a write): not the tags added beside one (spans-frames,
+        # !abs, !gap, !probe-order, !ok-after-walk, !content-unknown, ...), which would count it twice, nor `logged`
+        n = sum(v for k, v in rep.counts.items() if rep.lines[k] > 0 and k != 'logged')
         how = (f'the client logs its own (binding (b)) from frame {self.logged_at[0]}; derived before it'
                if self.binding == 'logged' else 'derived from the CreateFileA lines (binding (a))')
         bad = rep.anomalies(failing=True)

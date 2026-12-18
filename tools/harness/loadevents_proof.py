@@ -10,7 +10,8 @@ for SIZE, HASH and the archive indexes.
      harness line, not a real-time kind's, not the stub log's own open, not a draws-stable line), before and after
      the CreateFileA lines are replaced (the translated stub-log open, `write: ...stubs.log`, is left out likewise).
   b. self-exact: each unit's two runs' per-frame load events, without and with SRC; the transitional runs pairwise,
-     and transitional against retail on default.
+     and transitional against retail on default. A run's events are the ones a comparison takes (loadevents.events_of
+     'auto'): a binding (b) run's own logged lines, a binding (a) run's derived ones.
   c. every mix load's NAME (basename, case-insensitive) is an entry of the archive it opened.
   d. every lookup with no open (`= missing`), classified.
   e. the scenarios' file patterns: each of the 33 patterns (95 steps) that matched CreateFileA lines before the
@@ -18,11 +19,15 @@ for SIZE, HASH and the archive indexes.
      stored run, and the scenarios now hold exactly the rewrites (no CreateFileA pattern left).
   f. e2e's live derivation (loadevents.Live, which the scenarios' load patterns are matched against on a probe-line
      run): fed each run's lines one at a time, it gives the batch translation's load and write lines, in the same
-     order and at the same frames (SIZE and HASH aside: e2e reads no game data).
+     order and at the same frames (SIZE and HASH aside: e2e reads no game data). The batch side is the derivation
+     of the run's probes alone (`logged='drop'`, as Live): a binding (b) run's own lines are left out of both.
+  g. logged vs translated: each binding (b) run's own load / write lines equal the derivation of its own probe
+     lines, per frame, without and with SRC (`loadevents.py compare --use logged` against `--use translated`).
 
 The exit status is 1 when a check fails: no runs, an empty group (a unit with fewer than 2 runs, no transitional or
 retail default run), no scenario folder, a changed active frame, a self-exact difference, a `!` anomaly, a missing
-lookup whose name the data has (in-archive, loose-exists), or a scenario rewrite matching at other frames.
+lookup whose name the data has (in-archive, loose-exists), a scenario rewrite matching at other frames, a live
+derivation differing from the batch one, or a binding (b) run's logged lines differing from its derived ones.
 """
 import argparse
 import collections
@@ -178,22 +183,28 @@ def main(argv=None):
     if not runs:
         print('FAIL: no runs')
         return 1
-    orig, trans, reps = {}, {}, {}
+    # orig: the stamps lines; trans: the derivation of the probes alone (a client's own load / write lines left out:
+    # 'drop'); ev, origin: what a comparison takes (events_of 'auto': a binding (b) run's logged lines)
+    orig, trans, reps, ev, origin = {}, {}, {}, {}, {}
     total = le.Report()
     for r in runs:
         lines = le.read_stamps(os.path.join(r, le.STAMPS))
         rep = le.Report()
-        t = le.translate_lines(lines, content, rep, roots=le.run_roots(r, content))
+        t = le.translate_lines(lines, content, rep, 'drop', roots=le.run_roots(r, content))
         orig[r], trans[r], reps[r] = lines, t, rep
+        origin[r] = le.binding(lines)
+        ev[r] = le.logged_lines(lines) if origin[r] == 'logged' else t
         total.merge(rep)
         rel = os.path.relpath(r, os.path.join(args.store, 'runs')).replace(os.sep, '__')
         with open(os.path.join(args.out, rel + '.loads.txt'), 'w', encoding='utf-8') as f:
-            for fr, k, text in t:
+            for fr, k, text in ev[r]:
                 if le.event_key(text) is not None:
                     f.write(f'@{fr}{"/" + k if k else ""} {text}\n')
     content.save()
     nopen = sum(1 for r in runs for _, _, t in orig[r] if t.startswith('CreateFileA('))
-    print(f'\n## translation: {nopen} CreateFileA lines\n{total.text()}')
+    nb_runs = sum(1 for r in runs if origin[r] == 'logged')
+    print(f'\n## translation: {nopen} CreateFileA lines; binding (b) runs (their own lines compared): {nb_runs}\n'
+          f'{total.text()}')
     if total.anomalies():
         failed.append(f'anomalies {total.anomalies()}')
 
@@ -222,7 +233,7 @@ def main(argv=None):
         for i in range(len(rs)):
             for j in range(i + 1, len(rs)):
                 for src in (False, True):
-                    d = le.compare(trans[rs[i]], trans[rs[j]], src)
+                    d = le.compare(ev[rs[i]], ev[rs[j]], src, (origin[rs[i]], origin[rs[j]]))
                     nb[(src, not d)] += 1
                     if d:
                         failed.append(f'self-exact {name}')
@@ -238,11 +249,11 @@ def main(argv=None):
     for t in trs:
         for r in rds:
             for src in (False, True):
-                d = le.compare(trans[t], trans[r], src)
+                d = le.compare(ev[t], ev[r], src, (origin[t], origin[r]))
                 if d and not src:
                     failed.append(f'transitional {os.path.basename(t)} vs retail {os.path.basename(r)} (default)')
-                pt = per_frame_count(trans[t])
-                pr = per_frame_count(trans[r])
+                pt = per_frame_count(ev[t])
+                pr = per_frame_count(ev[r])
                 print(f'  transitional {os.path.basename(t)} vs retail {os.path.basename(r)}{" (SRC)" if src else ""}: '
                       f'{len(d)} frames differ (loads {pt} vs {pr})' + (f', first {d[0][0]}: -{sorted(d[0][1].elements(), key=str)[:2]} '
                                                                       f'+{sorted(d[0][2].elements(), key=str)[:2]}' if d else ''))
@@ -322,7 +333,8 @@ def main(argv=None):
             nx = re.compile(new)
             for r in runs:
                 fa = {f for f, _, t in orig[r] if t.startswith('CreateFileA(') and rx.search(t)}
-                fb = {f for f, _, t in trans[r] if nx.search(t)}
+                # what e2e matches: a binding (b) run's own logged lines, else the derivation
+                fb = {f for f, _, t in ev[r] if nx.search(t)}
                 if not fa and not fb:
                     continue
                 if fa == fb:
@@ -330,7 +342,8 @@ def main(argv=None):
                 else:
                     differ.append(f'{os.path.relpath(r, args.store)}: only old {sorted(fa - fb)[:5]} only new {sorted(fb - fa)[:5]}')
         held = len(pats.get(new, ())) if new else 0
-        other = sum(1 for r in runs for _, _, t in orig[r] if not t.startswith('CreateFileA(') and rx.search(t))
+        other = sum(1 for r in runs if origin[r] != 'logged' for _, _, t in orig[r]
+                    if not t.startswith('CreateFileA(') and rx.search(t))
         print(f'  {steps:2} steps  {pat!r} -> {new!r}: runs with matches {len(hits)}, same frames {same}, '
               f'differ {len(differ)}; steps holding the rewrite {held}'
               + (f', also matches {other} non-CreateFileA lines' if other else ''))
@@ -362,6 +375,25 @@ def main(argv=None):
     print(f'  {len(runs) - bad} of {len(runs)} runs: the live lines are the batch lines, order and frames')
     if bad:
         failed.append(f'live derivation differs in {bad} runs')
+
+    # g. a binding (b) run's own lines against the derivation of its own probes
+    print('\n## g. logged vs translated (binding (b) runs)')
+    ng = collections.Counter()
+    for r in runs:
+        if origin[r] != 'logged':
+            continue
+        name = os.path.relpath(r, args.store)
+        for src in (False, True):
+            d = le.compare(ev[r], trans[r], src, ('logged', 'derived'))
+            ng[(src, not d)] += 1
+            if d:
+                failed.append(f'logged vs translated {name}{" (SRC)" if src else ""}')
+                print(f'  DIFF {name}{" (SRC)" if src else ""}: {len(d)} frames, first {d[0][0]}: '
+                      f'logged only {sorted(d[0][1].elements(), key=str)[:3]} '
+                      f'derived only {sorted(d[0][2].elements(), key=str)[:3]}')
+    print(f'  {ng[(False, True)]} of {nb_runs} binding (b) runs: logged lines equal the derived ones; with SRC '
+          f'{ng[(True, True)]} of {nb_runs}')
+
     print('\n## verdict')
     for f in failed:
         print(f'  FAIL: {f}')
