@@ -40,7 +40,8 @@ SRC and TAG: paths are normalised (`art\\..\\X` is `X`) and relative to the exe 
 an absolute path under the run's exe folder or data root (its instance's release and Data, run_roots) takes
 that root's tag with the path relative to it (`C:\\...\\release\\rfull.txt` is `exe:rfull.txt`; an archive under the
 data root is an archive like `..\\data\\client\\mixfiles\\X.mix`): SRC does not depend on how the caller spelled
-the path, NAME stays the string as opened. `abs:` is the fallback for anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
+the path, NAME stays the string as opened (and, absolute, is reported: `!abs`, O-EVT-1). `abs:` is the fallback for
+anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
 the resource's whole content, 16 lowercase hex, computed offline from the game data (machine.py client_data: Data
 and release), never from the run: `?` `?` when the content is not there (and with --no-content). A write is one per
 open with W or RW access.
@@ -73,7 +74,9 @@ when either side is derived (binding (a), and --logged-vs-translated). --use pic
 translated probes (`translated`), its own logged lines (`logged`), or `auto`, by its binding: a run whose event log
 holds any `load: ` or `write: ` line is binding (b), its logged lines are used and its CreateFileA lines neither
 compared nor derived; any other run is translated (contract 1.2 appendix A, O-EVT-3). The exit status
-is 1 when a frame differs or a run has an anomaly (a `!` class).
+is 1 when a frame differs or a run has an anomaly (a `!` class), but `!abs` (INFO_ANOMALIES): every `abs:` SRC or
+TARGET and every absolute NAME (under a known root too), derived or logged, is reported and compared by its last
+component (O-EVT-1).
 """
 import argparse
 import collections
@@ -101,6 +104,11 @@ DATA_ROOT = '..\\data\\'
 CREATOR = '\\character and starship creator\\'
 WRITABLE = ('data:client\\output\\', 'creator:')
 REALTIME = ('t',)
+# `!` classes reported at every occurrence that do not by themselves fail a comparison: an `abs:` SRC or TARGET, or an
+# absolute NAME (a direct open of a file named on the command line, under a known root or not), is compared by its last
+# component (contract 1.2 O-EVT-1: "such a NAME, an `abs:` SRC and an `abs:` TARGET ... every such occurrence is
+# reported")
+INFO_ANOMALIES = ('!abs',)
 INFO = ('mount', 'direct-ok', 'direct-missing', 'spans-frames', 'writable-content-unknown', 'logged')
 
 _STAMP = re.compile(r'^\s*\d+ @(\d+)(?:/([a-z]))? (.*)$')
@@ -322,12 +330,17 @@ class Report:
         self.lines = collections.Counter()      # class -> CreateFileA lines it covers
         self.examples = collections.defaultdict(list)
         self.lookups = []                       # (Lookup, class, line)
+        self.anomaly_list = []                  # (frame, kind, class, example) of every `!` occurrence
 
-    def add(self, cls, n_lines, example=None):
+    def add(self, cls, n_lines, example=None, at=None):
+        """at: (frame, kind) of the occurrence, kept for a `!` class (compare_files reports them per scenario)."""
         self.counts[cls] += 1
         self.lines[cls] += n_lines
         if example is not None and len(self.examples[cls]) < 5:
             self.examples[cls].append(example)
+        if cls.startswith('!'):
+            frame, kind = at if at is not None else (None, None)
+            self.anomaly_list.append((frame, kind, cls, example))
 
     def merge(self, other):
         for k, v in other.counts.items():
@@ -336,8 +349,9 @@ class Report:
         for k, v in other.examples.items():
             self.examples[k] += v[:5 - len(self.examples[k])]
 
-    def anomalies(self):
-        return {k: v for k, v in self.counts.items() if k.startswith('!')}
+    def anomalies(self, failing=False):
+        """{`!` class: count}; failing: only the classes that fail a comparison (not INFO_ANOMALIES)."""
+        return {k: v for k, v in self.counts.items() if k.startswith('!') and not (failing and k in INFO_ANOMALIES)}
 
     def text(self):
         out = ['class                       lookups  lines']
@@ -397,22 +411,23 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
     def size_hash(r):
         return f'{r[0]} {r[1]}' if r else '? ?'
 
-    def unknown(line, src):
+    def unknown(line, src, at):
         if content.known:
-            report.add('writable-content-unknown' if writable(src) else '!content-unknown', 0, line)
+            report.add('writable-content-unknown' if writable(src) else '!content-unknown', 0, line, at)
 
     def close(kind):
         s = cur.pop(kind, None)
         if s is None:
             return
         n = s.probes + s.reopens + len(s.archives)
+        at = (s.last_frame, s.kind)
         if s.loose:
             src = src_of(s.loose)
             r = content.loose(src)
             line = f'load: {s.name} = ok {src} {size_hash(r)}'
             cls = 'exe-ok' if src.startswith('exe:') else 'loose-ok'
             if r is None:
-                unknown(line, src)
+                unknown(line, src, at)
         elif s.archives:
             first = {}
             for a in s.archives:                # case-insensitively, the first spelling
@@ -422,17 +437,18 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             cls = 'mix-ok'
             arch = have[0] if len(have) == 1 else srcs[0]
             if len(have) != 1 and content.known:
-                report.add('!mix-entry-none' if not have else '!mix-entry-several', 0, f'{s.name} in {srcs} @{s.frame}')
+                report.add('!mix-entry-none' if not have else '!mix-entry-several', 0, f'{s.name} in {srcs} @{s.frame}',
+                           at)
             msrc = 'mix:' + arch[5:]
             line = f'load: {s.name} = ok {msrc} {size_hash(content.entry(msrc, s.name))}'
             if len(srcs) > 1:
-                report.add('!mix-several-archives', 0, f'{s.name}: {srcs}')
+                report.add('!mix-several-archives', 0, f'{s.name}: {srcs}', at)
         else:
             line = f'load: {s.name} = missing'
             cls = 'missing' if s.probes == len(SEARCH) or s.full else '!missing-partial'
         if s.last_frame != s.frame:
             report.add('spans-frames', 0, f'{s.name} @{s.frame}-{s.last_frame}')
-        report.add(cls, n, line)
+        report.add(cls, n, line, at)
         report.lookups.append((s, cls, line))
         out.append((s.last_pos, s.last_frame, s.kind, line))
 
@@ -444,11 +460,11 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             r = content.loose(src)
             line = f'load: {name} = ok {src} {size_hash(r)}'
             if r is None:
-                unknown(line, src)
+                unknown(line, src, (frame, kind))
         else:
             line = f'load: {name} = missing'
-        if src.startswith('abs:'):
-            report.add('!abs', 0, line)
+        if src.startswith('abs:') or ntpath.isabs(name):
+            report.add('!abs', 0, line, (frame, kind))
         report.add('direct-ok' if ok else 'direct-missing', 1, line)
         out.append((pos, frame, kind, line))
 
@@ -460,14 +476,14 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
         (s.loose or s.archives set) folds call nothing: they never move the line, set gap or spans-frames."""
         s.last_frame, s.last_pos = frame, pos
         if s.gap is not None:
-            report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}')
+            report.add('!gap', 0, f'{s.name} @{s.frame}: continued after {s.gap!r}', (frame, s.kind))
             s.gap = None
 
     for pos, (frame, kind, text) in enumerate(lines):
         m = _OPEN.match(text)
         if not m:
             if text.startswith('CreateFile'):
-                report.add('!unparsed', 1, text)
+                report.add('!unparsed', 1, text, (frame, kind))
                 close(kind)                     # an open all the same: it ends a fold
             if parse_event(text) is not None:
                 report.add('logged', 0, text)
@@ -486,7 +502,7 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             out.append((pos, frame, kind, f'write: {src} = {res}'))
             report.add('write', 1, out[-1][3])
             if src.startswith('abs:'):
-                report.add('!abs', 0, out[-1][3])
+                report.add('!abs', 0, out[-1][3], (frame, kind))
             continue
         key = path_key(path)
         # a fold: the path the lookup resolved `= ok`, again (before the `.\` rule: an exe-folder hit's re-open)
@@ -508,13 +524,13 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
             if ok and s.probes == len(SEARCH) - 1:
                 # `= ok` where a missing walk's 15th probe would be: impossible in retail (client\output is probed,
                 # and would have been found, at 12). Not absorbed: the lookup closes missing, the open is direct.
-                report.add('!ok-after-walk', 0, f'{s.name} @{frame}: {path} = ok')
+                report.add('!ok-after-walk', 0, f'{s.name} @{frame}: {path} = ok', (frame, kind))
                 s.full = True
                 close(kind)
                 direct(pos, frame, kind, path, ok)
                 continue
             if key != probe_keys(s)[s.probes]:
-                report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}')
+                report.add('!probe-order', 0, f'{s.name} @{frame}: probe {s.probes} is {path}', (frame, kind))
             s.probes += 1
             joined(s, frame, pos)
             if ok:
@@ -528,7 +544,7 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
         close(kind)
         if is_archive(src_of(path)):
             if is_archive(src_of(path), mix_only=True):
-                report.add('!archive-outside-lookup', 1, f'@{frame} {path} = {res}')
+                report.add('!archive-outside-lookup', 1, f'@{frame} {path} = {res}', (frame, kind))
             else:
                 report.add('mount', 1, f'@{frame} {path} = {res}')
             continue
@@ -550,14 +566,28 @@ def translate(stamps, content=None, report=None, logged='keep', roots=None):
     return translate_lines(read_stamps(stamps_path(stamps)), content, report, logged, roots)
 
 
+def abs_event(text):
+    """Is a load / write line one with an `abs:` SRC or TARGET, or an absolute NAME (even under a known root, SRC
+    `exe:` or `data:`)? O-EVT-1: compared by its last component, every occurrence reported (the translation's `!abs`)."""
+    e = parse_event(text)
+    if e is None:
+        return False
+    if e['ev'] == 'write':
+        return e['target'].startswith('abs:')
+    return (e['src'] or '').startswith('abs:') or ntpath.isabs(e['name'])
+
+
 def logged_lines(lines, report=None):
-    """A client's own view: its logged load / write lines and every other line, its CreateFileA lines left out."""
+    """A client's own view: its logged load / write lines and every other line, its CreateFileA lines left out.
+    Each `abs:` occurrence among its lines is reported (`!abs`, O-EVT-1)."""
     out = []
     for f, k, t in lines:
         if _OPEN.match(t):
             if report is not None:
                 report.add('probe-line-left-out', 1)
             continue
+        if report is not None and abs_event(t):
+            report.add('!abs', 0, t, (f, k))
         out.append((f, k, t))
     return out
 
@@ -636,6 +666,259 @@ def compare(a, b, src=False, origins=('derived', 'derived')):
     return diffs
 
 
+_PROBE_OWN = re.compile(r'^CreateFileA\("[^"]*stubs\.log"', re.I)
+_SCENARIO = re.compile(r'^\d\d:\d\d:\d\d scenario (\S+)')
+_RESULT = re.compile(r'^\d\d:\d\d:\d\d result: (\{.*\})\s*$')
+# e2e.log's notes that name a frame the schedule fixed (an input's target, a wait's anchor, a quiet, a shot's frame, a
+# frame pilot's mark or pose): the same in every run of a deterministic session, unlike '(client at N)'
+_STEP_FRAME = re.compile(r'^\d\d:\d\d:\d\d   (?:frames (\d+)-|anchor frame (\d+)|quiet at frame (\d+)|'
+                         r'shot \S+ at frame (\d+)|(?:marked at|pose:) .*\(frame (\d+)\)$)')
+LFS_HEAD = b'version https://git-lfs.github.com/spec/v1'
+
+
+def is_lfs_pointer(path):
+    """Is the file a Git LFS pointer (an unpulled store file), not the file? (baseline.is_lfs_pointer's test)"""
+    try:
+        with open(path, 'rb') as f:
+            return f.read(len(LFS_HEAD)) == LFS_HEAD
+    except OSError:
+        return False
+
+
+def scenario_starts(folder):
+    """[(first frame, scenario)] of a session's e2e.log, in its order. A scenario's first frame is its result line's
+    frame_start (e2e: the schedule's frame when the scenario began, max(anchor, end): the next scenario's begins where
+    this one's frame_end is, the same in every run of a deterministic session); a scenario without one (no result
+    line: its client died; or a run without the frame schedule) starts at the first frame its steps fixed (an input's
+    frames, an anchor, a quiet, a shot, a frame pilot's mark or pose), the session's first scenario at 0 (its includes
+    come first). A scenario with neither is left out. [] without e2e.log."""
+    order, starts, step = [], {}, {}
+    cur = None
+    try:
+        with open(os.path.join(folder, 'e2e.log'), encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = _SCENARIO.match(line)
+                if m:
+                    cur = m.group(1)
+                    if cur not in order:
+                        order.append(cur)
+                    if len(order) == 1:
+                        step.setdefault(cur, 0)
+                    continue
+                m = _RESULT.match(line)
+                if m:
+                    try:
+                        r = json.loads(m.group(1))
+                    except ValueError:
+                        r = {}
+                    if r.get('name') and r.get('frame_start') is not None:
+                        starts[r['name']] = int(r['frame_start'])
+                    continue
+                m = _STEP_FRAME.match(line) if cur else None
+                if m and cur not in step:
+                    step[cur] = int(next(g for g in m.groups() if g))
+    except OSError:
+        return []
+    out = []
+    for n in order:
+        f = starts.get(n, step.get(n))
+        if f is not None:
+            out.append((f, n))
+    return out
+
+
+class RunFiles:
+    """One session's file layers for the comparisons (baseline.py compare-runs and verify --exact, disccmp.py G2a):
+    its binding, its load events (events_of 'auto': logged for binding (b), derived for (a)), its probe lines per
+    frame (the CreateFileA lines; a real-time kind's apart, not compared), its Report (the `!` anomalies, each with its
+    frame) and its scenarios' first frames (scenario_starts: its e2e.log). The opens of the stub log (stubs.log) are
+    the harness's, not the client's (C-EVT-1; e2e._OWN_OPEN): left out of the probes and the events alike."""
+
+    def __init__(self, stamps, content=None):
+        self.path = stamps_path(stamps)
+        lines = [x for x in read_stamps(self.path) if not _PROBE_OWN.match(x[2])]
+        self.report = Report()
+        self.binding = binding(lines)
+        if self.binding == 'logged':
+            self.events = logged_lines(lines, self.report)
+        else:
+            self.events = translate_lines(lines, content, self.report, 'drop', run_roots(stamps, content))
+        self.origin = self.binding
+        self.n_events = sum(1 for _, _, t in self.events if event_key(t) is not None)
+        self.probes = collections.defaultdict(collections.Counter)
+        self.probes_realtime = collections.Counter()
+        for f, k, t in lines:
+            if t.startswith('CreateFile'):
+                (self.probes_realtime if k in REALTIME else self.probes[f])[t] += 1
+        self.marks = scenario_starts(os.path.dirname(self.path))     # [(first frame, scenario)]
+        self._per = {}
+
+    def per_frame(self, src, writable_content):
+        key = (src, writable_content)
+        if key not in self._per:
+            self._per[key] = per_frame(self.events, src, writable_content)
+        return self._per[key]
+
+    def frames_of(self, scenario):
+        """(first frame, end frame or None, first in the session) of SCENARIO, from its first frame to the next
+        scenario's (scenario_starts). None: the whole session (no scenario named, a session of one, or none of its
+        frames known)."""
+        names = [n for _, n in self.marks]
+        if scenario is None or scenario not in names or len(names) < 2:
+            return None
+        i = names.index(scenario)
+        end = self.marks[i + 1][0] if i + 1 < len(self.marks) else None
+        return self.marks[i][0], end, i == 0
+
+    def anomalies(self, scenario=None):
+        """[(frame, class, example)] of the report's `!` occurrences inside SCENARIO's frames (a real-time kind's
+        with the session's first scenario, as per_frame's frame-less bucket)."""
+        rng = self.frames_of(scenario)
+        return [(f, c, e) for f, k, c, e in self.report.anomaly_list
+                if _in_frames(None if k in REALTIME else f, rng)]
+
+
+_RUN_FILES = {}
+
+
+def _stat_key(path):
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None
+
+
+def run_files(stamps, content=None):
+    """RunFiles of a stamps file or run folder, read once per process for one stamps file, e2e.log (its scenarios,
+    its instance's roots) and content (its kind and folders: SIZE / HASH and the roots come from it)."""
+    path = os.path.abspath(stamps_path(stamps))
+    cid = (type(content).__name__, getattr(content, 'known', None), getattr(content, 'exe_dir', None),
+           getattr(content, 'data_root', None))
+    key = (path, _stat_key(path), _stat_key(os.path.join(os.path.dirname(path), 'e2e.log')), cid)
+    if key not in _RUN_FILES:
+        _RUN_FILES[key] = RunFiles(path, content)
+    return _RUN_FILES[key]
+
+
+def sessions(paths, content=None, names=('first', 'second')):
+    """(RunFiles of each, problem) of two sessions' stamps files, problem None when their file layers can be compared,
+    else (state, text): 'diff' when one side has no stamps file (a layer one run has and the other lacks, like a shot
+    or audio missing in one run) or a stamps file is a Git LFS pointer (run git lfs pull); 'nothing' (NOTHING COMPARED,
+    never SAME: C-DCL-4) when neither run has one, or a session holds no file event at all (an empty stamps file, a
+    client that logged none): a layer with nothing in it compares equal to anything empty, vacuously. The RunFiles are
+    None where a problem keeps them unread."""
+    missing = [n for p, n in zip(paths, names) if not p or not os.path.isfile(p)]
+    if len(missing) == len(paths):
+        return None, ('nothing', f'no {STAMPS} in either run')
+    if missing:
+        return None, ('diff', f'{STAMPS} missing in the {missing[0]} run')
+    lfs = [n for p, n in zip(paths, names) if is_lfs_pointer(p)]
+    if lfs:
+        return None, ('diff', f'{STAMPS} of the {" and ".join(lfs)} run is a Git LFS pointer, not the file: run git '
+                              'lfs pull')
+    runs = [run_files(p, content) for p in paths]
+    empty = [n for r, n in zip(runs, names) if not r.n_events]
+    if empty:
+        return runs, ('nothing', f'no file event in the {" and ".join(empty)} run\'s session')
+    return runs, None
+
+
+def _in_frames(f, rng):
+    """Is frame F (None: the frame-less, real-time bucket) inside a scenario's range (frames_of; None: all)?"""
+    if rng is None:
+        return True
+    start, end, first = rng
+    return first if f is None else f >= start and (end is None or f < end)
+
+
+def _in_range(per, rng):
+    """The frames of a per-frame dict inside a scenario's range; the frame-less (real-time) bucket goes with the
+    session's first scenario."""
+    return {f: c for f, c in per.items() if _in_frames(f, rng)}
+
+
+def _diff(x, y):
+    out = []
+    for f in sorted(set(x) | set(y), key=lambda v: -1 if v is None else v):
+        a, b = x.get(f, collections.Counter()), y.get(f, collections.Counter())
+        if a != b:
+            out.append((f, a - b, b - a))
+    return out
+
+
+def compare_files(a, b, scenario=None, src=False):
+    """The file layers of two sessions (RunFiles) over SCENARIO's frames (None: the whole session), contract 1.2
+    section 13.5. 'load': the load events per frame (O-EVT-1; src: SRC too, O-EVT-2, within one client): {'diffs':
+    [(frame, only a, only b)], 'events': (n a, n b), 'src', 'origins', 'anomalies': ([(frame, class, example)] of a,
+    of b), 'failing': the anomalies of a failing class (all but INFO_ANOMALIES: they make the layer differ, as
+    `loadevents.py compare` exits 1), 'abs': the `!abs` ones (each reported, O-EVT-1)}. 'probes': for two binding (a)
+    sessions, their CreateFileA lines per frame (stricter: retail's search order), {'diffs', 'lines': (n a, n b),
+    'realtime'}; otherwise {'not_compared': why} (O-EVT-3: a binding (b) client's probe lines are neither compared nor
+    derived)."""
+    wc = src and (a.origin, b.origin) == ('logged', 'logged')
+    la = _in_range(a.per_frame(src, wc), a.frames_of(scenario))
+    lb = _in_range(b.per_frame(src, wc), b.frames_of(scenario))
+    an = (a.anomalies(scenario), b.anomalies(scenario))
+    out = {'load': {'diffs': _diff(la, lb), 'events': (sum(sum(c.values()) for c in la.values()),
+                                                         sum(sum(c.values()) for c in lb.values())),
+                    'src': src, 'origins': (a.origin, b.origin), 'anomalies': an,
+                    'failing': tuple([x for x in s if x[1] not in INFO_ANOMALIES] for s in an),
+                    'abs': tuple([x for x in s if x[1] == '!abs'] for s in an)}}
+    if (a.binding, b.binding) == ('derived', 'derived'):
+        pa = _in_range({f: c for f, c in a.probes.items()}, a.frames_of(scenario))
+        pb = _in_range({f: c for f, c in b.probes.items()}, b.frames_of(scenario))
+        out['probes'] = {'diffs': _diff(pa, pb), 'lines': (sum(sum(c.values()) for c in pa.values()),
+                                                            sum(sum(c.values()) for c in pb.values())),
+                         'realtime': (sum(a.probes_realtime.values()), sum(b.probes_realtime.values()))}
+    else:
+        which = ' and '.join(s for s, r in (('first', a), ('second', b)) if r.binding == 'logged')
+        out['probes'] = {'not_compared': f'binding (b) in the {which} run: its CreateFileA lines are neither '
+                                         'compared nor derived (contract 1.2 O-EVT-3)'}
+    return out
+
+
+def anomaly_texts(load, names=('first', 'second')):
+    """(the failing anomalies as difference texts, the `!abs` occurrences as notes, every one) of compare_files'
+    'load'."""
+    diffs, notes = [], []
+    for side, fail, ab in zip(names, load['failing'], load['abs']):
+        if fail:
+            by = collections.Counter(c for _, c, _ in fail)
+            f, c, e = fail[0]
+            diffs.append(f'load event anomalies in the {side} run: '
+                         + ', '.join(f'{k} {v}' for k, v in sorted(by.items())) + f'; first at frame {f}: {c} {e}')
+        for f, c, e in ab:
+            notes.append(f'abs: in the {side} run at frame {f} (compared by its last component, O-EVT-1): {e}')
+    return diffs, notes
+
+
+def files_text(res, names=('first', 'second')):
+    """(the differences as texts, the notes of what was compared) of compare_files' result."""
+    diffs, notes = [], []
+    ld = res['load']
+    key = 'with SRC' if ld['src'] else 'cross-client key'
+    adiffs, anotes = anomaly_texts(ld, names)
+    if ld['diffs']:
+        f, x, y = ld['diffs'][0]
+        diffs.append(f'load events: {len(ld["diffs"])} frame(s) differ ({key}), first {f}: only {names[0]} '
+                     f'{sorted(x.elements(), key=str)[:3]}, only {names[1]} {sorted(y.elements(), key=str)[:3]}')
+    elif not adiffs:
+        notes.append(f'load events equal ({ld["events"][0]}, {key}; {ld["origins"][0]} / {ld["origins"][1]})')
+    diffs += adiffs
+    notes += anotes
+    pr = res['probes']
+    if 'not_compared' in pr:
+        notes.append(f'probe lines NOT COMPARED ({pr["not_compared"]})')
+    elif pr['diffs']:
+        f, x, y = pr['diffs'][0]
+        diffs.append(f'probe lines: {len(pr["diffs"])} frame(s) differ, first {f}: only {names[0]} '
+                     f'{sorted(x.elements())[:2]}, only {names[1]} {sorted(y.elements())[:2]}')
+    else:
+        notes.append(f'probe lines equal ({pr["lines"][0]})')
+    return diffs, notes
+
+
 def default_content(args):
     if args.no_content:
         return NoContent()
@@ -691,13 +974,13 @@ def main(argv=None):
     bad = False
     for r, rep, u in zip(runs, reps, uses):
         print(f'{r} ({u}):\n{rep.text()}')
-        bad |= bool(rep.anomalies())
+        bad |= bool(rep.anomalies(failing=True))
     diffs = compare(a, b, args.src, (oa, ob))
     for f, x, y in diffs:
         print(f'frame {f}: only A {sorted(x.elements(), key=str)} only B {sorted(y.elements(), key=str)}')
     print(f'{len(diffs)} frames differ' if diffs else 'load events equal per frame' + (' (with SRC)' if args.src else ''))
     if bad:
-        print('anomalies (! classes) above')
+        print('anomalies (! classes but !abs, which is reported only) above')
     return 1 if diffs or bad else 0
 
 

@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import baseline  # noqa: E402
 import detrun  # noqa: E402
 import deviations  # noqa: E402
+import loadevents  # noqa: E402
 
 EXE = {'next-transitional': r'C:\n\build\x\enb_transitional_client.exe',
        'next-portable': r'C:\EnB-Next\build\portable\enb.exe',
@@ -43,6 +44,8 @@ class Runs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.n = 0
+        baseline._CONTENT[:] = [loadevents.NoContent()]     # no game data read for the load events
+        self.addCleanup(baseline._CONTENT.clear)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -62,6 +65,8 @@ class Runs(unittest.TestCase):
             f.write(f'  0.01 e2e     scenario {scenario}\n  0.10 antprox {line}\n')
         with open(os.path.join(d, 'testserver.log'), 'w', encoding='utf-8') as f:
             f.write(f'{line} | {payload}\n')
+        with open(os.path.join(d, loadevents.STAMPS), 'w', encoding='utf-8') as f:     # one load event, equal
+            f.write('  1 @1 CreateFileA(".\\a.ini", R, disposition 3) = ok\n')
         if contract is not None:
             with open(os.path.join(d, 'contract.json'), 'w', encoding='utf-8') as f:
                 json.dump(contract, f)

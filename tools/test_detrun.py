@@ -278,6 +278,8 @@ class ComparePairIntegrationTest(unittest.TestCase):
                 ('result-_det_idle.json', '{"name": "_det_idle", "passed": true, "expected_fail": null, "tick_end": 100}\n'),
                 ('audio.jsonl', '{"ev": "open", "h": "m1", "file": "eb_sizzle.bik", "tick": 10}\n'
                                 '{"ev": "start", "h": "m1", "snd": "eb_sizzle.bik", "tick": 20}\n'),
+                # one file event (a write: no game data read), the same in both runs
+                ('d3d8shot_stamps.log', '  1 @1 CreateFileA(".\\x.log", W, disposition 2) = ok\n'),
             ):
                 with open(os.path.join(a, fn), 'w', encoding='utf-8') as f:
                     f.write(content)
