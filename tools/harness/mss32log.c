@@ -29,6 +29,10 @@
 ** memory sample is named by its content: "size" and "hash" (FNV-1a 64 of the bytes, hex); a stream by its
 ** file name. Events that start, stop or change a sound carry "snd", the handle's current sound.
 ** tools/harness/audiolog.py reads it (summary, sequence, diff); README.md "Audio log" has the schema.
+**
+** The state log's "audio" (contract C-STA-1): each audio item the exe's calls make (open, start, stop, end, pause,
+** resume, close) is reported to the d3d8 proxy's D3d8shot_Audio_Item with its frame, logged or not: without
+** MSS32LOG_FILE nothing is written, but the items are still counted (Ev, Item_Unlogged).
 */
 
 #define WIN32_LEAN_AND_MEAN
@@ -1010,7 +1014,7 @@ static const struct { const char *name; FARPROC *p; } Table[] = {
 
 static CRITICAL_SECTION Lock;
 static HANDLE LogFile = INVALID_HANDLE_VALUE;
-static int Enabled = -1;            /* -1 not decided yet, 0 off, 1 on */
+static volatile int Enabled = -1;   /* -1 not decided yet, 0 off, 1 on; final only once Open_Log has decided */
 static int VirtualAudio = -1;       /* -1 not decided yet, 0 off, 1 on (D3D8SHOT_CLOCK=virtual*) */
 static unsigned long Index = 0;
 static LARGE_INTEGER Freq, T0;
@@ -1081,21 +1085,27 @@ static void Kv_F(const char *k, float v)
 static void Header(void);
 static void Line_Start(const char *ev, unsigned long index);
 
+/* Lock held (Ev). Enabled stays -1 until the outcome is final: another thread that reads it meanwhile takes the lock
+   and waits, never the unlocked Enabled == 0 path (which would drop its event from the log). 0 only on a failure,
+   1 only after the header is written */
 static void Open_Log(void)
 {
     char path[MAX_PATH];
     DWORD n = GetEnvironmentVariableA("MSS32LOG_FILE", path, sizeof(path));
-    Enabled = 0;
-    if (n == 0 || n >= sizeof(path))
+    if (n == 0 || n >= sizeof(path)) {
+        Enabled = 0;
         return;
+    }
     LogFile = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, CREATE_ALWAYS,
                           FILE_ATTRIBUTE_NORMAL, 0);
-    if (LogFile == INVALID_HANDLE_VALUE)
+    if (LogFile == INVALID_HANDLE_VALUE) {
+        Enabled = 0;
         return;
+    }
     QueryPerformanceFrequency(&Freq);
     QueryPerformanceCounter(&T0);
-    Enabled = 1;
     Header();
+    Enabled = 1;
 }
 
 static void Frame_Look(void)
@@ -1160,6 +1170,13 @@ static unsigned __int64 Virt_Units(void)
     return (unsigned __int64)(qpc.QuadPart / 50);
 }
 
+/* An audio item (C-AUD-4): the events the state log's "audio" counts (contract C-STA-1) */
+static int Is_Item(const char *ev)
+{
+    return !strcmp(ev, "open") || !strcmp(ev, "start") || !strcmp(ev, "stop") || !strcmp(ev, "end")
+        || !strcmp(ev, "pause") || !strcmp(ev, "resume") || !strcmp(ev, "close");
+}
+
 static void Line_Start(const char *ev, unsigned long index)
 {
     char b[96];
@@ -1175,22 +1192,38 @@ static void Line_Start(const char *ev, unsigned long index)
         AudioItemFn item = AudioItem;
         sprintf(b, ",\"f\":%lu", f);
         Put(b);
-        if (item && (!strcmp(ev, "open") || !strcmp(ev, "start") || !strcmp(ev, "stop") || !strcmp(ev, "end")
-                          || !strcmp(ev, "pause") || !strcmp(ev, "resume") || !strcmp(ev, "close")))
+        if (item && Is_Item(ev))
             item(f);
     }
     Kv_S("ev", ev);
 }
 
-/* Starts an event line (and takes the lock); returns 0 when logging is off or the caller is not the exe. */
+/* Starts an event line (and takes the lock); returns 0 when logging is off or the caller is not the exe. With logging
+   off (no MSS32LOG_FILE) an audio item from the exe is still reported to the d3d8 proxy with its frame, so the state
+   log's "audio" is the game's item calls whether or not the audio log is written (contract C-STA-1); nothing is
+   written. */
+static void Item_Unlogged(const char *ev)
+{
+    if (Is_Item(ev)) {
+        Frame_Look();
+        if (Frame && AudioItem)
+            AudioItem(Frame());
+    }
+}
+
 static int Ev(const char *ev, void *caller)
 {
-    if (!Want(caller))
+    if (!From_Exe(caller))
         return 0;
+    if (Enabled == 0) {
+        Item_Unlogged(ev);
+        return 0;
+    }
     EnterCriticalSection(&Lock);
     if (Enabled < 0)
         Open_Log();
     if (!Enabled) {
+        Item_Unlogged(ev);          /* the first call decided it off */
         LeaveCriticalSection(&Lock);
         return 0;
     }

@@ -34,15 +34,17 @@
 **   target  MainView's cockpit (+0x1D0) -> scanner (+0xD4) -> object (+0x88) -> GameID (+0x90)
 **           (MainViewClass::Get_Target_Object), null without one
 **   windows the current view's InterfaceObjects (head +0x0C; a node's next +0x00, data +0x04) whose Active (+0x7C) is
-**           set, in list order (ViewClass::Process), each by its vtable's class
+**           set, in list order (ViewClass::Process), each by its vtable's class; "?" when no vtable of the file
+**           names it (a template's, which statehook.py leaves unnamed)
 **   focus   TextGadgetClass::_ActiveUI (S ActiveUI), else LeftStuckOn (S LeftStuckOn): its tooltip name (+0x24, a
-**           char *) or, without one or with an empty one, its vtable's class; null without either gadget, or when
-**           a read of it faults
+**           char *) or, without one or with an empty one, its vtable's class ("?" when unnamed); null without
+**           either gadget, or when a read of it faults
 **   cursor  the virtual input's cursor (D3D8SHOT_INPUT=1: In_Cursor, the client pixels the program's GetCursorPos
 **           and ScreenToClient give; (0, 0) until the first mouse message, C-INP-5); without the virtual input the
 **           real cursor in the client pixels of the device's top-level window (the one CreateDevice got)
-**   audio   the audio log's items stamped with the frame (open, start, stop, end, pause, resume, close: mss32log.c
-**           calls D3d8shot_Audio_Item with each one's "f"); 0 without the audio log. An item stamped with a frame
+**   audio   written 0: D3D8Shot_State puts the proxy's own count there, as for every writer (Sh_Audio, called from
+**           the export): the game's audio items stamped with the frame (open, start, stop, end, pause, resume,
+**           close: mss32log.c calls D3d8shot_Audio_Item with each one's "f", logged or not). An item stamped with a frame
 **           after that frame's line was written (another thread, between this hook and the frame count's step) is
 **           noted in state_diag.txt: none in the default set's runs (every line equals audio.jsonl's count)
 **   rng     not written (C-STA-1's optional counts: retail's generators are not hooked; O-STA-3 NOT COMPARED)
@@ -50,8 +52,8 @@
 **
 ** Only reads: no game function is called, nothing is written in the program. Every read goes through Sh_Get, under
 ** __try with this thread marked for that read only, so that Safe_Crash_Log leaves its fault alone; a field whose
-** read faults, or whose class no vtable names, is written null and noted in state_diag.txt (once per kind, the counts
-** at detach). Nothing read on a frame with no line, and no float arithmetic (the export's State_Vel saves the x87
+** read faults is written null, and an object whose class no vtable names "?" (contract C-STA-1: null is "none"),
+** each noted in state_diag.txt (once per kind, the counts at detach). Nothing read on a frame with no line, and no float arithmetic (the export's State_Vel saves the x87
 ** state around its own). Nothing is allocated after
 ** the first Present's load; a load that fails frees what it took.
 */
@@ -73,19 +75,32 @@ static CRITICAL_SECTION	ShAudioLock;
 static volatile LONG	ShAudioInit = 0;	/* 0 not yet, 1 being initialised, 2 ready (Sh_Audio_Ready) */
 static unsigned long	ShAudioFrame[16], ShAudioCount[16];
 static unsigned long	ShAudioWritten = 0;	/* the last frame whose line took its count */
-static long				ShAudioLate = 0, ShAudioLateNoted = 0;	/* items logged for a frame after its line */
-static unsigned long	ShAudioLateFrame = 0;
+static volatile LONG	ShAudioReported = 0;	/* D3d8shot_Audio_Item has been called: a reporter is there */
+static long				ShAudioLate = 0;	/* items logged for a frame after its line (ShAudioLock) */
+static unsigned long	ShAudioLateFrame = 0;	/* the lowest such item's frame (ShAudioLock): the earliest line short */
+#define SH_LATE_NOTES	100		/* late items noted one by one, at most; the total at detach */
+/* Lock order: StateLock may be held when ShAudioLock is taken (Sh_Audio from D3D8Shot_State, Sh_Close_Note from
+   State_Close), never the reverse: D3d8shot_Audio_Item releases ShAudioLock before its note takes StateLock */
 /* the line being built */
 static char				ShBuf[STATE_MAX + 1];
 static int				ShLen = 0, ShOver = 0;
 
+/* the kinds a comparison reads (contract O-STA-5): a faulting read (the ship 0x01, task or view 0x80, the target
+   0x100, a window or the focus 0x200); written past state_diag.txt's cap. A late audio item is noted by Sh_Late_Note,
+   always too */
+#define SH_ALWAYS		(0x01 | 0x80 | 0x100 | 0x200)
+
 /* a note of kind (a bit), once a run */
 static void Sh_Note(unsigned kind, const char *format, const char *arg)
 {
-	if (ShNoted & kind) return;
-	ShNoted |= kind;
 	EnterCriticalSection(&StateLock);
-	if (StateReady) State_Note(format, arg);
+	if (!(ShNoted & kind)) {		/* ShNoted under the lock: two threads never both note one kind */
+		ShNoted |= kind;
+		if (StateReady) {
+			if (kind & SH_ALWAYS) State_Note_Always(format, arg);
+			else State_Note(format, arg);
+		}
+	}
 	LeaveCriticalSection(&StateLock);
 }
 
@@ -128,6 +143,7 @@ static const char *Sh_Class(DWORD object)
 {
 	DWORD vt = Sh_D(object);
 	int lo = 0, hi = ShVtCount - 1;
+	if (ShBad) return NULL;		/* the object's read faulted: no class, not an unnamed one (the caller stops) */
 	while (lo <= hi) {
 		int mid = (lo + hi) / 2;
 		if (ShVt[mid] == vt) return ShVtName[mid];
@@ -253,9 +269,10 @@ static void Sh_Windows(DWORD view)
 		DWORD w = Sh_D(node + 4);
 		if (w && Sh_B(w + 0x7C)) {
 			const char *name = Sh_Class(w);
+			if (ShBad) break;		/* a fault: the list as far as it got (C-STA-3), no stray "?" */
 			if (n++) Sh_Put(",");
-			if (!name) Sh_Note(0x02, "state hook: a window whose vtable the file does not name: null%s\n", "");
-			Sh_Name(name);
+			if (!name) Sh_Note(0x02, "state hook: a window whose vtable the file does not name: \"?\"%s\n", "");
+			Sh_Str(name ? name : "?");
 		}
 		node = Sh_D(node);
 	}
@@ -289,8 +306,8 @@ static void Sh_Focus(void)
 	}
 	name = Sh_Class(g);
 	if (ShBad) goto fault;
-	if (!name) Sh_Note(0x08, "state hook: a focused gadget whose vtable the file does not name: null%s\n", "");
-	Sh_Name(name);
+	if (!name) Sh_Note(0x08, "state hook: a focused gadget whose vtable the file does not name: \"?\"%s\n", "");
+	Sh_Str(name ? name : "?");
 	return;
 fault:
 	Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
@@ -335,27 +352,36 @@ static int Sh_Audio_Ready(void)
 static unsigned long Sh_Audio(unsigned long frame)
 {
 	unsigned long n = 0;
-	long late;
 	Sh_Audio_Ready();
 	EnterCriticalSection(&ShAudioLock);
 	if (ShAudioFrame[frame & 15] == frame) n = ShAudioCount[frame & 15];
 	ShAudioWritten = frame;
-	late = ShAudioLate;
 	LeaveCriticalSection(&ShAudioLock);
-	if (late != ShAudioLateNoted) {
-		char b[64];
-		ShAudioLateNoted = late;
-		sprintf(b, "%lu (%ld so far)", ShAudioLateFrame, late);
-		Sh_Note(0x800, "state hook: an audio item logged for frame %s after the frame's line: its \"audio\" is short "
-			"of the audio log's\n", b);
+	return n;		/* a late item is noted when it comes (D3d8shot_Audio_Item), not here */
+}
+
+/* a late audio item's note, at once (contract O-STA-5; past state_diag.txt's cap): the first SH_LATE_NOTES one by one,
+   then one line that more follow. ShAudioLock not held (the lock order above) */
+static void Sh_Late_Note(unsigned long frame, long count)
+{
+	if (!StateReady) return;		/* StateLock exists from Init on */
+	EnterCriticalSection(&StateLock);
+	if (StateReady) {
+		if (count <= SH_LATE_NOTES)
+			State_Note_Always("audio: an audio item logged for frame %lu after the frame's line (%ld so far): its "
+				"\"audio\" is short of the audio log's\n", frame, count);
+		else if (count == SH_LATE_NOTES + 1)
+			State_Note_Always("audio: more late audio items, not noted one by one (the total at detach)\n");
 	}
-	return n;
+	LeaveCriticalSection(&StateLock);
 }
 
 /* the audio log's item stamped frame (mss32log.c, any thread). Exported by name (run_reference.py's .def) */
 void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 {
+	long late = 0;
 	Sh_Audio_Ready();
+	ShAudioReported = 1;
 	EnterCriticalSection(&ShAudioLock);
 	if (ShAudioFrame[frame & 15] != frame) {
 		ShAudioFrame[frame & 15] = frame;
@@ -363,10 +389,18 @@ void WINAPI D3d8shot_Audio_Item(unsigned long frame)
 	}
 	ShAudioCount[frame & 15]++;
 	if (ShAudioWritten && frame <= ShAudioWritten) {
-		if (!ShAudioLate) ShAudioLateFrame = frame;
-		ShAudioLate++;
+		if (!ShAudioLate || frame < ShAudioLateFrame) ShAudioLateFrame = frame;
+		late = ++ShAudioLate;
 	}
 	LeaveCriticalSection(&ShAudioLock);
+	if (late) Sh_Late_Note(frame, late);		/* noted now: a late item after the last line is noted too */
+}
+
+/* whether an audio reporter is loaded: mss32log, which loads the real Miles as mss32r.dll (the program's static import,
+   so loaded before this proxy), or any report already made. Without one "audio" is not the game's count (O-STA-5) */
+static int Sh_Reporter(void)
+{
+	return ShAudioReported || GetModuleHandleA("mss32r.dll") != NULL;
 }
 
 /* DllMain: the audio count's lock, before any thread can log a Miles call (Sh_Audio_Ready covers the earlier ones) */
@@ -565,8 +599,7 @@ static void Sh_Present(void)
 	if (bad) Sh_Note(0x200, "state hook: a window or the focus not readable (a fault)%s\n", "");
 	Sh_Put(",");
 	Sh_Cursor();
-	sprintf(b, "},\"audio\":%lu}", Sh_Audio((unsigned long)f));
-	Sh_Put(b);
+	Sh_Put("},\"audio\":0}");		/* D3D8Shot_State writes the count (Sh_Audio) */
 	if (ShOver) {
 		Sh_Note(0x400, "state hook: a frame over 16384 characters or 512 windows: not written%s\n", "");
 		return;
@@ -578,21 +611,23 @@ static void Sh_Present(void)
 	ShLines++;
 }
 
-/* State_Close (detach, StateLock held, state_diag.txt open): the hook's counts */
+/* State_Close (detach, StateLock held): the hook's counts when state_diag.txt is open, and the late audio items'
+   total, which opens it if need be */
 static void Sh_Close_Note(void)
 {
 	long late;
 	unsigned long lateFrame;
-	if (ShState != 1 || !StateDiag) return;
-	fprintf(StateDiag, "%10lu state hook: %ld lines, %ld faulting reads, %ld nulls written, %ld objects of no "
-		"named vtable\n", GetTickCount(), ShLines, ShFaults, ShNulls, ShUnnamed);
-	/* the total of late audio items: one for the last line, or after the first note, is otherwise never told */
+	if (ShState == 1 && StateDiag)
+		fprintf(StateDiag, "%10lu state hook: %ld lines, %ld faulting reads, %ld nulls written, %ld objects of no "
+			"named vtable\n", GetTickCount(), ShLines, ShFaults, ShNulls, ShUnnamed);
+	/* the total of late audio items, for every writer (the hook's and an export client's lines alike), the file
+	   opened for it if need be (State_Note_Always; StateLock held, then ShAudioLock: the lock order) */
 	Sh_Audio_Ready();
 	EnterCriticalSection(&ShAudioLock);
 	late = ShAudioLate;
 	lateFrame = ShAudioLateFrame;
 	LeaveCriticalSection(&ShAudioLock);
 	if (late)
-		fprintf(StateDiag, "%10lu state hook: %ld audio items logged for a frame after its line (the last for "
-			"frame %lu): those lines' \"audio\" are short of the audio log's\n", GetTickCount(), late, lateFrame);
+		State_Note_Always("audio: %ld audio items logged for a frame after its line (the earliest frame %lu): "
+			"those lines' \"audio\" are short of the audio log's\n", late, lateFrame);
 }

@@ -1,5 +1,7 @@
 """statelog.py on synthetic state.jsonl lines: C-STA-1's shape, f and ms in order, C-STA-2's ms against
 detclock_frames.txt, the frames asked for; compare's fields, ship parts, rng sources and per-scenario pairing."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -16,7 +18,7 @@ HEADER = '# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances ot
 
 
 def obj(f, ms, **over):
-    d = {'f': f, 'ms': ms, 'task': 'client', 'view': 'SpaceView',
+    d = {'f': f, 'ms': ms, 'task': 'client', 'view': 'MainViewClass',
          'ship': {'pos': [ONE] * 3, 'rot': ['00000000'] * 9, 'vel': ['00000000'] * 3},
          'target': None, 'ui': {'windows': ['HUD'], 'focus': None, 'cursor': [320, 240]}, 'audio': 0}
     d.update(over)
@@ -238,16 +240,157 @@ class Compare(Files):
         self.assertEqual(self.run_cli(two, two + self.lines([obj(2, 16)])), 2)     # a frame twice
         self.assertEqual(self.run_cli(two, self.lines([obj(5, 0)])), 2)            # disjoint
 
+    def e2e(self, name, results, planned=None):
+        """An e2e.log: the session note (planned: the scenario names it started; default the results'), then each
+        result as (name, frame_start, frame_end)."""
+        planned = [r[0] for r in results] if planned is None else planned
+        text = f'00:00:00 session of {len(planned)}: {", ".join(planned)}; exe X, instance i, out o\n'
+        for n, s, e in results:
+            text += f'00:00:01 result: {{"name": "{n}", "frame_start": {s}, "frame_end": {e}}}\n'
+        return self.write(name, text)
+
     def test_cli_e2e_mismatch(self):
         two = self.lines([obj(1, 0), obj(2, 16)])
-        ea = self.write('ea.log', '00:00:00 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
-        eb = self.write('eb.log', '00:00:00 result: {"name": "s2", "frame_start": 0, "frame_end": 2}\n')
+        ea = self.e2e('ea.log', [('s1', 0, 2)])
+        eb = self.e2e('eb.log', [('s2', 0, 2)])
         self.assertEqual(self.run_cli(two, two, '--e2e', ea, ea), 0)
         self.assertEqual(self.run_cli(two, two, '--e2e', ea, eb), 2)
         ec = self.write('ec.log', '')
         self.assertEqual(self.run_cli(two, two, '--e2e', ea, ec), 2)
         self.assertEqual(statelog.scenario_ranges(ea), [('s1', 0, 2)])
 
+    def test_cli_e2e_bound(self):
+        """O-STA-4: with --e2e nothing after the last scenario's frame_end is compared or missed (the session's kill:
+        A's client drew two more frames than B's, and they differ); --to lowers the bound, never raises it."""
+        two = self.lines([obj(1, 0), obj(2, 16)])
+        a = self.lines([obj(1, 0), obj(2, 16), obj(3, 33, audio=5), obj(4, 50)])
+        e = self.e2e('e.log', [('s1', 0, 2)])
+        self.assertEqual(self.run_cli(a, two), 2)                                  # frames A only, unbounded
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_cli(a, two, '--e2e', e, e), 0)
+        self.assertIn('A: 2 frames after the bound (2) not compared', out.getvalue())
+        self.assertEqual(self.run_cli(a, two, '--e2e', e, e, '--to', '4'), 0)
+        b = self.lines([obj(1, 0), obj(2, 16, audio=1)])
+        self.assertEqual(self.run_cli(a, b, '--e2e', e, e), 1)                     # inside the bound: a DIFF
+        self.assertEqual(self.run_cli(a, b, '--e2e', e, e, '--to', '1'), 0)
+
+    def test_cli_e2e_session_cut_short(self):
+        """N6: a session that started two scenarios and gave one result is NOT COMPARABLE, not silently bounded."""
+        two = self.lines([obj(1, 0), obj(2, 16)])
+        full = self.e2e('full.log', [('s1', 0, 2)])
+        short = self.e2e('short.log', [('s1', 0, 2)], planned=['s1', 's2'])
+        self.assertEqual(self.run_cli(two, two, '--e2e', full, full), 0)
+        self.assertEqual(self.run_cli(two, two, '--e2e', short, short), 2)
+        self.assertEqual(len(statelog.sessions_complete(short)), 1)
+        self.assertEqual(statelog.sessions_complete(full), [])
+
+    def run_dirs(self, diag_a, diag_b, *extra):
+        """Two runs in folders of their own, each state.jsonl with its state_diag.txt (None: no file)."""
+        two = self.lines([obj(1, 0), obj(2, 16), obj(3, 33)])
+        paths = []
+        for side, diag in (('ra', diag_a), ('rb', diag_b)):
+            os.makedirs(os.path.join(self.dir, side), exist_ok=True)
+            paths.append(self.write(os.path.join(side, 'state.jsonl'), two))
+            d = os.path.join(self.dir, side, 'state_diag.txt')
+            if diag is not None:
+                self.write(os.path.join(side, 'state_diag.txt'), diag)
+            elif os.path.exists(d):
+                os.remove(d)
+        return statelog.main(['compare', *paths, *extra])
+
+    def test_state_diag(self):
+        """O-STA-5: a faulting read, a late audio item or no audio reporter in state_diag.txt makes the comparison NOT
+        COMPARABLE, each up to the bound by its frame."""
+        clean = '      1000 frame 1: state hook: off (the program calls D3D8Shot_State itself)\n'
+        fault = '      1000 frame 2: state hook: the ship not readable (a fault): null\n'
+        close0 = '      9000 state hook: 3 lines, 0 faulting reads, 0 nulls written, 0 objects of no named vtable\n'
+        close2 = '      9000 state hook: 3 lines, 2 faulting reads, 2 nulls written, 0 objects of no named vtable\n'
+        # the proxy's notes as written (d3d8shot_state.c Sh_Late_Note, Sh_Close_Note): stamped with the frame the
+        # note was written in, the item's frame in the text
+        late = ('      2000 frame 5: audio: an audio item logged for frame 2 after the frame\'s line (1 so far): its '
+                '"audio" is short of the audio log\'s\n')
+        late9 = late.replace('for frame 2 ', 'for frame 9 ').replace('frame 5:', 'frame 10:')
+        total = ('      9000 frame 40: audio: 1 audio items logged for a frame after its line (the earliest frame 2): '
+                 'those lines\' "audio" are short of the audio log\'s\n')
+        total9 = total.replace('the earliest frame 2', 'the earliest frame 9')
+        self.assertEqual(self.run_dirs(None, None), 0)
+        self.assertEqual(self.run_dirs(clean, close0), 0)
+        self.assertEqual(self.run_dirs(fault, None), 2)
+        self.assertEqual(self.run_dirs(None, close2), 2)
+        self.assertEqual(self.run_dirs(late, None), 2)
+        self.assertEqual(self.run_dirs(None, total), 2)
+        self.assertEqual(self.run_dirs(late9, None, '--to', '3'), 0)              # after the bound: not this compare's
+        self.assertEqual(self.run_dirs(None, total9, '--to', '3'), 0)
+        self.assertEqual(self.run_dirs(late, None, '--to', '3'), 2)              # the item's frame, not the note's
+        # faults bounded too, by the note's frame; the count at detach only when no note says where
+        fault9 = '      1000 frame 9: state hook: the ship not readable (a fault): null\n'
+        fault2 = fault9.replace('frame 9:', 'frame 2:')
+        self.assertEqual(self.run_dirs(fault9, None, '--to', '3'), 0)
+        self.assertEqual(self.run_dirs(fault2, None, '--to', '3'), 2)
+        self.assertEqual(self.run_dirs(fault9 + close2, None, '--to', '3'), 0)
+        # F2: no audio reporter (mss32log not loaded), bounded by its frame too
+        noreport = ('      1000 frame 1: D3D8Shot_State: no audio reporter (mss32log not loaded): "audio" is not the '
+                    'game\'s count\n')
+        self.assertEqual(self.run_dirs(None, noreport), 2)
+        self.assertEqual(self.run_dirs(None, noreport.replace('frame 1:', 'frame 9:'), '--to', '3'), 0)
+
+    def test_ranges_differ_with_to(self):
+        """M2: scenario ranges that differ, with --to: A bounded at min(its end, --to), B at the last frame paired
+        with A's frames up to --to; the frames after each bound counted against that bound."""
+        a = self.lines([obj(f, 16 * f) for f in range(1, 9)])
+        b = self.lines([obj(f, 16 * max(f - 2, 0)) for f in range(1, 11)])   # B's f + 2 is A's f
+        ea = self.e2e('ea.log', [('s1', 0, 6)])
+        eb = self.e2e('eb.log', [('s1', 2, 8)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.run_cli(a, b, '--e2e', ea, eb, '--to', '4')
+        text = out.getvalue()
+        self.assertIn('A: 4 frames after the bound (4) not compared', text)
+        self.assertIn('B: 4 frames after the bound (6) not compared', text)     # A's 1..4 pair with B's 3..6
+        self.assertEqual(code, 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_cli(a, b, '--e2e', ea, eb)
+        self.assertIn('A: 2 frames after the bound (6) not compared', out.getvalue())
+        self.assertIn('B: 2 frames after the bound (8) not compared', out.getvalue())
+
+    def test_sessions_complete_cases(self):
+        """N6: reordered results, several sessions, a missing 'session of' note."""
+        both = self.e2e('both.log', [('s1', 0, 2), ('s2', 2, 4)])
+        self.assertEqual(statelog.sessions_complete(both), [])
+        swapped = self.e2e('swapped.log', [('s2', 2, 4), ('s1', 0, 2)], planned=['s1', 's2'])
+        self.assertEqual(len(statelog.sessions_complete(swapped)), 1)            # another order
+        two = self.write('two.log', self.read_text(self.e2e('x1.log', [('s1', 0, 2)]))
+                         + self.read_text(self.e2e('x2.log', [('s2', 0, 3)])))
+        self.assertEqual(statelog.sessions_complete(two), [])                    # two sessions, each complete
+        cut = self.write('cut.log', self.read_text(self.e2e('y1.log', [('s1', 0, 2)]))
+                         + self.read_text(self.e2e('y2.log', [], planned=['s2'])))
+        self.assertIn('none for s2', statelog.sessions_complete(cut)[0])
+        bare = self.write('bare.log', '00:00:01 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
+        self.assertEqual(len(statelog.sessions_complete(bare)), 1)              # results with no session note
+
+    def read_text(self, path):
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+
+    def test_view_and_task_lists(self):
+        """C-STA-1: view one of the fixed names or "none"; task login / client / none."""
+        for v in statelog.VIEWS:
+            self.assertEqual(statelog.check_object(obj(1, 0, view=v)), [], v)
+        for v in ('SpaceView', '?', None, 'mainviewclass'):
+            self.assertEqual(len(statelog.check_object(obj(1, 0, view=v))), 1, v)
+        for t in ('login', 'client', 'none'):
+            self.assertEqual(statelog.check_object(obj(1, 0, task=t)), [], t)
+        for t in ('Login', None, ''):
+            self.assertEqual(len(statelog.check_object(obj(1, 0, task=t))), 1, t)
+
+    def test_unnamed_class(self):
+        """C-STA-1 (N3): a class the writer cannot name is "?"; null in ui.windows is not a name."""
+        o = obj(1, 0, ui={'windows': ['MainViewClass', '?'], 'focus': '?', 'cursor': [0, 0]})
+        self.assertEqual(statelog.check_object(o), [])
+        o = obj(1, 0, ui={'windows': ['MainViewClass', None], 'focus': None, 'cursor': [0, 0]})
+        self.assertEqual(len(statelog.check_object(o)), 1)
 
 if __name__ == '__main__':
     unittest.main()

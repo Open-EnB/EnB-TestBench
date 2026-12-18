@@ -36,13 +36,13 @@ N-slot lock); the Creator's files in each run's own folder; the camera over shar
 
 | Gate | State | Next step |
 |---|---|---|
-| G0 contract pinned | met for 1.1: 1.0 tagged `contract-v1.0` (2026-12-16); 1.1 tagged `contract-v1.1` (2026-12-17, the user's approval), the current tag. 1.2 drafted (PR #60, paired with EnB-Next#53; in review) | 1.2 reviewed, approved, merged with EnB-Next#53 and tagged `contract-v1.2` |
+| G0 contract pinned | met for 1.2: 1.0 tagged `contract-v1.0` (2026-12-16), 1.1 `contract-v1.1` and 1.2 `contract-v1.2` (2026-12-17, PR #60 with EnB-Next#53), the current tag. 1.3 drafted (#76, paired with EnB-Next#69; in review) | 1.3 reviewed, approved, merged with its pair and tagged `contract-v1.3` |
 | G1 retail reference under `--det` | partly: the 44 units stored, two exact runs each (65eddb0); the manifests name the image, data, harness commit, every proxy's and the test server's build, contract version and probe lines | the third run the gate asks for; `ts_enter`, `ts_world`, `ts_station` (not yet stored); EA's data set |
 | G2 transitional baseline | partly: the default set stored, three runs exact (79dcffe) | `ts_*` and `_det_*` for the transitional client; every difference from retail attributed in EnB-Next's migration ledger |
 | G2a load events compared (file opens until 1.2) | partly: `loadevents.py` (#59) derives and compares load events per frame (the store's 91 runs self-exact on them), `disccmp.py` compares the opens per frame (#44); EnB-Next's round 7 logs events equal to retail's on all 891 default-set frames | the comparison in `compare-runs` / `verify --exact`; the output-files diff (C4, advisory) |
 | G3 network and authentication | not started | test-server fault and reconnect scripts |
 | G4 native core layer | EnB-Next Phase 4 design | the harness's native launch and NOT DECLARED (contract appendix C 1-3) |
-| G5 per-layer oracles | (a) partly: draw-log floats as their exact bits (format 2, PR #18); the semantic draw log and the `rgba8` hash not started. (b)-(d) not started; (b), the retail state hook and the transitional client's state through `D3D8Shot_State`, is due before the first arithmetic re-baseline | the state hook and `D3D8Shot_State` (b); audio status and end-of-sound; the semantic draw log |
+| G5 per-layer oracles | (a) partly: draw-log floats as their exact bits (format 2, PR #18); the semantic draw log and the `rgba8` hash not started. (b) met: the retail state hook on retail and client-exact (#73) and `D3D8Shot_State` (#64, `ship.vel` #75), the transitional client's state log through it. (c), (d) not started | audio status and end-of-sound (c); the semantic draw log (a) |
 | G6 pixel reference data | not started (needs Phase 6) | |
 | G7 cross-platform harness and CI | hosted CI for the harness's unit tests in place; no self-hosted runner (the user, 2026-12-17): the `--det` suite runs by hand on the machine with the retail install | the test server's self-test and T-CORE in hosted CI; conformance on Linux and macOS (C18) |
 | G8 freeze | client-exact 23 / 26 on the default set and LOGIN byte 128 alone elsewhere | EnB #703 |
@@ -68,13 +68,11 @@ N-slot lock); the Creator's files in each run's own folder; the camera over shar
 2. The transitional client's `ts_*` and `_det_*`, and its differences from retail into EnB-Next's ledger (G2).
 3. The load events per frame in `compare-runs` / `verify --exact` (G2a), and the scenarios' file patterns on load
    lines; the output-files diff (C4).
-4. The retail state hook and the transitional client's state through `D3D8Shot_State` (G5 (b)), before the first
-   re-baseline that changes arithmetic.
-5. `ts_enter`, `ts_world`, `ts_station` measured for exactness; the recordings `_play3` to `_play10` under `--det`.
-6. Re-exercise under `--det` the fixes whose exercise rested on the old method (#22).
-7. Authentication fault scripts in the test server (G3).
-8. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (G4).
-9. Audio status and end-of-sound on the virtual clock; the binkw32 movie oracle; the semantic draw log and the `rgba8`
+4. `ts_enter`, `ts_world`, `ts_station` measured for exactness; the recordings `_play3` to `_play10` under `--det`.
+5. Re-exercise under `--det` the fixes whose exercise rested on the old method (#22).
+6. Authentication fault scripts in the test server (G3).
+7. The contract's harness side: `contract.json` in the shim, NOT DECLARED, the native launch (G4).
+8. Audio status and end-of-sound on the virtual clock; the binkw32 movie oracle; the semantic draw log and the `rgba8`
    hash (G5).
 
 ## 5. Open items
