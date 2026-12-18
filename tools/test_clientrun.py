@@ -195,6 +195,43 @@ class InstPristineTest(unittest.TestCase):
         self.assertEqual(inst3.exe_dlls, [])
         self.assertEqual(sorted(f for f in os.listdir(inst3.dir) if f.lower().endswith('.dll')), ['Mss32.dll'])
 
+    def test_exe_dlls_lifecycle(self):
+        """the instance's managed set: a restore neither clobbers this run's DLL nor keeps an earlier one; a DLL the
+        exe no longer brings goes, with or without a restore; one of the release folder's names is put back"""
+        import json
+        exe = self.build('l1', {'enb_vfs.dll': b'VFS1', 'Mss32.dll': b'BUILD_MSS'})
+        _touch(os.path.join(self.rel, 'binkw32.dll'), b'RELEASE_BINK', 1700000030)
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None):
+            inst = self.cp.Inst('l', exe=exe)
+            inst.prepare()
+            vfs = os.path.join(inst.dir, 'enb_vfs.dll')
+            with open(os.path.join(inst.base, '.exe_dlls.json'), encoding='utf-8') as f:
+                self.assertEqual(json.load(f)['dlls'], ['enb_vfs.dll'])
+            with open(os.path.join(inst.pristine, 'manifest.json'), encoding='utf-8') as f:
+                files = json.load(f)['files']
+            self.assertNotIn('release/enb_vfs.dll', files)
+            self.assertNotIn('.exe_dlls.json', files)
+            # the same exe again: the restore leaves its DLL alone (not deleted, not restored)
+            info = self.cp.Inst('l', exe=exe).prepare()
+            self.assertEqual((info['deleted'], info['restored']), ([], []))
+            self.assertEqual(_read(vfs), b'VFS1')
+            # a new build of it: the new bytes
+            _touch(os.path.join(os.path.dirname(exe), 'enb_vfs.dll'), b'VFS2', 1700000040)
+            self.cp.Inst('l', exe=exe).prepare()
+            self.assertEqual(_read(vfs), b'VFS2')
+            # a build that brings a DLL of a release file's name, then one that brings none: without a restore too
+            exe2 = self.build('l2', {'binkw32.dll': b'BUILD_BINK'})
+            info = self.cp.Inst('l', exe=exe2).prepare(restore=False)
+            self.assertEqual(info['deleted'], ['release/enb_vfs.dll'])
+            self.assertFalse(os.path.exists(vfs))
+            self.assertEqual(_read(os.path.join(inst.dir, 'binkw32.dll')), b'BUILD_BINK')
+            exe3 = self.build('l3', {})
+            info = self.cp.Inst('l', exe=exe3).prepare(restore=False)
+            self.assertEqual(info['restored'], ['release/binkw32.dll'])
+            self.assertEqual(_read(os.path.join(inst.dir, 'binkw32.dll')), b'RELEASE_BINK')
+            self.assertFalse(os.path.exists(os.path.join(inst.base, '.exe_dlls.json')))
+            self.assertEqual(_read(os.path.join(inst.dir, 'Mss32.dll')), b'MSS')        # the build's Mss32.dll never
+
     def test_retail_and_exact_image_take_no_exe_dlls(self):
         _touch(os.path.join(os.path.dirname(self.exe_a), 'enb_vfs.dll'), b'VFS')
         self.assertEqual(self.cp.exe_dlls(self.exe_a, retail=True), [])
