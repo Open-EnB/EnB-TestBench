@@ -279,12 +279,17 @@ call: a sleep in frame N does not change it. Frame 1 has 0; without the clock la
   `state_diag.txt`, which is opened at the first refusal; it holds at most 200 notes and the counts at detach.
 - **`ship.vel` is the proxy's** (2026-12-18), whatever the caller passed, so the program's lines and the retail state
   hook's share one arithmetic (`State_Vel`): a bounded scan finds `"ship"`, and a ship whose `pos` and `vel` are three
-  hex floats each gets vel = (pos - the previous line's pos) / (this line's `ms` - the previous line's `ms`) per axis.
-  Only written lines count: a frame without a line is not seen. The floats are singles at the caller's x87 precision
-  and rounding with exceptions masked, its x87 state saved and restored around them. vel is `00000000` on the first
-  line, on the first line after a null or absent ship, when the `ms` stood (so always without the clock layer), and
-  when a position is not finite or the `ms` moved by 2^24 or more. A ship of any other form keeps the vel it was
-  passed, noted and counted at detach. Contract 1.2's C-STA-1 does not say this yet; 1.3 will.
+  hex floats each gets vel = (pos - the previous written line's pos) / (this line's `ms` - that line's `ms`) per
+  axis. **Only written lines count:** a frame without a line is not seen, so a sparse capture (`D3D8SHOT_FRAMES`
+  alone, or `ENB_STATE_LOG=A-B` with A > 1) gets 0 on its first ship line and, after a gap, the average over the
+  gap; a sparse retail log written before this (#75: the hook then tracked every Present) differs from it on vel.
+  The arithmetic is binary32 whatever the caller's x87 state: 24-bit precision, round to nearest even, every
+  exception masked, the difference and the quotient each stored as a float, the caller's x87 state saved and
+  restored around it. vel is `00000000` on the first line; on the first line after a ship that is null, absent or
+  malformed; when the `ms` stood (so always without the clock layer), went backwards or moved by 2^24 or more; when a
+  position is not finite; and when the result is not. A `ship` that is not exactly `null` or an object whose `pos`
+  and `vel` are three hex floats (an array, `nope`, an object without them) keeps the vel it was passed, is noted
+  and counted at detach, and the next ship starts afresh. Contract 1.2's C-STA-1 does not say this yet; 1.3 will.
 - **Ordering:** the frame point clears the decision under the state lock before it counts frame N and writes it to
   the frame map, and sets N + 1's decision and `ms` under the lock at its end. A call writes only under the lock,
   for the frame it was called in, with the `ms` read there. So a line of frame N is complete before N is published

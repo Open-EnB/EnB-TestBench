@@ -170,12 +170,20 @@ class ShimState(unittest.TestCase):
         # found after the line is accepted and the file open, before anything is written; the caller's digits replaced
         self.assertLess(self.fn.index('if (!StateFile) goto out;'), self.fn.index('ship = Js_Member(b, e, "ship");'))
         self.assertLess(self.fn.index('ship = Js_Member(b, e, "ship");'), self.fn.index('fprintf(StateFile'))
+        # pos and vel read within the ship's own text; only an object is a ship, only an exact null is null
+        self.assertIn('shipEnd = ship ? Js_Skip(ship, e) : NULL;', self.fn)
+        self.assertIn('Js_Member(ship, shipEnd, "pos"), shipEnd, pos, NULL)', self.fn)
+        self.assertIn('Js_Member(ship, shipEnd, "vel"), shipEnd, vel, velAt)', self.fn)
+        self.assertIn("*ship == '{'", self.fn)
+        self.assertIn('shipEnd == ship + 4 && !memcmp(ship, "null", 4)', self.fn)
         self.assertIn('State_Vel(pos, ms, vel);', self.fn)
         self.assertIn('sprintf(hex[k], "%08lx", vel[k]);', self.fn)
         self.assertIn('if (shipVel && k < 3 && p == velAt[k]) {', self.fn)
         self.assertIn('StateVelKnown = 0;', self.fn)          # null, absent or another form: the next ship starts afresh
         self.assertIn('StateVelBad++;', self.fn)
         self.assertIn('StateVelBad);', body(self.src, 'static void State_Close(void)\n{'))
+        member = body(self.src, 'static const char *Js_Member(const char *obj, const char *e, const char *key)\n{')
+        self.assertIn("if (!obj || obj >= e || *obj != '{') return NULL;", member)
         # the tracked ship changes only in State_Vel and the export, both under StateLock
         vel = body(self.src, 'static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)\n{')
         self.assertEqual(len(re.findall(r'\bStateVel(?:Known|Ms|Pos\[k\]) = ', self.src)), 6)     # 2 declarations
@@ -187,11 +195,14 @@ class ShimState(unittest.TestCase):
         self.assertIn('unsigned long dt = ms - StateVelMs;', vel)
         self.assertIn('if (StateVelKnown && finite && dt != 0 && dt < 0x01000000) {', vel)
         self.assertIn('d = (float)(int)dt;', vel)
-        self.assertIn('v = (*(const float *)&pos[k] - *(const float *)&StateVelPos[k]) / d;', vel)
-        # the caller's whole x87 state kept; its precision and rounding with every exception masked in between
-        self.assertLess(vel.index('__asm fnsave fpu'), vel.index("v = (*(const float"))
-        self.assertIn('cw = (WORD)(*(WORD *)fpu | 0x3F);\n\t\t__asm fldcw cw', vel)
-        self.assertLess(vel.index("v = (*(const float"), vel.index('__asm frstor fpu'))
+        self.assertIn('volatile float diff, v;', vel)
+        self.assertIn('diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];', vel)
+        self.assertIn('v = diff / d;', vel)
+        self.assertIn('if (!State_Finite(vel[k])) vel[k] = 0;', vel)
+        # the caller's whole x87 state kept; 24-bit precision, round to nearest even, every exception masked between
+        self.assertLess(vel.index('__asm fnsave fpu'), vel.index('diff = '))
+        self.assertIn('cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x003F);\n\t\t__asm fldcw cw', vel)
+        self.assertLess(vel.index('v = diff / d;'), vel.index('__asm frstor fpu'))
         self.assertEqual(self.src.count('static void State_Vel('), 1)
 
     def test_scan_bounded(self):
@@ -199,6 +210,7 @@ class ShimState(unittest.TestCase):
         self.assertNotRegex(scan, r'\b(malloc|strchr|strstr|strtoul|sscanf)\s*\(')
         self.assertIn("if (e - p < 10 || *p != '\"' || p[9] != '\"') return 0;", scan)
         self.assertIn('if (p >= e) return NULL;', scan)
+        self.assertIn('if (at) at[i] = p + 1;', scan)
 
 
 def _clang_cl():
@@ -208,9 +220,12 @@ def _clang_cl():
     return None
 
 
-# the rest of the proxy the state log's source needs, stubbed; frames driven as Hook_Present drives them: the call,
+# the rest of the proxy the state log's source needs, stubbed; frames driven as Hook_Present drives them: the calls,
 # then the frame point (State_Frame_Begin, Presented++, the clock's step, State_Frame_Point). Input: one line a frame,
-# "MS<TAB>JSON" (MS: the clock after that frame's point, so the next frame's "ms"; JSON "-": no call that frame)
+# "MS<TAB>[@MODE<TAB>...]JSON[<TAB>JSON2]": MS the clock after that frame's point (the next frame's "ms"); JSON "-": no
+# call that frame. Modes, for that frame's call only: @pc24 (D3D's single precision), @pc53up (53-bit, round up),
+# @x87 (two values live on the x87 stack across the call; "x87 ok" or "x87 bad ..." on stdout), @twice (JSON2 called
+# second in the same frame). The CRT's own control word otherwise (53-bit precision, round to nearest).
 HARNESS = r"""
 #include <windows.h>
 #include <stdio.h>
@@ -229,20 +244,70 @@ static void Sh_Close_Note(void) {}
 static volatile DWORD ShCalling = 0;
 static volatile int ShExternal = 0;
 #include "slice.c"
+
+/* pi and 1.0 live on the x87 stack across the call, compared with the same loads without it; the control word
+   read before and after */
+static void Call_X87(const char *j)
+{
+	double a = 0, b = 0, ra = 0, rb = 0;
+	unsigned int before, after;
+	before = _controlfp(0, 0);
+	__asm {			/* the same values without the call, under the same control word */
+		fldpi
+		fld1
+		fstp ra
+		fstp rb
+	}
+	__asm {
+		fldpi
+		fld1
+		push j
+		call D3D8Shot_State
+		add esp, 4
+		fstp a
+		fstp b
+	}
+	after = _controlfp(0, 0);
+	if (a == ra && b == rb && a == 1.0 && before == after) printf("x87 ok\n");
+	else printf("x87 bad %.17g %.17g %08x %08x\n", a, b, before, after);
+}
+
 int main(int argc, char **argv)
 {
-	static char line[20000];
+	static char line[40000];
 	FILE *in;
 	if (argc < 3 || !(in = fopen(argv[2], "rb"))) return 2;
 	strcpy(Dir, argv[1]);
-	_controlfp(_PC_24, _MCW_PC);		/* D3D's single precision, as the program's thread has it */
 	State_Init();
 	while (fgets(line, sizeof(line), in)) {
-		char *tab = strchr(line, '\t');
+		char *j = strchr(line, '\t'), *second = NULL;
 		size_t n = strlen(line);
+		int x87 = 0, twice = 0;
+		unsigned int saved = _controlfp(0, 0);
 		while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
-		if (!tab) return 3;
-		if (strcmp(tab + 1, "-")) D3D8Shot_State(tab + 1);
+		if (!j) return 3;
+		j++;
+		while (*j == '@') {
+			char *t = strchr(j, '\t');
+			if (!t) return 4;
+			*t = 0;
+			if (!strcmp(j, "@pc24")) _controlfp(_PC_24, _MCW_PC);
+			else if (!strcmp(j, "@pc53up")) _controlfp(_PC_53 | _RC_UP, _MCW_PC | _MCW_RC);
+			else if (!strcmp(j, "@x87")) x87 = 1;
+			else if (!strcmp(j, "@twice")) twice = 1;
+			else return 5;
+			j = t + 1;
+		}
+		if (twice) {
+			if (!(second = strchr(j, '\t'))) return 6;
+			*second++ = 0;
+		}
+		if (strcmp(j, "-")) {
+			if (x87) Call_X87(j);
+			else D3D8Shot_State(j);
+		}
+		if (second) D3D8Shot_State(second);
+		_controlfp(saved, _MCW_PC | _MCW_RC);
 		State_Frame_Begin();
 		Presented++;
 		Clock = strtoul(line, NULL, 10);
@@ -266,16 +331,24 @@ def f32(h):
 
 
 def r32(x):
-    return struct.unpack('<f', struct.pack('<f', x))[0]
+    """x rounded to binary32 (nearest even); inf when out of range, as the x87 store under masked overflow."""
+    try:
+        return struct.unpack('<f', struct.pack('<f', x))[0]
+    except OverflowError:
+        return float('inf') if x > 0 else float('-inf')
 
 
 def hx(x):
     return '%08x' % struct.unpack('<I', struct.pack('<f', x))[0]
 
 
+def finite(h):
+    return (int(h, 16) & 0x7F800000) != 0x7F800000
+
+
 def expected_vel(lines):
-    """The rule in Python: each written line's vel from the previous written line, single floats at each step (an
-    add or divide of singles done in double and rounded once is the single result)."""
+    """The rule in Python: each written line's vel from the previous written line, binary32 at each step (an add or
+    divide of singles done in double and rounded once is the single result)."""
     out, prev = [], None
     for o in lines:
         s = o.get('ship')
@@ -284,10 +357,11 @@ def expected_vel(lines):
             out.append(None)
             continue
         pos, v = s['pos'], ['00000000'] * 3
-        if prev:
+        if prev and all(map(finite, pos)) and all(map(finite, prev[0])):
             dt = (o['ms'] - prev[1]) & 0xFFFFFFFF
             if dt and dt < 0x01000000:
                 v = [hx(r32(r32(f32(pos[k]) - f32(prev[0][k])) / r32(float(dt)))) for k in range(3)]
+                v = [x if finite(x) else '00000000' for x in v]
         out.append(v)
         prev = (pos, o['ms'])
     return out
@@ -300,6 +374,10 @@ def ship(pos, vel=('3f800000',) * 3):
 def line(sh, view='MainViewClass'):
     return json.dumps({'task': 'client', 'view': view, 'ship': sh, 'target': None,
                        'ui': {'windows': [], 'focus': None, 'cursor': [0, 0]}, 'audio': 0}, separators=(',', ':'))
+
+
+def px(x):
+    return (hx(x), '00000000', '00000000')
 
 
 @unittest.skipUnless(_clang_cl(), 'clang-cl not installed: the export is compiled only on the VC6 VM')
@@ -318,8 +396,8 @@ class ShimStateVelCompiled(unittest.TestCase):
         with open(os.path.join(cls.tmp, 'harness.c'), 'w', newline='\n') as f:
             f.write(HARNESS)
         r = subprocess.run([_clang_cl(), '-m32', '/arch:IA32', '/nologo', '/O2', '/W3', '-Wno-deprecated-declarations',
-                            '-Wno-unused-function',
-                            'harness.c', '/Feharness.exe'], cwd=cls.tmp, capture_output=True, text=True)
+                            '-Wno-unused-function', 'harness.c', '/Feharness.exe'],
+                           cwd=cls.tmp, capture_output=True, text=True)
         cls.build = r.stdout + r.stderr
         cls.exe = os.path.join(cls.tmp, 'harness.exe')
 
@@ -328,17 +406,22 @@ class ShimStateVelCompiled(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def drive(self, frames, state_log='1-1000'):
-        """frames: [(the clock after the frame's point, json text or None)] -> (state.jsonl lines, state_diag.txt)."""
+        """frames: [(the clock after the frame's point, text or None)] -> (state.jsonl lines, state_diag.txt, stdout).
+        text: the call's JSON, with any '@mode\\t' before it and a second JSON after a tab (see HARNESS)."""
         self.assertTrue(os.path.exists(self.exe), self.build)
         run = tempfile.mkdtemp(dir=self.tmp)
         with open(os.path.join(run, 'in.txt'), 'w', newline='\n') as f:
             for ms, j in frames:
                 f.write(f'{ms}\t{j if j is not None else "-"}\n')
         env = dict(os.environ, ENB_STATE_LOG=state_log)
-        subprocess.run([self.exe, run, os.path.join(run, 'in.txt')], env=env, check=True, timeout=60)
-        p = os.path.join(run, 'state.jsonl')
-        d = os.path.join(run, 'state_diag.txt')
-        return text(p).splitlines(), text(d)
+        r = subprocess.run([self.exe, run, os.path.join(run, 'in.txt')], env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return (text(os.path.join(run, 'state.jsonl')).splitlines(), text(os.path.join(run, 'state_diag.txt')),
+                r.stdout)
+
+    def vels(self, out):
+        return [json.loads(x)['ship']['vel'] if isinstance(json.loads(x).get('ship'), dict) else None for x in out]
 
     def test_vel_overwritten_from_the_lines(self):
         # a moving ship; the caller passes vel 1.0 every frame; frames 1-3 no ship, 9 null, frame 14's ms frame 13's
@@ -347,10 +430,10 @@ class ShimStateVelCompiled(unittest.TestCase):
         for i in range(20):
             ms += 0 if i == 12 else 16 + (i % 3)
             frames.append((ms, line(None if i < 3 or i == 8 else ship(pos[i]))))
-        out, diag = self.drive(frames)
+        out, diag, _ = self.drive(frames)
         objs = [json.loads(x) for x in out]
         self.assertEqual([o['f'] for o in objs], list(range(1, 21)))
-        got = [o['ship']['vel'] if o['ship'] else None for o in objs]
+        got = self.vels(out)
         self.assertEqual(got, expected_vel(objs))
         self.assertEqual(got[3], ['00000000'] * 3)          # the first ship line
         self.assertEqual(got[9], ['00000000'] * 3)          # the first after a null
@@ -366,14 +449,58 @@ class ShimStateVelCompiled(unittest.TestCase):
             self.assertEqual(o, c)
         self.assertEqual(diag, '')
 
+    def test_binary32_whatever_the_callers_precision(self):
+        # Gemini's case: 0x33000000 (2^-25) -> 0x3f800000 (1.0) over 3 ms. binary32: 1 - 2^-25 rounds to 1.0, / 3 is
+        # 3eaaaaab; kept at 53 bits the difference gives 3eaaaaaa
+        a, b = line(ship(('33000000', '00000000', '00000000'))), line(ship(('3f800000', '00000000', '00000000')))
+        c = line(ship((hx(5.0), '00000000', '00000000')))
+        for mode in ('', '@pc24\t', '@pc53up\t'):
+            out, _, _ = self.drive([(3, mode + a), (6, mode + b)])
+            self.assertEqual(self.vels(out)[1][0], '3eaaaaab', mode or 'the CRT default (53-bit)')
+            # 5 / 3: nearest is 3fd55555 (below), round up would give 3fd55556: rounding forced to nearest
+            out, _, _ = self.drive([(3, mode + line(ship(px(0.0)))), (6, mode + c)])
+            self.assertEqual(self.vels(out)[1][0], '3fd55555', mode or 'the CRT default (53-bit)')
+
+    def test_x87_state_kept(self):
+        a, b = line(ship(px(0.0))), line(ship(px(10.0)))
+        _, _, stdout = self.drive([(16, '@x87\t' + a), (33, '@x87\t' + b), (50, '@pc53up\t@x87\t' + a)])
+        self.assertEqual(stdout.split('\n')[:3], ['x87 ok'] * 3, stdout)
+
+    def test_not_finite(self):
+        big = hx(3.0e38)
+        frames = [(10, line(ship(px(1.0)))), (20, line(ship(('7fc00000', '00000000', '00000000')))),
+                  (30, line(ship(('7f800000', '00000000', '00000000')))),
+                  (40, line(ship(('ff800000', '00000000', '00000000')))),
+                  (50, line(ship(px(2.0)))), (60, line(ship(px(4.0)))),
+                  (61, line(ship((big, '00000000', '00000000')))), (62, line(ship((hx(-3.0e38), '00000000', '00000000'))))]
+        out, _, _ = self.drive(frames)
+        got = self.vels(out)
+        self.assertEqual(got, expected_vel([json.loads(x) for x in out]))
+        for i in (1, 2, 3, 4):                             # NaN, +inf, -inf, the finite line after -inf
+            self.assertEqual(got[i], ['00000000'] * 3, i)
+        self.assertEqual(got[5][0], hx(2.0 / 10.0))       # the next is computed again
+        self.assertEqual(got[7], ['00000000'] * 3)          # -3e38 - 3e38 overflows: inf, written 0
+
+    def test_dt_bounds_and_backwards(self):
+        a, b = line(ship(px(0.0))), line(ship(px(16777215.0)))
+        # a frame's ms is the clock the line before it gives: frame 2 at 1000 (a), frame 3 at 1000 + dt (b)
+        out, _, _ = self.drive([(1000, None), (1000 + 0xFFFFFF, a), (0, b)])
+        self.assertEqual([json.loads(x)['ms'] for x in out], [1000, 1000 + 0xFFFFFF])
+        self.assertEqual(self.vels(out)[1][0], hx(1.0))                 # dt 0x00FFFFFF: computed
+        out, _, _ = self.drive([(1000, None), (1000 + 0x1000000, a), (0, b)])
+        self.assertEqual(self.vels(out)[1], ['00000000'] * 3)         # dt 0x01000000: 0
+        out, _, _ = self.drive([(1000, None), (900, a), (950, b), (0, a)])
+        self.assertEqual([json.loads(x)['ms'] for x in out], [1000, 900, 950])
+        self.assertEqual(self.vels(out)[1], ['00000000'] * 3)         # backwards: 0
+        self.assertEqual(self.vels(out)[2][0], hx(r32(-16777215.0 / 50.0)))     # and from it after
+
     def test_frames_without_a_line_are_not_seen(self):
-        p = lambda x: (hx(x), '00000000', '00000000')       # noqa: E731
-        a, b, c = line(ship(p(0.0))), line(ship(p(10.0))), line(ship(p(40.0)))
-        out, _ = self.drive([(16, a), (33, b), (50, None), (66, None), (83, c)])
+        a, b, c = line(ship(px(0.0))), line(ship(px(10.0))), line(ship(px(40.0)))
+        out, _, _ = self.drive([(16, a), (33, b), (50, None), (66, None), (83, c)])
         objs = [json.loads(x) for x in out]
         self.assertEqual([(o['f'], o['ms']) for o in objs], [(1, 0), (2, 16), (5, 66)])
         self.assertEqual(objs[2]['ship']['vel'], [hx(r32(30.0 / 50.0)), '00000000', '00000000'])
-        out, _ = self.drive([(16, a), (33, b), (50, c)], state_log='1-2')     # a frame out of range: no line
+        out, _, _ = self.drive([(16, a), (33, b), (50, c)], state_log='1-2')     # a frame out of range: no line
         self.assertEqual(len(out), 2)
 
     def test_forms(self):
@@ -382,24 +509,69 @@ class ShimStateVelCompiled(unittest.TestCase):
              '"cursor":[0,0]}, "ship" : { "vel" : [ "3F800000" , "3F800000","3F800000" ] , "rot":["0"], '
              '"pos" : ["41200000","00000000","C1200000"] }, "target":null, "audio":0 }')
         b = a.replace('41200000', '41A00000').replace('C1200000', 'C1A00000')     # x 10 -> 20, z -10 -> -20
-        out, diag = self.drive([(10, a), (20, b)])
+        out, diag, _ = self.drive([(10, a), (20, b)])
         self.assertEqual(len(out), 2)
         self.assertIn('"vel" : [ "00000000" , "00000000","00000000" ]', out[0])
         self.assertIn('"vel" : [ "%s" , "00000000","%s" ]' % (hx(1.0), hx(-1.0)), out[1])   # over 10 ms
         self.assertIn('"view" : "x\\"ship\\":{\\"pos\\":[]}"', out[1])
         self.assertEqual(diag, '')
 
+    def test_nested_ship_is_not_the_ship(self):
+        # a "ship" inside "ui" comes first; only the top-level one is the ship, the nested one's vel left alone
+        def nested(x):
+            return ('{"task":"client","ui":{"ship":{"pos":["%s","00000000","00000000"],"rot":[],'
+                    '"vel":["3f800000","3f800000","3f800000"]},"windows":[]},"ship":{"pos":["%s","00000000",'
+                    '"00000000"],"rot":[],"vel":["3f800000","3f800000","3f800000"]},"audio":0}') % (hx(99.0 * x), hx(x))
+        out, diag, _ = self.drive([(10, nested(1.0)), (20, nested(3.0))])
+        o = [json.loads(x) for x in out]
+        self.assertEqual(o[1]['ui']['ship']['vel'], ['3f800000'] * 3)
+        self.assertEqual(o[1]['ship']['vel'], [hx(2.0 / 10.0), '00000000', '00000000'])
+        self.assertEqual(diag, '')
+
+    def test_exactly_state_max(self):
+        base = line(ship(px(5.0)), view='')
+        pad = 16384 - len(base)
+        full = line(ship(px(5.0)), view='v' * pad)
+        self.assertEqual(len(full), 16384)
+        over = line(ship(px(5.0)), view='v' * (pad + 1))
+        out, diag, _ = self.drive([(10, line(ship(px(1.0)))), (20, full), (30, over)])
+        self.assertEqual(len(out), 2)                                   # 16384 written, 16385 refused
+        self.assertEqual(self.vels(out)[1][0], hx(4.0 / 10.0))
+        self.assertIn('refused (over 16384 characters)', diag)
+
+    def test_refused_calls_leave_the_ship_alone(self):
+        p0, p10, p20, p999 = (line(ship(px(x))) for x in (0.0, 10.0, 20.0, 999.0))
+        long = line(ship(px(500.0)), view='v' * 17000)
+        out, diag, _ = self.drive([(10, p0), (20, long), (30, '{oops'), (40, '@twice\t' + p10 + '\t' + p999),
+                                   (50, p20)])
+        objs = [json.loads(x) for x in out]
+        self.assertEqual([o['f'] for o in objs], [1, 4, 5])
+        self.assertEqual(objs[1]['ship']['vel'][0], hx(r32(10.0 / 30.0)))     # from frame 1's line (ms 0 -> 30)
+        self.assertEqual(objs[2]['ship']['vel'][0], hx(r32(10.0 / 10.0)))     # from frame 4's, not the refused 999
+        for note in ('over 16384', 'not one JSON object', 'a second call in the frame'):
+            self.assertIn(note, diag)
+
     def test_other_ship_forms_pass_and_are_noted(self):
         bad = line({'pos': ['00000000'] * 3, 'rot': ['00000000'] * 9, 'vel': ['3f800000', '3f800000']})
-        good = line(ship((hx(1.0), '00000000', '00000000')))
-        out, diag = self.drive([(10, good), (20, bad), (30, good), (40, '{}'), (50, good), (60, good)])
+        arr = line(['00000000', '3f800000', '3f800000'])
+        good = line(ship(px(1.0)))
+        nope = good.replace('"ship":{', '"ship":nope,"x":{')
+        nullx = good.replace('"ship":{', '"ship":nullx,"x":{')
+        out, diag, _ = self.drive([(10, good), (20, bad), (30, good), (40, '{}'), (50, good), (60, good),
+                                   (70, arr), (80, good), (90, nope), (100, good), (110, nullx), (120, good),
+                                   (130, good)])
         self.assertEqual(json.loads(out[1])['ship']['vel'], ['3f800000', '3f800000'])
         self.assertEqual(json.loads(out[2])['ship']['vel'], ['00000000'] * 3)     # afresh after it
         self.assertEqual(out[3], '{"f":4,"ms":30}')
         self.assertEqual(json.loads(out[4])['ship']['vel'], ['00000000'] * 3)     # afresh after an absent ship
         self.assertEqual(json.loads(out[5])['ship']['vel'], ['00000000'] * 3)     # did not move
-        self.assertIn('"ship" has no pos and vel of three hex floats', diag)
-        self.assertIn('1 ships whose vel was written as passed', diag)
+        self.assertEqual(json.loads(out[6])['ship'], ['00000000', '3f800000', '3f800000'])   # an array: untouched
+        for i in (7, 9, 11):                                                   # afresh after each malformed one
+            self.assertEqual(json.loads(out[i])['ship']['vel'], ['00000000'] * 3, i)
+        self.assertIn('ship":nope', out[8])
+        self.assertIn('ship":nullx', out[10])
+        self.assertIn('"ship" is not null or an object with pos and vel', diag)
+        self.assertIn('4 ships whose vel was written as passed', diag)
 
     def test_the_hook_form(self):
         # the retail state hook's text: vel "00000000" three times, filled by the export
@@ -408,7 +580,7 @@ class ShimStateVelCompiled(unittest.TestCase):
              '"3f800000"],"vel":["00000000","00000000","00000000"]},"target":null,"ui":{"windows":[],'
              '"focus":null,"cursor":[0,0]},"audio":0}')
         b = a.replace('42c80000', '42ca0000')        # 100.0 -> 101.0
-        out, _ = self.drive([(16, a), (33, b)])
+        out, _, _ = self.drive([(16, a), (33, b)])
         self.assertEqual(json.loads(out[1])['ship']['vel'], [hx(1.0 / 16.0), '00000000', '00000000'])
 
     def test_compiles_clean(self):

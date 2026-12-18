@@ -173,10 +173,11 @@
 **     to its NUL starts '{' and ends '}' (trailing whitespace and CR/LF ignored). Nothing else of it is checked
 **     (statelog.py does); only "ship" is looked for, by a bounded scan, for its vel (next);
 **   - "ship.vel" is the proxy's, whatever the caller passed (one arithmetic for the program and the retail state
-**     hook): (pos - the previous line's pos) / (this line's ms - the previous line's ms), per axis, as single floats
-**     at the caller's x87 precision and rounding, exceptions masked; "00000000" on the first line, on the first
-**     line after a null or absent ship, when the ms stood, and when a position is not finite or the ms went back
-**     or on by 2^24 or more. A ship without pos and vel of three hex floats keeps its vel as passed (noted);
+**     hook): (pos - the previous written line's pos) / (this line's ms - its ms), per axis, of the lines written
+**     only, as binary32 at 24-bit precision, round to nearest even, exceptions masked, whatever the caller's x87
+**     state (kept); "00000000" on the first line, on the first line after a null, absent or malformed ship, when the
+**     ms stood, went back or moved by 2^24 or more, when a position is not finite, and when the result is not. A
+**     ship that is not exactly null or an object with pos and vel of three hex floats keeps its vel as passed (noted);
 **   - the line written is '{"f":N,"ms":M,' then the text after its '{' (leading whitespace dropped), every inner CR
 **     or LF a space, and '\n' ('{"f":N,"ms":M}' for '{}'). N is the frame being drawn at the call (the stamps file's
 **     @F: frames presented + 1); M is detclock's Detclock_Step_Ms() as frame point N - 1 left it (C-STA-2: the clock
@@ -2360,10 +2361,11 @@ static void State_Close(void)
 /* The ship's vel (C-STA-1 "ship.vel"), the proxy's own for every writer, the program's and the retail state hook's
    alike: what the caller passed is overwritten, so the arithmetic is one. vel = (pos - the previous line's pos) /
    (the line's ms - the previous line's ms), per axis, of the lines written (not every frame: a frame with no line is
-   not seen); "00000000" (0) on the first line, on the first line after a null or absent "ship", when the ms stood,
-   when a position is not finite and when the ms went back or on by 2^24 or more (not exact as a float). Single
-   floats, x87 at the calling thread's precision and rounding (the program's: for retail D3D's single precision) with
-   every exception masked, its whole x87 state saved and restored around them. StateLock held; the ship found by a
+   not seen); "00000000" (0) on the first line, on the first line after a null, absent or malformed "ship", when
+   the ms stood, when a position is not finite, when the ms went back or on by 2^24 or more (not exact as a float),
+   and when a result is not finite. Single floats whatever the caller's x87 state: 24-bit precision, round to
+   nearest even, every exception masked, each difference and quotient stored as binary32 (a portable client's
+   arithmetic), the caller's whole x87 state saved and restored around them. StateLock held; the ship found by a
    bounded scan of the text, [b, e) the object '{' .. '}': nothing allocated, nothing read past e. */
 
 static const char *Js_Ws(const char *p, const char *e)
@@ -2405,11 +2407,14 @@ static const char *Js_Skip(const char *p, const char *e)
 	return NULL;
 }
 
-/* the value of the member KEY of the object at obj ('{'), or NULL: not there, or the object not well formed */
+/* the value of the member KEY of the object at obj ('{'), or NULL: obj not an object, KEY not there, or the object
+   not well formed. Keys are matched as written: an escaped spelling of KEY ("ship") is not KEY */
 static const char *Js_Member(const char *obj, const char *e, const char *key)
 {
-	const char *p = Js_Ws(obj + 1, e), *k, *q;
+	const char *p, *k, *q;
 	size_t n = strlen(key);
+	if (!obj || obj >= e || *obj != '{') return NULL;
+	p = Js_Ws(obj + 1, e);
 	if (p < e && *p == '}') return NULL;
 	while (p < e && *p == '"') {
 		k = p + 1;
@@ -2427,7 +2432,7 @@ static const char *Js_Member(const char *obj, const char *e, const char *key)
 }
 
 /* [p] an array of three floats as C-DRW-3 hex bits ("%08lx", either case): their bits, and where each one's eight
-   digits start; 0 if it is not that */
+   digits start (at NULL: not wanted); 0 if it is not that */
 static int Js_Hex3(const char *p, const char *e, DWORD *bits, const char **at)
 {
 	int i, d;
@@ -2440,7 +2445,8 @@ static int Js_Hex3(const char *p, const char *e, DWORD *bits, const char **at)
 			p = Js_Ws(p + 1, e);
 		}
 		if (e - p < 10 || *p != '"' || p[9] != '"') return 0;
-		at[i] = ++p;
+		if (at) at[i] = p + 1;
+		p++;
 		bits[i] = 0;
 		for (d = 0; d < 8; d++, p++) {
 			int c = *p, v;
@@ -2465,21 +2471,26 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 	WORD cw;
 	unsigned long dt = ms - StateVelMs;
 	int k, finite = 1;
-	float d, v;
+	float d, out;
+	volatile float diff, v;		/* stored: each step rounded to binary32, its range too */
 	for (k = 0; k < 3; k++) {
 		vel[k] = 0;
 		finite = finite && State_Finite(pos[k]) && State_Finite(StateVelPos[k]);
 	}
 	if (StateVelKnown && finite && dt != 0 && dt < 0x01000000) {
-		/* the caller's whole x87 state (fnsave then initialises the FPU), its control word again with every
-		   exception masked: its precision and rounding, no exception raised in it, its flags as they were */
+		/* the caller's whole x87 state saved (fnsave then initialises the FPU); its control word with 24-bit
+		   precision (PC 00), round to nearest even (RC 00) and every exception masked: the same bits whatever
+		   the caller's precision or rounding, no exception raised; its registers and flags as they were after */
 		__asm fnsave fpu
-		cw = (WORD)(*(WORD *)fpu | 0x3F);
+		cw = (WORD)((*(WORD *)fpu & ~0x0F00) | 0x003F);
 		__asm fldcw cw
 		d = (float)(int)dt;
 		for (k = 0; k < 3; k++) {
-			v = (*(const float *)&pos[k] - *(const float *)&StateVelPos[k]) / d;
-			vel[k] = *(DWORD *)&v;
+			diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];
+			v = diff / d;
+			out = v;
+			vel[k] = *(DWORD *)&out;
+			if (!State_Finite(vel[k])) vel[k] = 0;
 		}
 		__asm frstor fpu
 	}
@@ -2490,7 +2501,7 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 
 void __cdecl D3D8Shot_State(const char *json)
 {
-	const char *b, *e, *p, *ship, *posAt[3], *velAt[3];
+	const char *b, *e, *p, *ship, *shipEnd, *velAt[3];
 	size_t n;
 	int f, k, shipVel = 0;
 	unsigned long ms;
@@ -2545,17 +2556,21 @@ void __cdecl D3D8Shot_State(const char *json)
 		}
 	}
 	if (!StateFile) goto out;
-	/* the ship's vel, the proxy's (above): a ship with pos and vel of three hex floats gets it in place of the
-	   caller's; any other ship, null or absent, starts the next ship afresh */
+	/* the ship's vel, the proxy's (above): an object with pos and vel of three hex floats gets it in place of the
+	   caller's, both read within the ship's own text; null (exactly) or absent starts the next ship afresh; any
+	   other value (an array, a scalar, an object without them) too, noted and counted */
 	ship = Js_Member(b, e, "ship");
-	if (ship && Js_Hex3(Js_Member(ship, e, "pos"), e, pos, posAt) && Js_Hex3(Js_Member(ship, e, "vel"), e, vel, velAt)) {
+	shipEnd = ship ? Js_Skip(ship, e) : NULL;
+	if (shipEnd && *ship == '{' && Js_Hex3(Js_Member(ship, shipEnd, "pos"), shipEnd, pos, NULL)
+		&& Js_Hex3(Js_Member(ship, shipEnd, "vel"), shipEnd, vel, velAt)) {
 		State_Vel(pos, ms, vel);
 		for (k = 0; k < 3; k++) sprintf(hex[k], "%08lx", vel[k]);
 		shipVel = 1;
 	} else {
-		if (ship && *ship != 'n') {
+		if (ship && !(shipEnd == ship + 4 && !memcmp(ship, "null", 4))) {
 			StateVelBad++;
-			State_Note("D3D8Shot_State: \"ship\" has no pos and vel of three hex floats: its vel written as passed\n");
+			State_Note("D3D8Shot_State: \"ship\" is not null or an object with pos and vel of three hex floats: its "
+				"vel written as passed\n");
 		}
 		StateVelKnown = 0;
 	}
