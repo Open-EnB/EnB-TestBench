@@ -38,6 +38,10 @@ INSTALL = os.path.join(machine.get('retail_install'), 'EBCONFIG')
 OUT = machine.enb('build', 'programs', 'vidtest')     # the reconstruction's vidtest folder
 DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 
+# test_detclock_modules.py's probe (built with the proxy, kept apart from its sources and so from its identity in
+# builds.py): modprobe.exe, a D3D8 program, and modprobe_dll.dll, the second module beside it
+PROBE_SOURCES = ('modprobe.c', 'modprobe_dll.c')
+PROBE_DIR = os.path.join(DLL_DIR, 'probe')
 SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
            'creator_path.h')
 # the exports by name: the __stdcall ones mapped to their decorated names, the __cdecl D3D8Shot_Event and D3D8Shot_State
@@ -50,6 +54,8 @@ def build(pool):
     import vc6
     import importer as I
     os.makedirs(DLL_DIR, exist_ok=True)
+    if os.path.isdir(PROBE_DIR):
+        shutil.rmtree(PROBE_DIR)
     for f in SOURCES:                # d3d8shot.c includes d3d8shot_ui.c (the UI layout query) and detnet.c
         shutil.copy(os.path.join(HERE, f), os.path.join(DLL_DIR, f))
     open(os.path.join(DLL_DIR, 'd3d8shot.def'), 'w', newline='').write(DEF)
@@ -62,16 +68,26 @@ def build(pool):
         vc6.run_bat([f'if exist "{w}" rmdir /s /q "{w}"', f'mkdir "{w}"'])
         for f in SOURCES + ('d3d8shot.def',):
             vc6.scp(os.path.join(DLL_DIR, f), vc6.remote(w + '\\' + f))
+        for f in PROBE_SOURCES:
+            vc6.scp(os.path.join(HERE, f), vc6.remote(w + '\\' + f))
         vc6.run_bat([f'cd /d "{w}"',
                      'cl /nologo /c /MT /O2 /W3 d3d8shot.c detclock.c fpuwatch.c > build.log 2>&1',
                      'link /nologo /dll /machine:ix86 /def:d3d8shot.def /out:d3d8.dll d3d8shot.obj detclock.obj fpuwatch.obj '
                      'kernel32.lib user32.lib >> build.log 2>&1',
-                     'dumpbin /exports d3d8.dll > exports.txt 2>&1'])
+                     'dumpbin /exports d3d8.dll > exports.txt 2>&1',
+                     'cl /nologo /MT /O2 /W3 /LD modprobe_dll.c /link /base:0x30000000 /out:modprobe_dll.dll > probe.log 2>&1',
+                     'cl /nologo /MT /O2 /W3 modprobe.c user32.lib /link /out:modprobe.exe >> probe.log 2>&1'])
         for f in ('d3d8.dll', 'build.log', 'exports.txt'):
             try:
                 vc6.scp(vc6.remote(w + '\\' + f), os.path.join(DLL_DIR, f))
             except BaseException as e:      # noqa: BLE001 - report what the VM produced
                 print(f'{f}: not copied ({e})')
+        os.makedirs(PROBE_DIR, exist_ok=True)
+        for f in ('modprobe.exe', 'modprobe_dll.dll', 'probe.log'):
+            try:
+                vc6.scp(vc6.remote(w + '\\' + f), os.path.join(PROBE_DIR, f))
+            except BaseException as e:      # noqa: BLE001
+                print(f'probe {f}: not copied ({e})')
         vc6.ssh(f'cmd /c rmdir /s /q "{w}"', check=False)
 
     if pool:

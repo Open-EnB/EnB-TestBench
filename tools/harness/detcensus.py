@@ -97,15 +97,25 @@ class Namer:
 
 def load(run):
     p = run if run.endswith('.json') else os.path.join(run, 'detclock.json')
-    return json.load(open(p, encoding='latin1'))
+    with open(p, encoding='latin1') as f:
+        return json.load(f)
 
 
 def per_module(census):
-    """{module: (total, {function: count}, relocated)} of a census's per_module (None: a census without one)."""
+    """{module: (total, {function: count}, relocated)} of a census's per_module (None: a census without one); the rows of
+    one module name (case-insensitive: a DLL unloaded and loaded again) summed, relocated if any load was."""
     rows = census.get('per_module')
     if rows is None:
         return None
-    return {r['module']: (r['total'], dict(r.get('calls', {})), bool(r.get('relocated'))) for r in rows}
+    out, names = {}, {}
+    for r in rows:              # a module unloaded and loaded again has a row per load: summed under its name
+        key = r['module'].lower()
+        name = names.setdefault(key, r['module'])
+        total, calls, reloc = out.get(name, (0, {}, False))
+        for f, n in r.get('calls', {}).items():
+            calls[f] = calls.get(f, 0) + n
+        out[name] = (total + r['total'], calls, reloc or bool(r.get('relocated')))
+    return out
 
 
 def where_entries(census, module):

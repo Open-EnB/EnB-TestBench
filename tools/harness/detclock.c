@@ -139,8 +139,11 @@
 ** sites, the load-present words), never by module, but for Miles' own waits (Miles_Wait: the caller's module name),
 ** so a hooked call from it moves the virtual clock, the spin guard, FrameCalls and the barrier exactly as the same call
 ** from client.exe would. The one place a module's load address entered a run's record, the frame hash (FrameHash,
-** detclock_frames.txt), takes the caller as if its module sat at its preferred base, so a DLL relocated by ASLR hashes
-** the same in every run; client.exe and retail's DLLs, at their preferred bases, hash as before. "ra" is the return address of the call;
+** detclock_frames.txt), names the caller so that a DLL relocated by ASLR hashes the same
+** in every run: client.exe's (never relocated) by its address, any other module's by its identity and the
+** RVA (its name's FNV-1a ^ (ra - base)). "relocated" (per_module, detclock.log) compares the base with the
+** ImageBase in the module's file on disk: ASLR rewrites the in-memory header's to the random base.
+** "ra" is the return address of the call;
 ** "ra2" the first word above it on the stack that is a return address in a patched module (preceded by a call
 ** instruction): the caller's caller when the caller is a small wrapper such as Get_Milliseconds 0x4A3B40.
 ** tools/harness/detcensus.py names them (client.py for retail, the map for ours). detclock_frames.txt: per Present
@@ -184,7 +187,10 @@ static const char *Families[3] = { "kernel32", "winmm", "user32" };
 #define MODULES		48
 typedef struct {
 	DWORD base, lo, hi, size;
-	DWORD pref;				/* its preferred base (ImageBase): a module loaded elsewhere is relocated (ASLR, a clash) */
+	DWORD disk_base;		/* ImageBase in its file on disk (0: not read): loaded elsewhere, it was relocated (a clash, or
+							   ASLR, which also rewrites the in-memory header's ImageBase, so only the file says) */
+	unsigned long tag;		/* FNV-1a of its name, lower case: its identity in the frame hash */
+	int exe;				/* the program's own module */
 	int dead;
 	char name[64];
 	DWORD calls[F_COUNT];	/* the hooked calls whose caller (ra) is in it, per function: the per-module census */
@@ -463,9 +469,9 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 	}
 	if (Threads[slot].tid == MainTid) {
 		unsigned char k[8];
-		/* the caller as if its module sat at its preferred base: a relocated module (a DLL under ASLR) hashes the same
-		   in every run; one at its preferred base (client.exe, retail's DLLs) hashes its address as before */
-		DWORD hra = ramod >= 0 ? ra - Modules[ramod].base + Modules[ramod].pref : ra;
+		/* the caller: client.exe's by its address (never relocated), any other module's by its identity and RVA
+		   (name tag ^ (ra - base)): the same in every run wherever the loader put it (ASLR, a clash) */
+		DWORD hra = ramod >= 0 && !Modules[ramod].exe ? (ra - Modules[ramod].base) ^ Modules[ramod].tag : ra;
 		FrameCalls++;
 		memcpy(k, &hra, 4);
 		k[4] = (unsigned char)fn; k[5] = (unsigned char)(arg & 0xFF); k[6] = (unsigned char)((arg >> 8) & 0xFF); k[7] = 0;
@@ -1334,6 +1340,26 @@ static void Patch_Seed(Module *mod)
 }
 
 /* every module of the program's folder in the loader's list, patched once; one no longer listed marked dead */
+/* the ImageBase a module's file on disk names (the loader rewrites the in-memory header's under ASLR); 0 when unread */
+static DWORD Disk_Image_Base(const WCHAR *full, int len)
+{
+	WCHAR path[MAX_PATH];
+	unsigned char h[1024];
+	DWORD n = 0, pe;
+	HANDLE f;
+	if (len <= 0 || len >= MAX_PATH) return 0;
+	memcpy(path, full, len * sizeof(WCHAR));
+	path[len] = 0;
+	f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) return 0;
+	if (!ReadFile(f, h, sizeof(h), &n, NULL)) n = 0;
+	CloseHandle(f);
+	if (n < 0x40) return 0;
+	pe = *(DWORD *)(h + 0x3C);
+	if (pe + 24 + 32 > n || *(DWORD *)(h + pe) != IMAGE_NT_SIGNATURE) return 0;
+	return *(DWORD *)(h + pe + 24 + 28);			/* IMAGE_OPTIONAL_HEADER32.ImageBase */
+}
+
 static void Patch_All(void)
 {
 	ULONG cookie = 0;
@@ -1371,7 +1397,13 @@ static void Patch_All(void)
 			for (j = 0; name[j] && name + j < full + len / 2 && j < 63; j++) m->name[j] = (char)name[j];
 			m->name[j] = 0;
 			m->base = base;
-			m->pref = nt->OptionalHeader.ImageBase;
+			m->disk_base = Disk_Image_Base(full, len / 2);
+			m->exe = (HMODULE)base == GetModuleHandleA(NULL);
+			m->tag = 2166136261UL;
+			for (j = 0; m->name[j]; j++) {
+				m->tag ^= (unsigned char)(m->name[j] >= 'A' && m->name[j] <= 'Z' ? m->name[j] + 32 : m->name[j]);
+				m->tag *= 16777619UL;
+			}
 			m->size = size;
 			m->lo = base + nt->OptionalHeader.BaseOfCode;
 			m->hi = m->lo + nt->OptionalHeader.SizeOfCode;
@@ -1379,7 +1411,7 @@ static void Patch_All(void)
 			seen[ModuleCount] = 1;
 			ModuleCount++;
 			Clog("module %s at %08lX (code %08lX-%08lX%s): %d imports patched\n", m->name, base, m->lo, m->hi,
-				m->pref != base ? ", relocated from its preferred base" : "", Patch_Module(m));
+				m->disk_base && m->disk_base != base ? ", relocated from its file's base" : "", Patch_Module(m));
 			if (Mode == 2 && (HMODULE)base == GetModuleHandleA(NULL)) Patch_Seed(m);
 		}
 	}
@@ -1505,7 +1537,7 @@ static void Write_Census(void)
 		for (f = 0; f < F_COUNT; f++) total += c[f];
 		Census_Add("%s\n {\"module\": \"%s\", \"relocated\": %d, \"total\": %lu, \"calls\": {", i ? "," : "",
 			i < ModuleCount ? Modules[i].name : "(outside the patched modules)",
-			i < ModuleCount && Modules[i].pref != Modules[i].base, total);
+			i < ModuleCount && Modules[i].disk_base && Modules[i].disk_base != Modules[i].base, total);
 		for (f = 0; f < F_COUNT; f++) {
 			if (!c[f]) continue;
 			Census_Add("%s\"%s\": %lu", any ? ", " : "", Funcs[f].name, c[f]);
