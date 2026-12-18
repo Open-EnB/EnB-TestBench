@@ -1,6 +1,7 @@
 """Unit tests for detcensus.py's derivation of the per-exe switches from an exe's code (release_at and the others) and the
 release barrier's passes of runs compared (read_releases, compare_releases). No game, no exe: the code is built here."""
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -170,6 +171,65 @@ class DrawKeys(unittest.TestCase):
             self.assertEqual((x, views), (y, True))
         x, y, views = detcensus.draw_keys(self.log(), self.log(x=1.0001))
         self.assertEqual((x[1] == y[1], views), (True, False))       # the world rounds to 3 places, as before
+
+
+class PerModule(unittest.TestCase):
+    """detclock.json's per_module (detclock.c Count_Locked, Write_Census) and the modules gate"""
+
+    def tmpdir(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def census(self, rows):
+        d = self.tmpdir()
+        with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:
+            f.write('{"mode": "virtual", "per_module": [' + ','.join(rows) + ']}')
+        return d
+
+    def run_main(self, argv):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = detcensus.main(argv)
+        return code, out.getvalue()
+
+    def test_gate(self):
+        run = self.census(['{"module": "client.exe", "relocated": 0, "total": 5, "calls": {"timeGetTime": 4, "Sleep": 1}}',
+                           '{"module": "enb_vfs.dll", "relocated": 1, "total": 0, "calls": {}}'])
+        self.assertEqual(detcensus.per_module(detcensus.load(run))['client.exe'], (5, {'timeGetTime': 4, 'Sleep': 1}, False))
+        code, out = self.run_main(['modules', run, '--module', 'enb_vfs.dll', '--expect-zero'])
+        self.assertEqual(code, 0)
+        self.assertIn('enb_vfs.dll: 0 hooked calls (relocated)', out)
+        code, out = self.run_main(['modules', run, '--module', 'client.exe', '--expect-zero'])
+        self.assertEqual(code, 1)
+        self.assertIn('client.exe: 5 hooked calls: timeGetTime 4, Sleep 1', out)
+        self.assertEqual(self.run_main(['modules', run, '--module', 'other.dll', '--expect-zero'])[0], 1)
+
+    def test_reloaded_module_summed(self):
+        run = self.census(['{"module": "enb_vfs.dll", "relocated": 0, "total": 2, "calls": {"Sleep": 2}}',
+                           '{"module": "ENB_VFS.DLL", "relocated": 1, "total": 3, "calls": {"Sleep": 1, "GetTickCount": 2}}'])
+        self.assertEqual(detcensus.per_module(detcensus.load(run)),
+                         {'enb_vfs.dll': (5, {'Sleep': 3, 'GetTickCount': 2}, True)})
+
+    def test_ra_where_entries(self):
+        d = self.tmpdir()
+        with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:
+            f.write('{"per_module": [{"module": "enb_vfs.dll", "relocated": 1, "total": 0, "calls": {}}], '
+                    '"calls": [{"fn": "timeGetTime", "ra_where": "client.exe+0x1234", "count": 3}], '
+                    '"dynamic": [{"fn": "timeGetTime", "ra_where": "ENB_VFS.DLL+0x10", "count": 1}]}')
+        self.assertEqual([s for s, _ in detcensus.where_entries(detcensus.load(d), 'enb_vfs.dll')], ['dynamic'])
+        code, out = self.run_main(['modules', d, '--module', 'enb_vfs.dll', '--expect-zero'])
+        self.assertEqual(code, 1)                   # 0 counted calls, but an entry names it: not zero
+        self.assertIn('1 calls / dynamic entries with ra_where in enb_vfs.dll', out)
+
+    def test_no_per_module(self):
+        d = self.tmpdir()
+        with open(os.path.join(d, 'detclock.json'), 'w', encoding='latin1') as f:
+            f.write('{"mode": "virtual"}')
+        self.assertIsNone(detcensus.per_module(detcensus.load(d)))
+        self.assertEqual(self.run_main(['modules', d])[0], 1)
 
 
 if __name__ == '__main__':

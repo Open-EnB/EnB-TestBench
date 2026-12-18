@@ -130,7 +130,22 @@
 ** (detrun's health line, baseline.py's copy, detcensus.py). It holds: the modules patched, every thread (start
 ** address, crt_start, creator, whether it ran before Init, the process's whole thread list from a snapshot), and per
 ** (function, thread, caller, outer caller)
-** the count and, for Sleep / waits, the zero, INFINITE and finite-ms sums. "ra" is the return address of the call;
+** the count and, for Sleep / waits, the zero, INFINITE and finite-ms sums; and per_module: each patched module's
+** hooked calls (by the caller ra's module) per function, every module listed with its total, 0 included, and the
+** calls from outside them apart (detclock.log repeats it every 3000 Presents and at exit: "calls at Present N from
+** MODULE: TOTAL (function count, ...)"; detcensus.py modules --expect-zero is the gate on a module's calls).
+** A second module of the program's folder (EnB-Next's enb_vfs.dll) is patched and counted as client.exe is: every
+** decision is by thread (MainTid, LoaderTid, RelTid) or by an exact return address (SITE, the no-advance and release
+** sites, the load-present words), never by module, but for Miles' own waits (Miles_Wait: the caller's module name),
+** so a hooked call from it moves the virtual clock, the spin guard, FrameCalls and the barrier exactly as the same call
+** from client.exe would. The one place a module's load address entered a run's record, the frame hash (FrameHash,
+** detclock_frames.txt), names the caller so that a DLL relocated by ASLR hashes the same
+** in every run: client.exe's (never relocated) by its address, any other module's by its identity and the
+** RVA (its name's FNV-1a ^ (ra - base)). "relocated" (per_module, detclock.log) compares the base with the
+** ImageBase in the module's file on disk: ASLR rewrites the in-memory header's to the random base. The file is read
+** late, with no lock held (Read_Disk_Bases at the main thread's Present): Patch_All runs under the loader lock (at
+** Init, inside DllMain) and must do no file I/O; until the read, "relocated" is null.
+** "ra" is the return address of the call;
 ** "ra2" the first word above it on the stack that is a return address in a patched module (preceded by a call
 ** instruction): the caller's caller when the caller is a small wrapper such as Get_Milliseconds 0x4A3B40.
 ** tools/harness/detcensus.py names them (client.py for retail, the map for ours). detclock_frames.txt: per Present
@@ -174,8 +189,15 @@ static const char *Families[3] = { "kernel32", "winmm", "user32" };
 #define MODULES		48
 typedef struct {
 	DWORD base, lo, hi, size;
+	DWORD disk_base;		/* ImageBase in its file on disk (0: not read): loaded elsewhere, it was relocated (a clash, or
+							   ASLR, which also rewrites the in-memory header's ImageBase, so only the file says) */
+	int disk_state;			/* 0: the file not read yet (Read_Disk_Bases, outside every lock), 1 read, -1 unreadable */
+	WCHAR path[MAX_PATH];	/* its file, from the loader's list */
+	unsigned long tag;		/* FNV-1a of its name, lower case: its identity in the frame hash */
+	int exe;				/* the program's own module */
 	int dead;
 	char name[64];
+	DWORD calls[F_COUNT];	/* the hooked calls whose caller (ra) is in it, per function: the per-module census */
 } Module;
 
 #define THREADS		256
@@ -198,6 +220,7 @@ typedef struct {
 	int fn;
 	DWORD ra;
 	DWORD count;
+	int mod;				/* the caller's patched module when it asked (-1: none), so ra_where names it after an unload */
 } Dyn;
 
 #define U_PER_MS		60
@@ -221,6 +244,7 @@ static FILE *			FrameFile = NULL;
 static Func				Funcs[F_COUNT];
 static Module			Modules[MODULES];
 static int				ModuleCount = 0;
+static DWORD			OtherCalls[F_COUNT];	/* hooked calls from outside every patched module (a dynamic hook's caller) */
 static Thread			Threads[THREADS];
 static int				ThreadCount = 0, ThreadLost = 0;
 static Entry			Entries[ENTRIES];
@@ -414,6 +438,8 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 		if (m >= 0 && *p != ra && Looks_Like_Return(*p, m)) { ra2 = *p; ra2mod = m; break; }
 	}
 	Threads[slot].calls++;
+	if (ramod >= 0) Modules[ramod].calls[fn]++;
+	else OtherCalls[fn]++;
 	if (LoaderSite && !LoaderTid && fn == F_WAITFORSINGLEOBJECT && ra2 == LoaderSite && Threads[slot].tid != MainTid) {
 		LoaderTid = Threads[slot].tid;
 		Clog("barrier: the texture loader is thread %lu (its wait at %08lX)\n", LoaderTid, ra);
@@ -447,8 +473,11 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 	}
 	if (Threads[slot].tid == MainTid) {
 		unsigned char k[8];
+		/* the caller: client.exe's by its address (never relocated), any other module's by its identity and RVA
+		   (name tag ^ (ra - base)): the same in every run wherever the loader put it (ASLR, a clash) */
+		DWORD hra = ramod >= 0 && !Modules[ramod].exe ? (ra - Modules[ramod].base) ^ Modules[ramod].tag : ra;
 		FrameCalls++;
-		memcpy(k, &ra, 4);
+		memcpy(k, &hra, 4);
 		k[4] = (unsigned char)fn; k[5] = (unsigned char)(arg & 0xFF); k[6] = (unsigned char)((arg >> 8) & 0xFF); k[7] = 0;
 		for (i = 0; i < 8; i++) { FrameHash ^= k[i]; FrameHash *= 16777619UL; }
 		if (CallFile && Presents + 1 >= TraceFrom && Presents + 1 <= TraceTo) {
@@ -1149,7 +1178,9 @@ static FARPROC WINAPI H_GetProcAddress(HMODULE module, LPCSTR name)
 			int k;
 			EnterCriticalSection(&Lock);
 			for (k = 0; k < DynCount; k++) if (Dyns[k].fn == i && Dyns[k].ra == ra) break;
-			if (k == DynCount && DynCount < DYNS) { Dyns[k].fn = i; Dyns[k].ra = ra; Dyns[k].count = 0; DynCount++; }
+			if (k == DynCount && DynCount < DYNS) {
+				Dyns[k].fn = i; Dyns[k].ra = ra; Dyns[k].count = 0; Dyns[k].mod = Module_Of(ra); DynCount++;
+			}
 			if (k < DynCount) Dyns[k].count++;
 			LeaveCriticalSection(&Lock);
 			SetLastError(err);
@@ -1313,6 +1344,53 @@ static void Patch_Seed(Module *mod)
 }
 
 /* every module of the program's folder in the loader's list, patched once; one no longer listed marked dead */
+/* the ImageBase a module's file on disk names (the loader rewrites the in-memory header's under ASLR); 0 when unread.
+   File I/O: never called under the loader lock or Lock (Read_Disk_Bases) */
+static DWORD Disk_Image_Base(const WCHAR *path)
+{
+	unsigned char h[4096];
+	DWORD n = 0, pe;
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+		0, NULL);
+	if (f == INVALID_HANDLE_VALUE) return 0;
+	if (!ReadFile(f, h, sizeof(h), &n, NULL)) n = 0;
+	CloseHandle(f);
+	if (n < 64) return 0;
+	pe = *(DWORD *)(h + 0x3C);						/* e_lfanew */
+	if (pe > n - 56 || *(DWORD *)(h + pe) != IMAGE_NT_SIGNATURE) return 0;	/* signature, file header, ImageBase */
+	return *(DWORD *)(h + pe + 24 + 28);			/* IMAGE_OPTIONAL_HEADER32.ImageBase */
+}
+
+/* the on-disk ImageBase of every module registered since the last call (relocated, for the census and the log only;
+   nothing on the hot path reads it). Patch_All runs under the loader lock and Lock, at Init inside DllMain, so it
+   only notes the paths; the files are read here, with neither lock held: at the main thread's Present and before a
+   census rewrite at a Present (never at exit, which is DLL_PROCESS_DETACH under the loader lock). A module whose
+   file is not read yet reads "relocated": null */
+static void Read_Disk_Bases(void)
+{
+	static WCHAR paths[MODULES][MAX_PATH];
+	DWORD bases[MODULES];
+	int idx[MODULES], n = 0, i;
+	EnterCriticalSection(&Lock);
+	for (i = 0; i < ModuleCount; i++) {
+		if (Modules[i].disk_state || Modules[i].dead) continue;
+		memcpy(paths[n], Modules[i].path, sizeof(paths[n]));
+		idx[n++] = i;
+	}
+	LeaveCriticalSection(&Lock);
+	if (!n) return;
+	for (i = 0; i < n; i++) bases[i] = Disk_Image_Base(paths[i]);
+	EnterCriticalSection(&Lock);
+	for (i = 0; i < n; i++) {
+		Module *m = &Modules[idx[i]];
+		m->disk_base = bases[i];
+		m->disk_state = bases[i] ? 1 : -1;
+		Clog("module %s: its file's ImageBase %08lX, loaded at %08lX%s\n", m->name, bases[i], m->base,
+			!bases[i] ? " (the file unreadable)" : bases[i] != m->base ? ": relocated" : "");
+	}
+	LeaveCriticalSection(&Lock);
+}
+
 static void Patch_All(void)
 {
 	ULONG cookie = 0;
@@ -1350,13 +1428,22 @@ static void Patch_All(void)
 			for (j = 0; name[j] && name + j < full + len / 2 && j < 63; j++) m->name[j] = (char)name[j];
 			m->name[j] = 0;
 			m->base = base;
+			for (j = 0; j < (int)(len / 2) && j < MAX_PATH - 1; j++) m->path[j] = full[j];
+			m->path[j] = 0;							/* its file: read later, with no lock held (Read_Disk_Bases) */
+			m->exe = (HMODULE)base == GetModuleHandleA(NULL);
+			m->tag = 2166136261UL;
+			for (j = 0; m->name[j]; j++) {
+				m->tag ^= (unsigned char)(m->name[j] >= 'A' && m->name[j] <= 'Z' ? m->name[j] + 32 : m->name[j]);
+				m->tag *= 16777619UL;
+			}
 			m->size = size;
 			m->lo = base + nt->OptionalHeader.BaseOfCode;
 			m->hi = m->lo + nt->OptionalHeader.SizeOfCode;
 			if (!nt->OptionalHeader.SizeOfCode) { m->lo = base; m->hi = base + size; }
 			seen[ModuleCount] = 1;
 			ModuleCount++;
-			Clog("module %s at %08lX (code %08lX-%08lX): %d imports patched\n", m->name, base, m->lo, m->hi, Patch_Module(m));
+			Clog("module %s at %08lX (code %08lX-%08lX): %d imports patched\n", m->name, base, m->lo, m->hi,
+				Patch_Module(m));
 			if (Mode == 2 && (HMODULE)base == GetModuleHandleA(NULL)) Patch_Seed(m);
 		}
 	}
@@ -1414,6 +1501,32 @@ static void Census_Add(const char *format, ...)
 	}
 }
 
+/* detclock.log: the hooked calls per module (the census's per_module), one line each, every module patched with its
+   total, 0 included, so a gate can read "0 calls from X" (at every 3000th Present and at exit: an e2e run is killed
+   by PID, so the last of these lines, like detclock.json's last rewrite, is what remains) */
+static void Log_Modules(void)
+{
+	char line[1024];
+	int i, f, n, any;
+	EnterCriticalSection(&Lock);
+	for (i = 0; i <= ModuleCount; i++) {
+		DWORD *c = i < ModuleCount ? Modules[i].calls : OtherCalls, total = 0;
+		for (f = 0; f < F_COUNT; f++) total += c[f];
+		if (i == ModuleCount && !total) break;
+		n = _snprintf(line, sizeof(line) - 1, "calls at Present %lu from %s: %lu", Presents,
+			i < ModuleCount ? Modules[i].name : "(outside the patched modules)", total);
+		for (f = 0, any = 0; f < F_COUNT && n > 0 && n < (int)sizeof(line) - 64; f++) {
+			if (!c[f]) continue;
+			n += _snprintf(line + n, sizeof(line) - 1 - n, "%s%s %lu", any ? ", " : " (", Funcs[f].name, c[f]);
+			any = 1;
+		}
+		if (any && n > 0 && n < (int)sizeof(line) - 2) { line[n++] = ')'; line[n] = 0; }
+		line[sizeof(line) - 1] = 0;
+		Clog("%s\n", line);
+	}
+	LeaveCriticalSection(&Lock);
+}
+
 static void Write_Census(void)
 {
 	char path[MAX_PATH + 32], w1[128], w2[128];
@@ -1449,6 +1562,22 @@ static void Write_Census(void)
 		Census_Add("%s\n {\"name\": \"%s\", \"base\": \"0x%08lX\", \"code\": \"0x%08lX-0x%08lX\", \"dead\": %d}", i ? "," : "",
 			Modules[i].name, Modules[i].base, Modules[i].lo, Modules[i].hi, Modules[i].dead);
 	}
+	Census_Add("],\n\"per_module\": [");
+	for (i = 0; i <= ModuleCount; i++) {
+		DWORD *c = i < ModuleCount ? Modules[i].calls : OtherCalls, total = 0;
+		int f, any = 0;
+		for (f = 0; f < F_COUNT; f++) total += c[f];
+		Census_Add("%s\n {\"module\": \"%s\", \"relocated\": %s, \"total\": %lu, \"calls\": {", i ? "," : "",
+			i < ModuleCount ? Modules[i].name : "(outside the patched modules)",
+			i < ModuleCount && Modules[i].disk_state != 1 ? "null"
+				: i < ModuleCount && Modules[i].disk_base != Modules[i].base ? "1" : "0", total);
+		for (f = 0; f < F_COUNT; f++) {
+			if (!c[f]) continue;
+			Census_Add("%s\"%s\": %lu", any ? ", " : "", Funcs[f].name, c[f]);
+			any = 1;
+		}
+		Census_Add("}}");
+	}
 	Census_Add("],\n\"threads\": [");
 	for (i = 0; i < ThreadCount; i++) {
 		Thread *t = &Threads[i];
@@ -1460,7 +1589,7 @@ static void Write_Census(void)
 	}
 	Census_Add("],\n\"dynamic\": [");
 	for (i = 0; i < DynCount; i++) {
-		Where(w1, Dyns[i].ra, -1);
+		Where(w1, Dyns[i].ra, Dyns[i].mod);
 		Census_Add("%s\n {\"fn\": \"%s\", \"ra\": \"0x%08lX\", \"ra_where\": \"%s\", \"count\": %lu}", i ? "," : "",
 			Funcs[Dyns[i].fn].name, Dyns[i].ra, w1, Dyns[i].count);
 	}
@@ -1824,6 +1953,7 @@ void Detclock_Present(void)
 	unsigned __int64 before;
 	int load;
 	if (!Mode) return;
+	if (tid == MainTid) Read_Disk_Bases();		/* new modules' files, with no lock held */
 	load = Mode == 2 && tid == MainTid && Load_Present();
 	Barrier();
 	Workers_Finish();
@@ -1879,7 +2009,10 @@ void Detclock_Present(void)
 		real_ms = (t.QuadPart - first.QuadPart) * 1000 / RealFreq.QuadPart;
 		if (due_ms > real_ms) REAL(F_SLEEP, void (WINAPI *)(DWORD))((DWORD)(due_ms - real_ms));
 	}
-	if (Presents % 300 == 0) Write_Census();
+	if (Presents % 300 == 0) {
+		Write_Census();
+		if (Presents % 3000 == 0) Log_Modules();
+	}
 }
 
 void Detclock_Exit(void)
@@ -1888,6 +2021,7 @@ void Detclock_Exit(void)
 	if (FrameFile) { fflush(FrameFile); fclose(FrameFile); FrameFile = NULL; }
 	if (CallFile) { fflush(CallFile); fclose(CallFile); CallFile = NULL; }
 	Write_Census();
+	Log_Modules();
 	if (CensusFile != INVALID_HANDLE_VALUE) { CloseHandle(CensusFile); CensusFile = INVALID_HANDLE_VALUE; }
 	Clog("detclock: exit after %lu Presents, virtual %.3f ms\n", Presents, (double)(__int64)Now / U_PER_MS);
 	if (LogFile) { fclose(LogFile); LogFile = NULL; }

@@ -814,6 +814,32 @@ schedule's). `hold.txt` in the run folder lists each hold (frame, the limit that
 and names textures by their creation serial, not their pointer (the slot-click split of `ts_account`:
 docs/determinism-census.md, "The one-frame jitter").
 
+**The clock layer's calls per module (2026-12-17).** Every module of the program's folder that detclock patches, not
+client.exe alone, is counted by the caller's module. Retail's DLLs (binkw32, Mss32, authlogin, BrowserEngine, the Miles
+providers) are among them, and so is EnB-Next's `enb_vfs.dll` once it sits beside the exe. detclock.json's
+`per_module` lists each module with its hooked calls per function, every module with its total (0 too), and the calls
+from outside the patched modules apart. detclock.log repeats it every 3000 Presents and at exit (`calls at Present N
+from MODULE: TOTAL (...)`). `python tools/harness/detcensus.py modules RUN --module enb_vfs.dll --expect-zero` is the
+gate "0 calls from enb_vfs.dll": it exits 1 on a call, on a `calls` or `dynamic` entry whose `ra_where` names the
+module, on an unpatched module, or on a census without `per_module`. `ra_where` is `MODULE+0xOFFSET` for every
+module, the offset counted from the module's load base, so it is the same under ASLR; a `dynamic` entry keeps its
+caller's module from the moment it asked, so it is still named after an unload.
+
+detclock treats a call from a second module exactly as one from client.exe (detclock.c's header):
+- **Decisions.** Every decision is made by thread (main, loader, release) or by an exact return address, never by
+  module. The one exception is Miles' own waits, which go by module name.
+- **The frame hash.** `detclock_frames.txt`'s hash names client.exe's callers by address (it is never relocated) and
+  any other module's by the module's identity (its name's FNV-1a) and the RVA, so a DLL relocated by ASLR or a clash
+  hashes the same in every run. Retail's DLLs hash differently from runs before 2026-12-17; no comparison reads the
+  hash (`verify --exact` does not read the file, and `detcensus.py frames` compares two runs of one proxy).
+- **`relocated`** in `per_module` compares the module's base with the ImageBase in its file on disk. ASLR rewrites the
+  in-memory header's to the random base, so the header in memory cannot tell.
+- **The real test.** `test_detclock_modules.py` runs `modprobe.exe` (`tools/harness/modprobe.c`), a D3D8 program
+  built with the proxy by `run_reference.py build`, under the proxy on the virtual clock. Its DLL `modprobe_dll.dll`
+  calls GetTickCount and Sleep. The DLL is loaded three ways: at its file's base, relocated by a reservation of that
+  base, and with the DYNAMIC_BASE bit set (ASLR). All three show the DLL's calls in `per_module` and by `ra_where`,
+  and the same frame hashes. The test is skipped without the build.
+
 Two runs compare with `python tools/harness/detcensus.py shots A B` (every shot's draw log and pixels) and their
 `input:` lines of `d3d8shot_stamps.log` without the tick column. `_det_input.scn` is the control (login screen and
 account pages). The first login page's backdrop picture differs run to run with equal draw logs (frames 4650 / 4700,
