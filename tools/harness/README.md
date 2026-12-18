@@ -289,7 +289,7 @@ call: a sleep in frame N does not change it. Frame 1 has 0; without the clock la
   malformed; when the `ms` stood (so always without the clock layer), went backwards or moved by 2^24 or more; when a
   position is not finite; and when the result is not. A `ship` that is not exactly `null` or an object whose `pos`
   and `vel` are three hex floats (an array, `nope`, an object without them) keeps the vel it was passed, is noted
-  and counted at detach, and the next ship starts afresh. Contract 1.2's C-STA-1 does not say this yet; 1.3 will.
+  and counted at detach, and the next ship starts afresh. Contract 1.3's C-STA-1 (its fields table) states this rule.
 - **Ordering:** the frame point clears the decision under the state lock before it counts frame N and writes it to
   the frame map, and sets N + 1's decision and `ms` under the lock at its end. A call writes only under the lock,
   for the frame it was called in, with the `ms` read there. So a line of frame N is complete before N is published
@@ -333,7 +333,10 @@ itself turns it off at its first call.
 `--clock` it checks each `ms` against C-STA-2 (floor of frame point f - 1's record). With a range or list it checks
 that no line is for a frame nobody asked for. `statelog.py compare A B [--from F] [--to L] [--e2e A_E2E B_E2E]`
 compares two logs field by field (O-STA-1), reporting each differing field's count, first frame and a sample; with
-`--e2e` it pairs frames per scenario when the runs' scenario frame ranges differ. Exit 0 SAME, 1 DIFF, 2 NOT
+`--e2e` it pairs frames per scenario when the runs' scenario frame ranges differ, and compares no frame after the last
+scenario's `frame_end` (contract O-STA-4: the frames after it are drawn while e2e kills the client, so their number is
+that timing; `--to` lowers the bound, never raises it). A window whose class the hook cannot name (a template's vtable)
+is null in `ui.windows`, and `check` accepts it (C-STA-1). Exit 0 SAME, 1 DIFF, 2 NOT
 COMPARABLE (a bad line, a frame twice, a frame in the bounds one log lacks, scenarios that do not pair, a scenario
 longer in one run, nothing compared). An `rng` source one log lacks is reported NOT COMPARED (O-STA-3). Tests: `test_statelog.py`
 (synthetic lines), `test_shim_state.py` (the proxy's source, as `test_shim_event.py` does) and `test_statehook.py`

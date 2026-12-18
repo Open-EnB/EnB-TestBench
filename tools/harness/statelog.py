@@ -5,7 +5,8 @@ One JSON object a line:
   {"f": N, "ms": M, "task": "login"|"client"|"none", "view": NAME,
    "ship": {"pos": [3 floats], "rot": [9 floats, row-major], "vel": [3 floats]} or null,
    "target": an object id (integer) or null,
-   "ui": {"windows": [names, in order], "focus": a name or null, "cursor": [x, y]},
+   "ui": {"windows": [names, in order; null for a class the writer cannot name], "focus": a name or null,
+          "cursor": [x, y]},
    "audio": a count, and optionally "rng": {SOURCE: count, ...}}
 "f" and "ms" come first (the proxy puts them there). Floats are hex bits (C-DRW-3): a string of exactly 8 hex digits,
 the IEEE-754 binary32 bits. The checks:
@@ -26,7 +27,9 @@ not pair, a scenario longer in one run, or nothing compared; never SAME then. Ea
 it differs in, the first one and a sample of both values; "ship" is compared as null or not, then ship.pos, ship.rot
 and ship.vel where both have a ship; "rng" by the sources both log; one only one logs is reported NOT COMPARED (O-STA-3). With --e2e (each run's e2e.log),
 the scenarios' frame ranges (their results' frame_start .. frame_end) are compared first; when they differ, frames
-are paired per scenario from its start instead of by number.
+are paired per scenario from its start instead of by number. Either way no frame after the last scenario's frame_end is
+compared or reported missing (O-STA-4: those frames are drawn while the harness kills the client, so how many there
+are is its timing); --to lowers that bound, never raises it.
 
   python tools/harness/statelog.py compare A\\state.jsonl B\\state.jsonl [--from F] [--to L]
       [--e2e A\\e2e.log B\\e2e.log] [--samples N]
@@ -128,8 +131,8 @@ def check_object(obj):
         if not isinstance(u, dict) or sorted(u) != ['cursor', 'focus', 'windows']:
             p.append(f'"ui" is not {{windows, focus, cursor}}: {u!r}')
         else:
-            if not (isinstance(u['windows'], list) and all(isinstance(w, str) for w in u['windows'])):
-                p.append(f'"ui.windows" is not a list of names: {u["windows"]!r}')
+            if not (isinstance(u['windows'], list) and all(w is None or isinstance(w, str) for w in u['windows'])):
+                p.append(f'"ui.windows" is not a list of names (or null): {u["windows"]!r}')
             if u['focus'] is not None and not isinstance(u['focus'], str):
                 p.append(f'"ui.focus" is not a name or null: {u["focus"]!r}')
             if not (isinstance(u['cursor'], list) and len(u['cursor']) == 2 and all(_int(c) for c in u['cursor'])):
@@ -316,6 +319,12 @@ def compare_main(a):
                 if x != y:
                     print(f'  {x[0]}: {x[1]}..{x[2]} against {y[0]}: {y[1]}..{y[2]}')
             ranges = (ra, rb)
+        if ra and not ranges:
+            # O-STA-4: the frames after the last scenario's frame_end are the session's kill, not a scenario's
+            end = max(x[2] for x in ra)
+            if a.hi is None or a.hi > end:
+                print(f'frames bounded by the last scenario\'s frame_end, {end} (O-STA-4)')
+                a.hi = end
     fp, more = pairs(la, lb, a.lo, a.hi, ranges)
     probs += more
     if not ranges:

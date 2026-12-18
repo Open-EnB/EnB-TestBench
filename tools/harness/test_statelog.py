@@ -248,6 +248,24 @@ class Compare(Files):
         self.assertEqual(self.run_cli(two, two, '--e2e', ea, ec), 2)
         self.assertEqual(statelog.scenario_ranges(ea), [('s1', 0, 2)])
 
+    def test_cli_e2e_bound(self):
+        """O-STA-4: with --e2e nothing after the last scenario's frame_end is compared or missed (the session's kill:
+        A's client drew two more frames than B's, and they differ); --to lowers the bound, never raises it."""
+        two = self.lines([obj(1, 0), obj(2, 16)])
+        a = self.lines([obj(1, 0), obj(2, 16), obj(3, 33, audio=5), obj(4, 50)])
+        e = self.write('e.log', '00:00:00 result: {"name": "s1", "frame_start": 0, "frame_end": 2}\n')
+        self.assertEqual(self.run_cli(a, two), 2)                                  # frames A only, unbounded
+        self.assertEqual(self.run_cli(a, two, '--e2e', e, e), 0)
+        self.assertEqual(self.run_cli(a, two, '--e2e', e, e, '--to', '4'), 0)
+        b = self.lines([obj(1, 0), obj(2, 16, audio=1)])
+        self.assertEqual(self.run_cli(a, b, '--e2e', e, e), 1)                     # inside the bound: a DIFF
+        self.assertEqual(self.run_cli(a, b, '--e2e', e, e, '--to', '1'), 0)
+
+    def test_null_window_name(self):
+        """C-STA-1: a window whose class the writer cannot name (a template, an unknown vtable) is null."""
+        o = obj(1, 0, ui={'windows': ['MainViewClass', None], 'focus': None, 'cursor': [0, 0]})
+        self.assertEqual(statelog.check_object(o), [])
+
 
 if __name__ == '__main__':
     unittest.main()

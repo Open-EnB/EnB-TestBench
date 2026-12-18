@@ -36,7 +36,7 @@ N-slot lock); the Creator's files in each run's own folder; the camera over shar
 
 | Gate | State | Next step |
 |---|---|---|
-| G0 contract pinned | met for 1.1: 1.0 tagged `contract-v1.0` (2026-12-16); 1.1 tagged `contract-v1.1` (2026-12-17, the user's approval), the current tag. 1.2 drafted (PR #60, paired with EnB-Next#53; in review) | 1.2 reviewed, approved, merged with EnB-Next#53 and tagged `contract-v1.2` |
+| G0 contract pinned | met for 1.2: 1.0 tagged `contract-v1.0` (2026-12-16), 1.1 `contract-v1.1` and 1.2 `contract-v1.2` (2026-12-17, PR #60 with EnB-Next#53), the current tag. 1.3 drafted (branch `contract-1.3`, paired with EnB-Next's 0003 PR; in review) | 1.3 reviewed, approved, merged with its pair and tagged `contract-v1.3` |
 | G1 retail reference under `--det` | partly: the 44 units stored, two exact runs each (65eddb0); the manifests name the image, data, harness commit, every proxy's and the test server's build, contract version and probe lines | the third run the gate asks for; `ts_enter`, `ts_world`, `ts_station` (not yet stored); EA's data set |
 | G2 transitional baseline | partly: the default set stored, three runs exact (79dcffe) | `ts_*` and `_det_*` for the transitional client; every difference from retail attributed in EnB-Next's migration ledger |
 | G2a load events compared (file opens until 1.2) | partly: `loadevents.py` (#59) derives and compares load events per frame (the store's 91 runs self-exact on them), `disccmp.py` compares the opens per frame (#44); EnB-Next's round 7 logs events equal to retail's on all 891 default-set frames | the comparison in `compare-runs` / `verify --exact`; the output-files diff (C4, advisory) |

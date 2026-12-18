@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.2 (2026-12-17; 1.1 of 2026-12-17 revised; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.3 (2026-12-18; 1.2 of 2026-12-17 revised; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -76,14 +76,15 @@ at start-up, and the harness compares only the declared layers.
 | pixels | C-CAP-1 images | shot pixels (O-PIX) |
 
 The portable client is expected to grow in the table's order. The shim declares core, network, draw (in its device
-form, C-DRW-1), audio and pixels. It declares state only for a client that writes the state log through the shim's
-`D3D8Shot_State` export (C-STA-4; proposed), because no retail state hook exists yet (C-STA-3).
+form, C-DRW-1), audio and pixels. It declares state, without the optional `rng`, for retail and client-exact through
+the retail state hook (C-STA-3), and for a client that writes its own lines through the `D3D8Shot_State` export
+(C-STA-4).
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.2", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
-| C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.2 profiles core,network,...`. | proposed |
-| C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-HLD-8 for the frame record and C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
+| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.3", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
+| C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.3 profiles core,network,...`. | proposed |
+| C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | proposed (harness) |
 | C-DCL-5 | A client that differs from retail on purpose in bytes it sends declares each such deviation in `contract.json`, under `"deviations": [...]` (optional; absent or empty: none). An entry has exactly these keys: `message` (the message's name), `opcode` (`"0x0002"`), `size` (the payload's wire size), `field` (its name), `bytes` (`[offset, length]` in the payload), `rule` (what the build sends: `zeroed_after_nul`, zeros after a string field's first NUL; or `zeroed`, the named bytes are zero), `against` (some of `retail`, `client-exact`) and `reference` (the client's own record of the deviation: its migration ledger row and the commit). The harness refuses an entry that is not of this form, says so, and leaves its difference a DIFF. A new rule is a minor version (section 15). Applied and reported as O-0.6 says. | a native client's; the shim writes none (appendix A has the interim table). The harness reads it: `deviations.py:run_build` |
 
@@ -137,7 +138,7 @@ version (section 15).
 | `DETNET_AUTH_PORT`, `DETNET_GLOBAL_PORT`, `DETNET_MASTER_PORT` | port (default 3800, 3805, 3801) | `run.py:point_client` | network | Its ports. |
 | `DETNET_CONTROL_PORT` | port | `run.py` start, when the gate is on | network | The gate (C-NET-4). |
 | `ENB_INSTANCE_LOCK` | name | the launcher | core | The single-instance check's name for this launch (C-PRC-5). Proposed. |
-| `ENB_STATE_LOG` | `A-B` | e2e | state | The state log's frame range (C-STA-1). Proposed. |
+| `ENB_STATE_LOG` | `A-B` | the caller's environment (e2e passes it through; it sets none) | state | The state log's frame range (C-STA-2). |
 
 Command-line arguments, the same for both bindings: `-PROTOCOL UDP` (`run.py` start), and `-ENABLE_MESSAGES` for
 scenarios with `messages: on` (C-EVT-4).
@@ -214,7 +215,7 @@ measured case where the count of main-thread calls was itself another thread's t
 | C-HLD-5 | `hold.txt` in the run folder gets one line per hold: `N L real_ms`. It is not written to the event log, whose lines count as activity (C-EVT-1). | shim: `Hold_Wait` |
 | C-HLD-6 | A held stretch is not a hang to any watchdog of the client's test layer. | shim: `Detclock_Hold` (detclock's watchdog) |
 | C-HLD-7 | Transport. The v1 Windows binding is an 8-byte pagefile-backed shared memory block named by `D3D8SHOT_FRAMEMAP` (a 4-byte block means an older harness, with no hold). The portable binding, the native binding on every OS: when `D3D8SHOT_FRAMEMAP` contains a path separator, it names an 8-byte file that both sides map shared (`CreateFileMapping` on the file, or `mmap(MAP_SHARED)`), with the same layout. Each word is aligned and read and written whole; the client reads W1 with acquire ordering at each poll and writes W0 with release ordering (C-HLD-8). The queue and the trigger stay files; there is no socket. | shim: the named block. The file form is proposed for the shim and for framesched |
-| C-HLD-8 | W0 is written with release ordering, after every capture of that frame is complete on disk (written, flushed and closed: shot, draw log, frame record line). A harness that reads W0 = N may then read frame N's files. | shim: for shots and draw logs. `Hook_Present` stores W0 after `Frame_Present`, whose `Save_Back_Buffer` and `Write_Draw_Log` close their files; the store is an aligned volatile 32-bit write on x86, ordered after the earlier writes by the processor. The frame record is proposed: `detclock_frames.txt` is buffered and flushed every 300 frame points (`Detclock_Present`) |
+| C-HLD-8 | W0 is written with release ordering, after every capture of that frame is complete on disk: a file of its own (a shot, a draw log) written, flushed and closed; a line the client appends to a file it keeps open (the frame record's, C-FRM-4; the state log's, C-STA-4) written and flushed. A harness that reads W0 = N may then read frame N's files. | shim: `Hook_Present` stores W0 after `Frame_Present`, whose `Save_Back_Buffer` and `Write_Draw_Log` close their files and whose `Detclock_Present` flushes the frame record's line through the one handle it keeps (PR #70: e2e ends a session with `taskkill /F`, which skips the DLL's detach, and the buffer flushed every 300 frame points before it lost the session's last frames); a state line is written and flushed under the state lock, which the frame point takes before it publishes N (`State_Frame_Begin`). The store is an aligned volatile 32-bit write on x86, ordered after the earlier writes by the processor |
 
 **Why shared words for the hold.** The hold is checked at every frame point, at 60 frames a second or more under
 pacing and faster in menus, and it must cost one memory load when nothing is held. A socket would cost a round trip
@@ -254,7 +255,7 @@ collected at a frame point, and if one is not ready there the main thread waits 
 | C-INP-2 | The queue file (`D3D8SHOT_QUEUE`) is read at each frame point after the hold. Only complete lines are taken, in file order, and nothing is lost or reordered when the client's buffer is full. The grammar is in appendix B.1. | shim: `Schedule_Read` |
 | C-INP-3 | Delivery. An `m F ...` entry is delivered at frame point F - 1, so frame F's input processing sees it first. Entries for one frame keep their file order. An entry read late (F <= N at frame point N) is delivered at once and logged `schedule: LATE input: frame N+1, not F`. A delivery that fails is retried at the next frame point. | shim: `Schedule_Present` |
 | C-INP-4 | Encoding. Each entry is a Win32 message: its number (`WM_MOUSEMOVE` 0x200 and the button messages, `WM_KEYDOWN`/`UP`, `WM_SYSKEYDOWN`/`UP`, `WM_CHAR`), its wParam (the virtual key or `MK_` flags; harness input carries `IN_TAG` 0x5043 in the high word) and its lParam (mouse: client-area x in the low word and y in the high word; keys: scan code in bits 16-23, the extended bit 24, the previous-state bit 30). A native client translates these into its own events and ignores the HWND field. | shim: messages posted to the window (`PostMessageA`), read by `In_Take` |
-| C-INP-5 | The virtual cursor is at the last mouse message's coordinates. Moving the cursor moves only the virtual cursor. The virtual keyboard: a key is down from its down message to its up message; the toggle bit flips on each down transition; left and right Shift are told apart by scan code 0x36, right Ctrl and Alt by the extended bit; the mouse buttons are down between their messages. | shim: `In_Take`, `In_Side`, `In_GetKeyState`, `In_GetAsyncKeyState`, `In_SetCursorPos` |
+| C-INP-5 | The virtual cursor is at the last mouse message's coordinates; before the first mouse message it is at client (0, 0). Moving the cursor moves only the virtual cursor. The virtual keyboard: a key is down from its down message to its up message; the toggle bit flips on each down transition; left and right Shift are told apart by scan code 0x36, right Ctrl and Alt by the extended bit; the mouse buttons are down between their messages. | shim: `In_Take`, `In_Side`, `In_GetKeyState`, `In_GetAsyncKeyState`, `In_SetCursorPos`; `In_Device` knows the window from CreateDevice, so the cursor answers client (0, 0) from before the first frame (PR #68; before it, the host's position of the window) |
 | C-INP-6 | Tagged only: with `D3D8SHOT_INPUT_TAG=1`, an untagged mouse or key message is dropped and logged `input: NOT REPLAYED (dropped) ...` (moves are not logged). A native client has no OS input path under the contract, so it meets this by construction. | shim: `In_Take` |
 | C-INP-7 | The client's own "is my window active" questions answer yes. | shim: `In_GetForegroundWindow`, `In_GetActiveWindow` |
 
@@ -279,7 +280,7 @@ and 21 `wait-event msg`.
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-EVT-1 | The event log is two files with the same lines: `d3d8shot.log` (`%10lu TEXT`) and the stamps file (`D3D8SHOT_STAMPS`: `%10lu @F TEXT`, where F is the frame being drawn when the line was logged). The first column is real ms and is not compared. Every line is an event of e2e's `proxy` source, and `wait-quiet` counts every line as activity except the draws-stable lines, `frame N: gadgets`, `frame N: mark` and `frame N: trigger` (`framesched.EXCLUDED`), and opens of the client's own `stubs.log` (e2e.py `_OWN_OPEN`); for a client that logs load events (C-EVT-6 (b)), its `CreateFileA` lines too (proposed, harness: appendix C, 5). So the client writes only the vocabulary of appendix B.2 there, C-EVT-6's lines included; its diagnostics go to other files. Each line is flushed when written. | shim: `d3d8shot.c:Log` |
+| C-EVT-1 | The event log is two files with the same lines: `d3d8shot.log` (`%10lu TEXT`) and the stamps file (`D3D8SHOT_STAMPS`: `%10lu @F TEXT`, where F is the frame being drawn when the line was logged). The first column is real ms and is not compared. Every line is an event of e2e's `proxy` source, and `wait-quiet` counts every line as activity except the draws-stable lines, `frame N: gadgets`, `frame N: mark` and `frame N: trigger` (`framesched.EXCLUDED`), and opens of the client's own `stubs.log` (e2e.py `_OWN_OPEN`); for a client that logs load events (C-EVT-6 (b)), its `CreateFileA` lines too (harness: e2e's `Events`, PR #62). So the client writes only the vocabulary of appendix B.2 there, C-EVT-6's lines included; its diagnostics go to other files. Each line is flushed when written. | shim: `d3d8shot.c:Log` |
 | C-EVT-2 | **Withdrawn in 1.2; replaced by C-EVT-6.** In 1.1: every probe and open of a game file as a `CreateFileA(...)` line, in retail's search order. That behaviour is C-EVT-6's binding (a). | - |
 | C-EVT-3 | The draws-stable event. At each frame point the client takes a signature of the frame's 2D-layer draws: draws under a view with identity rotation and a non-zero z translation, which is the UI. The signature is the sum over those draws of FNV-1a 32 of (call kind, primitive type, primitive count, vertex count, stage-0 texture's creation serial), xor the number of such draws. A signature that is not among the last 16 seen since the last delivered input starts the count again. When the signature has been unchanged or known for FRAMES frames (and MS ms; under the virtual clock MS is 0), the client logs `frame N: draws stable F frames M ms (D draws, U flat, sig S, K known)` once. It logs `draws-stable event on (...)` once at start. | shim: `Stable_Draw`, `Stable_View`, `Stable_Present`; `Init` sets `StableMs = 0` under the virtual clock |
 | C-EVT-4 | The debug message channel: with `-ENABLE_MESSAGES` the client serves its messages on the first free TCP port of 9999-10009, in the protocol described in `msglisten.py`'s header. This is the client's own feature, not the shim's. The harness gives each launch a port of its own: its proxy makes the client's `bind` of 9999-10009 on it and holds the first Present until a listener is connected (test-server.md section 11). Scenarios start with `wait-event msg 'Server initialized & ready to go'`. | the client (retail's `msgserv.cpp`) |
@@ -359,14 +360,33 @@ those patterns is harness work (appendix C, 5).
 
 ### 10.4 The state log (state)
 
-The state log does not exist yet in either binding. v1 defines its fields; implementing them is proposed for both.
+The state log records, per frame, what the player sees of the game: the task and view, the ship as drawn, the target,
+the open windows, the focus, the cursor and the sounds started. Under the shim it is written for retail and
+client-exact by the retail state hook (C-STA-3), and for a client the shim binds through the `D3D8Shot_State` export
+(C-STA-4), both through the export's one write path; `tools/harness/statelog.py` checks and compares it.
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-STA-1 | `state.jsonl` gets one JSON object a frame, for the frames C-STA-2 names: `{"f": N, "ms": virtual ms, "task": "login" or "client" or "none", "view": the current view's name, "ship": {"pos": [x, y, z], "rot": [9 floats, row-major], "vel": [x, y, z]} or null, "target": the target's game object id or null, "ui": {"windows": [open window names, in order], "focus": the focused gadget's name or null, "cursor": [x, y]}, "audio": the number of audio items with this f}`, and optionally `"rng": {SOURCE: count, ...}`, the number of values each random source gave during the frame, SOURCE named by retail's generator (`RandomClass`, `Vector3Randomizer::Randomizer`) so that the names agree between clients. Floats are hex bits (C-DRW-3). | proposed |
-| C-STA-2 | It is sampled at frame point N, before input for N + 1 is delivered: the state that frame N drew. `ms` is the virtual ms the game reads during frame N: the clock as it stands after frame point N - 1's clock step (C-CLK-9, C-FRM-3 (a)), before any main-thread sleep or wait of frame N adds to it (C-CLK-10, C-CLK-11); for frame 1, the clock at activation. The retail hook (C-STA-3), the shim's export (C-STA-4) and a native client stamp this same value. The frames written are those of `ENB_STATE_LOG=A-B` and the frames listed for shots ahead of time (`D3D8SHOT_FRAMES`, and e2e's frame-scheduled shots, `s F NAME` in the queue, C-CAP-3). A trigger shot (C-CAP-4), which is decided inside the frame point, gets a state line only when its frame is in the range. | proposed |
-| C-STA-3 | The retail source is a proxy hook that reads retail's objects at the frame point by per-exe symbol addresses. `D3D8SHOT_LODTRACE` already does this (`d3d8shot.c:Lod_Hook` reads `PredictiveLODOptimizerClass`'s arrays; the addresses come from `detswitches.py`). The pieces exist elsewhere: the gadget query reads the UI (`d3d8shot_ui.c`), `camtrack.py` reads the camera from draw logs, and the test server sees every message. Until the hook exists, the state layer is an oracle only between EnB-Next builds, and against client-exact wherever the hook covers it. | proposed |
-| C-STA-4 | Transport under the shim, so that a client the shim binds (EnB-Next's transitional client) writes the state log before its arithmetic first moves from retail's (test plan G5 (b)). The d3d8 proxy exports `void __cdecl D3D8Shot_State(const char *json)`. The client calls it once a frame, after the frame's game update and before its present, with one JSON object holding C-STA-1's fields other than `f` and `ms`. The proxy writes it as one line of `state.jsonl` in the run folder, with `f` (the frame being drawn, C-FRM-1) and `ms` (C-STA-2's value, which the shim records at frame point N - 1's clock step, not the clock at the call) put first. It does so only for C-STA-2's frames; any other call returns at once, without parsing. It never writes the event log, whose every line `wait-quiet` counts as activity (C-EVT-1). Looked up as `D3D8Shot_Event` is (appendix A). | proposed |
+| C-STA-1 | `state.jsonl` gets one JSON object a frame, for the frames C-STA-2 names: `{"f": N, "ms": virtual ms, "task": ..., "view": ..., "ship": ..., "target": ..., "ui": {"windows": [...], "focus": ..., "cursor": [x, y]}, "audio": ...}`, with the fields of the table below and no others, and optionally `"rng": {SOURCE: count, ...}`, the number of values each random source gave during the frame, SOURCE named by retail's generator (`RandomClass`, `Vector3Randomizer::Randomizer`) so that the names agree between clients. Floats are hex bits (C-DRW-3). | shim: the export's write path (`d3d8shot.c:D3D8Shot_State`, `State_Vel`) and the retail hook (`d3d8shot_state.c:Sh_Present`); `rng` is not written by the hook |
+| C-STA-2 | It is sampled at frame point N, before input for N + 1 is delivered: the state that frame N drew. `ms` is the virtual ms the game reads during frame N: the clock as it stands after frame point N - 1's clock step (C-CLK-9, C-FRM-3 (a)), before any main-thread sleep or wait of frame N adds to it (C-CLK-10, C-CLK-11); for frame 1, the clock at activation. The retail hook (C-STA-3), the shim's export (C-STA-4) and a native client stamp this same value. The frames written are those of `ENB_STATE_LOG=A-B` and the frames listed for shots ahead of time (`D3D8SHOT_FRAMES`, and e2e's frame-scheduled shots, `s F NAME` in the queue, C-CAP-3). A trigger shot (C-CAP-4), which is decided inside the frame point, gets a state line only when its frame is in the range. | shim: `State_Frame_Point`, `State_Wanted`, `State_Shot`; `ms` from `detclock.c:Detclock_Step_Ms` |
+| C-STA-3 | The retail source is a proxy hook that reads retail's objects, and client-exact's, at each Present's entry, before the frame point begins (where the transitional client makes its own call), and writes its line through C-STA-4's path, so `f`, `ms`, the frames written and `ship.vel` are the export's. It only reads: no game function is called, nothing in the program is written, and a field whose read faults is null and noted in `state_diag.txt`. It reads by addresses taken from client-exact's map and checked in the exe: client-exact's code and vtables sit at retail's addresses, so the map gives retail's code and vtable addresses, but its `.data` and `.bss` do not yet (EnB#703), so the hook's statics are translated into the exe by matching the relocations that reference them; every member offset is checked in the exe's code first, and any failure leaves the hook off. A program that calls `D3D8Shot_State` itself turns the hook off at its first call. | shim: `d3d8shot_state.c` (PR #73), on when `D3D8SHOT_STATEHOOK` names the file `tools/harness/statehook.py derive` writes for the exe (`detswitches.apply` sets it under the virtual clock) and the run asks for state frames (`ENB_STATE_LOG`, `D3D8SHOT_FRAMES` or `D3D8SHOT_QUEUE`) |
+| C-STA-4 | Transport under the shim, so that a client the shim binds (EnB-Next's transitional client) writes the state log before its arithmetic first moves from retail's (test plan G5 (b)). The d3d8 proxy exports `void __cdecl D3D8Shot_State(const char *json)`. The client calls it once a frame, after the frame's game update and before its present, with one JSON object holding C-STA-1's fields other than `f` and `ms`. The proxy writes it as one line of `state.jsonl` in the run folder, with `f` (the frame being drawn, C-FRM-1) and `ms` (C-STA-2's value, which the shim records at frame point N - 1's clock step, not the clock at the call) put first, and `ship.vel` replaced by its own (the table below). It does so only for C-STA-2's frames; any other call returns at once, without parsing. A second call in a frame is refused and the first line stands. It never writes the event log, whose every line `wait-quiet` counts as activity (C-EVT-1). Looked up as `D3D8Shot_Event` is (appendix A). | shim: `D3D8Shot_State` (PR #64; `ship.vel` PR #75); its refusals go to `state_diag.txt` |
+
+**The fields (C-STA-1).** Under the shim the retail hook reads each from retail's objects as written below; a
+client that writes its own lines gives the same meaning from its own objects.
+
+| Field | Meaning |
+|---|---|
+| `task` | `"login"` while the kernel's current task is the login task, `"client"` while it is the game's client task, else `"none"`. |
+| `view` | The current view by its class name. In the login task, `CharacterViewClass` (its character view), or `"none"` without one. In the client task, the client's current view: `MainViewClass`, `MenuViewClass`, `StarbaseViewClass`, `Movie3DViewClass`, `ScriptedMovieViewClass` or `LoadingViewClass`; any other, or none, `"none"`. With no task, `"none"`. |
+| `ship` | The player's ship as drawn: `{"pos": [x, y, z], "rot": [9 floats, row-major], "vel": [x, y, z]}`, `pos` and `rot` from its render object's transform (`rot` the 3x3, `pos` the translation column). **null** outside the main view (any task but the client task, or another view current, or none); during a sector handoff (the client initialising a sector); whenever the loading view is drawn, which is decided as drawn, not as simulated: while the loading view is loading, retail's `SpaceClientClass::Render` draws only it, so the null stretch starts at the first loading-screen frame (checked against frame shots); and while the avatar or its render object does not exist. |
+| `ship.vel` | (pos − the pos of the previous line written) / (this line's `ms` − that line's `ms`), per axis, in units per virtual ms, computed in binary32: 24-bit precision, round to nearest even, every exception masked, the difference and the quotient each rounded to binary32. It is 0 (`00000000`) on the first line written; on the first line after a line whose ship was null, absent or malformed; when `ms` did not move (so always without the clock layer), went backwards or moved by 2^24 or more; when a position is not finite; and when the result is not finite. **Only written lines count**: a sparse capture (`D3D8SHOT_FRAMES` alone, or a range that starts after frame 1) gets 0 on its first ship line and, after a gap, the average over the gap. Under the shim the proxy computes it (`D3D8Shot_State`, `State_Vel`) for every writer, the retail hook and a client the shim binds alike: such a client sends three hex floats there, whose value is ignored (the hook sends zeros). A ship that is not exactly null or an object whose `pos` and `vel` are three hex floats each is malformed: it keeps the `vel` it was passed, is noted in `state_diag.txt`, and the next ship starts afresh. A native client computes `vel` by this rule. Retail logs written before PR #75, whose hook tracked every Present, differ from it on `vel` wherever the capture was sparse. |
+| `target` | The game object id of the main view's current target (`MainViewClass::Get_Target_Object`); null without one, or without a client task. |
+| `ui.windows` | The current view's active interface objects, in its list order (`ViewClass::Process`'s), each by its class name. |
+| `ui.focus` | The gadget with the keyboard focus (`TextGadgetClass::_ActiveUI`), else the gadget holding the left button (`LeftStuckOn`): its tooltip name, or its class name when it has none or an empty one; null without either. |
+| Class names | A class is named as its compiler-decorated name gives it, outermost scope first, joined by `::` (`Outer::Name`). A class whose decorated name is not that simple form (a template, an anonymous namespace), and an object whose class the writer cannot tell, are **null**, in `ui.windows` too. Under the shim the hook names a class by its vtable, from client-exact's map (C-STA-3), so a template's vtable, which it does not name, gives null. |
+| `ui.cursor` | `[x, y]`: the virtual cursor in client pixels (C-INP-5; `[0, 0]` before the first mouse message). A shim run without the virtual input (`D3D8SHOT_INPUT` unset, which no `--det` run is) gets the host's real cursor in the client pixels of the device's top-level window, `[0, 0]` when it cannot be read: host state, which C-INP-1 forbids, so such a run's `cursor` is not deterministic. |
+| `audio` | The number of audio-log items whose `f` is this line's `f`: the game's `open`, `start`, `stop`, `end`, `pause`, `resume` and `close` calls (C-AUD-3, C-AUD-4) logged between the previous frame's frame point (its Present) and this frame's, `f` being C-AUD-1's frame being drawn; 0 without the audio log. The count is taken at the frame boundary, so an item another thread logs as that boundary passes may be counted with either frame; under the shim an item stamped with a frame after that frame's line was taken is noted in `state_diag.txt`, and that line's count is short of the audio log's. Under the shim mss32log reports each item to the proxy (`D3d8shot_Audio_Item`, appendix A). |
 
 ### 10.5 Diagnostics (in no profile)
 
@@ -489,13 +509,14 @@ The portable client is compared with retail layer by layer, and with itself exac
 | O-NET-3 | The server's `t=` per line (the virtual ms of the sync that served it) is compared by `logcmp.py --time`, not by `compare-runs`. | `tools/testserver/logcmp.py` |
 | O-NET-4 | Floats on the wire. Against retail and client-exact, a float field is compared by its value, field by field, under a reviewed per-field rule keyed by message and field like `pktmask.MASKS` (for example within a stated number of ulps, or a bound derived from the field's arithmetic), kept as reviewed reference data with its evidence and never fitted to the observed deltas (O-0.7). Every other byte of the message stays byte-exact, and a float field with no reviewed rule is compared byte-exact, so its difference stays a DIFF until a rule is reviewed. Run to run and between clients of one build, every byte, float fields included, stays exact. | proposed (no rule exists) |
 
-### 13.2 Game state (state, proposed)
+### 13.2 Game state (state)
 
 | ID | Rule |
 |---|---|
 | O-STA-1 | The fields of C-STA-1 are compared per frame. Integers and names are compared equal, floats bit-equal. |
 | O-STA-2 | Against retail: the discrete fields (task, view, windows, focus, target), integers and names are bit-exact. Float fields are bit-exact against the client's own runs and builds; against retail they are not compared exactly (O-0.7), only within reviewed reference data where the store holds it, because the client's arithmetic is its own (C-HST-7). Once a client's arithmetic parts from retail's, the state log is the main retail oracle (test plan G5 (b)). |
 | O-STA-3 | `rng` (optional in C-STA-1): each source's count is compared exactly where both runs log that source, against retail too; a source one run does not log is reported NOT COMPARED for it. |
+| O-STA-4 | A state-log comparison covers the frames up to the last scenario's `frame_end` in each run (its e2e results), paired as O-0.5 says. The frames after it are drawn while the harness ends the session (`taskkill /F`, C-PRC-10), and how many there are, and what they hold, depends on that timing: they are neither compared nor reported missing. `statelog.py compare --e2e` applies the bound; without `--e2e`, `--to` gives it. |
 
 ### 13.3 The semantic draw log (draw, proposed)
 
@@ -587,8 +608,8 @@ for each client are in test-status.md.
 
 ## 15. Versioning
 
-- **The version** is `MAJOR.MINOR`. This document is 1.2, and the declaration's `contract` field is the version as
-  a string (`"1.2"`, C-DCL-1).
+- **The version** is `MAJOR.MINOR`. This document is 1.3, and the declaration's `contract` field is the version as
+  a string (`"1.3"`, C-DCL-1).
 - **A change** is made by a TestBench PR that edits this document and its changelog below, in lockstep with EnB-Next
   (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
   is marked withdrawn, with the version in which it was withdrawn.
@@ -681,6 +702,40 @@ server); this document and the harness's readers do not need it.
   built for several platforms whose results differ between them. It is versioned as minor only because no native
   client exists yet, and every client under test (retail, client-exact, the transitional client) is one x86 build,
   which meets it trivially. A change of this kind after a multi-platform native client exists is a major version.
+- 1.3 (2026-12-18): the state log as built, and the shim's statuses brought up to date:
+  - **C-STA-1's fields defined** (section 10.4, the fields table), as the retail state hook writes them (PR #73) and
+    EnB-Next's transitional client meant them: `task` and `view` by their names; `ship` null outside the main view,
+    during a sector handoff and whenever the loading view is drawn (as drawn, not as simulated); class names and
+    their null (a template, an anonymous namespace, an unknown class; in `ui.windows` too); `ui.cursor` without the
+    virtual input; `audio` as the audio-log items stamped with the line's frame, counted at the frame boundary.
+  - **`ship.vel` defined and given to the proxy** (PR #75): one rule, binary32, over written lines only, with its
+    zero cases; under the shim the proxy computes it for every writer and a client's value there is ignored. Sparse
+    retail logs written before #75 differ on `vel`.
+  - **C-STA-3 rewritten**: the hook exists, for retail and client-exact (PR #73), and reads by client-exact's map,
+    its statics translated by relocations while client-exact's `.data` and `.bss` differ from retail's (EnB#703).
+    The sentence that the state layer was an oracle only between EnB-Next builds until the hook existed is gone.
+  - **O-STA-4**: a state-log comparison is bounded by the last scenario's `frame_end`; `statelog.py compare --e2e`
+    applies it.
+  - **C-HLD-8**: an appended line (the frame record's, the state log's) is complete when written and flushed; a file
+    of its own when also closed.
+  - **C-INP-5**: before the first mouse message the virtual cursor is at client (0, 0) (PR #68: before it the shim
+    answered the host's position of the window, so the program's first cursor reads, and the state log's `cursor`,
+    were host state).
+  - Proposed to implemented (no version change by itself, section 15, recorded here): the frame record flushed at
+    each frame point (C-HLD-8, PR #70); the state hook and the `D3D8Shot_State` export (C-STA-1 to C-STA-4, PRs #64,
+    #73, #75) and `ENB_STATE_LOG`, which e2e passes through rather than sets (section 3); the state log's reader and
+    comparer (`statelog.py`); e2e's load events and the scenarios' file
+    patterns on load lines (C-EVT-1, appendix C 5, PRs #62, #65); the load events compared per frame (appendix C 3,
+    PR #63); the file events' interim declaration (appendix A). Section 2 says the shim declares state, and appendix
+    A lists `D3D8SHOT_STATEHOOK` and mss32log's `D3d8shot_Audio_Item`.
+
+  **Why it is minor.** No client declares the state profile yet: 1.2 proposed it in both bindings, and the shim
+  writes it only since PRs #64 and #73. The rest clarifies wording or records what the shim does.
+
+  **Not a strict minor version.** The fields table could fail a client that wrote 1.2's state log another way: a
+  class name for a template, an empty name in `ui.windows`, its own `vel`. It is minor only because no client
+  declares the profile, and the transitional client's `vel` is replaced by the proxy's. C-INP-5's start position
+  binds a native client, none of which exists.
 
 ## Appendix A. The shim binding for retail and the exact image
 
@@ -722,11 +777,15 @@ older proxy):
   thread. Only lines starting `load: ` or `write: ` are logged; trailing CR and LF are stripped and one newline added,
   an inner CR or LF becomes a space, and a line over 1024 characters is cut there and ends ` (truncated)`. NULL or any
   other line logs `D3D8Shot_Event: refused (REASON)`. Before the proxy's Init, or with no log open, it does nothing.
-- `void __cdecl D3D8Shot_State(const char *json)`: C-STA-4. Proposed.
+- `void __cdecl D3D8Shot_State(const char *json)` (main b27d5c0, PR #64; `ship.vel` PR #75): C-STA-4. Its rules in
+  full are `d3d8shot.c`'s header and `tools/harness/README.md`, "Client state log".
+
+Two more exports serve mss32log, not a client: `D3d8shot_Frame` (the frame being drawn, C-FRM-1) and
+`void __stdcall D3d8shot_Audio_Item(unsigned long frame)` (each audio item with its `f`, for C-STA-1's `audio`).
 
 **File events (interim declaration).** A binary under the shim writes no `contract.json`, so the harness takes a run
 whose event log holds a `load: ` or `write: ` line as logging C-EVT-6 (b), and any other run as logging (a)
-(proposed, harness).
+(e2e's `Events`, `loadevents.py`, `baseline.py`; PRs #62, #63).
 
 **Declared deviations (interim).** A binary under the shim writes no `contract.json`. For the transitional client,
 whose `contract.json` does not exist yet, `tools/harness/deviations.json` stands in for it: entries of C-DCL-5's form,
@@ -750,6 +809,7 @@ for every `virtual*` run. A variable already set wins, and an empty one turns it
 | `D3D8SHOT_CLOCK_REBASE=FLAG,ORIGIN` | `B72FF8,BE3A6C` | `B72FF8,BE3A5C` | C-CLK-2 |
 | `D3D8SHOT_CLOCK_LOADPRESENT=PACKETS,FRAME` | `742835,7446FD` | `742835,7446FD` | C-CLK-14 |
 | `D3D8SHOT_LODTRACE_AT` | (from the exe) | (from the map) | section 10.5 |
+| `D3D8SHOT_STATEHOOK=FILE` | the file `statehook.py derive` writes from the exe and client-exact's map | the same | C-STA-3 |
 
 **Shim-only and harness-side variables.**
 
@@ -794,7 +854,7 @@ form below after the `%10lu [@F ]` prefix:
 | `frame N: mark NAME`, `frame N: trigger NAME ...`, `frame N: saved PATH (WxH, format F)`, `frame N: draw log PATH: ...` | `Trigger_Mark`, `Frame_Present`, `Save_Back_Buffer`, `Write_Draw_Log` |
 | `CRASH: ...`, `CRASH regs: ...` | `Safe_Crash_Log` |
 | `MessageBoxA("CAPTION", "TEXT"): not shown (D69), IDOK returned`, `DialogBoxParamA(...): not shown (D69), IDOK returned` | `Safe_MessageBoxA`, `Safe_DialogBoxParamA` |
-| `contract: 1.2 profiles ...` | proposed (C-DCL-2) |
+| `contract: 1.3 profiles ...` | proposed (C-DCL-2) |
 
 The shim also logs set-up lines at start (`input: hooked ...`, `desktop: ...`, `schedule: frame map ...`). Those come
 before any wait is anchored. A native client MAY log its own set-up lines before its first frame.
@@ -846,21 +906,16 @@ e2e.py, detrun.py and the comparisons keep their logic. The launch code and a fe
 3. `baseline.py compare-runs` and `verify --exact`: read `contract.json` and report NOT DECLARED (C-DCL-4; its
    `"deviations"` they already read, O-0.6); for a
    cross-client pair, compare messages byte-exact from `GLOBAL_CONNECT` on and the sign-in by its fields (O-NET-1),
-   float fields by O-NET-4's reviewed rules; the step-anchored pairing (O-0.5); the load events per frame (section
-   13.5), derived by `loadevents.py` for a client that logs probe lines, and the probe layer NOT COMPARED for one that
-   logs events.
-4. Readers and comparers for `state.jsonl` and `sem_*.json`.
-5. The scenarios and e2e's `proxy` source: the file patterns rewritten onto `load:` and `write:` lines (section 9;
-   determinism-census.md, "Load events from retail's probes (step 0)", table e); e2e reading load events, derived as
-   the lines come for a client that logs probe lines, and, for a client that logs load events, its `CreateFileA`
-   lines left out of the waits and of `wait-quiet` (C-EVT-1); `_det_idle_nomovie` (T-CORE-0) with EnB-Next's first
-   core run.
+   float fields by O-NET-4's reviewed rules; the step-anchored pairing (O-0.5); the state log (today
+   `statelog.py compare`, on its own). The load events per frame (section 13.5) are built (PR #63).
+4. A reader and comparer for `sem_*.json`.
+5. `_det_idle_nomovie` (T-CORE-0) with EnB-Next's first core run. The scenarios' file patterns on `load:` and
+   `write:` lines and e2e's load events (derived as the lines come, or a binding (b) client's own, its `CreateFileA`
+   lines left out of the waits and of `wait-quiet`) are built (PRs #62, #65).
 6. The shim:
    - write `contract.json` and the `contract:` line;
    - add hex floats to the device draw log;
    - the `rgba8` hash for the formats a native client converts (section 13.3);
-   - flush the frame record line before W0 (C-HLD-8);
-   - the state hook (C-STA-3) and the `D3D8Shot_State` export (C-STA-4);
    - audio status and end-of-sound notifications from the virtual clock (C-AUD-6).
 7. Non-Windows equivalents of the job object, `deskguard.py` and the client lock (`clientlock.py`'s paths).
 
