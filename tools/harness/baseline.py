@@ -39,7 +39,8 @@ SHA-256, the server scenario, the det switches, the run's health and whether the
 capture --exe PATH stores that build's runs, under the same method and rules: what is compared before storing is the
 build against itself, so no declared deviation applies. The exe needs its .map's det switches (detswitches.py), and
 the manifest's client names the exe's file, SHA-256, .map's SHA-256, the REVISION.txt beside it, if any, and each DLL
-beside it the run copied (name and SHA-256: clientrun.exe_dlls). A run
+beside it the run copied (name and SHA-256: clientrun.exe_dlls); with DLLs the client id is named by the exe's
+and their hashes together (client_id_hash), without by the exe's as ever. A run
 compared with the store without --client is compared with the retail baselines only (a stored run of a build of ours
 too): name a stored build with --client to compare with it.
 
@@ -815,9 +816,48 @@ def capture_client(exe=None):
         with open(revision, encoding='utf-8-sig', errors='replace') as f:
             text = f.read().strip() or None
     mapfile = os.path.splitext(path)[0] + '.map'
-    return f'{kind}-{sha[:8]}', path, sha, {'file': os.path.basename(path), 'revision': text,
-                                             'map_sha256': sha256_file(mapfile) if os.path.isfile(mapfile) else None,
-                                             'dlls': clientrun.exe_dll_record(path)}
+    dlls = clientrun.exe_dll_record(path)
+    return f'{kind}-{client_id_hash(sha, dlls)[:8]}', path, sha, {
+        'file': os.path.basename(path), 'revision': text,
+        'map_sha256': sha256_file(mapfile) if os.path.isfile(mapfile) else None, 'dlls': dlls}
+
+
+def client_id_hash(exe_sha, dlls):
+    """What a stored build's client id is named by ('<kind>-<first 8 hex>'): the exe's SHA-256 alone when no DLL sits
+    beside it (every id before DLLs were recorded stays the same), else the SHA-256 of 'exe <sha>' and one
+    '<name, lower case> <sha>' line per DLL in name order, so a rebuilt enb_vfs.dll beside an unchanged exe is
+    another client."""
+    if not dlls:
+        return exe_sha
+    text = f'exe {exe_sha}\n' + ''.join(f'{d["file"].lower()} {d["sha256"]}\n'
+                                        for d in sorted(dlls, key=lambda d: d['file'].lower()))
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+_EXE_DLLS_RE = re.compile(r' exe DLLs \([^)]*\): (.+)$')
+
+
+def run_exe_dlls(dirs):
+    """The DLLs an e2e run laid over its instance from beside the exe, from e2e.log's note ([{'file', 'sha256'}],
+    name order; [] for none)."""
+    out = {}
+    for d in dirs:
+        p = os.path.join(d, 'e2e.log')
+        if not os.path.isfile(p):
+            continue
+        with open(p, encoding='utf-8', errors='replace') as f:
+            for ln in itertools.islice(f, 60):
+                m = _EXE_DLLS_RE.search(ln.rstrip('\n'))
+                if m:
+                    for item in m.group(1).split(', '):
+                        name, _, sha = item.strip().rpartition(' ')
+                        if name and sha:
+                            out[name.lower()] = {'file': name, 'sha256': sha}
+    return [out[k] for k in sorted(out)]
+
+
+def dlls_text(dlls):
+    return ', '.join(f'{d["file"]} {d["sha256"][:12]}' for d in dlls) if dlls else 'none'
 
 
 def oracle_only(holders, client):
@@ -3210,10 +3250,21 @@ def _when(t):
     return datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M:%S')
 
 
-def build_guard(exe, retail, allow_stale, times=None, out=print):
+def stored_client_dlls(scen_dir):
+    """The DLLs a stored client ran beside its exe (its newest run's manifest client.dlls; [] for none or a manifest
+    from before they were recorded), name order."""
+    runs = stored_runs(scen_dir)
+    if not runs:
+        return []
+    man = read_json(os.path.join(scen_dir, runs[-1], 'manifest.json'))
+    return sorted((man.get('client') or {}).get('dlls') or [], key=lambda d: d['file'].lower())
+
+
+def build_guard(exe, retail, allow_stale, times=None, out=print, run_dlls=None):
     """verify --run's staleness guard for a run of our build: prints the exe's link time and SHA-256 and, when the
-    tree's client sources have a commit newer than the link, a first line 'STALE BUILD: ...'. Returns True when
-    verify may go on (retail, fresh, or --allow-stale)."""
+    tree's client sources have a commit newer than the link, a first line 'STALE BUILD: ...'; with run_dlls (the DLLs
+    the run laid from beside the exe, run_exe_dlls), also the DLLs beside the exe now, and 'STALE BUILD: ...' when
+    they are not the ones the run used. Returns True when verify may go on (retail, fresh, or --allow-stale)."""
     if retail:
         if exe and os.path.isfile(exe):
             t, how = pe_link_time(exe)
@@ -3230,9 +3281,18 @@ def build_guard(exe, retail, allow_stale, times=None, out=print):
     newer = [c for c in times if c > t]
     if newer:
         out(f'STALE BUILD: exe linked {_when(t)}, sources changed {_when(max(newer))} ({len(newer)} commits since)')
+    moved = False
+    if run_dlls is not None:
+        import clientrun
+        now = clientrun.exe_dll_record(exe)
+        moved = now != run_dlls
+        if moved:
+            out(f'STALE BUILD: the DLLs beside the exe are not the run\'s: now {dlls_text(now)}; the run laid '
+                f'{dlls_text(run_dlls)}')
     out(f'exe: {exe}, linked {_when(t)} ({how}), sha256 {sha256_file(exe)}'
-        + (f'; newest source commit {_when(times[0])}' if times else ''))
-    return not newer or bool(allow_stale)
+        + (f'; newest source commit {_when(times[0])}' if times else '')
+        + (f'; DLLs {dlls_text(run_dlls)}' if run_dlls else ''))
+    return (not newer and not moved) or bool(allow_stale)
 
 
 def det_session(dirs):
@@ -3843,14 +3903,18 @@ def verify_exact_run(args):
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     if man is None:
         exe, retail = run_exe(dirs)
-        if not build_guard(exe, retail, getattr(args, 'allow_stale', False)):
+        run_dlls = run_exe_dlls(dirs)
+        if not build_guard(exe, retail, getattr(args, 'allow_stale', False), run_dlls=run_dlls):
             return 2
+    else:
+        run_dlls = sorted((man.get('client') or {}).get('dlls') or [], key=lambda d: d['file'].lower())
     client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     names = [n for n in results if not args.names or n in args.names]
     if not names:
         print(f'baseline: no result-*.json in {args.run}')
         return 1
+    dll_told = {}                               # stored client -> its DLLs differ from the run's (said once)
     holders = oracle_only([(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
                            if (not client or c == client) and (not env or e == env)], client)
     mask = e2e.load_shot_mask()
@@ -3872,6 +3936,12 @@ def verify_exact_run(args):
             bad += 1
             continue
         c, e, s, d, held = cands[0]
+        if c not in dll_told:
+            stored = stored_client_dlls(d)
+            dll_told[c] = stored != run_dlls
+            if dll_told[c]:
+                print(f'baseline verify --exact: DLLS DIFFER: the run laid {dlls_text(run_dlls)}; the stored client {c} '
+                      f'ran {dlls_text(stored)} (its manifest\'s client.dlls)')
         used.add((c, e, s))
         superseded = []
         ents = run_entries(d, name, superseded)
@@ -3937,7 +4007,9 @@ def verify_exact_run(args):
           'the baseline'
           + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
           + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
-          + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else ''))
+          + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
+          + (f'; DLLS DIFFER from stored client(s) {", ".join(c for c, v in dll_told.items() if v)} (above)'
+             if any(dll_told.values()) else ''))
     return 1 if bad or (missed and args.set) else 0
 
 

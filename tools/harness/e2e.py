@@ -991,6 +991,11 @@ class GateRows:
         self.log.close()
 
 
+# the DLLs the run's sessions laid over their instances from beside the exe (clientrun.Inst.exe_dlls: what prepare
+# copied, [] without an instance): e2e's --manifest names them
+RUN_EXE_DLLS = []
+
+
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
     def __init__(self, files, clock=time.time, log=None, window=4096, frame=None, roots=()):
@@ -1323,9 +1328,12 @@ class Session:
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
                       f'restored={len(restore_info["restored"])}, deleted={len(restore_info["deleted"])}')
+        if restore_info and restore_info.get('overlay_lifted'):
+            self.note(f'exe DLLs of the last run lifted off the instance: {", ".join(restore_info["overlay_lifted"])}')
         if self.inst.exe_dlls:
-            self.note('exe DLLs (copied from beside the exe): '
+            self.note('exe DLLs (laid over the instance\'s release folder from beside the exe): '
                       + ', '.join(f'{d["file"]} {d["sha256"]}' for d in self.inst.exe_dlls))
+        RUN_EXE_DLLS.extend(d for d in self.inst.exe_dlls if d not in RUN_EXE_DLLS)
         # 'tutorial: fresh': TutorialManagerClass::Read_Completed_File (0x6AD4B0) marks every character-creation
         # tutorial step completed (ClassSelectionIntro ... ShipCreationGeometry ... ChooseShard) while tutorial.dat
         # exists, so none of their voice lines play; without it the client runs as on a first start. Only the
@@ -3589,9 +3597,8 @@ def main(argv=None):
     bad = sum(verdict(res) in ('FAIL', 'XPASS') for res in results)
     if args.manifest:
         with open(args.manifest, 'w', encoding='utf-8') as f:
-            import clientrun
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
-                       'exe_dlls': clientrun.exe_dll_record(args.exe, bool(args.retail)) if args.exe else [],
+                       'exe_dlls': RUN_EXE_DLLS,
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
                                      for r in results]}, f, indent=1)

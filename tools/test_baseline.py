@@ -1776,6 +1776,25 @@ class StaleGuard(unittest.TestCase):
         self.log()
         self.assertEqual(baseline.run_exe([self.run]), (self.exe, False))
 
+    def test_run_dlls_from_log_and_guard(self):
+        import clientrun
+        self.log()
+        with open(os.path.join(self.run, 'e2e.log'), 'a') as f:
+            f.write("23:17:00 exe DLLs (laid over the instance's release folder from beside the exe): enb_vfs.dll "
+                    + 'a' * 64 + '\n')
+        dlls = baseline.run_exe_dlls([self.run])
+        self.assertEqual(dlls, [{'file': 'enb_vfs.dll', 'sha256': 'a' * 64}])
+        exe, ret = baseline.run_exe([self.run])
+        lines = []
+        with mock.patch.object(clientrun, 'exe_dll_record', return_value=dlls):
+            self.assertTrue(baseline.build_guard(exe, ret, False, times=[], out=lines.append, run_dlls=dlls))
+        self.assertIn('DLLs enb_vfs.dll aaaaaaaaaaaa', lines[-1])
+        lines = []
+        with mock.patch.object(clientrun, 'exe_dll_record', return_value=[{'file': 'enb_vfs.dll', 'sha256': 'b' * 64}]):
+            self.assertFalse(baseline.build_guard(exe, ret, False, times=[], out=lines.append, run_dlls=dlls))
+            self.assertTrue(baseline.build_guard(exe, ret, True, times=[], out=lines.append, run_dlls=dlls))
+        self.assertTrue(lines[0].startswith("STALE BUILD: the DLLs beside the exe are not the run's"))
+
     def test_stale_fails_first_line(self):
         ok, lines = self.guard([1_000_300, 1_000_200, 999_000])
         self.assertFalse(ok)
@@ -2268,6 +2287,34 @@ class CaptureExe(unittest.TestCase):
         self.write(os.path.join('bin', 'd3d8.dll'), b'proxy')
         self.assertEqual(baseline.capture_client(self.exe)[3]['dlls'],
                          [{'file': 'enb_vfs.dll', 'sha256': baseline.sha256_file(v)}])
+
+    def test_client_id_names_the_dlls(self):
+        """no DLL: '<kind>-<sha8 of the exe>' as ever; with DLLs the id moves with each DLL's bytes (the exe kept)"""
+        sha = baseline.sha256_file(self.exe)
+        self.assertEqual(baseline.capture_client(self.exe)[0], f'next-transitional-{sha[:8]}')
+        self.write(os.path.join('bin', 'enb_vfs.dll'), b'VFS1')
+        one = baseline.capture_client(self.exe)[0]
+        self.assertNotEqual(one, f'next-transitional-{sha[:8]}')
+        self.write(os.path.join('bin', 'enb_vfs.dll'), b'VFS2')
+        two = baseline.capture_client(self.exe)[0]
+        self.assertNotEqual(one, two)
+        self.assertTrue(two.startswith('next-transitional-') and len(two) == len('next-transitional-') + 8)
+        dlls = baseline.capture_client(self.exe)[3]['dlls']
+        self.assertEqual(two, 'next-transitional-' + baseline.client_id_hash(sha, dlls)[:8])
+        self.assertEqual(baseline.client_id_hash(sha, []), sha)
+        # name order and the name's case do not matter
+        a = [{'file': 'B.dll', 'sha256': '2'}, {'file': 'a.dll', 'sha256': '1'}]
+        self.assertEqual(baseline.client_id_hash(sha, a), baseline.client_id_hash(sha, [{'file': 'A.DLL', 'sha256': '1'},
+                                                                                     {'file': 'b.dll', 'sha256': '2'}]))
+
+    def test_stored_client_dlls(self):
+        d = os.path.join(self.tmp.name, 'store', 'set')
+        for run, dlls in (('20260101-000000', None), ('20260102-000000', [{'file': 'z.dll', 'sha256': 'b'},
+                                                                         {'file': 'a.dll', 'sha256': 'a'}])):
+            os.makedirs(os.path.join(d, run))
+            with open(os.path.join(d, run, 'manifest.json'), 'w') as f:
+                json.dump({'client': dict({'name': 'x'}, **({'dlls': dlls} if dlls else {}))}, f)
+        self.assertEqual([x['file'] for x in baseline.stored_client_dlls(d)], ['a.dll', 'z.dll'])
 
     def test_refused(self):
         other = self.write(os.path.join('bin', 'something.exe'), b'MZ')

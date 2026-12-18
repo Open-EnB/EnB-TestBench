@@ -331,8 +331,7 @@ class Inst:
         need_snapshot = False
         self.stale_killed = self.kill_stale() if self.name else []
         self.exe_dlls = []
-        self._dll_plan = exe_dlls(self.src_exe, self.retail)
-        self._dll_prev = self._copied_dlls() if self.name else []
+        lifted = self._lift_overlay() if self.name else []
         if self.name:
             manifest = self._manifest_path()
             if restore and os.path.isfile(manifest):
@@ -348,7 +347,6 @@ class Inst:
                 if f.lower() not in skip and os.path.isfile(os.path.join(self.source, f)):
                     self._copy(os.path.join(self.source, f), os.path.join(self.dir, f))
         self._copy(self.src_exe, self.exe)
-        self._exe_dlls(info)
         if self.name and not self.retail:
             self._own_mutex()
         if not self.retail:
@@ -365,6 +363,8 @@ class Inst:
         if need_snapshot:
             self._take_pristine()
             info['snapshot'] = True
+        info['overlay'] = self._lay_overlay()             # after the snapshot: never part of it
+        info['overlay_lifted'] = lifted
         self.last_restore = info
         return info
 
@@ -376,46 +376,51 @@ class Inst:
         except (OSError, ValueError, AttributeError):
             return []
 
-    def _exe_dlls(self, info):
-        """A non-retail build's own DLLs (exe_dlls) into the instance beside its client.exe, recorded in exe_dlls and
-        in EXE_DLLS_FILE. They are run binaries like the exe: managed (_managed), so the pristine snapshot never holds
-        them and its restore neither restores nor deletes them; one an earlier prepare copied that this exe does not
-        bring is removed here, restore or not (put back from the release folder when that has a file of the name),
-        so a later run of another exe, or of retail, never inherits it (info['deleted'] names it). Without an
-        instance nothing is copied into the shared release folder: said, and the run goes on without them."""
-        dlls = self._dll_plan
+    def _lift_overlay(self):
+        """Before the restore: the last prepare's overlay (EXE_DLLS_FILE) taken off, so the instance's release folder
+        is again what its pristine snapshot describes: a DLL that shadowed a release folder's file gets that file
+        back (copied as the setup copies it, so the restore finds it unchanged), any other is removed, and the record
+        goes. Returns the names lifted (reported as the overlay's, never as restored or deleted)."""
+        names = self._copied_dlls()
+        for n in names:
+            here, there = os.path.join(self.dir, n), os.path.join(self.source, n)
+            if os.path.isfile(there):
+                shutil.copy2(there, here)
+            elif os.path.isfile(here):
+                _remove_file(here)
+        marker = os.path.join(self.base, self.EXE_DLLS_FILE)
+        if os.path.exists(marker):
+            os.remove(marker)
+        return names
+
+    def _lay_overlay(self):
+        """After the snapshot: a non-retail build's own DLLs (exe_dlls) laid over the instance's release folder beside
+        its client.exe, a release folder's file of the same name (binkw32.dll, ...) shadowed for this run only;
+        recorded in exe_dlls and in EXE_DLLS_FILE, which the next prepare lifts before its restore (_lift_overlay). So
+        the pristine snapshot always describes the release folder without any exe DLL, and its restore never sees one.
+        Without an instance nothing is copied into the shared release folder: said, and the run goes on without
+        them. Returns the names laid."""
+        dlls = exe_dlls(self.src_exe, self.retail)
         if not self.name:
             if dlls:
                 print(f'{", ".join(os.path.basename(p) for p in dlls)} beside {self.src_exe}: not copied (no --instance: '
                       'the shared release folder is not changed)', flush=True)
-            return
-        now = {os.path.basename(p).lower() for p in dlls}
-        for n in self._dll_prev:
-            if n.lower() in now:
-                continue
-            here, there = os.path.join(self.dir, n), os.path.join(self.source, n)
-            if os.path.isfile(there):
-                shutil.copy2(there, here)                    # the release folder's own file of that name
-                info['restored'].append('release/' + n)
-            elif os.path.isfile(here):
-                _remove_file(here)
-                info['deleted'].append('release/' + n)
-        for p in dlls:
-            self._copy(p, os.path.join(self.dir, os.path.basename(p)))
-            self.exe_dlls.append({'file': os.path.basename(p), 'sha256': _sha256_file(p)})
+            return []
+        if not dlls:
+            return []
         marker = os.path.join(self.base, self.EXE_DLLS_FILE)
-        if dlls:
-            with open(marker, 'w', encoding='utf-8', newline='\n') as f:
-                json.dump({'exe': self.src_exe, 'dlls': [os.path.basename(p) for p in dlls]}, f)
-        elif os.path.exists(marker):
-            os.remove(marker)
+        with open(marker, 'w', encoding='utf-8', newline='\n') as f:      # first: a run killed mid-copy is lifted too
+            json.dump({'exe': self.src_exe, 'dlls': [os.path.basename(p) for p in dlls]}, f)
+        for p in dlls:
+            shutil.copy2(p, os.path.join(self.dir, os.path.basename(p)))
+            self.exe_dlls.append({'file': os.path.basename(p), 'sha256': _sha256_file(p)})
+        return [os.path.basename(p) for p in dlls]
 
     def _managed(self):
         """The instance paths (base-relative, lower case) that are the run's binaries, not its files: out of the
-        pristine snapshot and its restore: the exe, its map, the proxy, and the DLLs copied from beside an exe, this
-        prepare's and the last one's (with their record, EXE_DLLS_FILE)."""
-        names = [os.path.basename(p) for p in getattr(self, '_dll_plan', [])] + list(getattr(self, '_dll_prev', []))
-        return self.MANAGED_REL | {self.EXE_DLLS_FILE} | {'release/' + n.lower() for n in names}
+        pristine snapshot and its restore: MANAGED_REL and the exe-DLL overlay's record (EXE_DLLS_FILE). The overlay's
+        DLLs themselves are never there when the snapshot is taken or restored (_lift_overlay, _lay_overlay)."""
+        return self.MANAGED_REL | {self.EXE_DLLS_FILE}
 
     def _reset_untracked_instance(self):
         """If an instance directory already exists without a pristine snapshot, clear owned Data subtrees and
