@@ -333,7 +333,8 @@ def main(argv=None):
             nx = re.compile(new)
             for r in runs:
                 fa = {f for f, _, t in orig[r] if t.startswith('CreateFileA(') and rx.search(t)}
-                fb = {f for f, _, t in trans[r] if nx.search(t)}
+                # what e2e matches: a binding (b) run's own logged lines, else the derivation
+                fb = {f for f, _, t in ev[r] if nx.search(t)}
                 if not fa and not fb:
                     continue
                 if fa == fb:
@@ -341,7 +342,8 @@ def main(argv=None):
                 else:
                     differ.append(f'{os.path.relpath(r, args.store)}: only old {sorted(fa - fb)[:5]} only new {sorted(fb - fa)[:5]}')
         held = len(pats.get(new, ())) if new else 0
-        other = sum(1 for r in runs for _, _, t in orig[r] if not t.startswith('CreateFileA(') and rx.search(t))
+        other = sum(1 for r in runs if origin[r] != 'logged' for _, _, t in orig[r]
+                    if not t.startswith('CreateFileA(') and rx.search(t))
         print(f'  {steps:2} steps  {pat!r} -> {new!r}: runs with matches {len(hits)}, same frames {same}, '
               f'differ {len(differ)}; steps holding the rewrite {held}'
               + (f', also matches {other} non-CreateFileA lines' if other else ''))
