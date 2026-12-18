@@ -252,6 +252,32 @@ def window_tag(exe, ea=False):
     return found.pop() if len(found) == 1 else None
 
 
+# beside a build's exe, DLLs the harness never takes from there: its own proxies win (d3d8.dll: use_proxy; Mss32.dll:
+# the audio log, with the real one renamed mss32r.dll)
+EXE_DLL_SKIP = ('d3d8.dll', 'mss32.dll', 'mss32r.dll')
+
+
+def exe_dlls(exe, retail=False):
+    """The DLLs a non-retail build brings beside its exe (EnB-Next's VFS bridge enb_vfs.dll, ...): every *.dll in the
+    exe's folder but EXE_DLL_SKIP, sorted by name; [] for retail (or an exe that runs as retail), which takes its DLLs
+    from the release folder only."""
+    if retail or not exe or runs_as_retail(exe):
+        return []
+    d = os.path.dirname(os.path.abspath(exe))
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    return sorted((os.path.join(d, n) for n in names
+                   if n.lower().endswith('.dll') and n.lower() not in EXE_DLL_SKIP and os.path.isfile(os.path.join(d, n))),
+                  key=lambda p: os.path.basename(p).lower())
+
+
+def exe_dll_record(exe, retail=False):
+    """[{'file', 'sha256'}] of exe_dlls: what a run's manifest names beside the exe's own hash."""
+    return [{'file': os.path.basename(p), 'sha256': _sha256_file(p)} for p in exe_dlls(exe, retail)]
+
+
 class Inst:
     """Where a run happens: the release folder, or CLIENT_DATA_ROOT\\inst\\NAME\\release filled from it."""
     def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None):
@@ -270,6 +296,7 @@ class Inst:
         self.det_switches = None    # use_proxy under the virtual clock: what it set (one log line)
         self.mutex_name = None      # this launch's mutex name (own_mutex)
         self.stale_killed = []      # prepare(): clients of this instance found running and killed
+        self.exe_dlls = []          # prepare(): [{'file', 'sha256'}] of the DLLs copied from beside src_exe
         # --retail --exe PATH: PATH run as retail is (the exact image: the terms dialog, no stubs.log); the exact
         # image, ours by default (D326), always runs so
         self.src_exe = (exe or RETAIL) if retail else (exe or CLIENT_EXE)
@@ -291,6 +318,7 @@ class Inst:
         return window_tag(self.src_exe, self.ea)
 
     MANAGED_REL = {'release/client.exe', 'release/client.map', 'release/d3d8.dll'}
+    EXE_DLLS_FILE = '.exe_dlls.json'    # in the instance's base: the DLLs the last prepare copied from beside its exe
 
     def _manifest_path(self):
         return os.path.join(self.pristine, 'manifest.json')
@@ -302,6 +330,8 @@ class Inst:
         info = {'restored': [], 'deleted': [], 'snapshot': False}
         need_snapshot = False
         self.stale_killed = self.kill_stale() if self.name else []
+        self.exe_dlls = []
+        lifted = self._lift_overlay() if self.name else []
         if self.name:
             manifest = self._manifest_path()
             if restore and os.path.isfile(manifest):
@@ -333,8 +363,64 @@ class Inst:
         if need_snapshot:
             self._take_pristine()
             info['snapshot'] = True
+        info['overlay'] = self._lay_overlay()             # after the snapshot: never part of it
+        info['overlay_lifted'] = lifted
         self.last_restore = info
         return info
+
+    def _copied_dlls(self):
+        """The names of the DLLs the instance's last prepare copied from beside its exe (EXE_DLLS_FILE), [] for none."""
+        try:
+            with open(os.path.join(self.base, self.EXE_DLLS_FILE), encoding='utf-8') as f:
+                return [str(n) for n in json.load(f).get('dlls', [])]
+        except (OSError, ValueError, AttributeError):
+            return []
+
+    def _lift_overlay(self):
+        """Before the restore: the last prepare's overlay (EXE_DLLS_FILE) taken off, so the instance's release folder
+        is again what its pristine snapshot describes: a DLL that shadowed a release folder's file gets that file
+        back (copied as the setup copies it, so the restore finds it unchanged), any other is removed, and the record
+        goes. Returns the names lifted (reported as the overlay's, never as restored or deleted)."""
+        names = self._copied_dlls()
+        for n in names:
+            here, there = os.path.join(self.dir, n), os.path.join(self.source, n)
+            if os.path.isfile(there):
+                _copy_pristine_file(there, here)
+            elif os.path.isfile(here):
+                _remove_file(here)
+        marker = os.path.join(self.base, self.EXE_DLLS_FILE)
+        if os.path.exists(marker):
+            os.remove(marker)
+        return names
+
+    def _lay_overlay(self):
+        """After the snapshot: a non-retail build's own DLLs (exe_dlls) laid over the instance's release folder beside
+        its client.exe, a release folder's file of the same name (binkw32.dll, ...) shadowed for this run only;
+        recorded in exe_dlls and in EXE_DLLS_FILE, which the next prepare lifts before its restore (_lift_overlay). So
+        the pristine snapshot always describes the release folder without any exe DLL, and its restore never sees one.
+        Without an instance nothing is copied into the shared release folder: said, and the run goes on without
+        them. Returns the names laid."""
+        dlls = exe_dlls(self.src_exe, self.retail)
+        if not self.name:
+            if dlls:
+                print(f'{", ".join(os.path.basename(p) for p in dlls)} beside {self.src_exe}: not copied (no --instance: '
+                      'the shared release folder is not changed)', flush=True)
+            return []
+        if not dlls:
+            return []
+        marker = os.path.join(self.base, self.EXE_DLLS_FILE)
+        with open(marker, 'w', encoding='utf-8', newline='\n') as f:      # first: a run killed mid-copy is lifted too
+            json.dump({'exe': self.src_exe, 'dlls': [os.path.basename(p) for p in dlls]}, f)
+        for p in dlls:
+            _copy_pristine_file(p, os.path.join(self.dir, os.path.basename(p)))
+            self.exe_dlls.append({'file': os.path.basename(p), 'sha256': _sha256_file(p)})
+        return [os.path.basename(p) for p in dlls]
+
+    def _managed(self):
+        """The instance paths (base-relative, lower case) that are the run's binaries, not its files: out of the
+        pristine snapshot and its restore: MANAGED_REL and the exe-DLL overlay's record (EXE_DLLS_FILE). The overlay's
+        DLLs themselves are never there when the snapshot is taken or restored (_lift_overlay, _lay_overlay)."""
+        return self.MANAGED_REL | {self.EXE_DLLS_FILE}
 
     def _reset_untracked_instance(self):
         """If an instance directory already exists without a pristine snapshot, clear owned Data subtrees and
@@ -368,7 +454,7 @@ class Inst:
                 full = os.path.join(dirpath, fn)
                 rel = os.path.relpath(full, self.base).replace('\\', '/')
                 k = rel.lower()
-                if k in self.MANAGED_REL:
+                if k in self._managed():
                     continue
                 dst = os.path.join(files_dir, rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -398,7 +484,7 @@ class Inst:
                 full = os.path.join(dirpath, fn)
                 rel = os.path.relpath(full, self.base).replace('\\', '/')
                 k = rel.lower()
-                if k in self.MANAGED_REL:
+                if k in self._managed():
                     continue
                 seen.add(k)
                 if k not in m_files:

@@ -991,6 +991,11 @@ class GateRows:
         self.log.close()
 
 
+# the DLLs the run's sessions laid over their instances from beside the exe (clientrun.Inst.exe_dlls: what prepare
+# copied, [] without an instance): e2e's --manifest names them
+RUN_EXE_DLLS = []
+
+
 class Events:
     """Lines of several growing files, in the order they were read, each (seconds since start, source, text)."""
     def __init__(self, files, clock=time.time, log=None, window=4096, frame=None, roots=()):
@@ -1323,6 +1328,12 @@ class Session:
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
                       f'restored={len(restore_info["restored"])}, deleted={len(restore_info["deleted"])}')
+        if restore_info and restore_info.get('overlay_lifted'):
+            self.note(f'exe DLLs of the last run lifted off the instance: {", ".join(restore_info["overlay_lifted"])}')
+        if self.inst.exe_dlls:
+            self.note('exe DLLs (laid over the instance\'s release folder from beside the exe): '
+                      + ', '.join(f'{d["file"]} {d["sha256"]}' for d in self.inst.exe_dlls))
+        RUN_EXE_DLLS.extend(d for d in self.inst.exe_dlls if d not in RUN_EXE_DLLS)
         # 'tutorial: fresh': TutorialManagerClass::Read_Completed_File (0x6AD4B0) marks every character-creation
         # tutorial step completed (ClassSelectionIntro ... ShipCreationGeometry ... ChooseShard) while tutorial.dat
         # exists, so none of their voice lines play; without it the client runs as on a first start. Only the
@@ -3459,6 +3470,7 @@ def gadgets_command(args):
 
 
 def main(argv=None):
+    del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')
@@ -3587,6 +3599,7 @@ def main(argv=None):
     if args.manifest:
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
+                       'exe_dlls': RUN_EXE_DLLS,
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
                                      for r in results]}, f, indent=1)

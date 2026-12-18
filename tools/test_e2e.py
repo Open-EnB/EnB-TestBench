@@ -193,6 +193,17 @@ class ParserTest(unittest.TestCase):
             e2e.load_gadgets(p)
 
 
+class RunExeDllsTest(unittest.TestCase):
+    def test_reset_at_each_main(self):
+        """the --manifest's exe_dlls are the run's own: main() starts them over"""
+        import contextlib
+        import io
+        e2e.RUN_EXE_DLLS.append({'file': 'stale.dll', 'sha256': '0' * 64})
+        with contextlib.redirect_stdout(io.StringIO()):
+            e2e.main(['list'])
+        self.assertEqual(e2e.RUN_EXE_DLLS, [])
+
+
 class EventsTest(unittest.TestCase):
     def test_tail_two_growing_files(self):
         d = tempfile.mkdtemp()

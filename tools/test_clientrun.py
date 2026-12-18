@@ -121,7 +121,7 @@ class InstPristineTest(unittest.TestCase):
         _touch(enb_log, b'kept log\n')
 
         info = inst.prepare(restore=False)
-        self.assertEqual(info, {'restored': [], 'deleted': [], 'snapshot': False})
+        self.assertEqual(info, {'restored': [], 'deleted': [], 'snapshot': False, 'overlay': [], 'overlay_lifted': []})
         self.assertEqual(_read(auth_ini), b'Auth=dirty\n')
         self.assertTrue(os.path.exists(enb_log))
 
@@ -154,6 +154,119 @@ class InstPristineTest(unittest.TestCase):
         self.cp.clean('t5')
         self.assertFalse(os.path.exists(inst.base))
         self.assertTrue(os.path.isfile(os.path.join(self.data, 'client', 'art', 'shared.mix')))
+
+    def build(self, folder, dlls):
+        """A non-retail build's exe (EnB-Next's name) with DLLs beside it."""
+        exe = os.path.join(self.tmp.name, folder, 'enb_transitional_client.exe')
+        _touch(exe, b'MZ_BUILD_' + folder.encode(), 1700000020)
+        for n, data in dlls.items():
+            _touch(os.path.join(os.path.dirname(exe), n), data, 1700000021)
+        return exe
+
+    def pristine_files(self, inst):
+        import json
+        with open(os.path.join(inst.pristine, 'manifest.json'), encoding='utf-8') as f:
+            return json.load(f)['files']
+
+    def test_exe_dlls_laid_recorded_and_not_inherited(self):
+        exe = self.build('b1', {'enb_vfs.dll': b'VFS1', 'd3d8.dll': b'NOT_THE_PROXY', 'MSS32.DLL': b'NO',
+                                'mss32r.dll': b'NO', 'notes.txt': b'not a dll'})
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None):
+            inst = self.cp.Inst('d1', exe=exe)
+            info = inst.prepare()
+            self.assertTrue(info['snapshot'])
+            self.assertEqual(info['overlay'], ['enb_vfs.dll'])
+            self.assertEqual(_read(os.path.join(inst.dir, 'enb_vfs.dll')), b'VFS1')
+            self.assertEqual(inst.exe_dlls, [{'file': 'enb_vfs.dll', 'sha256': self.cp._sha256_file(
+                os.path.join(os.path.dirname(exe), 'enb_vfs.dll'))}])
+            self.assertEqual(self.cp.exe_dll_record(exe), inst.exe_dlls)
+            # the proxies and the release folder's Mss32.dll win; other files beside the exe are not copied
+            self.assertFalse(os.path.exists(os.path.join(inst.dir, 'd3d8.dll')))
+            self.assertEqual(_read(os.path.join(inst.dir, 'Mss32.dll')), b'MSS')
+            self.assertFalse(os.path.exists(os.path.join(inst.dir, 'notes.txt')))
+            files = self.pristine_files(inst)
+            self.assertNotIn('release/enb_vfs.dll', files)
+            self.assertNotIn('.exe_dlls.json', files)
+            # another build of the same instance: its own DLL, the first one's lifted (not 'deleted')
+            exe2 = self.build('b2', {'enb_other.dll': b'OTHER'})
+            info2 = self.cp.Inst('d1', exe=exe2).prepare()
+            self.assertEqual((info2['restored'], info2['deleted']), ([], []))
+            self.assertEqual((info2['overlay_lifted'], info2['overlay']), (['enb_vfs.dll'], ['enb_other.dll']))
+            self.assertFalse(os.path.exists(os.path.join(inst.dir, 'enb_vfs.dll')))
+            self.assertEqual(_read(os.path.join(inst.dir, 'enb_other.dll')), b'OTHER')
+        # retail in that instance: no build DLL left, nothing recorded
+        inst3 = self.cp.Inst('d1', retail=True)
+        info3 = inst3.prepare()
+        self.assertEqual((info3['restored'], info3['deleted'], info3['overlay'], info3['overlay_lifted']),
+                         ([], [], [], ['enb_other.dll']))
+        self.assertEqual(inst3.exe_dlls, [])
+        self.assertEqual(sorted(f for f in os.listdir(inst3.dir) if f.lower().endswith('.dll')), ['Mss32.dll'])
+
+    def test_shadowing_dll_overlay(self):
+        """an exe DLL with a release file's name (binkw32.dll) is laid over it after the snapshot and lifted before
+        the restore: the snapshot holds the release file, never the DLL; no switch reports a false restore or
+        deletion; with restore, through exe with DLL, exe without, retail, and back"""
+        _touch(os.path.join(self.rel, 'binkw32.dll'), b'RELEASE_BINK', 1700000030)
+        with_dll = self.build('s1', {'binkw32.dll': b'BUILD_BINK', 'enb_vfs.dll': b'VFS'})
+        without = self.build('s2', {})
+        bink = None
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None):
+            for step, (kw, want_bink, want_overlay, want_lifted) in enumerate((
+                    (dict(exe=with_dll), b'BUILD_BINK', ['binkw32.dll', 'enb_vfs.dll'], []),   # snapshot taken here
+                    (dict(exe=with_dll), b'BUILD_BINK', ['binkw32.dll', 'enb_vfs.dll'], ['binkw32.dll', 'enb_vfs.dll']),
+                    (dict(exe=without), b'RELEASE_BINK', [], ['binkw32.dll', 'enb_vfs.dll']),
+                    (dict(retail=True), b'RELEASE_BINK', [], []),
+                    (dict(exe=with_dll), b'BUILD_BINK', ['binkw32.dll', 'enb_vfs.dll'], []),
+                    (dict(retail=True), b'RELEASE_BINK', [], ['binkw32.dll', 'enb_vfs.dll']))):
+                inst = self.cp.Inst('s', **kw)
+                info = inst.prepare(restore=True)
+                bink = os.path.join(inst.dir, 'binkw32.dll')
+                self.assertEqual(info['snapshot'], step == 0, step)
+                self.assertEqual((info['restored'], info['deleted']), ([], []), step)
+                self.assertEqual((info['overlay'], info['overlay_lifted']), (want_overlay, want_lifted), step)
+                self.assertEqual(_read(bink), want_bink, step)
+                self.assertEqual(os.path.exists(os.path.join(inst.dir, 'enb_vfs.dll')), bool(want_overlay), step)
+                files = self.pristine_files(inst)
+                self.assertEqual(files['release/binkw32.dll']['sha256'],
+                                 self.cp._sha256_file(os.path.join(self.rel, 'binkw32.dll')), step)
+                self.assertNotIn('release/enb_vfs.dll', files, step)
+            # a session that changed the release file the overlay shadows: the restore still puts back the release's
+            _touch(bink, b'SESSION_WROTE')
+            info = self.cp.Inst('s', exe=without).prepare(restore=True)
+            self.assertEqual(info['restored'], ['release/binkw32.dll'])
+            self.assertEqual(_read(bink), b'RELEASE_BINK')
+
+    def test_overlay_lifted_without_restore(self):
+        _touch(os.path.join(self.rel, 'binkw32.dll'), b'RELEASE_BINK', 1700000030)
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None):
+            inst = self.cp.Inst('n', exe=self.build('n1', {'binkw32.dll': b'BUILD_BINK', 'enb_vfs.dll': b'VFS'}))
+            inst.prepare()
+            info = self.cp.Inst('n', exe=self.build('n2', {})).prepare(restore=False)
+        self.assertEqual(info['overlay_lifted'], ['binkw32.dll', 'enb_vfs.dll'])
+        self.assertEqual(_read(os.path.join(inst.dir, 'binkw32.dll')), b'RELEASE_BINK')
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'enb_vfs.dll')))
+        self.assertFalse(os.path.exists(os.path.join(inst.base, '.exe_dlls.json')))
+
+    def test_retail_and_exact_image_take_no_exe_dlls(self):
+        _touch(os.path.join(os.path.dirname(self.exe_a), 'enb_vfs.dll'), b'VFS')
+        self.assertEqual(self.cp.exe_dlls(self.exe_a, retail=True), [])
+        exact = os.path.join(self.tmp.name, 'exact', 'client-exact.exe')
+        _touch(exact, b'MZ_EXACT')
+        _touch(os.path.join(self.tmp.name, 'exact', 'x.dll'), b'X')
+        self.assertEqual(self.cp.exe_dlls(exact), [])
+        inst = self.cp.Inst('d2', retail=True)
+        inst.prepare()
+        self.assertEqual(inst.exe_dlls, [])
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'enb_vfs.dll')))
+
+    def test_no_instance_copies_nothing_into_release(self):
+        exe = self.build('b3', {'enb_vfs.dll': b'VFS'})
+        inst = self.cp.Inst(None, exe=exe)
+        with mock.patch.object(self.cp.Inst, '_own_mutex', lambda self: None), \
+                mock.patch('sys.stdout') as out:
+            inst.prepare()
+        self.assertEqual(inst.exe_dlls, [])
+        self.assertFalse(os.path.exists(os.path.join(self.rel, 'enb_vfs.dll')))
 
 
 class WindowTagTest(unittest.TestCase):
