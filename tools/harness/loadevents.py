@@ -40,7 +40,8 @@ SRC and TAG: paths are normalised (`art\\..\\X` is `X`) and relative to the exe 
 an absolute path under the run's exe folder or data root (its instance's release and Data, run_roots) takes
 that root's tag with the path relative to it (`C:\\...\\release\\rfull.txt` is `exe:rfull.txt`; an archive under the
 data root is an archive like `..\\data\\client\\mixfiles\\X.mix`): SRC does not depend on how the caller spelled
-the path, NAME stays the string as opened. `abs:` is the fallback for anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
+the path, NAME stays the string as opened (and, absolute, is reported: `!abs`, O-EVT-1). `abs:` is the fallback for
+anything else and is always reported (`!abs`). SIZE is decimal bytes, HASH FNV-1a 64 over
 the resource's whole content, 16 lowercase hex, computed offline from the game data (machine.py client_data: Data
 and release), never from the run: `?` `?` when the content is not there (and with --no-content). A write is one per
 open with W or RW access.
@@ -74,7 +75,8 @@ translated probes (`translated`), its own logged lines (`logged`), or `auto`, by
 holds any `load: ` or `write: ` line is binding (b), its logged lines are used and its CreateFileA lines neither
 compared nor derived; any other run is translated (contract 1.2 appendix A, O-EVT-3). The exit status
 is 1 when a frame differs or a run has an anomaly (a `!` class), but `!abs` (INFO_ANOMALIES): every `abs:` SRC or
-TARGET, derived or logged, is reported and compared by its last component (O-EVT-1).
+TARGET and every absolute NAME (under a known root too), derived or logged, is reported and compared by its last
+component (O-EVT-1).
 """
 import argparse
 import collections
@@ -102,8 +104,10 @@ DATA_ROOT = '..\\data\\'
 CREATOR = '\\character and starship creator\\'
 WRITABLE = ('data:client\\output\\', 'creator:')
 REALTIME = ('t',)
-# `!` classes reported at every occurrence that do not by themselves fail a comparison: an `abs:` SRC or TARGET is
-# compared by its last component (contract 1.2 O-EVT-1: "every such occurrence is reported")
+# `!` classes reported at every occurrence that do not by themselves fail a comparison: an `abs:` SRC or TARGET, or an
+# absolute NAME (a direct open of a file named on the command line, under a known root or not), is compared by its last
+# component (contract 1.2 O-EVT-1: "such a NAME, an `abs:` SRC and an `abs:` TARGET ... every such occurrence is
+# reported")
 INFO_ANOMALIES = ('!abs',)
 INFO = ('mount', 'direct-ok', 'direct-missing', 'spans-frames', 'writable-content-unknown', 'logged')
 
@@ -459,7 +463,7 @@ def translate_lines(lines, content=None, report=None, logged='keep', roots=()):
                 unknown(line, src, (frame, kind))
         else:
             line = f'load: {name} = missing'
-        if src.startswith('abs:'):
+        if src.startswith('abs:') or ntpath.isabs(name):
             report.add('!abs', 0, line, (frame, kind))
         report.add('direct-ok' if ok else 'direct-missing', 1, line)
         out.append((pos, frame, kind, line))
@@ -563,12 +567,14 @@ def translate(stamps, content=None, report=None, logged='keep', roots=None):
 
 
 def abs_event(text):
-    """Is a load / write line one with an `abs:` SRC or TARGET (O-EVT-1: compared by its last component, every
-    occurrence reported; the translation's `!abs`)?"""
+    """Is a load / write line one with an `abs:` SRC or TARGET, or an absolute NAME (even under a known root, SRC
+    `exe:` or `data:`)? O-EVT-1: compared by its last component, every occurrence reported (the translation's `!abs`)."""
     e = parse_event(text)
     if e is None:
         return False
-    return (e['target'] if e['ev'] == 'write' else e['src'] or '').startswith('abs:')
+    if e['ev'] == 'write':
+        return e['target'].startswith('abs:')
+    return (e['src'] or '').startswith('abs:') or ntpath.isabs(e['name'])
 
 
 def logged_lines(lines, report=None):

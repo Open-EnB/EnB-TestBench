@@ -99,7 +99,17 @@ class TestTranslate(unittest.TestCase):
             'load: C:\\Inst\\release\\rfull.txt = ok exe:rfull.txt ? ?',
             'load: c:\\inst\\data\\common\\x_256.pgm = ok data:common\\x_256.pgm ? ?',
             'load: t.dds = ok mix:client\\mixfiles\\m.mix ? ?'])
-        self.assertEqual((rep.counts['mount'], rep.counts.get('!abs', 0)), (1, 0))
+        # each absolute NAME is reported (O-EVT-1), informational: its SRC is the root's all the same
+        self.assertEqual((rep.counts['mount'], rep.counts.get('!abs', 0)), (1, 2))
+        self.assertEqual([c for _, _, c, _ in rep.anomaly_list], ['!abs', '!abs'])
+        self.assertEqual(rep.anomalies(failing=True), {})
+        # a client's own lines alike: an absolute NAME under a known root, an abs: SRC, an abs: TARGET
+        rep = le.Report()
+        le.logged_lines([(3, None, 'load: C:\\Inst\\release\\rfull.txt = ok exe:rfull.txt ? ?'),
+                         (4, None, 'load: z.txt = ok abs:C:\\Other\\z.txt ? ?'),
+                         (5, None, 'write: abs:C:\\Other\\w.log = ok'),
+                         (6, None, 'load: a.ini = ok exe:a.ini ? ?')], rep)
+        self.assertEqual([(f, c) for f, _, c, _ in rep.anomaly_list], [(3, '!abs'), (4, '!abs'), (5, '!abs')])
 
     def test_fold_by_normalised_path(self):
         roots = [('exe', 'C:\\Inst\\release'), ('data', 'C:\\Inst\\Data')]
