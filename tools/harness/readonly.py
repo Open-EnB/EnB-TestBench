@@ -606,7 +606,7 @@ def lift_instance(instance, jdir=None, force=False, log=print, scan=True):
     if os.path.exists(jpath):
         entry, why = _load(jpath)
         if entry is None:
-            log(f'read-only: {jpath}: malformed ({why}): scanning the instance\'s folders')
+            log(f'read-only: {jpath}: malformed ({why})' + (": scanning the instance's folders" if scan else ''))
             found, problems = recover(instance, log=log) if scan else (False, [f'{jpath}: {why}'])
             if not problems:
                 os.remove(jpath)

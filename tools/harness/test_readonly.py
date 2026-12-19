@@ -55,12 +55,63 @@ def junction(link, target):
         raise RuntimeError(r.stdout + r.stderr)
 
 
+# How CPython 3.12.4+ makes tempfile.mkdtemp's folder on Windows (mode 0o700): a protected DACL without the
+# auto-inherited flag, so the ACEs its children get carry no ID flag and read as explicit (the GitHub runner's case)
+MKDTEMP_SDDL = 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)'
+
+
+def mkdir_with_sddl(path, sddl):
+    """CreateDirectoryW with the security descriptor sddl."""
+    import ctypes.wintypes as wt
+
+    class SA(ctypes.Structure):
+        _fields_ = [('nLength', wt.DWORD), ('lpSecurityDescriptor', ctypes.c_void_p), ('bInheritHandle', wt.BOOL)]
+    adv = ctypes.WinDLL('advapi32', use_last_error=True)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    k32.CreateDirectoryW.argtypes = [wt.LPCWSTR, ctypes.POINTER(SA)]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    sd = ctypes.c_void_p()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None):
+        raise OSError(ctypes.get_last_error(), 'ConvertStringSecurityDescriptorToSecurityDescriptorW')
+    try:
+        sa = SA(ctypes.sizeof(SA), sd, False)
+        if not k32.CreateDirectoryW(path, ctypes.byref(sa)):
+            raise OSError(ctypes.get_last_error(), 'CreateDirectoryW')
+    finally:
+        k32.LocalFree(sd)
+
+
+def explicit_children(top):
+    """The GitHub runner's state: every folder and file below top carrying explicit (non-inherited) allow ACEs for
+    SYSTEM, Administrators and OWNER RIGHTS, as its temp folders' children do."""
+    r = subprocess.run(['icacls', os.path.join(top, '*'), '/grant', '*S-1-5-18:(F)', '*S-1-5-32-544:(F)',
+                        '*S-1-3-4:(F)', '/T', '/C', '/Q'], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f'icacls /grant: {r.stdout}{r.stderr}')
+
+
+def reset_tree(top):
+    """Every ACL at and below top replaced by the one it inherits (icacls /reset): the fixture's folders and files
+    then carry no explicit ACE, whatever the temp folder's maker gave them. apply()'s precheck stays as strict."""
+    r = subprocess.run(['icacls', top, '/reset', '/T', '/C', '/Q'], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f'icacls /reset: {r.stdout}{r.stderr}')
+
+
 class Fixture(unittest.TestCase):
     """A tiny install: inst/release (an exe and a log), inst/Data/client/output (its own copy), and inst/Data/common, a
     junction to copy/common (the instance's data copy); shared/ stands for the shared data, never denied."""
 
+    EMULATE_MKDTEMP = False          # make the fixture's root as CPython 3.12.4+'s mkdtemp does (the runner's case)
+
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix='ro-fixture-')
+        if self.EMULATE_MKDTEMP:
+            self.tmp = os.path.join(tempfile.gettempdir(), f'ro-fixture-emu-{os.getpid()}-{id(self)}')
+            mkdir_with_sddl(self.tmp, MKDTEMP_SDDL)
+        else:
+            self.tmp = tempfile.mkdtemp(prefix='ro-fixture-')
         self.jdir = os.path.join(self.tmp, 'journal')
         self.inst = os.path.join(self.tmp, 'inst')
         self.rel = os.path.join(self.inst, 'release')
@@ -75,6 +126,16 @@ class Fixture(unittest.TestCase):
         junction(os.path.join(self.data, 'common'), os.path.join(self.copy, 'common'))
         self.sid = readonly.current_sid()
         self.out = io.StringIO()
+        if self.EMULATE_MKDTEMP:
+            explicit_children(self.tmp)
+            refused = readonly.precheck(self.rel, self.sid)       # the runner's refusal, reproduced
+            assert any('explicit ACE' in p for p in refused), refused
+        # a temp folder's children may carry explicit ACEs (the GitHub runner's): reset to inheritance, then the
+        # fixture must pass the precheck as it is, or the test is skipped, never passed
+        reset_tree(self.tmp)
+        problems = [p for r in (self.copy, self.rel, self.data, self.shared) for p in readonly.precheck(r, self.sid)]
+        if problems:
+            self.skipTest(f'the fixture cannot be made inherit-only here: {problems[:3]}')
 
     def tearDown(self):
         with redirect_stdout(io.StringIO()):
@@ -512,6 +573,7 @@ class TestRound2(Fixture):
     def test_prepare_refuses_a_live_owner_before_touching_anything(self):
         import clientrun
         jd = os.path.join(self.tmp, 'j2')
+        saved_env = os.environ.get('ENB_READONLY_JOURNAL')
         os.environ['ENB_READONLY_JOURNAL'] = jd
         try:
             inst = clientrun.Inst('rotest-live', sys.executable)
@@ -529,7 +591,10 @@ class TestRound2(Fixture):
             self.assertTrue(os.path.exists(roots_file))             # its user roots kept
             self.assertEqual(killed, [])                            # its client not killed
         finally:
-            del os.environ['ENB_READONLY_JOURNAL']
+            if saved_env is None:
+                os.environ.pop('ENB_READONLY_JOURNAL', None)
+            else:
+                os.environ['ENB_READONLY_JOURNAL'] = saved_env
 
     def test_lift_all_with_its_own_folder_never_scans_the_real_instances(self):
         os.makedirs(self.jdir, exist_ok=True)
@@ -818,6 +883,7 @@ class TestFlags(unittest.TestCase):
     def test_e2e_refuses_before_the_guard(self):
         import e2e
         jd = tempfile.mkdtemp(prefix='ro-j-')
+        saved_env = os.environ.get('ENB_READONLY_JOURNAL')
         try:
             os.environ['ENB_READONLY_JOURNAL'] = jd
             with redirect_stdout(io.StringIO()) as out:
@@ -826,7 +892,10 @@ class TestFlags(unittest.TestCase):
             self.assertIn('needs --testserver', out.getvalue())
             self.assertNotIn('lifted', out.getvalue())
         finally:
-            del os.environ['ENB_READONLY_JOURNAL']
+            if saved_env is None:
+                os.environ.pop('ENB_READONLY_JOURNAL', None)
+            else:
+                os.environ['ENB_READONLY_JOURNAL'] = saved_env
             shutil.rmtree(jd, ignore_errors=True)
         self.assertEqual(e2e.READONLY_RESULTS, [])
 
@@ -865,6 +934,32 @@ class TestRelink(unittest.TestCase):
             os.rmdir(link)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipUnless(WIN, 'Windows ACLs')
+class TestMkdtempLikeRoot(unittest.TestCase):
+    def test_the_runner_condition_is_reproduced_and_reset(self):
+        top = os.path.join(tempfile.gettempdir(), f'ro-emu-{os.getpid()}')
+        mkdir_with_sddl(top, MKDTEMP_SDDL)
+        try:
+            write(os.path.join(top, 'a', 'b.txt'))
+            explicit_children(top)
+            sid = readonly.current_sid()
+            self.assertTrue(any('explicit ACE' in p for p in readonly.precheck(top, sid)))   # the runner's refusal
+            reset_tree(top)
+            self.assertEqual(readonly.precheck(top, sid), [])
+        finally:
+            shutil.rmtree(top, ignore_errors=True)
+
+
+class TestFixtureProofOnMkdtempRoot(TestFixtureProof):
+    """The whole fixture proof again on the runner's state: a protected root as CPython 3.12.4+'s mkdtemp makes it,
+    every child with explicit allow ACEs; the fixture's reset must make it usable, the precheck unchanged."""
+    EMULATE_MKDTEMP = True
+
+
+class TestLiftPathsOnMkdtempRoot(TestLiftPaths):
+    EMULATE_MKDTEMP = True
 
 
 if __name__ == '__main__':
