@@ -169,11 +169,15 @@ class ExitReportTest(unittest.TestCase):
 
 
 class FakeClient:
-    """A Popen that has ended: poll() is its exit code."""
-    def __init__(self, code):
-        self.code = code
+    """A Popen that has ended: poll() is its exit code, after `late` polls that still say None (a client seen
+    ending before its exit code is readable)."""
+    def __init__(self, code, late=0):
+        self.code, self.late = code, late
 
     def poll(self):
+        if self.late:
+            self.late -= 1
+            return None
         return self.code
 
 
@@ -220,12 +224,24 @@ class SessionEarlyExitTest(unittest.TestCase):
             self.assertIn('EARLY EXIT: the client exited (exit code 73', log)
             self.assertIn(ExitReportTest.LINE, log)
 
+    def test_exit_code_read_once_the_client_has_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.session(tmp, 73, ExitReportTest.LINE + '\n')
+            s.client_proc = FakeClient(73, late=3)
+            try:
+                with mock.patch.object(e2e, '_alive', return_value=False):
+                    text = s.exit_report()
+            finally:
+                s.stderr_file.close()
+                s.elog.close()
+            self.assertTrue(text.startswith('the client exited (exit code 73: user folder setup failed)'), text)
+
     def test_server_gone_client_running(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = self.session(tmp, None, '')
             s.a = FakeServer(running=False)
             try:
-                with mock.patch.object(e2e, '_alive', return_value=True):
+                with mock.patch.object(e2e, '_alive', return_value=True), mock.patch.object(e2e, 'EXIT_SETTLE', 0.2):
                     self.assertFalse(s.alive())
                     text = s.exit_report()
             finally:

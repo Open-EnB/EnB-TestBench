@@ -1540,6 +1540,10 @@ class Session:
         EnB-Next U3a) and the client's stderr (contract 1.4 C-PRC-8: never a hang or a timeout). The whole stderr
         goes to e2e.log."""
         code = self.client_exit_code()
+        end = time.time() + EXIT_SETTLE
+        while code is None and time.time() < end:     # a client still ending (or a server that ended first)
+            time.sleep(0.05)
+            code = self.client_exit_code()
         if code is None and self.pid and _alive(self.pid):
             server = 'test server' if getattr(self.args, 'testserver', None) else 'antprox'
             text = f'the {server} exited (exit code {self.a.poll()}); the client still runs'
@@ -2667,6 +2671,9 @@ def _client_size(hwnd):
 
 def _has_tag_hook(ev):
     return ev.tag_hook or any(s == 'proxy' and 'tagged input read' in t for _, s, t in ev.lines)
+
+
+EXIT_SETTLE = 5.0       # exit_report: seconds a client seen ending gets for its exit code to be readable
 
 
 def _open_process(pid):
