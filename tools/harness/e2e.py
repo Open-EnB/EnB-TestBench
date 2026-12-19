@@ -1373,6 +1373,9 @@ class Session:
                                     self.creator_dir, restore, self.roots_pointer,
                                     os.environ.get(userroots.OVERRIDE) or None):
             self.note(line)
+        # the roots this launch set (only the harness's own values), for the output-files record at close (C4)
+        self.user_roots = (env.get('ENB_USER_ROOT'), env.get('ENB_TEMP_ROOT'))
+        self.no_restore = not restore
         if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
             detswitches.turn_on(env)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
@@ -2431,6 +2434,22 @@ class Session:
             ev.remove_listener(on_event)
             ev.flush_repeats()
 
+    def _record_outfiles(self):
+        """The output-files record (outfiles.py, test plan C4): what the client wrote under the per-user roots this
+        launch set, and what it wrote, changed or removed in the instance against its pristine snapshot, as
+        RUN\\outfiles.json with every file it lists (user, temp and instance) copied under RUN\\outfiles\\<root>\\.
+        After the client is gone and the harness's own DLLs are back; a failure is noted, never the run's."""
+        import outfiles
+        user, temp = getattr(self, 'user_roots', (None, None))
+        try:
+            got = outfiles.snapshot(self.out, user_root=user, temp_root=temp, instance_base=self.inst.base,
+                                    exe_dlls=[d['file'] for d in self.inst.exe_dlls],
+                                    no_restore=getattr(self, 'no_restore', False),
+                                    det=bool(getattr(self.args, 'det', False)))
+            self.note(outfiles.summary_line(got))
+        except Exception as e:      # noqa: BLE001: advisory, never fails the session
+            self.note(f'outfiles (C4): not recorded ({type(e).__name__}: {e})')
+
     def close(self):
         if self.track:
             self.track.stop()
@@ -2484,6 +2503,7 @@ class Session:
             self.sched.close()
         if os.path.exists(self.inst.log):
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
+        self._record_outfiles()
         for name in sorted(os.listdir(self.out)):
             if name.endswith('.bmp'):
                 import bmp2png
