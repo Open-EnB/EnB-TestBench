@@ -850,6 +850,19 @@ class TestNotVacuous(unittest.TestCase):
         self.assertFalse(readonly.dacl_protected('D:AI(A;ID;FA;;;SY)'))
         self.assertFalse(readonly.dacl_protected('O:PSD:AI(A;ID;FA;;;SY)'))
 
+    @unittest.skipUnless(WIN, 'SIDs')
+    def test_sddl_aliases_resolve(self):
+        # the GitHub runner's account is the built-in Administrator: icacls /save writes its SID as 'LA'
+        la = readonly.sid_of('LA')
+        self.assertTrue(la.startswith('S-1-5-21-') and la.endswith('-500'), la)
+        sddl = 'D:AI(D;OICI;DCLCRPDTCRSD;;;LA)(A;;FA;;;LA)(A;OICIID;FA;;;SY)'
+        self.assertEqual(len(readonly.deny_aces(sddl, la)), 1)
+        self.assertTrue(readonly.is_our_deny(readonly.deny_aces(sddl, la.lower())[0]))
+        self.assertEqual(len(readonly.explicit_allows(sddl, la)), 1)
+        self.assertEqual(readonly.sid_of('SY'), 'S-1-5-18')
+        self.assertEqual(readonly.sid_of('s-1-5-18'), 'S-1-5-18')
+        self.assertEqual(readonly.deny_aces(sddl, 'S-1-5-18'), [])
+
     def test_is_within_needs_a_separator(self):
         self.assertFalse(readonly.is_within(r'C:\x\ClientPOC_EA\inst\a', r'C:\x\ClientPOC'))
         self.assertTrue(readonly.is_within(r'C:\x\ClientPOC\inst\a', r'c:\X\clientpoc'))

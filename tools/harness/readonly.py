@@ -315,8 +315,40 @@ def dacl_protected(sddl):
     return 'P' in _dacl_part(sddl)[0]
 
 
+_SID_CACHE = {}
+
+
+def sid_of(token):
+    """The full S-1-... form of an SDDL SID token: SDDL writes well-known SIDs as two-letter aliases (SY, BA, and
+    LA for this machine's built-in Administrator, RID 500: the GitHub runner's account), so a SID string compare
+    must resolve them first (ConvertStringSidToSid, then back)."""
+    t = token.upper()
+    if t.startswith('S-'):
+        return t
+    if t not in _SID_CACHE:
+        adv = ctypes.WinDLL('advapi32', use_last_error=True)
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        adv.ConvertStringSidToSidW.argtypes = [wt.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        p = ctypes.c_void_p()
+        out = t
+        if adv.ConvertStringSidToSidW(t, ctypes.byref(p)):
+            s = ctypes.c_wchar_p()
+            if adv.ConvertSidToStringSidW(p, ctypes.byref(s)):
+                out = s.value.upper()
+                k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+            k32.LocalFree(p)
+        _SID_CACHE[t] = out
+    return _SID_CACHE[t]
+
+
+def same_sid(token, sid):
+    return sid_of(token) == sid.upper()
+
+
 def deny_aces(sddl, sid):
-    return [a for a in aces(sddl) if a[0] == 'D' and a[3].upper() == sid.upper()]
+    return [a for a in aces(sddl) if a[0] == 'D' and same_sid(a[3], sid)]
 
 
 def is_our_deny(ace):
@@ -324,7 +356,7 @@ def is_our_deny(ace):
 
 
 def explicit_allows(sddl, sid):
-    return [a for a in aces(sddl) if a[0] == 'A' and a[3].upper() == sid.upper() and 'ID' not in a[1]]
+    return [a for a in aces(sddl) if a[0] == 'A' and same_sid(a[3], sid) and 'ID' not in a[1]]
 
 
 def denies_of(path, sid, tree=True):
