@@ -1,15 +1,17 @@
 # The harness's Python unit tests, nothing else: no game, no builds, no client runs (those stay manual, the user's
 # rule). Kept lean on purpose: one Windows job (the harness uses Win32 APIs), pull requests and pushes to main only,
 # docs-only changes skipped (but the contract and the test plan: test_contract_lockstep.py keeps their versions, the
-# contract-v* tags and builds.py in step), a superseded run on the same branch cancelled, a hard time limit.
+# contract-v* tags and builds.py in step; nor the agent policy: test_agents.py keeps its copies in step), a superseded run on the same branch cancelled, a hard time limit.
 name: unit-tests
 
 on:
   pull_request:
-    paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md']
+    paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md',
+            'AGENTS.md', 'CLAUDE.md', '.agents/**', '.claude/skills/**', 'docs/runner.md']
   push:
     branches: [main]
-    paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md']
+    paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md',
+            'AGENTS.md', 'CLAUDE.md', '.agents/**', '.claude/skills/**', 'docs/runner.md']
   workflow_dispatch:
 
 concurrency:
