@@ -188,17 +188,35 @@ def build(pool):
 
 # ------------------------------------------------------------------ the log
 
+class LoggedFloat(float):
+    """A float of the log that keeps the text it was logged as (`text`): the 3D floats' digest
+    (baseline.audio_summary, schema 2) is of the logged text, not of a re-printed value."""
+
+    def __new__(cls, text):
+        x = super().__new__(cls, text)
+        x.text = text
+        return x
+
+
 def load(path):
+    """The events of an audio.jsonl (or of the run folder holding one; a stored run's audio.jsonl.gz is read too).
+    Floats are LoggedFloat: equal to the plain float, with the logged text kept."""
     if os.path.isdir(path):
-        path = os.path.join(path, LOG_NAME)
+        plain = os.path.join(path, LOG_NAME)
+        path = plain if os.path.isfile(plain) or not os.path.isfile(plain + '.gz') else plain + '.gz'
     events = []
-    with open(path, encoding='utf-8', errors='replace') as f:
+    if path.endswith('.gz'):
+        import gzip
+        f = gzip.open(path, 'rt', encoding='utf-8', errors='replace')
+    else:
+        f = open(path, encoding='utf-8', errors='replace')
+    with f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             try:
-                events.append(json.loads(line))
+                events.append(json.loads(line, parse_float=LoggedFloat))
             except ValueError:
                 events.append({'ev': 'bad-line', 'text': line[:200]})   # a line cut by the client's kill
     return events

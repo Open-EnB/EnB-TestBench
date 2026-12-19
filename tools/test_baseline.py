@@ -2085,6 +2085,207 @@ class ExactMode(unittest.TestCase):
             baseline.main(['compare-runs', 'only_one'])
 
 
+class AudioValues(unittest.TestCase):
+    """The audio summary's schema 2 (contract C-AUD-4's values, O-AUD-2; issue #77): the integer settings as changes
+    per (handle, sound), the items' positions, the 3D floats' digest per frame; a schema-1 summary gives the values
+    NOTHING COMPARED, never a plain SAME; resummarize rebuilds schema 2 from a kept raw log; check-recapture."""
+    _run_dir = ExactMode._run_dir
+    _run_cli = ExactMode._run_cli
+
+    ITEMS = [
+        {'ev': 'open', 'h': 'm1', 'file': 'a.mp3', 'tick': 100, 'f': 1, 't': 10},
+        {'ev': 'volume', 'h': 'm1', 'snd': 'a.mp3', 'v': 63, 'tick': 100, 'f': 1, 't': 10},
+        {'ev': 'start', 'h': 'm1', 'snd': 'a.mp3', 'tick': 110, 'f': 1, 't': 20},
+        {'ev': 'stop', 'h': 'm1', 'snd': 'a.mp3', 'pos_ms': 40, 'len_ms': 900, 'tick': 120, 'f': 2, 't': 30},
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def items(self, **change):
+        """ITEMS with the volume event's fields changed."""
+        return [dict(e, **change) if e['ev'] == 'volume' else e for e in self.ITEMS]
+
+    def raw(self, d, lines):
+        with open(os.path.join(d, 'audio.jsonl'), 'w', encoding='utf-8') as f:
+            f.write(''.join(ln + '\n' for ln in lines))
+
+    def test_schema_2_fields_from_a_log(self):
+        path = os.path.join(self.tmp.name, 'audio.jsonl')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('{"i":0,"t":0,"tick":5,"f":3,"ev":"volume","h":"m1","snd":"a.mp3","v":100}\n'
+                    '{"i":1,"t":0,"tick":5,"f":3,"ev":"loop_block","h":"m1","snd":"a.mp3","start":0,"end":-1}\n'
+                    '{"i":2,"t":0,"tick":5,"f":3,"ev":"start","h":"m1","snd":"a.mp3"}\n'
+                    '{"i":3,"t":9,"tick":7,"f":4,"ev":"position","h":"t1","snd":"bb:10","x":1.5,"y":-2,'
+                    '"z":3.42285418e-008}\n'
+                    '{"i":4,"t":9,"tick":7,"f":4,"ev":"effects","h":"t1","snd":"bb:10","v":0.25}\n'
+                    '{"i":5,"t":9,"tick":7,"f":5,"ev":"stop","h":"t1","snd":"bb:10","pos":7,"len":30}\n'
+                    '{"i":6,"t":9,"tick":7,"f":5,"ev":"pause","h":"m1","snd":"a.mp3","pos_ms":12,"len_ms":800}\n')
+        import audiolog
+        ev = audiolog.load(path)
+        self.assertEqual(ev[3]['z'].text, '3.42285418e-008')    # the logged text kept, the value a float
+        a = baseline.audio_summary(ev, {})
+        self.assertEqual(a['schema'], 2)
+        self.assertEqual(a['values'], [[3, 'volume', 'm', 'a.mp3', 100], [3, 'loop_block', 'm', 'a.mp3', 0, -1]])
+        self.assertEqual([x[6] for x in a['sequence']], [None, [7, 30], [12, 800]])
+        self.assertEqual(a['floats']['lines'], 2)
+        text = 'position t1 bb:10 x=1.5 y=-2 z=3.42285418e-008\neffects t1 bb:10 v=0.25'
+        self.assertEqual(a['floats']['frames'], [[4, audiolog.fnv64(text.encode())]])
+        self.assertEqual(baseline.audio_schema1(a)['sequence'][1], ['stop', 't', 'bb:10', None, 5, 9])
+        self.assertNotIn('values', baseline.audio_schema1(a))
+
+    def test_values_fold_to_change_points_per_handle_and_sound(self):
+        ev = [{'ev': 'volume', 'h': 's1', 'snd': 'x', 'v': 5, 'f': 1},
+              {'ev': 'volume', 'h': 's1', 'snd': 'x', 'v': 5, 'f': 2},      # a repeat: not a change
+              {'ev': 'pan', 'h': 's1', 'snd': 'x', 'v': 5, 'f': 2},         # another setting
+              {'ev': 'volume', 'h': 's2', 'snd': 'x', 'v': 5, 'f': 3},      # another handle
+              {'ev': 'volume', 'h': 's1', 'snd': 'y', 'v': 5, 'f': 4},      # the handle's next sound
+              {'ev': 'volume', 'h': 's1', 'snd': 'x', 'v': 5, 'f': 5},      # back to x at 5: no change on (s1, x)
+              {'ev': 'volume', 'h': 's1', 'snd': 'x', 'v': 6, 'f': 6}]
+        self.assertEqual(baseline.audio_summary(ev, {})['values'],
+                         [[1, 'volume', 's', 'x', 5], [2, 'pan', 's', 'x', 5], [3, 'volume', 's', 'x', 5],
+                          [4, 'volume', 's', 'y', 5], [6, 'volume', 's', 'x', 6]])
+
+    def test_a_volume_only_change_is_a_diff(self):          # issue #77
+        a = self._run_dir(self.tmp.name, 'a', audio_items=self.items())
+        b = self._run_dir(self.tmp.name, 'b', audio_items=self.items(v=64))
+        rc, out = self._run_cli('compare-runs', a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF audio values: frame 1 volume m a.mp3 63 vs 64', out)
+        rc, out = self._run_cli('compare-runs', a, self._run_dir(self.tmp.name, 'c', audio_items=self.items()))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME ', out)
+        self.assertIn('audio values equal (1 changes, 1 positions, 0 float frames)', out)
+        stop = [dict(e, pos_ms=41) if e['ev'] == 'stop' else e for e in self.ITEMS]
+        rc, out = self._run_cli('compare-runs', a, self._run_dir(self.tmp.name, 'd', audio_items=stop))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('audio values: frame 2 item 2 stop m a.mp3 position 40/900 vs 41/900', out)
+
+    def test_a_schema_1_reference_is_nothing_compared_not_same(self):
+        store = os.path.join(self.tmp.name, 'store')
+        scen = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        for r in ('20261216-000001', '20261216-000002'):
+            d = self._run_dir(scen, r, stored=True, audio_items=self.items())
+            old = baseline.audio_schema1(baseline.read_json(os.path.join(d, 'audio-scn.json')))
+            baseline.write_json(os.path.join(d, 'audio-scn.json'), dict(old, schema=1))
+            man = baseline.read_json(os.path.join(d, 'manifest.json'))
+            man['files']['audio-scn.json']['sha256'] = baseline.sha256_file(os.path.join(d, 'audio-scn.json'))
+            baseline.write_json(os.path.join(d, 'manifest.json'), man)
+        # a volume the schema-1 reference cannot see: the items equal, the values not compared
+        mine = self._run_dir(self.tmp.name, 'mine', audio_items=self.items(v=64))
+        rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine, '--client', 'retail-00000000')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME (audio values NOTHING COMPARED) ', out)
+        self.assertIn('audio values: NOTHING COMPARED (reference summaries are schema 1)', out)
+        self.assertNotIn('scn: SAME 4', out)
+        self.assertIn('0 of 1 scenarios the same as the baseline, 1 more SAME with the audio values NOTHING COMPARED',
+                      out)
+        rc, out = self._run_cli('compare-runs', os.path.join(scen, '20261216-000001'), mine)
+        self.assertIn("scn: SAME (audio values NOTHING COMPARED) ", out)
+        self.assertIn("audio values: NOTHING COMPARED (the first run's summaries are schema 1)", out)
+        self.assertIn('0 of 1 scenarios the same, 1 more SAME with the audio values NOTHING COMPARED', out)
+        self.assertEqual(baseline.same_word({'x': (1, 'r')}, 'audio values: NOTHING COMPARED (...)'),
+                         'SAME (1 declared deviation(s), audio values NOTHING COMPARED)')
+
+    def test_a_float_digest_change_names_the_first_frame(self):
+        def run(name, z):
+            d = self._run_dir(self.tmp.name, name)
+            self.raw(d, ['{"ev":"start","h":"t1","snd":"aa:10","tick":100,"f":1,"t":10}',
+                         '{"ev":"position","h":"t1","snd":"aa:10","x":1,"y":2,"z":3,"tick":100,"f":2,"t":10}',
+                         f'{{"ev":"position","h":"t1","snd":"aa:10","x":1,"y":2,"z":{z},"tick":100,"f":3,"t":10}}',
+                         '{"ev":"orientation","h":"l1","fx":0.5,"fy":0,"fz":1,"ux":0,"uy":1,"uz":0,"tick":100,"f":4,'
+                         '"t":10}'])
+            return d
+        a = run('a', '4.5')
+        rc, out = self._run_cli('compare-runs', a, run('b', '4.5'))
+        self.assertEqual(rc, 0, out)
+        self.assertIn('audio values equal (0 changes, 0 positions, 3 float frames)', out)
+        rc, out = self._run_cli('compare-runs', a, run('c', '4.50000048'))
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r'scn: DIFF audio values: frame 3 3D floats digest [0-9a-f]{16} vs [0-9a-f]{16}')
+
+    def test_resummarize_round_trip(self):
+        scen = os.path.join(self.tmp.name, 'store', 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        d = self._run_dir(scen, '20261216-000001', stored=True, audio_items=self.items())
+        new = baseline.read_json(os.path.join(d, 'audio-scn.json'))
+        baseline.write_json(os.path.join(d, 'audio-scn.json'), dict(baseline.audio_schema1(new), schema=1))
+        rc, out = self._run_cli('resummarize', d)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: schema 1 fields equal; schema 2: 1 changes, 1 positions, 0 float frames', out)
+        self.assertIn('(checked only; --write replaces the summaries)', out)
+        self.assertEqual(baseline.read_json(os.path.join(d, 'audio-scn.json'))['schema'], 1)
+        rc, out = self._run_cli('resummarize', scen, '--write')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(baseline.read_json(os.path.join(d, 'audio-scn.json')), new)
+        man = baseline.read_json(os.path.join(d, 'manifest.json'))
+        self.assertEqual(man['files']['audio-scn.json']['sha256'],
+                         baseline.sha256_file(os.path.join(d, 'audio-scn.json')))
+        self.assertEqual(man['audio_resummarized']['from'], 'audio.jsonl')
+        # a stored summary the raw log does not give, or no raw log: refused
+        baseline.write_json(os.path.join(d, 'audio-scn.json'), dict(new, events=99))
+        rc, out = self._run_cli('resummarize', d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF the rebuilt summary differs from the stored one in events', out)
+        os.remove(os.path.join(d, 'audio.jsonl'))
+        rc, out = self._run_cli('resummarize', d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOT REBUILT: no raw audio log kept', out)
+
+    def test_the_store_keeps_a_large_raw_log_gzipped(self):
+        src = self._run_dir(self.tmp.name, 'session', scenario='_det_idle', audio_items=self.items())
+        store = os.path.join(self.tmp.name, 'store')
+        common = {'exe_sha256': '0' * 64, 'data': {}, 'registry': {}, 'machine': {}, 'proxy': {}, 'antprox': {},
+                  'enb': {}, 'server': {}, 'method': 'det', 'contract': {}, 'builds': {}}
+        res = baseline.read_json(os.path.join(src, 'result-_det_idle.json'))
+        with mock.patch.object(baseline, 'AUDIO_RAW_MAX', 0):
+            dest, again = [baseline.store_run(store, 'retail-00000000', 'box', '_det_idle', src, res, 0, common, {},
+                                              None, lambda s: None) for _ in range(2)]
+        self.assertFalse(os.path.exists(os.path.join(dest, 'audio.jsonl')))
+        man = baseline.read_json(os.path.join(dest, 'manifest.json'))
+        self.assertEqual((man['audio_log']['kept'], man['audio_log']['gz']), (False, 'audio.jsonl.gz'))
+        self.assertEqual(baseline.sha256_file(os.path.join(dest, 'audio.jsonl.gz')),
+                         baseline.sha256_file(os.path.join(again, 'audio.jsonl.gz')))     # no time in the header
+        self.assertEqual(baseline.read_json(os.path.join(dest, 'audio-_det_idle.json'))['schema'], 2)
+        rc, out = self._run_cli('resummarize', dest)
+        self.assertEqual(rc, 0, out)                # read from the .gz, its SHA-256 the manifest's
+        self.assertIn('schema 1 fields equal', out)
+
+    def test_check_recapture(self):
+        def unit(root, run, schema1=False, keep_raw=True, **change):
+            d = self._run_dir(os.path.join(root, 'scn'), run, stored=True, audio_items=self.items(**change))
+            if schema1:
+                a = baseline.read_json(os.path.join(d, 'audio-scn.json'))
+                baseline.write_json(os.path.join(d, 'audio-scn.json'), dict(baseline.audio_schema1(a), schema=1))
+            if not keep_raw:
+                os.remove(os.path.join(d, 'audio.jsonl'))
+            return d
+        old = os.path.join(self.tmp.name, 'old')
+        new = os.path.join(self.tmp.name, 'new')
+        unit(old, '1', schema1=True, keep_raw=False)
+        unit(old, '2', schema1=True, keep_raw=False)
+        unit(new, '3')
+        unit(new, '4')
+        rc, out = self._run_cli('check-recapture', new, old)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("scn/scn: SAME (audio values NOTHING COMPARED), schema-1 audio fields equal (4 pairs)", out)
+        # a stored run that kept its raw log: its values are rebuilt and compared
+        unit(old, '5', schema1=True, v=64)
+        rc, out = self._run_cli('check-recapture', new, old)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn/scn: DIFF 3 vs 5: audio values: frame 1 volume m a.mp3 63 vs 64', out)
+        shutil.rmtree(os.path.join(old, 'scn', '5'))
+        # a schema-1 field that differs
+        d = os.path.join(old, 'scn', '2')
+        a = baseline.read_json(os.path.join(d, 'audio-scn.json'))
+        baseline.write_json(os.path.join(d, 'audio-scn.json'), dict(a, counts={}))
+        rc, out = self._run_cli('check-recapture', os.path.join(new, 'scn'), os.path.join(old, 'scn'))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('DIFF 3 vs 2: schema-1 audio field counts differs', out)
+
+
 class VirtualClock(unittest.TestCase):
     """verify --exact / compare-runs over runs captured under the virtual clock: the audio is cut by frames, the
     fixed-frame and frame-scheduled shots are compared, and nothing left unread may read as SAME."""

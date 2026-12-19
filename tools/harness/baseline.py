@@ -8,6 +8,8 @@ kept with a manifest in the private repository Open-EnB/baselines-det, checked o
     python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
     python tools/harness/baseline.py verify --run RUN ...       (of a --det store: the same as --exact)
     python tools/harness/baseline.py compare-runs A B
+    python tools/harness/baseline.py resummarize RUN... [--write]       stored runs' audio summaries -> schema 2
+    python tools/harness/baseline.py check-recapture NEW OLD            a re-capture against the stored runs
     python tools/harness/baseline.py list [--store DIR]
     python tools/harness/baseline.py inputs [SET...] [--write] [--save-db] [--apply-db] [--store DIR]
     python tools/harness/baseline.py tools [--add EXE...] [--store DIR]
@@ -47,7 +49,9 @@ too): name a stored build with --client to compare with it.
 Exact runs have no spread, so a --det folder has no noise.json: exact.json records that its stored runs are
 identical, and verify checks it covers them. verify checks every stored file against its manifest's SHA-256 (a Git
 LFS pointer is reported as "run git lfs pull"); it needs neither the game nor Windows.
-verify --exact and compare-runs take no tolerance: every shot, draw log, audio item and message must be equal, but
+verify --exact and compare-runs take no tolerance: every shot, draw log, audio item and value (the summary's schema 2;
+against a schema-1 summary the values read NOTHING COMPARED and the scenario 'SAME (audio values NOTHING
+COMPARED)', README "The audio summary's schema") and message must be equal, but
 for the message bytes the client fills with garbage (pktmask.py's table, by message and field, counted on each line;
 docs/test-server.md section 10). They compare the file layers too (contract 1.2 section 13.5; file_layers): per
 scenario (its frames from its first fixed frame in e2e.log to the next scenario's), the load events per frame
@@ -494,6 +498,9 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         alog['kept'] = alog['bytes'] < AUDIO_RAW_MAX
         if alog['kept']:
             shutil.copy2(os.path.join(session, 'audio.jsonl'), os.path.join(dest, 'audio.jsonl'))
+        else:           # the raw log gzipped: a later summary schema is rebuilt from it (resummarize)
+            gzip_copy(os.path.join(session, 'audio.jsonl'), os.path.join(dest, AUDIO_GZ))
+            alog['gz'] = AUDIO_GZ
     pk = e2e.sent_packets(session)
     write_json(os.path.join(dest, 'packets.json'), {x: pk.get(x, []) for x in names})
     files = {f: {'sha256': sha256_file(os.path.join(dest, f)), 'bytes': os.path.getsize(os.path.join(dest, f))}
@@ -2339,15 +2346,17 @@ def noise_summary(nz):
 # client's start and the login too; what follows the last end, the client's stop, is left out). Each is stored as
 # audio-NAME.json, compact and deterministic: the ordered open / start / stop / end / pause / resume / close events
 # ([event, handle kind, sound, loop count at a start, frame, ms]), the sounds' names (a memory sample's `load` names
-# its file) and per sound the count of every event kind; never the per-frame volume / position stream itself, only
-# each 3D start's place, volume and listener (`spatial`, AU-02: audio3d.py, since 2026-11-27). The raw
-# log is kept beside it only when under AUDIO_RAW_MAX. Compared: the streams' and 3D samples' sequence (kinds m, t)
+# its file) and per sound the count of every event kind; each 3D start's place, volume and listener (`spatial`,
+# AU-02: audio3d.py, since 2026-11-27); since schema 2 (AUDIO_SCHEMA) the values too: the items' positions, the
+# integer settings' changes, the 3D floats' digest per frame. The raw log is kept beside it under AUDIO_RAW_MAX,
+# gzipped above it (AUDIO_GZ). Compared: the streams' and 3D samples' sequence (kinds m, t)
 # strictly, equal to one stored run's; the 2D samples (s: the UI sounds that follow the cursor's hovers) by count of
 # each (event, sound) within the stored runs' range.
 
 AUDIO_SEQ = ('open', 'start', 'stop', 'end', 'pause', 'resume', 'close')
 AUDIO_STRICT = 'mt'             # handle kinds compared in order: streams, 3D samples
-AUDIO_RAW_MAX = 1 << 20         # the raw audio.jsonl is stored only below this size
+AUDIO_RAW_MAX = 1 << 20         # the raw audio.jsonl is stored only below this size; above it gzipped:
+AUDIO_GZ = 'audio.jsonl.gz'     # (since schema 2, issue #77) the manifest's audio_log 'gz' names it
 
 
 def _akind(h):
@@ -2402,10 +2411,62 @@ def audio_slices(events, results, cut='end'):
     return out
 
 
+AUDIO_SCHEMA = 2
+# Schema 2 (contract C-AUD-4's values, issue #77): the integer settings, as their changes per (handle, sound); the
+# position and length an item reports (stop / end / pause / resume / close: pos_ms / len_ms, a 3D sample's pos / len)
+# as each sequence item's 7th element; the 3D floats as an FNV-1a 64 digest per frame of their logged text.
+AUDIO_VALUES = ('volume', 'pan', 'rate', 'loop', 'seek_ms', 'seek', 'loop_block')
+AUDIO_FLOATS = ('position', 'orientation', 'velocity', 'distances', 'cone', 'effects')
+_AUDIO_LINE_SKIP = ('i', 't', 'tick', 'f', 'ev', 'h', 'snd')        # a float line's text: ev h snd, then its fields
+
+
+def _apos(e):
+    """[position, length] an item reports (pos_ms / len_ms; a 3D sample's pos / len), or None."""
+    for p, n in (('pos_ms', 'len_ms'), ('pos', 'len')):
+        if p in e or n in e:
+            return [e.get(p), e.get(n)]
+    return None
+
+
+def _aval(e):
+    """The values of an integer setting's event: [v], a loop block's [start, end]."""
+    return [e.get('start'), e.get('end')] if e.get('ev') == 'loop_block' else [e.get('v')]
+
+
+def _afloat_text(e):
+    """A 3D float line as logged, without its counters and times: 'ev h snd k=v ...', each float in its logged text
+    (audiolog.LoggedFloat), everything else as JSON."""
+    parts = [str(e.get('ev')), str(e.get('h')), str(e.get('snd'))]
+    for k, v in e.items():
+        if k not in _AUDIO_LINE_SKIP:
+            parts.append(f'{k}={getattr(v, "text", None) or json.dumps(v)}')
+    return ' '.join(parts)
+
+
+def audio_floats(events):
+    """{'lines', 'frames': [[f, digest]], 'total'}: the 3D float lines (AUDIO_FLOATS) digested per frame (FNV-1a 64
+    of their texts joined by newlines, in log order), the total a digest of the frames' 'f digest' lines."""
+    import audiolog
+    per, order = {}, []
+    n = 0
+    for e in events:
+        if e.get('ev') in AUDIO_FLOATS:
+            f = e.get('f')
+            if f not in per:
+                per[f] = []
+                order.append(f)
+            per[f].append(_afloat_text(e))
+            n += 1
+    frames = [[f, audiolog.fnv64('\n'.join(per[f]).encode('utf-8'))] for f in order]
+    return {'lines': n, 'frames': frames,
+            'total': audiolog.fnv64('\n'.join(f'{f} {d}' for f, d in frames).encode('utf-8'))}
+
+
 def audio_summary(events, names):
+    """The stored form of one scenario's audio events (audio-NAME.json), schema 2: see AUDIO_SCHEMA."""
     import audio3d
-    """The stored form of one scenario's audio events (audio-NAME.json)."""
     loop, seq, counts, used = {}, [], {}, set()
+    values, last = [], {}
     for e in events:
         ev, h = e.get('ev'), e.get('h')
         snd = e.get('snd') or (e.get('file') if ev == 'open' else None)
@@ -2416,12 +2477,84 @@ def audio_summary(events, names):
             c = counts.setdefault(snd, {})
             c[ev] = c.get(ev, 0) + 1
         if ev in AUDIO_SEQ:
-            seq.append([ev, _akind(h), snd, loop.get(h) if ev == 'start' else None, e.get('f'), e.get('t')])
-    return {'schema': 1, 'events': len(events), 'frames': any('f' in e for e in events),
+            seq.append([ev, _akind(h), snd, loop.get(h) if ev == 'start' else None, e.get('f'), e.get('t'),
+                        _apos(e)])
+        elif ev in AUDIO_VALUES:
+            v, key = _aval(e), (h, snd, ev)
+            if last.get(key) != v:          # a value repeated on the same handle and sound is not a new value
+                last[key] = v
+                values.append([e.get('f'), ev, _akind(h), snd] + v)
+    return {'schema': AUDIO_SCHEMA, 'events': len(events), 'frames': any('f' in e for e in events),
             'ticks': [events[0].get('tick'), events[-1].get('tick')] if events else None,
             'sequence': seq, 'names': {k: names[k] for k in sorted(used) if k in names},
             'counts': {k: dict(sorted(v.items())) for k, v in sorted(counts.items())},
-            'spatial': audio3d.spatial(events)}
+            'spatial': audio3d.spatial(events),
+            'values': values, 'floats': audio_floats(events)}
+
+
+def audio_schema1(a):
+    """A summary as schema 1 held it: the schema-2 fields left out, each sequence item its first 6 elements. A
+    re-capture's summary must equal the stored one's on this (test-plan section 7.2)."""
+    out = {k: v for k, v in a.items() if k not in ('schema', 'values', 'floats')}
+    out['sequence'] = [list(x[:6]) for x in a.get('sequence', [])]
+    return out
+
+
+def audio_values_diff(a, b):
+    """The C-AUD-4 values of two audio summaries (contract O-AUD-2): None when equal; 'nothing' when either is
+    schema 1 (it keeps no values: NOTHING COMPARED, never SAME); else the first difference by frame, of the items'
+    positions, the integer settings' changes, and the 3D floats' digests per frame."""
+    if (a.get('schema') or 1) < 2 or (b.get('schema') or 1) < 2:
+        return 'nothing'
+    found = []                                  # (frame, text) of each kind's first difference
+
+    def fr(x):
+        return x if isinstance(x, int) else -1
+
+    sa, sb = a.get('sequence', []), b.get('sequence', [])
+    for k, (x, y) in enumerate(zip(sa, sb)):
+        px, py = (x[6] if len(x) > 6 else None), (y[6] if len(y) > 6 else None)
+        if px != py:
+            show = lambda p: 'none' if p is None else f'{p[0]}/{p[1]}'     # noqa: E731
+            found.append((fr(x[4]), f'frame {x[4]} item {k} {x[0]} {x[1]} {_snd(a, x[2])} position '
+                                     f'{show(px)} vs {show(py)}'))
+            break
+    va, vb = a.get('values', []), b.get('values', [])
+    for k, (x, y) in enumerate(zip(va, vb)):
+        if x != y:
+            if x[:4] == y[:4]:
+                text = (f'frame {x[0]} {x[1]} {x[2]} {_snd(a, x[3])} {" ".join(map(str, x[4:]))} vs '
+                        f'{" ".join(map(str, y[4:]))}')
+            else:
+                text = (f'change {k}: frame {x[0]} {x[1]} {x[2]} {_snd(a, x[3])} {" ".join(map(str, x[4:]))} vs '
+                        f'frame {y[0]} {y[1]} {y[2]} {_snd(b, y[3])} {" ".join(map(str, y[4:]))}')
+            found.append((min(fr(x[0]), fr(y[0])), text))
+            break
+    else:
+        if len(va) != len(vb):
+            n = min(len(va), len(vb))
+            x, src, side = (va[n], a, 'first') if len(va) > n else (vb[n], b, 'second')
+            found.append((fr(x[0]), f'{len(va)} changes vs {len(vb)}: frame {x[0]} {x[1]} {x[2]} {_snd(src, x[3])} '
+                                    f'{" ".join(map(str, x[4:]))} only in the {side}'))
+    fa, fb = a.get('floats') or {}, b.get('floats') or {}
+    if fa.get('total') != fb.get('total') or fa.get('lines') != fb.get('lines'):
+        da, db = dict((f, d) for f, d in fa.get('frames', [])), dict((f, d) for f, d in fb.get('frames', []))
+        diff = sorted((f for f in set(da) | set(db) if da.get(f) != db.get(f)), key=fr)
+        if diff:
+            f = diff[0]
+            what = ('only in the first' if f not in db else 'only in the second' if f not in da else
+                    f'digest {da[f]} vs {db[f]}')
+            found.append((fr(f), f'frame {f} 3D floats {what}'))
+        else:
+            found.append((1 << 62, f'3D floats: {fa.get("lines")} lines vs {fb.get("lines")}, the total '
+                                   f'{fa.get("total")} vs {fb.get("total")}'))
+    return min(found, key=lambda t: t[0])[1] if found else None
+
+
+def audio_values_count(a):
+    """'N changes, M positions, K float frames' of a schema-2 summary (the SAME line's count)."""
+    return (f'{len(a.get("values", []))} changes, {sum(len(x) > 6 and x[6] is not None for x in a.get("sequence", []))}'
+            f' positions, {len((a.get("floats") or {}).get("frames", []))} float frames')
 
 
 def audio_names(events):
@@ -3745,13 +3878,17 @@ def crash_record(res):
     return rec, (res or {}).get('expect_crash')
 
 
-def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None):
+def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None,
+                           sides=("the first run's", "the second run's")):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
     with garbage (pktmask.MASKS), counted into MASKED when given. A difference one side's build declares
     (deviations.py; a['build'], b['build']) is not a DIFF either: it is counted into DEVIATED (deviations.add), which
     makes a same scenario's verdict deviations.verdict(DEVIATED) in place of SAME.
     The draw logs' values the device never reads (drawmask.MASKS) are left out the same way, counted into DRAW_MASKED
     when given and named on the line.
+    The audio values (C-AUD-4, O-AUD-2: audio_values_diff) are compared when both summaries are schema 2; else the
+    summary says 'audio values: NOTHING COMPARED (... schema 1)' and the scenario reads same_word's qualified SAME,
+    never a plain SAME. SIDES names the two runs in that note (verify --exact: the run and the reference).
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     if mask is None:
@@ -3822,6 +3959,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         drawmask.add(draw_masked, dreport)
     if drawmask.report_text(dreport):
         notes.append(drawmask.report_text(dreport))
+    values_note = None
     aa = a['audio_by_cut'].get('stored') if 'stored' in a['audio_by_cut'] else a['audio_by_cut'].get(audio_cut)
     ab = b['audio_by_cut'].get('stored') if 'stored' in b['audio_by_cut'] else b['audio_by_cut'].get(audio_cut)
     if (aa is None) != (ab is None):
@@ -3831,6 +3969,16 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         adiff = audio_exact_diff(na, nb)
         if adiff:
             diffs.append(f'audio: {adiff}')
+        vdiff = audio_values_diff(na, nb)
+        if vdiff == 'nothing':
+            old = [side for side, x in zip(sides, (aa, ab)) if (x.get('schema') or 1) < 2]
+            values_note = ('audio values: NOTHING COMPARED ('
+                           + ("both runs' summaries are" if len(old) == 2 else f'{old[0]} summaries are')
+                           + ' schema 1)')
+        elif vdiff and not adiff:
+            diffs.append(f'audio values: {vdiff}')
+        elif not vdiff:
+            values_note = f'audio values equal ({audio_values_count(aa)})'
     if a['db'] or b['db']:
         d_ok, d_text = db_dump_verdict(a['db'], [b['db']])
         if d_ok is False:
@@ -3847,7 +3995,21 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     summary += f', database equal ({len(a["db"])} dumps)' if a['db'] or b['db'] else ', 0 database dumps'
     summary += f', of the shots {a.get("frames", 0)} fixed frames'
     summary += ''.join(f', {x}' for x in notes)
+    summary += f', {values_note}' if values_note else ''
     return True, [], summary
+
+
+VALUES_NOTHING = 'audio values: NOTHING COMPARED'
+
+
+def same_word(declared, summary):
+    """The verdict of a scenario compared SAME: deviations.verdict(DECLARED), qualified 'SAME (audio values NOTHING
+    COMPARED)' (with the declared count: 'SAME (N declared deviation(s), audio values NOTHING COMPARED)') when the
+    SUMMARY says the audio values were not compared (C-DCL-4: never a plain SAME)."""
+    word = deviations.verdict(declared)
+    if VALUES_NOTHING not in summary:
+        return word
+    return 'SAME (audio values NOTHING COMPARED)' if word == 'SAME' else word[:-1] + ', audio values NOTHING COMPARED)'
 
 
 _CONTENT = []
@@ -3900,7 +4062,7 @@ def same_line(most, outcomes):
         line += ', ' + skin[skin.index(SKIN_NOTE):]
     for o in outcomes:
         for part in o[3].split(', '):
-            if 'NOT COMPARED' in part and part not in line:
+            if ('NOT COMPARED' in part or 'NOTHING COMPARED' in part) and part not in line:
                 line += f', against {o[0].get("run", "another stored run")}: {part}'
     return line
 
@@ -3931,7 +4093,7 @@ def verify_exact_run(args):
     mask = e2e.load_shot_mask()
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
-    with_declared, total_declared = 0, {}
+    with_declared, total_declared, values_nothing = 0, {}, 0
     told = set()                                # the stored runs' declaration problems, printed once
     for p in loaded['build'].problems:
         print(f'baseline verify --exact: {p}')
@@ -3993,7 +4155,8 @@ def verify_exact_run(args):
                     print(f'baseline verify --exact: stored run {c}/{en["run"]}: {p}')
             declared = {}
             same, diffs, summary = exact_compare_scenario(dict(mine, build=loaded['build']), other, mask=mask,
-                                                          audio_cut=cut, deviated=declared)
+                                                          audio_cut=cut, deviated=declared,
+                                                          sides=("the run's", 'reference'))
             outcomes.append((en, same, diffs, summary, declared))
         tag = (f'  [{c}/{e}/{s}, {len(ents)} runs'
                + (', the run itself left out' if own else '')
@@ -4002,8 +4165,9 @@ def verify_exact_run(args):
         if not failing:
             most = max(outcomes, key=lambda o: sum(n for n, _ in o[4].values()))
             line = same_line(most, outcomes)
-            print(f'{name}: {deviations.verdict(most[4])} {line}{tag}')
+            print(f'{name}: {same_word(most[4], line)} {line}{tag}')
             with_declared += bool(most[4])
+            values_nothing += VALUES_NOTHING in line and not most[4]
             deviations.add(total_declared, most[4])
         else:
             best = min(failing, key=lambda o: len(o[2]))
@@ -4014,9 +4178,10 @@ def verify_exact_run(args):
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
-    print(f'baseline verify --exact --run: {len(names) - bad - with_declared} of {len(names)} scenarios the same as '
-          'the baseline'
+    print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing} of {len(names)} '
+          'scenarios the same as the baseline'
           + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
+          + (f', {values_nothing} more SAME with the audio values NOTHING COMPARED' if values_nothing else '')
           + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
           + (f'; DLLS DIFFER from stored client(s) {", ".join(c for c, v in dll_told.items() if v)} (above)'
@@ -4045,7 +4210,7 @@ def compare_runs_cmd(args):
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
     bad, masked, draw_masked = 0, {}, {}
-    with_declared, total_declared = 0, {}
+    with_declared, total_declared, values_nothing = 0, {}, 0
     dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
     dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
     if dlls_differ:
@@ -4070,8 +4235,9 @@ def compare_runs_cmd(args):
                                                       draw_masked=draw_masked)
         deviations.add(total_declared, declared)
         if same:
-            print(f'{name}: {deviations.verdict(declared)} {summary}')
+            print(f'{name}: {same_word(declared, summary)} {summary}')
             with_declared += bool(declared)
+            values_nothing += VALUES_NOTHING in summary and not declared
         else:
             print(f'{name}: DIFF {"; ".join(diffs)}' + (f' ({summary})' if summary else ''))
             bad += 1
@@ -4081,8 +4247,10 @@ def compare_runs_cmd(args):
         print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
         print(f'baseline compare-runs: all scenarios: {deviations.report_text(total_declared)}')
-    print(f'baseline compare-runs: {len(names) - bad - with_declared} of {len(names)} scenarios the same'
+    print(f'baseline compare-runs: {len(names) - bad - with_declared - values_nothing} of {len(names)} scenarios '
+          'the same'
           + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
+          + (f', {values_nothing} more SAME with the audio values NOTHING COMPARED' if values_nothing else '')
           + ('; DLLS DIFFER (above)' if dlls_differ else ''))
     return 1 if bad else 0
 
@@ -4136,6 +4304,209 @@ def skipped_scenarios(args, dirs, results, names, holders, used, out=print):
     return missed
 
 
+def gzip_copy(src, dest):
+    """SRC gzipped into DEST, with no name and no time in the header: the same log gives the same bytes."""
+    import gzip
+    with open(src, 'rb') as fi, open(dest, 'wb') as raw, \
+            gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as fo:
+        shutil.copyfileobj(fi, fo, 1 << 20)
+
+
+def raw_audio_log(run_dir):
+    """The raw audio log a stored run kept (audio.jsonl, or audio.jsonl.gz), or None."""
+    for f in ('audio.jsonl', AUDIO_GZ):
+        if os.path.isfile(os.path.join(run_dir, f)):
+            return os.path.join(run_dir, f)
+    return None
+
+
+def _raw_sha256(path):
+    if not path.endswith('.gz'):
+        return sha256_file(path)
+    import gzip
+    h = hashlib.sha256()
+    with gzip.open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def resummarized(run_dir, man=None):
+    """({scenario: (stored summary, schema-2 summary rebuilt from the kept raw log)}, None) of a stored run, or
+    (None, why not): no raw log kept, or one whose SHA-256 is not the manifest's audio_log's. The rebuilt summary is
+    cut as the stored ones were (audio_cut_stored), from the run's result-*.json."""
+    import audiolog
+    man = man or read_json(os.path.join(run_dir, 'manifest.json'))
+    raw = raw_audio_log(run_dir)
+    if raw is None:
+        return None, 'no raw audio log kept (re-capture it)'
+    want = (man.get('audio_log') or {}).get('sha256')
+    if want and _raw_sha256(raw) != want:
+        return None, f'{os.path.basename(raw)} is not the log the manifest names (SHA-256)'
+    entries = man.get('scenarios') or [dict(man, name=man.get('scenario'))]
+    stored = {en['name']: read_json(os.path.join(run_dir, en['audio'])) for en in entries if en.get('audio')}
+    results = [(en['name'], read_json(os.path.join(run_dir, f'result-{en["name"]}.json'))) for en in entries
+               if os.path.isfile(os.path.join(run_dir, f'result-{en["name"]}.json'))]
+    cut = audio_cut_stored(list(stored.values()))
+    events = audiolog.load(raw)
+    names = audio_names(events)
+    rebuilt = {n: dict(audio_summary(ev, names), cut=cut) for n, ev in audio_slices(events, results, cut).items()}
+    return {n: (a, rebuilt.get(n)) for n, a in stored.items()}, None
+
+
+def audio_schema1_diff(a, b):
+    """The first field in which two summaries differ as schema 1 held them (audio_schema1), or None."""
+    x, y = audio_schema1(a), audio_schema1(b)
+    for k in list(x) + [k for k in y if k not in x]:
+        if x.get(k) != y.get(k):
+            if k == 'sequence':
+                n = next((i for i, (p, q) in enumerate(zip(x[k], y[k])) if p != q), min(len(x[k]), len(y[k])))
+                return f'sequence item {n} ({len(x[k])} items vs {len(y[k])})'
+            return k
+    return None
+
+
+def _run_folders(paths):
+    """Stored run folders of PATHS: a run folder or its manifest.json, or a scenario / set folder (its runs)."""
+    out = []
+    for p in paths:
+        p = os.path.dirname(p) if os.path.basename(p) == 'manifest.json' else p
+        if os.path.isfile(os.path.join(p, 'manifest.json')):
+            out.append(p)
+        elif os.path.isdir(p):
+            out += [os.path.join(p, r) for r in stored_runs(p)]
+    return out
+
+
+def resummarize_cmd(args):
+    """resummarize RUN... [--write]: rebuilds each stored run's audio summaries (schema 2) from the raw audio log it
+    kept, and checks each equals the stored one on every schema-1 field (audio_schema1). --write replaces
+    audio-NAME.json, updates the manifest's files and records 'audio_resummarized', then rewrites the folder's
+    exact.json. Exit 1 when a run kept no raw log or a rebuilt summary differs."""
+    runs = _run_folders(args.names)
+    if not runs:
+        print('baseline resummarize: no stored run in ' + ', '.join(args.names))
+        return 1
+    bad, folders = 0, set()
+    for d in runs:
+        man = read_json(os.path.join(d, 'manifest.json'))
+        pairs, why = resummarized(d, man)
+        if pairs is None:
+            print(f'{d}: NOT REBUILT: {why}')
+            bad += 1
+            continue
+        ok = True
+        for n, (old, new) in pairs.items():
+            diff = 'no slice for the scenario' if new is None else audio_schema1_diff(old, new)
+            if diff:
+                print(f'{d}: {n}: DIFF the rebuilt summary differs from the stored one in {diff}')
+                ok = False
+            else:
+                print(f'{d}: {n}: schema 1 fields equal; schema {new["schema"]}: {audio_values_count(new)}')
+        if not ok:
+            bad += 1
+            continue
+        if args.write:
+            entries = man.get('scenarios') or [man]
+            for en in entries:
+                n = en.get('name') or man.get('scenario')
+                if n in pairs and en.get('audio'):
+                    path = os.path.join(d, en['audio'])
+                    write_json(path, pairs[n][1])
+                    man['files'][en['audio']] = {'sha256': sha256_file(path), 'bytes': os.path.getsize(path)}
+            man['audio_resummarized'] = {
+                'schema': AUDIO_SCHEMA, 'from': os.path.basename(raw_audio_log(d)),
+                'utc': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                'testbench': git_state(ROOT)}
+            write_json(os.path.join(d, 'manifest.json'), man)
+            folders.add(os.path.dirname(d))
+    for f in sorted(folders):
+        if is_det_folder(f):
+            write_exact(f)
+    print(f'baseline resummarize: {len(runs) - bad} of {len(runs)} runs rebuilt'
+          + (' and written' if args.write else ' (checked only; --write replaces the summaries)'))
+    return 1 if bad else 0
+
+
+def _unit_folders(root):
+    """{unit: folder} under ROOT: ROOT itself when it holds stored runs (a scenario or set folder), else its
+    subfolders that do (a <client>/<env> folder)."""
+    if stored_runs(root):
+        return {os.path.basename(os.path.normpath(root)): root}
+    return {u: os.path.join(root, u) for u in sorted(os.listdir(root))
+            if os.path.isdir(os.path.join(root, u)) and stored_runs(os.path.join(root, u))}
+
+
+def check_recapture_cmd(args):
+    """check-recapture NEW OLD: a re-capture for a stored field (test-plan section 7.2) against the stored runs it
+    is to join or replace. NEW and OLD: a scenario or set folder each, or a <client>/<env> folder each (its units
+    paired by name). Every NEW run against every OLD run, per scenario: every layer exact (exact_compare_scenario;
+    the audio values NOTHING COMPARED where OLD is schema 1, compared where OLD kept a raw log: resummarized), and
+    the audio summary equal on every schema-1 field (audio_schema1). NEW's summaries must be schema 2.
+    Exit 0 only when all of it holds and every OLD unit has a NEW one."""
+    import e2e
+    mask = e2e.load_shot_mask()
+    new_units, old_units = _unit_folders(args.names[0]), _unit_folders(args.names[1])
+    bad, lines = 0, 0
+    for unit in sorted(set(new_units) | set(old_units)):
+        if unit not in new_units or unit not in old_units:
+            print(f'{unit}: DIFF only in {"the re-capture" if unit in new_units else "the stored runs"}')
+            bad += 1
+            continue
+        new = [(r, _load_run_exact(os.path.join(new_units[unit], r, 'manifest.json')))
+               for r in stored_runs(new_units[unit])]
+        old = [(r, _load_run_exact(os.path.join(old_units[unit], r, 'manifest.json')))
+               for r in stored_runs(old_units[unit])]
+        raw_old = {}
+        for r, run in old:
+            pairs, _ = resummarized(os.path.join(old_units[unit], r), run['man'])
+            if pairs:
+                raw_old[r] = pairs
+        names = list(old[0][1]['scenarios']) + [n for n in new[0][1]['scenarios'] if n not in old[0][1]['scenarios']]
+        for name in names:
+            problems, words, compared = [], set(), 0
+            for rn, a in new:
+                sa = a['scenarios'].get(name)
+                if sa is None:
+                    problems.append(f'missing in the re-capture {rn}')
+                    continue
+                na = sa['audio_by_cut'].get('stored')
+                if na is not None and (na.get('schema') or 1) < 2:
+                    problems.append(f'the re-capture {rn}\'s summary is schema {na.get("schema") or 1}')
+                for ro, b in old:
+                    sb = b['scenarios'].get(name)
+                    if sb is None:
+                        problems.append(f'missing in stored run {ro}')
+                        continue
+                    nb = sb['audio_by_cut'].get('stored')
+                    if (na is None) != (nb is None):
+                        problems.append(f'{rn} vs {ro}: audio summary in one only')
+                    elif na is not None:
+                        d = audio_schema1_diff(na, nb)
+                        if d:
+                            problems.append(f'{rn} vs {ro}: schema-1 audio field {d} differs')
+                    if name in raw_old.get(ro, {}) and raw_old[ro][name][1] is not None:
+                        sb = dict(sb, audio_by_cut={'stored': raw_old[ro][name][1]})
+                    same, diffs, summary = exact_compare_scenario(
+                        dict(sa, build=a['build']), dict(sb, build=b['build']), mask=mask, audio_cut=a['audio_cut'],
+                        sides=("the re-capture's", "the stored run's"))
+                    compared += 1
+                    if same:
+                        words.add(same_word({}, summary))
+                    else:
+                        problems.append(f'{rn} vs {ro}: ' + '; '.join(diffs))
+            lines += 1
+            if problems:
+                bad += 1
+                print(f'{unit}/{name}: DIFF {problems[0]}' + (f' (+{len(problems) - 1} more)' if len(problems) > 1
+                                                              else ''))
+            else:
+                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)')
+    print(f'baseline check-recapture: {lines - bad} of {lines} scenarios exact against the stored runs with every '
+          'schema-1 audio field equal' + (f'; {bad} DIFF' if bad else ''))
+    return 1 if bad else 0
+
+
 def list_store(args):
     store = store_root(args)
     rows = scenario_dirs(store)
@@ -4163,7 +4534,8 @@ def _db_snapshot_arg(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('command', choices=['capture', 'verify', 'list', 'inputs', 'tools', 'compare-runs'])
+    ap.add_argument('command', choices=['capture', 'verify', 'list', 'inputs', 'tools', 'compare-runs', 'resummarize',
+                                        'check-recapture'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--store', help="the store's checkout (default machine.py baselines)")
     ap.add_argument('--runs', type=int, help='capture: runs to store per scenario or set (default 2; --live: 3)')
@@ -4189,7 +4561,8 @@ def main(argv=None):
                     help="capture: e2e --camera-track (camera-track.txt, the camera's path; camtrack.py compares)")
     ap.add_argument('--no-db-restore', action='store_true',
                     help="capture --live: do not put the store's database state (inputs/db) back before each run")
-    ap.add_argument('--write', action='store_true', help='inputs: rewrite inputs/manifest.json from the files')
+    ap.add_argument('--write', action='store_true', help='inputs: rewrite inputs/manifest.json from the files; '
+                    'resummarize: replace the stored audio summaries (else a check only)')
     ap.add_argument('--save-db', action='store_true',
                     help="inputs: dump the test account's row and its avatars into inputs/db (then --write)")
     ap.add_argument('--apply-db', action='store_true',
@@ -4231,6 +4604,14 @@ def main(argv=None):
         if args.exact and not args.run:
             ap.error('verify --exact requires --run')
         return (verify_exact_run(args) if args.exact else verify_run(args)) if args.run else verify_store(args)
+    if args.command == 'resummarize':
+        if not args.names:
+            ap.error('resummarize RUN... (stored run folders, or scenario / set folders)')
+        return resummarize_cmd(args)
+    if args.command == 'check-recapture':
+        if len(args.names) != 2:
+            ap.error('check-recapture NEW OLD (scenario / set folders, or <client>/<env> folders)')
+        return check_recapture_cmd(args)
     if args.command == 'inputs':
         return inputs_cmd(args)
     if args.command == 'tools':

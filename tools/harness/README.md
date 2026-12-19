@@ -1175,17 +1175,61 @@ instead of its own end, so a sound its last input started that plays just after 
 message_1.wav was in sp_warp's slice, 1 ms in); the last scenario ends at its end; older results cut at the end
 (`end`). Each summary records its `cut`, and `verify --run` cuts the run's log the way the stored runs were cut (all
 `input`, else `end`). Each is stored as `audio-NAME.json`
-(manifest `audio`): `sequence` (the open / start / stop / end / pause / resume / close events in order: event, handle
+(manifest `audio`; schema 2's fields below): `sequence` (the open / start / stop / end / pause / resume / close events in order: event, handle
 kind `m` stream / `t` 3D / `s` 2D, sound (a stream's file or a sample's `hash:size`), the loop count at a start, the frame
 `f` and ms `t`), `names` (`hash:size` -> file, from the `load` events), `counts` (per sound, each event kind's count:
-the per-frame volume / position events are counted, never stored), `events`, `ticks`, `frames`. The raw log is kept
-as `audio.jsonl` only below 1 MB (`AUDIO_RAW_MAX`; a long session's is 5-10 MB); the manifest's `audio_log` gives its
+the per-frame volume / position events are counted here; schema 2 keeps their values), `events`, `ticks`, `frames`. The raw log is kept
+as `audio.jsonl` only below 1 MB (above it gzipped, since schema 2) (`AUDIO_RAW_MAX`; a long session's is 5-10 MB); the manifest's `audio_log` gives its
 size, SHA-256, event count and `kept`. `noise.json` per scenario: `audio` with `strict_identical` (the `m` / `t`
 sequence of event, kind, sound and loop the same in every run), `strict_first_diff`, `loose` (each 2D `event kind
 sound`'s count range over the runs), `loose_equal`, `events`. `verify --run` cuts the run's log the same way and
 compares the `m` / `t` sequence strictly (equal to one stored run's; else the first difference against the stored run
 it agrees with longest) and each 2D count within the stored range (else the first out of range); a run stored without
 audio reads "no audio stored".
+
+**The audio summary's schema** (`audio-NAME.json`'s `schema`; `baseline.audio_summary`). Schema 1 is the summary
+above. **Schema 2** (issue #77, contract C-AUD-4's values and O-AUD-2) adds what the game sets and reads, so a run
+whose volume, pan or pitch moved no longer reads SAME:
+
+| Field | What |
+|---|---|
+| `sequence[i][6]` | the item's position and length as it reports them, `[pos, len]`: `pos_ms` / `len_ms` (a 3D sample's `pos` / `len`, bytes) on `stop`, `end`, `pause`, `resume` and `close`; `null` on an item without them (`open`, `start`). Items 0-5 are schema 1's (event, kind, sound, loop at a start, frame `f`, ms `t`) |
+| `values` | the integer settings `volume`, `pan`, `rate`, `loop`, `seek_ms`, `seek`, `loop_block`, folded to their change points per (handle, sound, setting): `[f, event, kind, sound, v]` (`loop_block`: `[..., start, end]`); a value repeated on the same handle and sound is not listed again, the same value on another handle or the handle's next sound is |
+| `floats` | the 3D float lines (`position`, `orientation`, `velocity`, `distances`, `cone`, `effects`: the 3D sample's reverb level) as `{lines, frames: [[f, digest]], total}`: per frame an FNV-1a 64 digest of the frame's lines in log order, each line `ev h snd k=v ...` with every float in the text the proxy logged it as (`audiolog.LoggedFloat`; `i`, `t`, `tick`, `f` left out), joined by newlines; `total` the digest of the `f digest` lines |
+
+`verify --exact` and `compare-runs` compare the values (`audio_values_diff`) when both summaries are schema 2, after
+the items (C-AUD-4): the first difference by frame, e.g. `audio values: frame 195 volume m AvatarSelect1.mp3 63 vs
+64`, `audio values: frame 2 item 2 stop m a.mp3 position 40/900 vs 41/900`, or `audio values: frame 19655 3D
+floats digest X vs Y`; a SAME line ends `audio values equal (N changes, P positions, F float frames)`. When either
+side is schema 1 (a reference stored before schema 2) the items are compared as before and the line says `audio
+values: NOTHING COMPARED (reference summaries are schema 1)` (compare-runs: `the first run's` / `the second run's` /
+`both runs'`); the scenario then reads `SAME (audio values NOTHING COMPARED)`, never a plain SAME (C-DCL-4), and the
+count line says `N more SAME with the audio values NOTHING COMPARED`. detrun's table counts those apart too.
+
+**Raw log and rebuilding:** since schema 2 the store keeps a raw log above `AUDIO_RAW_MAX` gzipped as
+`audio.jsonl.gz` (no name or time in the gzip header; the manifest's `audio_log` names it as `gz`; `kept` stays the
+plain copy's flag). `baseline.py resummarize RUN...` (stored run folders, or scenario / set folders) rebuilds a stored
+run's summaries as schema 2 from the raw log it kept (its SHA-256 checked against the manifest's `audio_log`), cut
+as they were, and checks each equals the stored one on every schema-1 field (`audio_schema1`); `--write` replaces
+`audio-NAME.json`, updates the manifest's `files` and records `audio_resummarized` (schema, source file, time,
+harness commit), then rewrites the folder's exact.json. A run that kept no raw log (most of them: only retail's 16
+short runs did) is `NOT REBUILT` and needs a re-capture.
+
+**Re-capturing a reference for schema 2** (test-plan section 7.2, only with the owner's approval): capture the same
+image, data and harness settings into a store of its own, so the stored runs are not touched, then check it against
+them with `baseline.py check-recapture NEW OLD`. NEW and OLD are a scenario or set folder each, or a
+`runs/<client>/<env>` folder each (units paired by name). Every NEW run is compared with every OLD run, per scenario:
+every layer exactly (the audio values NOTHING COMPARED against a schema-1 run, compared against one that kept its
+raw log, rebuilt in memory), and the audio summary equal on every schema-1 field; NEW's summaries must be schema 2.
+Exit 0 only when all of it holds. For example, the transitional reference:
+
+    git init C:\EnBDevelopment\baselines-recapture
+    (the commit message's environment, e.g. ENB_E2E_LOOKUP=0 ENB_STATE_LOG=1-1000000)
+    python tools/harness/baseline.py capture --set default --runs 3 --det --parallel 3 --exe <the same exe> --store C:\EnBDevelopment\baselines-recapture
+    python tools/harness/baseline.py check-recapture C:\EnBDevelopment\baselines-recapture\runs\next-transitional-c70ae740\<env>\default C:\EnBDevelopment\baselines-det\runs\next-transitional-c70ae740\<env>\default
+
+The new runs are then copied into the store beside the old ones (or replace them, named in the commit), and the
+reference keeps its name. Tests: `tools/test_baseline.py` AudioValues.
 
 **The run inputs** (`<store>/inputs/`, captured 2026-11-24): `captures/` the replay set (the ten /REPLAY
 entries of nine recordings, each `.pcapng` with its recorder `.json`, as in AntaresProxy's `captures/`; Git LFS),
