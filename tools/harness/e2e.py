@@ -179,6 +179,7 @@ import framepilot
 import framesched
 import loadevents
 import tail
+import userroots
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SCN = os.path.join(HERE, 'e2e')
@@ -1324,7 +1325,13 @@ class Session:
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
         self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None))
-        restore_info = self.inst.prepare(restore=not getattr(args, 'no_restore', False))
+        restore = not getattr(args, 'no_restore', False)
+        # the per-user roots (userroots.py) live as long as the instance: a restore forgets the last launch's
+        self.roots_pointer = (os.path.join(self.inst.base, userroots.POINTER) if self.inst.base
+                              else os.path.join(OUT, 'release' + userroots.POINTER))
+        if restore:
+            userroots.forget(self.roots_pointer)
+        restore_info = self.inst.prepare(restore=restore)
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
                       f'restored={len(restore_info["restored"])}, deleted={len(restore_info["deleted"])}')
@@ -1358,6 +1365,13 @@ class Session:
                 self.note(f'creator-avatar: {avatarfile.path_of(slot, self.creator_dir)}: {cname}, decal {decal}')
         env = dict(os.environ)
         env['D3D8SHOT_CREATOR_DIR'] = self.creator_dir
+        # ENB_USER_ROOT, ENB_TEMP_ROOT, ENB_CREATOR_DIR (contract 1.4 C-PRC-8, section 3): set for a kind that
+        # honours them (clientrun.USER_ROOT_KINDS, by the window tag this launch gives), never passed to any other
+        env.pop(userroots.OVERRIDE, None)
+        for line in userroots.apply(env, self.inst.window_tag, self.inst.retail, clientrun.USER_ROOT_KINDS, self.out,
+                                    self.creator_dir, restore, self.roots_pointer,
+                                    os.environ.get(userroots.OVERRIDE) or None):
+            self.note(line)
         if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
             detswitches.turn_on(env)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
@@ -1402,6 +1416,10 @@ class Session:
             env.update(D3D8SHOT_STABLE_TRACE=os.path.join(self.out, 'stable.txt'))
         self.messages = args.messages or any(sc['messages'] for sc in scs)
         # --testserver: the 'antprox' source is the test server's log of every message (tools/testserver)
+        self.stderr_path = os.path.join(self.out, 'client-stderr.txt')
+        self.stderr_file = None         # the test server's launch: the client's stderr (antprox's: not ours)
+        self.client_proc = None         # the client's Popen when e2e started it (the test server's launch)
+        self.client_handle = None       # else a process handle of our own, for its exit code
         server_log = 'testserver.log' if getattr(args, 'testserver', None) else 'antprox.out'
         files = {'antprox': os.path.join(self.out, server_log), 'stubs': self.inst.log,
                  'proxy': self.sched.stamps if self.sched else os.path.join(self.out, 'd3d8shot.log')}
@@ -1420,10 +1438,19 @@ class Session:
                 'testserver_run', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
             testserver = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(testserver)
-            self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver)
+            # the client's stderr (a GUI exe writes there only when it inherits a handle): an early exit's report
+            # quotes it (U3a's 'enb: user folder setup failed: ...')
+            self.stderr_file = open(self.stderr_path, 'wb')
+            self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver,
+                                                   stderr=self.stderr_file)
+            self.client_proc = getattr(self.a, 'client', None)
         else:
             self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
                                                           extra=() if live_mode(args) else replay_extra(args))
+        if self.pid and self.client_proc is None:
+            # antprox started it: a handle of our own keeps its exit code readable after it ends
+            self.client_handle = _open_process(self.pid)
+            self.note('client stderr: not captured (antprox starts the client)')
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
                          frame=self.sched.frame if self.sched else None,
                          roots=[('exe', self.inst.dir), ('data', os.path.join(os.path.dirname(self.inst.dir), 'Data'))])
@@ -1501,6 +1528,36 @@ class Session:
 
     def alive(self):
         return self.a.poll() is None and bool(self.pid) and _alive(self.pid)
+
+    def client_exit_code(self):
+        """The client's exit code, or None while it runs or when it is not known."""
+        if self.client_proc is not None:
+            return self.client_proc.poll()
+        return _exit_code(self.client_handle)
+
+    def exit_report(self):
+        """The failure for a session whose client (or server) ended before it expected: the exit code (73 named,
+        EnB-Next U3a) and the client's stderr (contract 1.4 C-PRC-8: never a hang or a timeout). The whole stderr
+        goes to e2e.log."""
+        code = self.client_exit_code()
+        if code is None and self.pid and _alive(self.pid):
+            server = 'test server' if getattr(self.args, 'testserver', None) else 'antprox'
+            text = f'the {server} exited (exit code {self.a.poll()}); the client still runs'
+            self.note(f'EARLY EXIT: {text}')
+            return text
+        stderr = None
+        if self.stderr_file is not None:
+            self.stderr_file.flush()
+            try:
+                with open(self.stderr_path, encoding='utf-8', errors='replace') as f:
+                    stderr = f.read()
+            except OSError:
+                stderr = ''
+        text = userroots.exit_report(code, stderr, self.stderr_path)
+        self.note(f'EARLY EXIT: {text}')
+        if stderr:
+            self.note('client stderr (' + self.stderr_path + '):\n' + stderr.rstrip('\n'))
+        return text
 
     def _shots(self, name):
         """[(frame, file)] of the session's shot_NAME_<frame>.bmp|png, by frame."""
@@ -1684,7 +1741,7 @@ class Session:
                 if text:
                     return text
                 if not self.alive():
-                    self.dead = 'the client exited'
+                    self.dead = self.exit_report()
                     return self.dead
                 if time.time() > deadline:
                     return f'scenario timeout ({sc["timeout"]:.0f} s)'
@@ -2368,6 +2425,12 @@ class Session:
         time.sleep(1)
         while self.pid and _alive(self.pid) and time.time() < end:
             time.sleep(0.25)
+        if self.stderr_file is not None:
+            self.stderr_file.close()
+        if self.client_handle:
+            import ctypes
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.client_handle))
+            self.client_handle = None
         # the client's last camera publication, as the camera.txt the runs keep (baseline.py LOGS)
         self.camera.save(os.path.join(self.out, 'camera.txt'))
         self.camera.close()
@@ -2604,6 +2667,26 @@ def _client_size(hwnd):
 
 def _has_tag_hook(ev):
     return ev.tag_hook or any(s == 'proxy' and 'tagged input read' in t for _, s, t in ev.lines)
+
+
+def _open_process(pid):
+    """A handle on pid (PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE), or None: its exit code stays readable
+    after it ends while the handle is open."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    k.OpenProcess.restype = ctypes.c_void_p
+    return k.OpenProcess(0x1000 | 0x100000, False, pid) or None
+
+
+def _exit_code(handle):
+    """The exit code of the process behind handle; None while it runs, or with no handle."""
+    if not handle:
+        return None
+    import ctypes
+    code = ctypes.c_ulong()
+    if not ctypes.windll.kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+        return None
+    return None if code.value == 259 else code.value      # STILL_ACTIVE
 
 
 def _alive(pid):

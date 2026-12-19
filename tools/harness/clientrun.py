@@ -228,6 +228,11 @@ def runs_as_retail(exe):
 
 RETAIL_SHA = '249f8524'                  # the start of the retail client.exe's SHA-256 (D69)
 
+# The client kinds (window_tag's names) that honour the user-file roots ENB_USER_ROOT, ENB_TEMP_ROOT and
+# ENB_CREATOR_DIR (contract 1.4 C-PRC-8, section 3; docs/test-status.md section 1): e2e sets them only for these
+# (userroots.py), never for retail or client-exact, whose launch environment stays unchanged.
+USER_ROOT_KINDS = ('next-transitional',)
+
 
 def window_tag(exe, ea=False):
     """The build's name for the window's title bar (D3D8SHOT_TITLE_TAG), or None when the exe is not one known:
