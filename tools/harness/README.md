@@ -159,11 +159,15 @@ start: there is no point between its last write and the launch).
     its junctions, and the run's `ENB_CREATOR_DIR`) the same before and after, `release\authlogin.log` apart;
   - no instance-leak FINDING or removal in the outfiles record (C4);
   - no `write: ... = failed` event;
-  - no probe line (`CreateFileA/W`) of a write access or a creating disposition whose path lies in the denied folders
-    or `ENB_CREATOR_DIR`;
+  - no probe line (`CreateFileA/W`) of a write access or a creating disposition whose path lies in the denied folders,
+    `ENB_CREATOR_DIR` or the shared data: compared lexically (a path through the instance's `Data` junctions counts
+    wherever they lead) and canonically (where the open landed). `Session.close` runs these checks before it points
+    the junctions back at the shared data;
   - no access-denied line (`Access is denied`, `access denied`, `Permission denied`, error 5) in the client's stderr or
     the DLL's `logs\enb_vfs*.log`;
-  - `detnet.log` shows `network.ini` and `auth.ini` served from memory (C-PRC-11);
+  - `detnet.log` shows `network.ini` served from memory (C-PRC-11; read at every start), and `auth.ini` served from
+    memory whenever the client opened it: when no probe or event line names `auth.ini` (an idle login page reads
+    none) it is recorded as not read, never as served; opened and not served fails;
   - the host (design section 8): `Documents\My Games\Earth & Beyond` and `%LOCALAPPDATA%\Earth & Beyond` absent
     after the run (the known folders through `SHGetKnownFolderPath`, never the environment), and
     `%LOCALAPPDATA%\VirtualStore` unchanged (every entry's size and time). No host path is written.

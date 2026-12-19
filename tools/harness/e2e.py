@@ -2484,7 +2484,9 @@ class Session:
         self.ro_protected = [self.inst.data_root, self.inst.dir, data]
         # ENB_CREATOR_DIR is read-only to the client (C-PRC-8): its snapshot and the write-probe check cover it; it is
         # not ACL-denied (the run folder is outside the instance's canonical paths a lost journal is recovered from)
-        self.ro_probe_protected = self.ro_protected + [self.creator_dir]
+        # the probe check also covers the shared data itself (a write into it, directly or through a junction that
+        # leads there at any time): never denied, but never written either
+        self.ro_probe_protected = self.ro_protected + [self.creator_dir, readonly.shared_data()]
         self.ro_snap_roots = [('exe', self.inst.dir), ('data', data), ('creator', self.creator_dir)]
         t = time.time()
         self.ro_host_before = readonly.host_state()
@@ -2519,13 +2521,25 @@ class Session:
         except OSError as e:
             self.ro_host_after = None
             self.note(f'read-only: the host state after the run failed ({e})')
-        if not problems:
-            # the instance's junctions back on the shared data (--keep, and the next run, find it as a normal one)
-            try:
-                moved = self.cp.repoint_data(self.inst.base)
-                self.note(f'read-only: {len(moved)} junction(s) of the instance pointed back at the shared data')
-            except (OSError, SystemExit) as e:
-                self.note(f'read-only: the junctions not pointed back ({e}); the next prepare does it')
+        self.ro_lifted = not problems
+
+    def _repoint(self):
+        """--read-only, after the checks: the instance's junctions back on the shared data (--keep, and the next run,
+        find it as a normal one). Never before _readonly_check: its write-probe check reads the junctions."""
+        if not getattr(self, 'ro_lifted', False):
+            return
+        try:
+            moved = self.cp.repoint_data(self.inst.base)
+            self.note(f'read-only: {len(moved)} junction(s) of the instance pointed back at the shared data')
+        except (OSError, SystemExit) as e:
+            self.note(f'read-only: the junctions not pointed back ({e}); the next prepare does it')
+
+    def _readonly_finish(self):
+        """--read-only at close: the checks, then the junctions pointed back (in that order)."""
+        try:
+            self._readonly_check()
+        finally:
+            self._repoint()
 
     def _readonly_check(self):
         """--read-only: the run's checks (readonly.check_run) after the outfiles record; RUN\\readonly.json."""
@@ -2624,7 +2638,7 @@ class Session:
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
         self._record_outfiles()
         if self.read_only:
-            self._readonly_check()
+            self._readonly_finish()
         for name in sorted(os.listdir(self.out)):
             if name.endswith('.bmp'):
                 import bmp2png

@@ -378,13 +378,30 @@ def _journal_path(instance, jdir=None):
 
 
 def _write_json(path, obj):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(obj, f, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    """path written whole or not at all: a temporary of this writer's own in the same folder (several processes may
+    write one file at once: --parallel runs share rodata\\shared-hashes.json), flushed to disk, then moved over."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + '.', suffix='.tmp', dir=d)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(obj, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        for i in range(20):             # Windows refuses the move while another process reads the target
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if i == 19:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def valid_entry(e):
@@ -433,6 +450,8 @@ def live_owner(instance, jdir=None):
 # ---------------------------------------------------------------- apply / lift
 
 def _check_roots(roots, forbid):
+    if not roots:
+        raise AclError('no folder to deny')
     for r in roots:
         if is_unc(r):
             raise AclError(f'{r}: a UNC or device path: refused (a local folder only)')
@@ -606,11 +625,12 @@ def lift_instance(instance, jdir=None, force=False, log=print, scan=True):
 def lift_all(jdir=None, force=False, log=print):
     """Lifts every journal; one whose owner PID still runs is skipped unless force. Returns [problem]."""
     problems = []
+    scan = jdir is None                 # a folder of the caller's own (tests): never a scan of the real instances
     jdir = jdir or journal_dir()
     for jpath, entry in journals(jdir):
         name = os.path.basename(jpath)[:-5]
         if entry is None:
-            _, p = lift_instance(name, jdir, force, log)
+            _, p = lift_instance(name, jdir, force, log, scan=scan)
             problems += p
             continue
         if not force and entry['pid'] != os.getpid() and pid_alive(entry['pid']):
@@ -705,6 +725,8 @@ def _src_hashes(src, cache_path):
             cache = json.load(f)
     except (OSError, ValueError):
         cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
     out = {}
     for dirpath, dirnames, filenames in os.walk(src):
         for d in list(dirnames) + filenames:
@@ -720,7 +742,10 @@ def _src_hashes(src, cache_path):
             else:
                 out[rel] = [st.st_size, st.st_mtime_ns, _sha256(full)]
     if out != cache:
-        _write_json(cache_path, out)
+        try:
+            _write_json(cache_path, out)
+        except OSError:                 # only a cache: another run's write, a full disk; the hashes stand
+            pass
     return out
 
 
@@ -878,7 +903,7 @@ def host_problems(before, after):
 _WRITE_FAILED = re.compile(r'\bwrite: (\S.*?) = failed\b')
 _PROBE = re.compile(r'CreateFile[AW]\("([^"]*)", ([A-Z]*), disposition (\d+)\) = (\w+)')
 _DENIED = re.compile(r'access(?: is)?[ _-]?denied|permission denied|ERROR_ACCESS_DENIED|\berror 5\b|\(5\)|0x0*5\b', re.I)
-_SERVED = re.compile(r'\\(network|auth)\.ini: served from memory', re.I)
+_SERVED = re.compile(r'(?:^|[\\/:])(network|auth)\.ini: served from memory', re.I)
 
 
 def write_failures(lines):
@@ -903,7 +928,12 @@ def probe_writes(lines, exe_dir, protected):
         if 'W' not in access and disp not in (1, 2, 4, 5):
             continue
         full = path if os.path.isabs(path) else os.path.join(exe_dir, path)
-        if any(is_within(full, p) for p in protected):
+        # lexically (a path through the instance's junctions is under its Data, wherever they lead now) and
+        # canonically (where the open landed: the copy, or the shared data when it is listed)
+        lex = os.path.normcase(os.path.normpath(_strip_prefix(full.replace('/', '\\'))))
+        if any(lex == os.path.normcase(os.path.normpath(p)) or
+               lex.startswith(os.path.normcase(os.path.normpath(p)).rstrip('\\') + '\\') for p in protected) \
+                or any(is_within(full, p) for p in protected):
             out.append(m.group(0))
     return out
 

@@ -339,6 +339,12 @@ class Inst:
             raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client-exact, '
                              f'or give --exe PATH)')
         info = {'restored': [], 'deleted': [], 'snapshot': False}
+        if self.name and not self.ea:
+            # first of all: an instance a live read-only run holds is not touched at all (its user roots, its client)
+            import readonly
+            owner = readonly.live_owner(self.name)
+            if owner:
+                raise SystemExit(f'instance {self.name}: a read-only run (pid {owner}) holds it: not prepared')
         if restore and self.base:
             # a restored instance starts without its last launch's user roots (userroots.py: the next --no-restore
             # launch carries this one's)
@@ -350,10 +356,6 @@ class Inst:
         if self.name and not self.ea:
             # a read-only run's deny left on this instance (a crash: its journal; a lost journal: a scan of its
             # folders) is lifted before anything is written; a live read-only run's is never touched
-            import readonly
-            owner = readonly.live_owner(self.name)
-            if owner:
-                raise SystemExit(f'instance {self.name}: a read-only run (pid {owner}) holds it: not prepared')
             _, problems = readonly.lift_instance(self.name)
             if problems:
                 raise SystemExit(f'instance {self.name}: a read-only deny could not be lifted: {"; ".join(problems)} '

@@ -450,6 +450,157 @@ class TestLiftPaths(Fixture):
         self.assertEqual(clientrun.repoint_data(base, self.shared), [])
 
 
+@unittest.skipUnless(WIN, 'junctions')
+class TestRound2(Fixture):
+    """Gemini's second review of #86: each finding's regression test."""
+
+    def planted(self):
+        # the client opened a data file for writing through the instance's junction (relative to its exe folder)
+        return [' 9 CreateFileA("..\\Data\\common\\deep\\new.mix", W, disposition 2) = failed']
+
+    def test_a_write_probe_through_a_repointed_junction_is_caught(self):
+        import clientrun
+        clientrun.repoint_data(self.inst, self.shared)      # the junction now leads to the shared data
+        link = os.path.join(self.data, 'common')
+        self.assertEqual(readonly.canon(link), readonly.canon(os.path.join(self.shared, 'common')))
+        lines = self.planted()
+        # the bug: the denied folders alone, compared canonically, miss it once the junction leads elsewhere
+        self.assertEqual([l for l in lines if any(readonly.is_within(
+            os.path.join(self.rel, '..\\Data\\common\\deep\\new.mix'), p) for p in (self.copy, self.rel))], [])
+        # lexically under the instance's Data
+        self.assertEqual(len(readonly.probe_writes(lines, self.rel, [self.copy, self.rel, self.data])), 1)
+        # canonically in the shared data (e2e lists it among the probe-protected folders)
+        self.assertEqual(len(readonly.probe_writes(lines, self.rel, [self.copy, self.rel, self.shared])), 1)
+        # and directly into the shared data
+        direct = [f' 9 CreateFileA("{os.path.join(self.shared, "common", "x.ini")}", W, disposition 2) = failed']
+        self.assertEqual(len(readonly.probe_writes(direct, self.rel, [self.rel, self.shared])), 1)
+
+    def test_check_run_fails_on_the_planted_probe(self):
+        import clientrun
+        out = os.path.join(self.tmp, 'run')
+        write(os.path.join(out, 'client-stderr.txt'), b'')
+        write(os.path.join(out, 'detnet.log'), b'..\\data\\client\\ini\\network.ini: served from memory with\n')
+        write(os.path.join(out, 'events.log'), b'   1.0 proxy   load: exe:x = ok\n')
+        write(os.path.join(out, 'd3d8shot.log'), ('\n'.join(self.planted()) + '\n').encode())
+        write(os.path.join(out, 'outfiles.json'), json.dumps({'instance_read': True, 'files': [],
+                                                              'deleted': []}).encode())
+        clientrun.repoint_data(self.inst, self.shared)
+        host = {'my_games': False, 'localappdata': False, 'virtualstore': {}}
+        snap = {'exe/client.exe': [1, 1, 'a']}
+        res = readonly.check_run(out, snap, dict(snap), self.rel, [self.copy, self.rel, self.data, self.shared],
+                                 host_before=host, host_after=host)
+        self.assertFalse(res['pass'])
+        self.assertEqual(len(res['probe_writes']), 1)
+        self.assertIn('write probe(s) into the install', readonly.summary(res))
+
+    def test_close_checks_before_it_repoints(self):
+        import e2e
+        order = []
+        stub = types.SimpleNamespace(_readonly_check=lambda: order.append('check'),
+                                     _repoint=lambda: order.append('repoint'))
+        e2e.Session._readonly_finish(stub)
+        self.assertEqual(order, ['check', 'repoint'])
+
+        def boom():
+            order.append('check2')
+            raise RuntimeError('check failed')
+        stub._readonly_check = boom
+        with self.assertRaises(RuntimeError):
+            e2e.Session._readonly_finish(stub)
+        self.assertEqual(order[-2:], ['check2', 'repoint'])         # the junctions go back however the check ends
+
+    def test_prepare_refuses_a_live_owner_before_touching_anything(self):
+        import clientrun
+        jd = os.path.join(self.tmp, 'j2')
+        os.environ['ENB_READONLY_JOURNAL'] = jd
+        try:
+            inst = clientrun.Inst('rotest-live', sys.executable)
+            inst.base = self.inst
+            roots_file = os.path.join(self.inst, inst.USER_ROOTS_FILE)
+            write(roots_file, b'{}')
+            killed = []
+            inst.kill_stale = lambda: killed.append(1) or []
+            readonly._write_json(os.path.join(jd, 'rotest-live.json'),
+                                 {'instance': 'rotest-live', 'sid': self.sid, 'pid': os.getppid(),
+                                  'roots': [self.rel], 'allow': []})
+            with self.assertRaises(SystemExit) as e:
+                inst.prepare(restore=True)
+            self.assertIn('holds it', str(e.exception))
+            self.assertTrue(os.path.exists(roots_file))             # its user roots kept
+            self.assertEqual(killed, [])                            # its client not killed
+        finally:
+            del os.environ['ENB_READONLY_JOURNAL']
+
+    def test_lift_all_with_its_own_folder_never_scans_the_real_instances(self):
+        os.makedirs(self.jdir, exist_ok=True)
+        with open(os.path.join(self.jdir, 'fx.json'), 'w', encoding='utf-8') as f:
+            f.write('{}')
+        real = readonly.recover
+        readonly.recover = lambda *a, **k: self.fail('scanned the real instance folders')
+        try:
+            problems = readonly.lift_all(self.jdir, log=self.out.write)
+        finally:
+            readonly.recover = real
+        self.assertTrue(problems)                                   # the malformed journal said, kept
+
+    def test_empty_roots_refused(self):
+        with self.assertRaises(readonly.AclError):
+            readonly.apply('fx', [], jdir=self.jdir, log=self.out.write)
+        self.assertEqual(readonly.journals(self.jdir), [])
+
+
+class TestCacheWrites(unittest.TestCase):
+    def test_concurrent_writers_and_a_bad_cache(self):
+        import threading
+        tmp = tempfile.mkdtemp(prefix='ro-cache-')
+        try:
+            path = os.path.join(tmp, 'shared-hashes.json')
+            errors = []
+
+            def writer(i):
+                try:
+                    for k in range(25):
+                        readonly._write_json(path, {'w': i, 'k': k})
+                except Exception as e:      # noqa: BLE001
+                    errors.append(e)
+            ts = [threading.Thread(target=writer, args=(i,)) for i in range(6)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            self.assertEqual(errors, [])
+            with open(path, encoding='utf-8') as f:
+                self.assertIn('w', json.load(f))                    # whole, never torn
+            self.assertEqual([n for n in os.listdir(tmp) if n.endswith('.tmp')], [])
+            # a writer of another process, simulated as a separate process writing at the same time
+            code = ('import sys; sys.path.insert(0, sys.argv[1]); import readonly\n'
+                    'for k in range(40): readonly._write_json(sys.argv[2], {"p": k})')
+            procs = [subprocess.Popen([sys.executable, '-c', code, HERE, path]) for _ in range(3)]
+            self.assertEqual([p.wait() for p in procs], [0, 0, 0])
+            # a cache that is not an object, and a cache that cannot be written
+            src = os.path.join(tmp, 'src')
+            write(os.path.join(src, 'a.txt'), b'a')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('[1, 2]')
+            self.assertEqual(list(readonly._src_hashes(src, path)), ['a.txt'])
+            blocked = os.path.join(tmp, 'a-folder')
+            os.makedirs(blocked)
+            self.assertEqual(list(readonly._src_hashes(src, blocked)), ['a.txt'])     # OSError on save: tolerated
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_served_separators(self):
+        tmp = tempfile.mkdtemp(prefix='ro-sv-')
+        try:
+            write(os.path.join(tmp, 'detnet.log'), b'..\\data/client/ini/network.ini: served from memory with\n'
+                                                   b'auth.ini: served from memory with\n')
+            self.assertEqual(readonly.detnet_served(tmp), {'network.ini': True, 'auth.ini': True})
+            write(os.path.join(tmp, 'detnet.log'), b'ini:auth.ini: served from memory\nxnetwork.ini: served from memory\n')
+            self.assertEqual(readonly.detnet_served(tmp), {'network.ini': False, 'auth.ini': True})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class TestSyncCopy(unittest.TestCase):
     def test_copy_mirrors_and_leaves_the_source(self):
         tmp = tempfile.mkdtemp(prefix='ro-sync-')
