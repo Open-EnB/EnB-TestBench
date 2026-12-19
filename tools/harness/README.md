@@ -39,6 +39,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `antprox_frames_patch.py` | **retired 2026-12-14 (D322)**: antprox-rs RS25 places every build's inputs from the wire and RS27's `/DUMP:` logs payloads, so the patch's three switches have no use; kept as the record of B-31's runs. It was a diagnostic antprox-rs for live runs (SP-13, B-31; local build only, never committed to AntaresProxy-Rust): patches a clone at the store's antprox-rs commit. `ANTPROX_DUMP_OPCODES=0012,003e,...` appends each listed opcode's payload hex to the verbose send and receive lines; `ANTPROX_NO_CLIENT_FRAMES=1` places retail's inputs by the wire's estimate as for an unknown build; `ANTPROX_OURS_FRAMES=1` reads our one client build's frame tick and MovementID (RS21) at the addresses `--map` gives, so its inputs are placed as retail's (good for that client.exe only). The docstring says how to build and run it | a clone of AntaresProxy-Rust, cargo, our `client.map` |
 | `run_reference.py`, `d3d8shot.c`, `d3d8shot_ui.c`, `drawdump.py`, `dumpcmp.py`, `symbolize.py`, `bmp2png.py` | the d3d8 proxy (`run_reference.py build`: VC6 through the EnB tree's tools/vc6), an original D3D8 program run through it, its draw dumps, crash-log naming and BMP to PNG; EnB's vidtest runners use them (EnB `tools/tests/README.md`, "vidtest") | VC6 (the EnB tree) |
 | `detrun.py`, `clientlock.py`, `deskguard.py`, `hostload.py` | the deterministic battery (test-plan section 2): retail and ours runs of e2e scenarios under `--det`, then `baseline.py compare-runs` pairs in a SAME / DIFF table. `--parallel N` runs up to N clients at once (docs/test-server.md §11): each in a slot of the client lock, an instance of its own (`NAME-LABEL`; NAME defaults to `dr-XXXX`, a hash of the batch's `--out` folder, so two batches started at once never share an instance and kill each other's clients; its copy of the exe with its own mutex name, retail's too when the test server starts it) and a test server of its own (its own random loopback address, serving that client only); per run it prints the loader barrier's timeouts and the gate's lost bytes (each 0 in a sound run), and the host's load (`hostload.py`: available memory, CPU, the clients' share; `hostload.csv`). `clientlock.py` is the host-wide client lock (`C:\EnBDevelopment\EnB\.work\coord`, installed there from this file): `ID -- CMD` alone on the machine, `ID --slot -- CMD` one of `ENB_CLIENT_SLOTS` (4) slots for runs that need no screen (virtual input, own instance, own test server); waiters go in order (a ticket each), a live holder is never taken over, holders keep their time fresh. `deskguard.py` watches the user's desktop during every e2e session (`desktop:` lines in e2e.log, a summary at its end: the foreground, focus, mouse capture, cursor clip and whether a client window is on a monitor); with replayed input `D3D8SHOT_DESKTOP=off` keeps the client from activating a window or capturing the mouse, makes its top-level windows WS_EX_NOACTIVATE and puts them past the right edge of the virtual screen, from WinMain on (the audio proxy mss32log's early hooks, which also answer the terms box and WinMain's message boxes unseen) and from the d3d8 proxy's load (`Hook_Desktop`); `D3D8SHOT_DESKTOP=on` keeps the window on screen. Every launch through the test server gets a fresh mutex name (`Inst.own_mutex`), the instance's leftover clients are killed first (`Inst.kill_stale`), the client and server sit in the harness's kill-on-close job (`clientrun.job`), a client showing WinMain's 'Error:' box is killed (`watch_refused`), and a detached guard kills for 90 s any non-harness client.exe starting from the instance after its session (`guard_relaunch`; docs/test-server.md §7, the compatibility assistant) | the proxy, mss32log, the test server |
+| `userroots.py`, `test_userroots.py` | the per-user roots e2e gives a client kind that honours them, and the early-exit report's text (below, "The per-user roots") | nothing |
 | `camchan.py`, `tail.py`, their tests | the camera channel's reader (the proxy's `D3D8SHOT_CAMERAMAP` shared memory) and a growing log read through one handle (README, "Defender and file churn") | nothing |
 | `detnet.c` (in the proxy), `../testserver/run.py` | the client pointed at the test server in-process (`DETNET_SERVER`: its ini reads served from memory, authlogin.dll on plain HTTP); `e2e.py --testserver SCENARIO` runs a session against the server in place of antprox (`docs/test-server.md`) | VC6 (the proxy), MSVC + CMake (the server) |
 
@@ -63,6 +64,36 @@ code, instruction and first return addresses) or when two sessions in a row fail
 scenario its own client. Logs in `.work/e2e/YYYYMMDD-HHMMSS-session/` (`YYYYMMDD-HHMMSS-NAME` for a single scenario; `--out DIR` or `ENB_E2E_OUT` moves the root): `e2e.log`
 (each step, each match), `events.log` (every line of antprox.out, stubs.log, messages.log and d3d8shot.log with
 its time, written as lines arrive with repeated identical `G_ASSERT` / `FAIL_IF` lines folded to counts), `result-NAME.json`, `stubs.log`, `antprox.out`, `d3d8shot.log`, the shots.
+
+**The per-user roots (contract 1.4 C-PRC-8, section 3, appendix C 1; T1; `userroots.py`):** for a client kind that
+honours them, `clientrun.USER_ROOT_KINDS` (today `next-transitional`; decided before launch by the window tag the run
+gives the client, `--tag` included, never from `contract.json`), the session sets `ENB_USER_ROOT` and `ENB_TEMP_ROOT`
+to empty folders outside the instance and `ENB_CREATOR_DIR` to the run's `creator` folder, the one
+`D3D8SHOT_CREATOR_DIR` names (per launch). Their lifetime is the instance's: a launch that restores the instance (the
+default, `--separate` included) gets fresh `RUN\user` and `RUN\temp`; under `--no-restore` the launch takes the roots
+the instance's last launch used (named in the instance's `.user_roots.json`, beside its `release` folder: harness
+state kept out of the pristine snapshot, removed by a restoring `prepare` and by `clientrun.py clean` with the
+instance), fresh when there are none or it does not name two absolute folders. The roots are absolute paths (the
+client's working directory is the instance's). e2e.log has one `user
+roots` line with the three values. Retail, client-exact and every kind not listed get none, and an `ENB_USER_ROOT`,
+`ENB_TEMP_ROOT` or `ENB_CREATOR_DIR` in e2e's own environment is not passed to them (named in e2e.log, never its
+value); for a listed kind e2e's values replace it. e2e still passes the rest of its environment to the client as
+before, and writes no value into its logs but those it sets. `ENB_E2E_USER_ROOT=PATH` (test only) gives the client
+PATH as its user root, as given (a path under an existing file checks the setup-failure report below).
+
+**A client's early exit:** when e2e starts the client (`--testserver`) and it is not retail or client-exact, the
+client's stderr goes to `RUN\client-stderr.txt` and its stdin and stdout to NUL (`tools/testserver/run.py`
+`launch_client`; given stderr alone, CPython would hand the client e2e's own stdin and stdout, detrun's pipe among
+them). Retail and client-exact keep their launch as it was: no handle given, so none inherited, and no
+`client-stderr.txt`. Under antprox the client inherits antprox's handles, so its stderr is in `antprox.out` among
+antprox's own lines. A client that ends before the session expects fails the scenario at the next liveness check
+(every wait polls it: no hang, no timeout) with `the client exited (exit code N[: meaning]); its stderr: ...` — 73
+is `user folder setup failed` (EnB-Next U3a, whose line is `enb: user folder setup failed: <folder>: <os error
+code> <text>`; under antprox the report quotes `antprox.out`'s `enb: ` lines) — and an `EARLY EXIT:` line in e2e.log
+with up to 64 KiB of the stderr (the rest stays in the file). The exit code comes from the client's process object
+(the test server's launch) or from a handle e2e opens once antprox has started it; a client seen ending gets up to
+5 s for its code to be readable. Under antprox a client that ends before antprox's process scan first sees it
+(every 0.5 s) is reported as `no client process under antprox`, without its code.
 
 **Scenarios** are `tools/harness/e2e/NAME.scn`, in the order world_entry, starmap, options, pda_pages, cargo, chat,
 then the rest by name (2026-11-14: the chat panel's windows chat_windows, group_windows, help_windows, petition,

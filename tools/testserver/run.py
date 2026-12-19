@@ -206,9 +206,11 @@ def point_client(env, ready):
     env['DETNET_MASTER_PORT'] = ready['master_port']
 
 
-def start(inst, out, env, args, scenario):
+def start(inst, out, env, args, scenario, stderr=None):
     """The server and inst's client (already prepared, its d3d8shot proxy in place: use_proxy) with env and the
-    client arguments args ('-ENABLE_MESSAGES', ...); (server Popen, client PID, start time)."""
+    client arguments args ('-ENABLE_MESSAGES', ...); (server Popen, client PID, start time). stderr: a file the
+    client's stderr goes to (e2e's client-stderr.txt; None: the launch as before, launch_client). The client's Popen
+    is server.client (its exit code: e2e's early-exit report)."""
     # the network gate (docs/test-server.md section 9): under the clock layer's virtual clock the server runs on the
     # client's clock (--pace gate) and detnet.c syncs it at the client's first network read after each step;
     # DETNET_GATE=0 keeps the wall pace (the runs before the gate)
@@ -227,7 +229,8 @@ def start(inst, out, env, args, scenario):
     # the user's (D3D8SHOT_DESKTOP=off: the later ones, d3d8shot.c Hook_Desktop)
     import deskguard
     flags = deskguard.launch_flags() if env.get('D3D8SHOT_DESKTOP', '').lower() == 'off' else {}
-    client = subprocess.Popen(argv, cwd=inst.dir, env=env, **flags)
+    client = launch_client(argv, inst.dir, env, stderr, flags)
+    server.client = client
     clientrun.to_job(client)
     # the server takes the game's datagrams and connections from this process only (#47, client_guard.h); it is named
     # before the client can have opened a socket
@@ -235,6 +238,15 @@ def start(inst, out, env, args, scenario):
     print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}'
           + (f' (mutex {inst.mutex_name})' if inst.mutex_name else ''), flush=True)
     return server, client.pid, time.time()
+
+
+def launch_client(argv, cwd, env, stderr=None, flags=None):
+    """The client's Popen. stderr None: no standard handle given, so none is inherited (bInheritHandles off, no
+    STARTF_USESTDHANDLES): retail's and client-exact's launch, unchanged. stderr a file: that file is its stderr and
+    its stdin and stdout are NUL; given only stderr, CPython would hand the client duplicates of this process's own
+    stdin and stdout (detrun's pipe among them)."""
+    std = {} if stderr is None else {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': stderr}
+    return subprocess.Popen(argv, cwd=cwd, env=env, **std, **(flags or {}))
 
 
 def control(ready, line):

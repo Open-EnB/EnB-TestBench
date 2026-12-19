@@ -147,6 +147,42 @@ class InstPristineTest(unittest.TestCase):
         self.assertEqual(_read(auth_ini), b'Auth=0\n')
         self.assertFalse(os.path.exists(enb_log))
 
+    def test_user_roots_record_kept_out_of_the_snapshot(self):
+        """T1 (#82 review): .user_roots.json is harness state. Written before the first snapshot (a --no-restore
+        first launch), it is not captured; a restoring prepare removes it and never reports it deleted or restores
+        it; a non-restoring one keeps it; clean removes it with the instance."""
+        inst = self.cp.Inst('t9', retail=True)
+        self.assertIn(inst.USER_ROOTS_FILE, inst._managed())     # never snapshotted, restored or reported
+        inst.prepare(restore=False)                 # no snapshot yet (a --no-restore first launch)
+        rec = os.path.join(inst.base, inst.USER_ROOTS_FILE)
+        _touch(rec, b'{"user": "C:\\\\a", "temp": "C:\\\\b"}')
+        info = inst.prepare(restore=True)           # the snapshot is taken now
+        self.assertTrue(info['snapshot'])
+        self.assertFalse(os.path.exists(rec))
+        import json
+        with open(os.path.join(inst.pristine, 'manifest.json'), encoding='utf-8') as f:
+            self.assertNotIn(inst.USER_ROOTS_FILE, json.load(f)['files'])
+        _touch(rec, b'{}')
+        info = inst.prepare(restore=False)
+        self.assertTrue(os.path.exists(rec))
+        info = inst.prepare(restore=True)
+        self.assertFalse(os.path.exists(rec))
+        self.assertNotIn(inst.USER_ROOTS_FILE, info['deleted'])
+        self.assertNotIn(inst.USER_ROOTS_FILE, info['restored'])
+        _touch(rec, b'{}')
+        self.cp.clean('t9')
+        self.assertFalse(os.path.exists(rec))
+
+    def test_user_roots_record_kept_when_prepare_fails(self):
+        inst = self.cp.Inst('t10', retail=True)
+        inst.prepare(restore=False)
+        rec = os.path.join(inst.base, inst.USER_ROOTS_FILE)
+        _touch(rec, b'{}')
+        broken = self.cp.Inst('t10', exe=os.path.join(self.tmp.name, 'missing.exe'), retail=True)
+        with self.assertRaises(SystemExit):
+            broken.prepare(restore=True)
+        self.assertTrue(os.path.exists(rec))
+
     def test_clean_removes_pristine_and_keeps_shared_data(self):
         inst = self.cp.Inst('t5', retail=True)
         inst.prepare()
