@@ -40,6 +40,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `run_reference.py`, `d3d8shot.c`, `d3d8shot_ui.c`, `drawdump.py`, `dumpcmp.py`, `symbolize.py`, `bmp2png.py` | the d3d8 proxy (`run_reference.py build`: VC6 through the EnB tree's tools/vc6), an original D3D8 program run through it, its draw dumps, crash-log naming and BMP to PNG; EnB's vidtest runners use them (EnB `tools/tests/README.md`, "vidtest") | VC6 (the EnB tree) |
 | `detrun.py`, `clientlock.py`, `deskguard.py`, `hostload.py` | the deterministic battery (test-plan section 2): retail and ours runs of e2e scenarios under `--det`, then `baseline.py compare-runs` pairs in a SAME / DIFF table. `--parallel N` runs up to N clients at once (docs/test-server.md §11): each in a slot of the client lock, an instance of its own (`NAME-LABEL`; NAME defaults to `dr-XXXX`, a hash of the batch's `--out` folder, so two batches started at once never share an instance and kill each other's clients; its copy of the exe with its own mutex name, retail's too when the test server starts it) and a test server of its own (its own random loopback address, serving that client only); per run it prints the loader barrier's timeouts and the gate's lost bytes (each 0 in a sound run), and the host's load (`hostload.py`: available memory, CPU, the clients' share; `hostload.csv`). `clientlock.py` is the host-wide client lock (`C:\EnBDevelopment\EnB\.work\coord`, installed there from this file): `ID -- CMD` alone on the machine, `ID --slot -- CMD` one of `ENB_CLIENT_SLOTS` (4) slots for runs that need no screen (virtual input, own instance, own test server); waiters go in order (a ticket each), a live holder is never taken over, holders keep their time fresh. `deskguard.py` watches the user's desktop during every e2e session (`desktop:` lines in e2e.log, a summary at its end: the foreground, focus, mouse capture, cursor clip and whether a client window is on a monitor); with replayed input `D3D8SHOT_DESKTOP=off` keeps the client from activating a window or capturing the mouse, makes its top-level windows WS_EX_NOACTIVATE and puts them past the right edge of the virtual screen, from WinMain on (the audio proxy mss32log's early hooks, which also answer the terms box and WinMain's message boxes unseen) and from the d3d8 proxy's load (`Hook_Desktop`); `D3D8SHOT_DESKTOP=on` keeps the window on screen. Every launch through the test server gets a fresh mutex name (`Inst.own_mutex`), the instance's leftover clients are killed first (`Inst.kill_stale`), the client and server sit in the harness's kill-on-close job (`clientrun.job`), a client showing WinMain's 'Error:' box is killed (`watch_refused`), and a detached guard kills for 90 s any non-harness client.exe starting from the instance after its session (`guard_relaunch`; docs/test-server.md §7, the compatibility assistant) | the proxy, mss32log, the test server |
 | `userroots.py`, `test_userroots.py` | the per-user roots e2e gives a client kind that honours them, and the early-exit report's text (below, "The per-user roots") | nothing |
+| `outfiles.py`, `test_outfiles.py` | the output-files diff (test plan C4, G2a, advisory; T2): `collect --run RUN [--instance NAME] [--user-root R --temp-root T]`, `show RUN`, `compare A B [--within \| --between] [--json OUT]` (below, "The output files") | nothing |
 | `camchan.py`, `tail.py`, their tests | the camera channel's reader (the proxy's `D3D8SHOT_CAMERAMAP` shared memory) and a growing log read through one handle (README, "Defender and file churn") | nothing |
 | `detnet.c` (in the proxy), `../testserver/run.py` | the client pointed at the test server in-process (`DETNET_SERVER`: its ini reads served from memory, authlogin.dll on plain HTTP); `e2e.py --testserver SCENARIO` runs a session against the server in place of antprox (`docs/test-server.md`) | VC6 (the proxy), MSVC + CMake (the server) |
 
@@ -94,6 +95,28 @@ with up to 64 KiB of the stderr (the rest stays in the file). The exit code come
 (the test server's launch) or from a handle e2e opens once antprox has started it; a client seen ending gets up to
 5 s for its code to be readable. Under antprox a client that ends before antprox's process scan first sees it
 (every 0.5 s) is reported as `no client process under antprox`, without its code.
+
+**The output files (test plan C4, G2a, advisory; contract 1.4 C-PRC-8, section 9.1 "Writable roots"; T2;
+`outfiles.py`):** at a session's end (`Session.close`, after the client is gone and the audio proxy is lifted) e2e
+records what the client wrote: `RUN\outfiles.json`, and an `outfiles (C4):` line in e2e.log. For a client given the
+per-user roots, every file under `ENB_USER_ROOT` (and `ENB_TEMP_ROOT`, apart), each given retail's logical location
+by the location rules of EnB-Next's phase-2 user-files design, section 2 (`settings\login.ini` is
+`data:client\output\login.ini`, `settings\Chat Logs\chat.log` `exe:chat.log`, `logs\enb_client.log`
+`exe:enb_client.log`, ...); for every client, the instance's own files (`release\`, `Data\client\ini`,
+`Data\client\output`; the other `Data` folders are junctions to the shared data and are not read) against its pristine
+snapshot, so only what the run wrote, changed (appended, for a file that grew from its old content) or removed counts;
+those are copied under `RUN\outfiles\instance\`. Excluded and listed: `release\authlogin.log` (C-PRC-8's third-party
+write), the harness's own files (`client.exe`, `client.map`, `d3d8.dll`, `stubs.log`, `d3d8shot.log`, `stderr.txt`,
+`Mss32.dll`, `mss32r.dll`, the exe DLL overlay), `Data\client\ini\auth.ini` (antprox rewrites it), the base's harness
+state and `*.enbtmp`. `outfiles.py compare A B` compares two runs: of one client (`--within`, the default when both
+have the same layout) every root's tree by relative path, the first differing line of a text file given; of two
+clients (`--between`, the default otherwise) by the leaf name of retail's logical location (test plan G2a). The
+timestamps of `exe:enb_client.log` and `exe:chat.log` are normalised only when the bytes differ (`SAME*`, said); a
+file the instance held and the run appended to (retail's `chat.log`) is compared, against a fresh file, on what the
+run appended (`KNOWN`); a per-user file with no retail counterpart (`hidden_avatars.ini`, an `enb_client.<N>.log`
+rotation, a `.th6` cache, the temp root, a debug connection log) is `KNOWN`; a rule-11 file is flagged a `FINDING`.
+Exit 0 SAME, 1 DIFF (a difference, or a file on one side only without an attribution), 2 a run not readable. It is
+not part of `verify --exact` or `compare-runs`: the stored baselines hold no output files.
 
 **Scenarios** are `tools/harness/e2e/NAME.scn`, in the order world_entry, starmap, options, pda_pages, cargo, chat,
 then the rest by name (2026-11-14: the chat panel's windows chat_windows, group_windows, help_windows, petition,
