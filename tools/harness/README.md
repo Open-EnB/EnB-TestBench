@@ -71,21 +71,29 @@ gives the client, `--tag` included, never from `contract.json`), the session set
 to empty folders outside the instance and `ENB_CREATOR_DIR` to the run's `creator` folder, the one
 `D3D8SHOT_CREATOR_DIR` names (per launch). Their lifetime is the instance's: a launch that restores the instance (the
 default, `--separate` included) gets fresh `RUN\user` and `RUN\temp`; under `--no-restore` the launch takes the roots
-the instance's last launch used (named in the instance's `.user_roots.json`, beside its `release` folder: a restore
-forgets it, `clientrun.py clean` removes it with the instance), fresh when there are none. e2e.log has one `user
+the instance's last launch used (named in the instance's `.user_roots.json`, beside its `release` folder: harness
+state kept out of the pristine snapshot, removed by a restoring `prepare` and by `clientrun.py clean` with the
+instance), fresh when there are none or it does not name two absolute folders. The roots are absolute paths (the
+client's working directory is the instance's). e2e.log has one `user
 roots` line with the three values. Retail, client-exact and every kind not listed get none, and an `ENB_USER_ROOT`,
 `ENB_TEMP_ROOT` or `ENB_CREATOR_DIR` in e2e's own environment is not passed to them (named in e2e.log, never its
 value); for a listed kind e2e's values replace it. e2e still passes the rest of its environment to the client as
 before, and writes no value into its logs but those it sets. `ENB_E2E_USER_ROOT=PATH` (test only) gives the client
 PATH as its user root, as given (a path under an existing file checks the setup-failure report below).
 
-**A client's early exit:** the client's stderr goes to `RUN\client-stderr.txt` when e2e starts it (`--testserver`;
-under antprox, which starts the client itself, it is not captured, and e2e.log says so). A client that ends before the
-session expects fails the scenario at the next liveness check (every wait polls it: no hang, no timeout) with `the
-client exited (exit code N[: meaning]); its stderr: ...` — 73 is `user folder setup failed` (EnB-Next U3a, whose
-line is `enb: user folder setup failed: <folder>: <os error code> <text>`) — and an `EARLY EXIT:` line in e2e.log
-with the whole stderr. Under antprox the exit code comes from a handle e2e opens on the client once antprox has
-started it.
+**A client's early exit:** when e2e starts the client (`--testserver`) and it is not retail or client-exact, the
+client's stderr goes to `RUN\client-stderr.txt` and its stdin and stdout to NUL (`tools/testserver/run.py`
+`launch_client`; given stderr alone, CPython would hand the client e2e's own stdin and stdout, detrun's pipe among
+them). Retail and client-exact keep their launch as it was: no handle given, so none inherited, and no
+`client-stderr.txt`. Under antprox the client inherits antprox's handles, so its stderr is in `antprox.out` among
+antprox's own lines. A client that ends before the session expects fails the scenario at the next liveness check
+(every wait polls it: no hang, no timeout) with `the client exited (exit code N[: meaning]); its stderr: ...` — 73
+is `user folder setup failed` (EnB-Next U3a, whose line is `enb: user folder setup failed: <folder>: <os error
+code> <text>`; under antprox the report quotes `antprox.out`'s `enb: ` lines) — and an `EARLY EXIT:` line in e2e.log
+with up to 64 KiB of the stderr (the rest stays in the file). The exit code comes from the client's process object
+(the test server's launch) or from a handle e2e opens once antprox has started it; a client seen ending gets up to
+5 s for its code to be readable. Under antprox a client that ends before antprox's process scan first sees it
+(every 0.5 s) is reported as `no client process under antprox`, without its code.
 
 **Scenarios** are `tools/harness/e2e/NAME.scn`, in the order world_entry, starmap, options, pda_pages, cargo, chat,
 then the rest by name (2026-11-14: the chat panel's windows chat_windows, group_windows, help_windows, petition,

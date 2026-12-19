@@ -1326,12 +1326,13 @@ class Session:
         self.retail = bool(getattr(args, 'retail', False))
         self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None))
         restore = not getattr(args, 'no_restore', False)
-        # the per-user roots (userroots.py) live as long as the instance: a restore forgets the last launch's
-        self.roots_pointer = (os.path.join(self.inst.base, userroots.POINTER) if self.inst.base
-                              else os.path.join(OUT, 'release' + userroots.POINTER))
-        if restore:
-            userroots.forget(self.roots_pointer)
+        # the per-user roots (userroots.py) live as long as the instance: a restoring prepare removes the instance's
+        # record of its last launch's (Inst.USER_ROOTS_FILE); without an instance e2e forgets its own
+        self.roots_pointer = (os.path.join(self.inst.base, self.inst.USER_ROOTS_FILE) if self.inst.base
+                              else os.path.join(os.path.abspath(OUT), 'release' + userroots.POINTER))
         restore_info = self.inst.prepare(restore=restore)
+        if restore and not self.inst.base:
+            userroots.forget(self.roots_pointer)
         if restore_info and (restore_info['snapshot'] or restore_info['restored'] or restore_info['deleted']):
             self.note(f'instance {self.inst.name}: snapshot={restore_info["snapshot"]}, '
                       f'restored={len(restore_info["restored"])}, deleted={len(restore_info["deleted"])}')
@@ -1417,7 +1418,9 @@ class Session:
         self.messages = args.messages or any(sc['messages'] for sc in scs)
         # --testserver: the 'antprox' source is the test server's log of every message (tools/testserver)
         self.stderr_path = os.path.join(self.out, 'client-stderr.txt')
-        self.stderr_file = None         # the test server's launch: the client's stderr (antprox's: not ours)
+        # why the client's stderr is not in stderr_path (None: it is): retail and client-exact keep their launch as it
+        # was; antprox starts the client with its own handles, so the client's stderr is in antprox.out
+        self.stderr_not_ours = None
         self.client_proc = None         # the client's Popen when e2e started it (the test server's launch)
         self.client_handle = None       # else a process handle of our own, for its exit code
         server_log = 'testserver.log' if getattr(args, 'testserver', None) else 'antprox.out'
@@ -1438,11 +1441,16 @@ class Session:
                 'testserver_run', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
             testserver = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(testserver)
-            # the client's stderr (a GUI exe writes there only when it inherits a handle): an early exit's report
-            # quotes it (U3a's 'enb: user folder setup failed: ...')
-            self.stderr_file = open(self.stderr_path, 'wb')
-            self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver,
-                                                   stderr=self.stderr_file)
+            if self.inst.retail:
+                # retail and client-exact: no handle given, as before (their stored baselines' launch)
+                self.stderr_not_ours = 'retail: its launch is left as it was'
+                self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver)
+            else:
+                # the client's stderr (a GUI exe writes there only when it inherits a handle): an early exit's report
+                # quotes it (U3a's 'enb: user folder setup failed: ...'). Our copy of the handle closes at once.
+                with open(self.stderr_path, 'wb') as stderr:
+                    self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver,
+                                                           stderr=stderr)
             self.client_proc = getattr(self.a, 'client', None)
         else:
             self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
@@ -1450,7 +1458,11 @@ class Session:
         if self.pid and self.client_proc is None:
             # antprox started it: a handle of our own keeps its exit code readable after it ends
             self.client_handle = _open_process(self.pid)
-            self.note('client stderr: not captured (antprox starts the client)')
+        if not getattr(args, 'testserver', None):
+            self.stderr_not_ours = 'antprox'
+            self.note('client stderr: in antprox.out, among antprox\'s own lines (antprox starts the client)')
+        elif self.stderr_not_ours:
+            self.note(f'client stderr: not captured ({self.stderr_not_ours})')
         self.ev = Events(files, log=os.path.join(self.out, 'events.log'),
                          frame=self.sched.frame if self.sched else None,
                          roots=[('exe', self.inst.dir), ('data', os.path.join(os.path.dirname(self.inst.dir), 'Data'))])
@@ -1537,30 +1549,35 @@ class Session:
 
     def exit_report(self):
         """The failure for a session whose client (or server) ended before it expected: the exit code (73 named,
-        EnB-Next U3a) and the client's stderr (contract 1.4 C-PRC-8: never a hang or a timeout). The whole stderr
-        goes to e2e.log."""
+        EnB-Next U3a) and the client's stderr (contract 1.4 C-PRC-8: never a hang or a timeout). Up to
+        STDERR_LOG_LIMIT bytes of the stderr go to e2e.log."""
         code = self.client_exit_code()
-        end = time.time() + EXIT_SETTLE
-        while code is None and time.time() < end:     # a client still ending (or a server that ended first)
-            time.sleep(0.05)
-            code = self.client_exit_code()
+        if self.client_proc is not None or self.client_handle:
+            end = time.monotonic() + EXIT_SETTLE
+            while code is None and time.monotonic() < end:     # a client still ending (or a server that ended first)
+                time.sleep(0.05)
+                code = self.client_exit_code()
         if code is None and self.pid and _alive(self.pid):
             server = 'test server' if getattr(self.args, 'testserver', None) else 'antprox'
             text = f'the {server} exited (exit code {self.a.poll()}); the client still runs'
             self.note(f'EARLY EXIT: {text}')
             return text
-        stderr = None
-        if self.stderr_file is not None:
-            self.stderr_file.flush()
-            try:
-                with open(self.stderr_path, encoding='utf-8', errors='replace') as f:
-                    stderr = f.read()
-            except OSError:
-                stderr = ''
-        text = userroots.exit_report(code, stderr, self.stderr_path)
+        stderr, where, why, cut = None, None, self.stderr_not_ours, False
+        if why is None:
+            stderr, cut = read_capped(self.stderr_path, STDERR_LOG_LIMIT)
+        elif why == 'antprox':
+            # the client's lines in antprox.out: those in its own 'enb: ' form (U3a's), from the file's end
+            text, _ = read_capped(os.path.join(self.out, 'antprox.out'), STDERR_LOG_LIMIT, tail=True)
+            lines = [l for l in text.splitlines() if l.startswith('enb: ')]
+            if lines:
+                stderr, where = '\n'.join(lines), "its 'enb: ' lines in antprox.out"
+            else:
+                why = "under antprox it goes to antprox.out, among antprox's own lines; no 'enb: ' line there"
+        text = userroots.exit_report(code, stderr, where, why)
         self.note(f'EARLY EXIT: {text}')
         if stderr:
-            self.note('client stderr (' + self.stderr_path + '):\n' + stderr.rstrip('\n'))
+            self.note(f'client stderr ({where or self.stderr_path}):\n' + stderr.rstrip('\n')
+                      + (f'\n... (cut at {STDERR_LOG_LIMIT} bytes: the rest in {self.stderr_path})' if cut else ''))
         return text
 
     def _shots(self, name):
@@ -1745,7 +1762,7 @@ class Session:
                 if text:
                     return text
                 if not self.alive():
-                    self.dead = self.exit_report()
+                    self.dead = self.dead or self.exit_report()
                     return self.dead
                 if time.time() > deadline:
                     return f'scenario timeout ({sc["timeout"]:.0f} s)'
@@ -2429,8 +2446,6 @@ class Session:
         time.sleep(1)
         while self.pid and _alive(self.pid) and time.time() < end:
             time.sleep(0.25)
-        if self.stderr_file is not None:
-            self.stderr_file.close()
         if self.client_handle:
             import ctypes
             ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.client_handle))
@@ -2674,6 +2689,22 @@ def _has_tag_hook(ev):
 
 
 EXIT_SETTLE = 5.0       # exit_report: seconds a client seen ending gets for its exit code to be readable
+STDERR_LOG_LIMIT = 65536    # exit_report: the most of the client's stderr read into e2e.log
+
+
+def read_capped(path, limit, tail=False):
+    """(text, cut): at most limit bytes of path (its end when tail), decoded leniently; ('', False) when it cannot
+    be read. cut: the file is longer."""
+    try:
+        with open(path, 'rb') as f:
+            if tail:
+                size = f.seek(0, 2)
+                f.seek(max(0, size - limit))
+                return f.read(limit).decode('utf-8', 'replace'), size > limit
+            data = f.read(limit + 1)
+    except OSError:
+        return '', False
+    return data[:limit].decode('utf-8', 'replace'), len(data) > limit
 
 
 def _open_process(pid):

@@ -11,14 +11,18 @@ The roots' lifetime is the instance's (C-PRC-8: the user root is the instance's 
   - a launch that restores the instance (clientrun.Inst.prepare(restore=True), the default, --separate included)
     gets fresh roots in its run folder, RUN\\user and RUN\\temp;
   - under --no-restore the instance carries over, and so do the roots: the launch takes the folders the instance's
-    last launch used, named in the instance's POINTER file (beside its release folder, so `clientrun.py clean`
-    removes it with the instance, and a restore forgets it). Without one (the first launch, or the folders gone)
+    last launch used, named in the instance's POINTER file (clientrun.Inst.USER_ROOTS_FILE, beside its release
+    folder: out of its pristine snapshot, removed by a restoring prepare and by `clientrun.py clean` with the
+    instance). Without one (the first launch, the folders gone, or a file that does not name two absolute folders)
     the roots are fresh, and said so.
+
+The roots are absolute paths: the client's working directory is the instance's, not e2e's.
 
 ENB_E2E_USER_ROOT (test only) names the user root in place of a fresh one, as given: a path the client cannot set up
 (under an existing file) checks the early-exit report (C-PRC-8's stop on a setup failure, EnB-Next U3a).
 
-Standard library only; e2e.Session calls forget() before the instance's prepare and apply() before the launch.
+Standard library only; e2e.Session calls apply() before the launch (and forget() for a run without an instance,
+whose pointer is under e2e's output folder; an instance's prepare removes its own).
 """
 import json
 import os
@@ -35,21 +39,21 @@ def honours(kind, retail, kinds):
 
 
 def forget(pointer):
-    """Before a restoring prepare: the instance's roots are not carried into it (the next --no-restore launch then
-    carries this launch's)."""
+    """A restoring launch without an instance: the last launch's roots are not carried into it (the next
+    --no-restore launch then carries this launch's). An instance's prepare(restore=True) removes its own."""
     if pointer and os.path.exists(pointer):
         os.remove(pointer)
 
 
 def _carried(pointer):
-    """The roots the pointer names, when both folders still exist; else None."""
+    """The roots the pointer names, when it names two absolute folders that still exist; else None (fresh roots)."""
     try:
         with open(pointer, encoding='utf-8') as f:
             got = json.load(f)
         user, temp = got['user'], got['temp']
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None
-    if isinstance(user, str) and isinstance(temp, str) and os.path.isdir(user) and os.path.isdir(temp):
+    if all(isinstance(p, str) and os.path.isabs(p) and os.path.isdir(p) for p in (user, temp)):
         return user, temp
     return None
 
@@ -72,7 +76,7 @@ def apply(env, kind, retail, kinds, run_dir, creator_dir, restore, pointer, over
         user, temp = carried
         how = 'carried over (--no-restore: the instance\'s last launch\'s)'
     else:
-        user, temp = os.path.join(run_dir, 'user'), os.path.join(run_dir, 'temp')
+        user, temp = os.path.abspath(os.path.join(run_dir, 'user')), os.path.abspath(os.path.join(run_dir, 'temp'))
         how = 'fresh' + ('' if restore else ' (--no-restore, but no earlier launch\'s roots to carry over)')
         for d in (temp,) if override else (user, temp):
             os.makedirs(d, exist_ok=True)
@@ -80,10 +84,10 @@ def apply(env, kind, retail, kinds, run_dir, creator_dir, restore, pointer, over
                 raise SystemExit(f'user roots: {d} is not empty (a fresh root must be)')
     if override:
         user, how = override, f'{how}; the user root from {OVERRIDE} (test only), as given'
-    elif pointer:
+    elif pointer and not carried:      # carried: it names these already
         with open(pointer, 'w', encoding='utf-8', newline='\n') as f:
             json.dump({'user': user, 'temp': temp}, f)
-    env.update(ENB_USER_ROOT=user, ENB_TEMP_ROOT=temp, ENB_CREATOR_DIR=creator_dir)
+    env.update(ENB_USER_ROOT=user, ENB_TEMP_ROOT=temp, ENB_CREATOR_DIR=os.path.abspath(creator_dir))
     if inherited:
         notes.append(f'user roots: {", ".join(inherited)} from e2e\'s environment overridden by e2e\'s own')
     notes.append(f'user roots ({how}; window tag {kind}): ENB_USER_ROOT={user} ENB_TEMP_ROOT={temp} '
@@ -94,10 +98,11 @@ def apply(env, kind, retail, kinds, run_dir, creator_dir, restore, pointer, over
 EXIT_MEANING = {73: 'user folder setup failed'}     # EnB-Next U3a: 'enb: user folder setup failed: <folder>: ...'
 
 
-def exit_report(code, stderr_text, stderr_path=None, limit=600):
+def exit_report(code, stderr_text, where=None, not_captured=None, limit=600):
     """The failure text for a client that exited before the session expected: 'the client exited (exit code N:
-    meaning); its stderr: ...'. The stderr's lines are joined by ' | ' and cut at limit (e2e.log keeps it whole).
-    code None: not known (no handle on the process); stderr_text None: not captured."""
+    meaning); its stderr: ...'. The stderr's lines are joined by ' | ' and cut at limit (e2e.log keeps more).
+    code None: not known (no handle on the process). stderr_text None: not captured, not_captured says why; where:
+    where the text came from, when that is not the client's own stderr file."""
     if code is None:
         head = 'the client exited (exit code not known)'
     else:
@@ -105,11 +110,11 @@ def exit_report(code, stderr_text, stderr_path=None, limit=600):
         shown = code if 0 <= code < 0x10000 else f'0x{code & 0xFFFFFFFF:08X}'
         head = f'the client exited (exit code {shown}' + (f': {meaning})' if meaning else ')')
     if stderr_text is None:
-        return head + '; its stderr not captured (the client was not started by e2e)'
+        return head + f'; its stderr not captured ({not_captured or "the client was not started by e2e"})'
     lines = [l.strip() for l in stderr_text.splitlines() if l.strip()]
     if not lines:
-        return head + '; its stderr empty' + (f' ({stderr_path})' if stderr_path else '')
+        return head + '; its stderr empty' + (f' ({where})' if where else '')
     text = ' | '.join(lines)
     if len(text) > limit:
         text = text[:limit] + ' ...'
-    return f'{head}; its stderr: {text}'
+    return f'{head}; its stderr' + (f' ({where})' if where else '') + f': {text}'

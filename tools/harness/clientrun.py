@@ -324,6 +324,9 @@ class Inst:
 
     MANAGED_REL = {'release/client.exe', 'release/client.map', 'release/d3d8.dll'}
     EXE_DLLS_FILE = '.exe_dlls.json'    # in the instance's base: the DLLs the last prepare copied from beside its exe
+    # in the instance's base: the user-file roots its last e2e launch used (userroots.py); harness state, never the
+    # client's: out of the pristine snapshot, removed by a restoring prepare (the roots live as long as the instance)
+    USER_ROOTS_FILE = '.user_roots.json'
 
     def _manifest_path(self):
         return os.path.join(self.pristine, 'manifest.json')
@@ -333,6 +336,12 @@ class Inst:
             raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client-exact, '
                              f'or give --exe PATH)')
         info = {'restored': [], 'deleted': [], 'snapshot': False}
+        if restore and self.base:
+            # a restored instance starts without its last launch's user roots (userroots.py: the next --no-restore
+            # launch carries this one's)
+            roots = os.path.join(self.base, self.USER_ROOTS_FILE)
+            if os.path.exists(roots):
+                os.remove(roots)
         need_snapshot = False
         self.stale_killed = self.kill_stale() if self.name else []
         self.exe_dlls = []
@@ -425,7 +434,7 @@ class Inst:
         """The instance paths (base-relative, lower case) that are the run's binaries, not its files: out of the
         pristine snapshot and its restore: MANAGED_REL and the exe-DLL overlay's record (EXE_DLLS_FILE). The overlay's
         DLLs themselves are never there when the snapshot is taken or restored (_lift_overlay, _lay_overlay)."""
-        return self.MANAGED_REL | {self.EXE_DLLS_FILE}
+        return self.MANAGED_REL | {self.EXE_DLLS_FILE, self.USER_ROOTS_FILE}
 
     def _reset_untracked_instance(self):
         """If an instance directory already exists without a pristine snapshot, clear owned Data subtrees and
@@ -1166,7 +1175,8 @@ def start_antprox(inst, out, env, args, mode=None, extra=()):
             for p, name in descendants(a.pid):
                 if name == 'client.exe':
                     pid = p
-            time.sleep(0.5)
+            if pid is None:     # found: back at once, so the caller opens a handle on it before a fast exit
+                time.sleep(0.5)
     except BaseException:
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(a.pid)], capture_output=True)
         raise
