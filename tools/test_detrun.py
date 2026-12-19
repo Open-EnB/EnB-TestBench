@@ -32,6 +32,19 @@ class ParseCompareRunsTest(unittest.TestCase):
         self.assertEqual(res['sc_ok'], ('SAME', '4 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items)'))
         self.assertEqual(res['sc_bad'], ('DIFF', 'shot one: 2 pixel(s) differ, box 10,20-12,21; audio: item 1: start vs stop'))
 
+    def test_audio_values_nothing_compared_is_no_plain_same(self):
+        out = ('a: SAME (audio values NOTHING COMPARED) 4 packets, audio values: NOTHING COMPARED (x)\n'
+               'b: SAME (2 declared deviation(s), audio values NOTHING COMPARED) 4 packets\n'
+               'c: SAME (1 declared deviation(s)) 4 packets\n')
+        res = detrun.parse_compare_runs(out, ['a', 'b', 'c'])
+        self.assertEqual(res['a'][0], 'SAME (audio values NOTHING COMPARED)')
+        self.assertEqual(res['b'][0], 'SAME (2 declared deviation(s), audio values NOTHING COMPARED)')
+        self.assertTrue(all(detrun.is_same(v) for v, _ in res.values()))
+        self.assertEqual([detrun.is_declared(res[k][0]) for k in 'abc'], [False, True, True])
+        self.assertEqual([detrun.is_values_nothing(res[k][0]) for k in 'abc'], [True, True, False])
+        table = detrun.format_table(['a'], [], ['ours-1', 'ours-2'], {('ours-1', 'ours-2'): {'a': res['a']}})
+        self.assertIn('detrun: 0 of 1 comparisons SAME, 1 more SAME with the audio values NOTHING COMPARED', table)
+
     def test_missing_results_reports_baseline_error(self):
         out = 'baseline: no result-*.json in /tmp/r1\n'
         res = detrun.parse_compare_runs(out, ['_det_idle'])

@@ -188,17 +188,50 @@ def build(pool):
 
 # ------------------------------------------------------------------ the log
 
+class LoggedFloat(float):
+    """A float of the log that keeps the text it was logged as (`text`): the 3D floats' digest
+    (baseline.audio_summary, schema 2) is of the logged text, not of a re-printed value."""
+
+    def __new__(cls, text):
+        x = super().__new__(cls, text)
+        x.text = text
+        return x
+
+
+class LoggedInt(int):
+    """The one integer whose logged text an int loses: "-0" (a float the proxy printed as -0). Equal to 0, written
+    back as 0, with the logged text kept (`text`) for the 3D floats' digest."""
+
+    def __new__(cls, text):
+        x = super().__new__(cls, text)
+        x.text = text
+        return x
+
+
+def _parse_int(text):
+    return LoggedInt(text) if text == '-0' else int(text)
+
+
 def load(path):
+    """The events of an audio.jsonl (or of the run folder holding one; a stored run's audio.jsonl.gz is read too).
+    Floats are LoggedFloat: equal to the plain float, with the logged text kept; a "-0" is a LoggedInt (0, its text
+    kept): the 3D floats' digest covers the text as logged."""
     if os.path.isdir(path):
-        path = os.path.join(path, LOG_NAME)
+        plain = os.path.join(path, LOG_NAME)
+        path = plain if os.path.isfile(plain) or not os.path.isfile(plain + '.gz') else plain + '.gz'
     events = []
-    with open(path, encoding='utf-8', errors='replace') as f:
+    if path.endswith('.gz'):
+        import gzip
+        f = gzip.open(path, 'rt', encoding='utf-8', errors='replace')
+    else:
+        f = open(path, encoding='utf-8', errors='replace')
+    with f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             try:
-                events.append(json.loads(line))
+                events.append(json.loads(line, parse_float=LoggedFloat, parse_int=_parse_int))
             except ValueError:
                 events.append({'ev': 'bad-line', 'text': line[:200]})   # a line cut by the client's kill
     return events
