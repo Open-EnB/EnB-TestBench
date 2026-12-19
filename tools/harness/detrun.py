@@ -135,8 +135,8 @@ def comparison_pairs(retail_labels, ours_labels):
 
 
 # SAME, SAME (N declared deviation(s)), SAME (audio values NOTHING COMPARED) or both in one (baseline.same_word)
-_COMPARE_LINE_RE = re.compile(r'^(\S+): (SAME \((?:\d+ declared deviation\(s\))?(?:, )?'
-                              r'(?:audio values NOTHING COMPARED)?\)|SAME|DIFF)(?: (.*))?$')
+_COMPARE_LINE_RE = re.compile(r'^(\S+): (SAME \((?:\d+ declared deviation\(s\)|audio values NOTHING COMPARED|'
+                              r'\d+ declared deviation\(s\), audio values NOTHING COMPARED)\)|SAME(?! \()|DIFF)(?: (.*))?$')
 
 
 def is_same(verdict):
@@ -218,10 +218,13 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
     same = sum(1 for r in rows if r[2] == 'SAME')
     declared = sum(1 for r in rows if is_declared(r[2]))
     nothing = sum(1 for r in rows if is_values_nothing(r[2]) and not is_declared(r[2]))
+    nothing_all = sum(1 for r in rows if is_values_nothing(r[2]))
 
     def count(some):
         by = sum(is_declared(r[2]) for r in some)
-        return f'{sum(r[2] == "SAME" for r in some)}/{len(some)} SAME' + (f', {by} declared' if by else '')
+        none = sum(is_values_nothing(r[2]) for r in some)
+        return (f'{sum(r[2] == "SAME" for r in some)}/{len(some)} SAME' + (f', {by} declared' if by else '')
+                + (f', {none} audio values NOTHING COMPARED' if none else ''))
     r_rows = [r for r in rows if any(r[1] == f'{a} vs {b}' for a, b in retail_pairs)]
     o_rows = [r for r in rows if any(r[1] == f'{a} vs {b}' for a, b in ours_pairs)]
     parts = []
@@ -233,6 +236,8 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
     lines.append(f'detrun: {same} of {total} comparisons SAME'
                  + (f', {declared} more SAME only by declared deviations' if declared else '')
                  + (f', {nothing} more SAME with the audio values NOTHING COMPARED' if nothing else '')
+                 + (f'; the audio values NOTHING COMPARED in {nothing_all} SAME comparison(s) in all, '
+                    f'{nothing_all - nothing} of them among the declared ones' if nothing_all > nothing else '')
                  + (f' ({"; ".join(parts)})' if parts else ''))
     return '\n'.join(lines)
 

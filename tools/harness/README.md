@@ -1198,13 +1198,25 @@ whose volume, pan or pitch moved no longer reads SAME:
 | `floats` | the 3D float lines (`position`, `orientation`, `velocity`, `distances`, `cone`, `effects`: the 3D sample's reverb level) as `{lines, frames: [[f, digest]], total}`: per frame an FNV-1a 64 digest of the frame's lines in log order, each line `ev h snd k=v ...` with every float in the text the proxy logged it as (`audiolog.LoggedFloat`; `i`, `t`, `tick`, `f` left out), joined by newlines; `total` the digest of the `f digest` lines |
 
 `verify --exact` and `compare-runs` compare the values (`audio_values_diff`) when both summaries are schema 2, after
-the items (C-AUD-4): the first difference by frame, e.g. `audio values: frame 195 volume m AvatarSelect1.mp3 63 vs
+the items (C-AUD-4): the first difference of each class (positions, integer settings, 3D floats), in frame order and
+joined by `; ` so one class never hides another's, e.g. `audio values: frame 195 volume m AvatarSelect1.mp3 63 vs
 64`, `audio values: frame 2 item 2 stop m a.mp3 position 40/900 vs 41/900`, or `audio values: frame 19655 3D
 floats digest X vs Y`; a SAME line ends `audio values equal (N changes, P positions, F float frames)`. When either
 side is schema 1 (a reference stored before schema 2) the items are compared as before and the line says `audio
 values: NOTHING COMPARED (reference summaries are schema 1)` (compare-runs: `the first run's` / `the second run's` /
 `both runs'`); the scenario then reads `SAME (audio values NOTHING COMPARED)`, never a plain SAME (C-DCL-4), and the
-count line says `N more SAME with the audio values NOTHING COMPARED`. detrun's table counts those apart too.
+count line says `N more SAME with the audio values NOTHING COMPARED` (and, when some of them are also SAME only by
+declared deviations, how many in all). detrun's table counts those apart too. A folder that keeps re-captured
+schema-2 runs beside older schema-1 ones (test-plan section 7.2) reads SAME from a stored run whose values were
+compared; the schema-1 sibling is a note (`audio values not compared (its summaries are schema 1 ...)`) that does not
+qualify it. **Against retail** (a declaring build, `next-transitional` or `next-portable`, against `retail` or
+`client-exact`: `floats_across_clients`) the 3D floats are not compared (contract O-AUD-2, O-0.7) and the line says
+`audio 3D floats NOT COMPARED (against retail, O-AUD-2)`; the integer settings and positions are compared as ever.
+Client-exact against retail, a client against itself and unknown kinds compare the floats.
+**`-0`:** the proxy prints a float -0 as `-0`; the JSON reader keeps that text (`audiolog.LoggedInt`, equal to 0),
+so the digest covers the logged text. **A client on real time:** the schema-1 view keeps `ticks` and each item's
+`t`; both are the virtual clock's under `--det`. A future native client whose `t` / `tick` were real time would need
+them left out of `audio_schema1` (and `t` out of the items) before its re-captures could be checked this way.
 
 **Raw log and rebuilding:** since schema 2 the store keeps a raw log above `AUDIO_RAW_MAX` gzipped as
 `audio.jsonl.gz` (no name or time in the gzip header; the manifest's `audio_log` names it as `gz`; `kept` stays the
@@ -1218,10 +1230,13 @@ short runs did) is `NOT REBUILT` and needs a re-capture.
 **Re-capturing a reference for schema 2** (test-plan section 7.2, only with the owner's approval): capture the same
 image, data and harness settings into a store of its own, so the stored runs are not touched, then check it against
 them with `baseline.py check-recapture NEW OLD`. NEW and OLD are a scenario or set folder each, or a
-`runs/<client>/<env>` folder each (units paired by name). Every NEW run is compared with every OLD run, per scenario:
-every layer exactly (the audio values NOTHING COMPARED against a schema-1 run, compared against one that kept its
-raw log, rebuilt in memory), and the audio summary equal on every schema-1 field; NEW's summaries must be schema 2.
-Exit 0 only when all of it holds. For example, the transitional reference:
+`runs/<client>/<env>` folder each (units paired by name; two folders that hold runs themselves are paired whatever
+their names). Per unit: NEW's runs exact against each other (values compared), one client image (exe and DLLs) on both
+sides, and every NEW run against every OLD run, per scenario (every run's scenarios): every layer exactly with no
+declared deviation applied (the audio values NOTHING COMPARED against a schema-1 run, compared against one that kept
+its raw log, rebuilt in memory; a kept raw log that cannot be rebuilt, corrupt or not the manifest's, is a DIFF), and
+the audio summary equal on every schema-1 field; NEW's summaries must be schema 2. Exit 0 only when all of it holds;
+a missing or empty folder on either side, or nothing compared, exits 1. For example, the transitional reference:
 
     git init C:\EnBDevelopment\baselines-recapture
     (the commit message's environment, e.g. ENB_E2E_LOOKUP=0 ENB_STATE_LOG=1-1000000)
