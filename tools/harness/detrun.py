@@ -512,7 +512,20 @@ def main(argv=None):
     rows = build_table_rows(args.scenarios, retail_labels, ours_labels, pair_results)
     any_diff = any(not is_same(r[2]) for r in rows)
     any_bad_rc = any(rc != 0 for rc in run_rcs.values())
-    return 1 if (any_diff or any_bad_rc) else 0
+    rc = 1 if (any_diff or any_bad_rc) else 0
+    leaked = [label for label, _ in runs if any(v for k, v in run_health(run_dirs[label]).items() if k != 'sessions')]
+    print(res_summary(rows, rc, run_rcs, leaked, out_dir), flush=True)
+    return rc
+
+
+def res_summary(rows, rc, run_rcs, leaked, out_dir):
+    """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
+    exited non-zero as exit:LABEL, and the runs whose health let real time in."""
+    import resline
+    fails = [f'{sc}({pair.replace(" vs ", "~")})' for sc, pair, verdict, _ in rows if not is_same(verdict)]
+    fails += [f'exit:{label}' for label, r in run_rcs.items() if r != 0]
+    notes = [f'leak={",".join(leaked)}'] if leaked else []
+    return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes)
 
 
 if __name__ == '__main__':

@@ -4118,32 +4118,40 @@ def same_line(most, outcomes):
     return line
 
 
+def _res_refused(rc, run, why):
+    """verify --exact stopped before comparing: still end with the runner's RES line (resline.py)."""
+    import resline
+    print(resline.res_line(rc, 0, 0, [], run, [f'error={why}']), flush=True)
+    return rc
+
+
 def verify_exact_run(args):
     """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs."""
     import e2e
     store = store_root(args)
     if getattr(args, 'audio_only', False):
         print('baseline: --audio-only is for the old method\'s stores; an exact compare holds the audio')
-        return 2
+        return _res_refused(2, args.run, 'audio-only')
     loaded = _load_run_exact(args.run)
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     run_dlls = run_dlls_of(dirs, man)
     if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False), run_dlls=run_dlls):
-            return 2
+            return _res_refused(2, args.run, 'stale-build')
     client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     names = [n for n in results if not args.names or n in args.names]
     if not names:
         print(f'baseline: no result-*.json in {args.run}')
-        return 1
+        return _res_refused(1, args.run, 'no-results')
     dll_told = {}                               # stored client -> its DLLs differ from the run's (said once)
     holders = oracle_only([(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
                            if (not client or c == client) and (not env or e == env)], client)
     mask = e2e.load_shot_mask()
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
+    failed = []
     with_declared, total_declared, values_nothing, nothing_all = 0, {}, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     for p in loaded['build'].problems:
@@ -4158,6 +4166,7 @@ def verify_exact_run(args):
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
+            failed.append(name)
             continue
         c, e, s, d, held = cands[0]
         if c not in dll_told:
@@ -4176,6 +4185,7 @@ def verify_exact_run(args):
                 print(f'{name}: DIFF no other stored run to compare with (the run itself is left out)'
                       f'  [{c}/{e}/{s}]')
                 bad += 1
+                failed.append(name)
                 continue
             left_out += 1
         stored_audio = [read_json(en['audio']) for en in ents if en.get('audio')]
@@ -4228,6 +4238,7 @@ def verify_exact_run(args):
             masked = f' ({best[3]})' if best[3] else ''
             print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{masked}{tag}')
             bad += 1
+            failed.append(name)
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
@@ -4240,7 +4251,12 @@ def verify_exact_run(args):
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
           + (f'; DLLS DIFFER from stored client(s) {", ".join(c for c, v in dll_told.items() if v)} (above)'
              if any(dll_told.values()) else ''))
-    return 1 if bad or (missed and args.set) else 0
+    rc = 1 if bad or (missed and args.set) else 0
+    import resline
+    print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
+                           ([f'missed={missed}'] if missed else [])
+                           + (['DLLS-DIFFER'] if any(dll_told.values()) else [])), flush=True)
+    return rc
 
 
 def compare_runs_cmd(args):
