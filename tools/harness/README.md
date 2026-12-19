@@ -112,7 +112,8 @@ counts. Excluded and listed: `release\authlogin.log` (C-PRC-8's third-party writ
 DLL overlay its `.exe_dlls.json` names), `Data\client\ini\auth.ini` (antprox rewrites it), `.user_roots.json` and
 `.exe_dlls.json` in the instance's base, and `*.enbtmp`. FINDING, failing wherever it appears and whatever its bytes
 compare as: a per-user file no rule puts there, a rule-11 file, `logs\enb_vfs.log`, `logs\vfs_shadow.log`, any file
-left in `ENB_TEMP_ROOT`, a file in the instance's base outside `release\` and `Data\`. REMOVED, failing: a pristine
+left in `ENB_TEMP_ROOT`, a file in the instance's base outside `release\` and `Data\`, and, for a client given the
+per-user roots, every instance file it wrote or changed that is not excluded (C-PRC-8). REMOVED, failing: a pristine
 instance file a run removed, unless the harness did (`tutorial: fresh`). `outfiles.py compare A B` compares two runs:
 of one client (`--within`, the default when both have the same layout) every root's tree by relative path, the first
 differing line of a text file given; of two clients (`--between`, the default otherwise) by the leaf name of retail's
@@ -120,11 +121,11 @@ logical location (test plan G2a). Timestamps are compared exactly (under `--det`
 C-CLK-5, C-CLK-6); `--normalise-timestamps`, refused (and said) unless both runs are known to be without `--det`,
 replaces only `enb_client.log`'s `TAG: MM/DD/YY HH:MM:SS:` line prefix and `chat.log`'s `Log Started at: <asctime>` and
 `(TYPE):HH:MM:SS` (`SAME*`). Between clients, `exe:chat.log` that the instance held and the run appended to is
-compared, against a fresh one, on what the run appended (`KNOWN`; no other file); a per-user file with no retail
+compared, against a fresh one (never a rewritten one), on what the run appended (`KNOWN`; no other file); a per-user file with no retail
 counterpart read (`hidden_avatars.ini`, an `enb_client.<N>.log` rotation, a rule-7 `.th6` or a `.pld` outside
 `client\output`, a rule-9 debug connection log) is `KNOWN`. Exit 0 SAME, 1 DIFF (a difference, a FINDING, a REMOVED, a
 file on one side only without an attribution), 2 NOT COMPARABLE (a run unreadable, its copies not the bytes recorded,
-or its instance not read) or NOTHING COMPARED. It is not part of `verify --exact` or `compare-runs`: the stored
+or its instance not read) or NOTHING COMPARED (no two files' bytes compared: one-sided `KNOWN` rows alone). It is not part of `verify --exact` or `compare-runs`: the stored
 baselines hold no output files.
 
 **Scenarios** are `tools/harness/e2e/NAME.scn`, in the order world_entry, starmap, options, pda_pages, cargo, chat,

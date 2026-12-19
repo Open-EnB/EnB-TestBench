@@ -2437,8 +2437,8 @@ class Session:
     def _record_outfiles(self):
         """The output-files record (outfiles.py, test plan C4): what the client wrote under the per-user roots this
         launch set, and what it wrote, changed or removed in the instance against its pristine snapshot, as
-        RUN\\outfiles.json with the instance's files copied under RUN\\outfiles\\. After the client is gone and the
-        harness's own DLLs are back; a failure is noted, never the run's."""
+        RUN\\outfiles.json with every file it lists (user, temp and instance) copied under RUN\\outfiles\\<root>\\.
+        After the client is gone and the harness's own DLLs are back; a failure is noted, never the run's."""
         import outfiles
         user, temp = getattr(self, 'user_roots', (None, None))
         try:

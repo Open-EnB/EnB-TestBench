@@ -32,7 +32,9 @@ reason, and a SAME over nothing is never given (NOTHING COMPARED, NOT COMPARABLE
   FINDING (failing, in every comparison, even when both runs hold the same bytes): a per-user file no rule of the
     design's section 2 puts where it is; a rule-11 file (user root data\\: an unclassified write); logs\\enb_vfs.log
     (the DLL's diagnostics); logs\\vfs_shadow.log (only the ENB_VFS_SHADOW diagnostics build writes it); any file left
-    in ENB_TEMP_ROOT (the design: nothing is reached there, a temporary is deleted after use).
+    in ENB_TEMP_ROOT (the design: nothing is reached there, a temporary is deleted after use); for a client given the
+    per-user roots, every instance file it wrote, changed or created that is not excluded (C-PRC-8: its output goes
+    under the roots only; release\\authlogin.log the one exception).
   REMOVED (failing): a pristine instance file a run removed, unless the harness removed it (e2e's 'tutorial: fresh').
   Timestamps are compared exactly by default: under --det the virtual clock fixes time(), localtime() and gmtime()
     (contract C-CLK-5, C-CLK-6). --normalise-timestamps (for runs without --det only; refused, and said, when either
@@ -41,7 +43,8 @@ reason, and a SAME over nothing is never given (NOTHING COMPARED, NOT COMPARABLE
     each line's '(TYPE):%2d:%2d:%2d  ' after its '  ' or '**' (ui_chat_panel.cpp); the row reads SAME*.
   Known differences between clients (KNOWN, not DIFF):
     exe:chat.log, held by the instance before the run and appended to (ui_chat_panel.cpp opens it OPEN_ALWAYS and
-    seeks to its end), against a fresh one: compared on what this run appended. No other file;
+    seeks to its end), against a fresh one ('appended' against 'new'; never a rewritten, 'changed' one): compared
+    on what this run appended. No other file;
     a per-user file with no retail counterpart read: settings\\hidden_avatars.ini (the client's own, the design's
     "Reserved names"), logs\\enb_client.<N>.log (the rotation, section 6), a .th6 of rule 7 and a .pld outside
     client\\output (retail writes them into the shared data, junctions the instance does not own: not read), a debug
@@ -63,7 +66,8 @@ Usage:
 compare: --within (two runs of one client: by relative path) is the default when both runs have the same layout,
 --between (leaf names on retail's logical locations) when they do not. Exit code 0: SAME (KNOWN and SAME* included),
 1: DIFF (a difference, a FINDING, a REMOVED, an unattributed file on one side only), 2: NOT COMPARABLE (a run not
-readable, or one whose files were not all read: no instance or no pristine snapshot) or NOTHING COMPARED. Advisory
+readable or malformed, or one whose files were not all read: no instance or no pristine snapshot) or NOTHING
+COMPARED (no two files' bytes compared: one-sided KNOWN rows alone compare nothing). Advisory
 (G2a): not part of verify --exact; stored baselines hold no output files.
 
 Standard library only.
@@ -118,6 +122,8 @@ RULE11_NOTE = FINDING_TAG + 'rule 11, an unclassified write (design section 2: e
 UNMAPPED_NOTE = FINDING_TAG + "no rule of the design's section 2 puts a file here"
 VFS_LOG_NOTE = FINDING_TAG + "logs\\enb_vfs.log, the DLL's own diagnostics: not expected in a test run"
 SHADOW_NOTE = FINDING_TAG + 'logs\\vfs_shadow.log: only the ENB_VFS_SHADOW diagnostics build writes it'
+LEAK_NOTE = FINDING_TAG + 'written into the instance by a client given the per-user roots (C-PRC-8: its output ' \
+                          'goes under ENB_USER_ROOT and ENB_TEMP_ROOT only; release\\authlogin.log the one exception)'
 TEMP_NOTE = FINDING_TAG + 'left in ENB_TEMP_ROOT (design sections 1, 6: no temporary is reached, one is deleted ' \
                           'after use)'
 
@@ -270,7 +276,7 @@ def user_logical(rel):
     elif low[0] == 'cache' and n >= 3 and low[1] == 'data':                    # rule 7: data:**\*.pld,
         loc = 'data:' + '\\'.join(p[2:])                                          # data:client\mixfiles\*.th6
         if _ext(low[-1], '.pld'):
-            return loc, None if low[2:-1] == ['client', 'output'] else CACHE_SHARED_NOTE
+            return loc, None if low[2:4] == ['client', 'output'] else CACHE_SHARED_NOTE
         if _ext(low[-1], '.th6') and low[2:-1] == ['client', 'mixfiles']:
             return loc, CACHE_SHARED_NOTE
     elif low[0] == 'logs':
@@ -379,6 +385,9 @@ def collect(user_root=None, temp_root=None, instance_base=None, exe_dlls=(), no_
         got['excluded'] += e
     if instance_base:
         f, e, d, n, read = collect_instance(instance_base, exe_dlls)
+        if per_user:            # every instance file not excluded is a leak (C-PRC-8)
+            for r in f:
+                r['note'] = LEAK_NOTE + (f' ({r["note"]})' if r.get('note') else '')
         got['files'] += f
         got['excluded'] += e
         got['deleted'] += d
@@ -416,6 +425,36 @@ class Unreadable(Exception):
     """A run's record that cannot be read or does not hold what it says (exit 2)."""
 
 
+_STR_OR_NONE = (str, type(None))
+_FIELDS = {'files': {'root': str, 'rel': str, 'stored': str, 'sha256': str, 'size': int, 'status': str,
+                     'logical': _STR_OR_NONE, 'note': _STR_OR_NONE},
+           'excluded': {'root': str, 'rel': str, 'reason': str},
+           'deleted': {'root': str, 'rel': str, 'note': _STR_OR_NONE}}
+
+
+def _validate(rec, got):
+    """Raises Unreadable unless the record's lists hold what the compare reads, of the types it reads, and every
+    stored copy is a relative path inside the run folder (no drive, no root, no '..')."""
+    if got.get('mode') not in ('user_roots', 'instance', 'none') or not isinstance(got.get('notes', []), list) \
+            or not all(isinstance(n, str) for n in got.get('notes', [])) \
+            or got.get('det') not in (True, False, None) or not isinstance(got.get('instance_read', False), bool):
+        raise Unreadable(f'{rec}: malformed record (mode, notes, det or instance_read)')
+    for key, fields in _FIELDS.items():
+        items = got.get(key, [])
+        if not isinstance(items, list):
+            raise Unreadable(f'{rec}: {key} is not a list')
+        for i, r in enumerate(items):
+            if not isinstance(r, dict) or any(not isinstance(r.get(f), t) or isinstance(r.get(f), bool)
+                                              for f, t in fields.items()):
+                raise Unreadable(f'{rec}: {key}[{i}] malformed')
+    for i, r in enumerate(got.get('files', [])):
+        st = r['stored']
+        parts = st.replace('\\', '/').split('/')
+        if not st or os.path.isabs(st) or re.match(r'^[A-Za-z]:', st) or st.startswith(('/', '\\')) \
+                or any(x in ('', '.', '..') for x in parts):
+            raise Unreadable(f'{rec}: files[{i}] stored path {st!r} is not a relative path inside the run folder')
+
+
 def load(run_dir):
     """A run's record, each file's 'path' absolute and its bytes checked against the recorded sha256:
     RUN\\outfiles.json, or RUN\\user and RUN\\temp read as they are (a run recorded before T2; instance not read).
@@ -426,6 +465,7 @@ def load(run_dir):
             got = json.load(f)
         if not isinstance(got, dict) or got.get('schema') != SCHEMA:
             raise Unreadable(f'{rec}: schema {got.get("schema") if isinstance(got, dict) else "?"}, not {SCHEMA}')
+        _validate(rec, got)
         for r in got['files']:
             r['path'] = os.path.join(run_dir, *r['stored'].split('/'))
             if not os.path.isfile(r['path']) or sha256_file(r['path']) != r['sha256']:
@@ -493,6 +533,13 @@ def _finding_row(row, *recs):
     return row
 
 
+def _common_logical(ra, rb):
+    """The logical location both files have (case ignored), or None: a timestamp rule is applied only to two files
+    on the same location."""
+    la, lb = ra.get('logical'), rb.get('logical')
+    return la if la and lb and la.lower() == lb.lower() else None
+
+
 def _harness_deleted(d):
     return bool(d.get('note'))
 
@@ -510,10 +557,10 @@ def compare_within(a, b, normalise_ts=False):
             if ra['sha256'] == rb['sha256']:
                 st, text = 'SAME', ''
             else:
-                st, text = compare_content(ra, rb, ra.get('logical') or rb.get('logical'), normalise_ts=normalise_ts)
+                st, text = compare_content(ra, rb, _common_logical(ra, rb), normalise_ts=normalise_ts)
         else:
             st, text = ('ONLY-A', _describe(ra)) if ra else ('ONLY-B', _describe(rb))
-        rows.append(_finding_row({'key': name, 'status': st, 'text': text}, ra, rb))
+        rows.append(_finding_row({'key': name, 'status': st, 'text': text, 'compared': bool(ra and rb)}, ra, rb))
     da = {(d['root'], d['rel'].lower()): d for d in a.get('deleted', ())}
     db = {(d['root'], d['rel'].lower()): d for d in b.get('deleted', ())}
     for k in sorted(set(da) | set(db)):
@@ -575,12 +622,12 @@ def compare_between(a, b, normalise_ts=False):
             else f'A {ra["logical"]}, B {rb["logical"]}'
         where = f'A {ra["root"]}:{ra["rel"]}, B {rb["root"]}:{rb["rel"]} ({locs})'
         if ra['sha256'] == rb['sha256']:
-            rows.append(_finding_row({'key': name, 'status': 'SAME', 'text': where}, ra, rb))
+            rows.append(_finding_row({'key': name, 'status': 'SAME', 'text': where, 'compared': True}, ra, rb))
             continue
-        logical = ra['logical']
+        logical = _common_logical(ra, rb)
         st, text = compare_content(ra, rb, logical, normalise_ts=normalise_ts)
-        if st == 'DIFF' and logical.lower() == APPEND_KNOWN == rb['logical'].lower() \
-                and (ra['status'] == 'appended') != (rb['status'] == 'appended'):
+        if st == 'DIFF' and (logical or '').lower() == APPEND_KNOWN \
+                and {ra['status'], rb['status']} == {'appended', 'new'}:
             ta, tb = ra.get('pristine_size', 0), rb.get('pristine_size', 0)
             st2, text2 = compare_content(ra, rb, logical, ta, tb, normalise_ts=normalise_ts)
             app = 'A' if ra['status'] == 'appended' else 'B'
@@ -588,7 +635,8 @@ def compare_between(a, b, normalise_ts=False):
                    'and the legacy mode append in place), compared on what the run appended')
             st, text = ('KNOWN', f'{why}: {st2}' + (f' ({text2})' if text2 else '')) if st2 != 'DIFF' else \
                 ('DIFF', f'{why}: {text2}')
-        rows.append(_finding_row({'key': name, 'status': st, 'text': where + (f': {text}' if text else '')}, ra, rb))
+        rows.append(_finding_row({'key': name, 'status': st, 'text': where + (f': {text}' if text else ''),
+                                  'compared': True}, ra, rb))
     for side, alone in (('A', alone_a), ('B', alone_b)):
         for r in alone:
             row = {'key': f'{r["root"]}:{r["rel"]}', 'status': 'KNOWN' if is_known(r) else f'ONLY-{side}',
@@ -617,12 +665,13 @@ def not_comparable(got):
 
 
 def verdict(rows, a=None, b=None):
-    """SAME, DIFF, NOT COMPARABLE (a run whose files were not all read) or NOTHING COMPARED (no row)."""
+    """SAME, DIFF, NOT COMPARABLE (a run whose files were not all read) or NOTHING COMPARED (no row compared two
+    files' bytes: no row, or only one-sided KNOWN rows)."""
     if any(x is not None and not_comparable(x) for x in (a, b)):
         return 'NOT COMPARABLE'
     if any(r['status'] in FAILING for r in rows):
         return 'DIFF'
-    if not rows:
+    if not any(r.get('compared') for r in rows):
         return 'NOTHING COMPARED'
     return 'SAME'
 
@@ -660,7 +709,9 @@ def report(label_a, a, label_b, b, rows, how, extra=()):
         out.append(f'  {r["status"]:9} {r["key"]}' + (f': {r["text"]}' if r['text'] else ''))
     v = verdict(rows, a, b)
     n = {s: sum(1 for r in rows if r['status'] == s) for s in PASSING + FAILING}
-    out.append(f'{v} (' + (', '.join(f'{k} {c}' for k, c in n.items() if c) or '0 files') + '; advisory, gate G2a)')
+    compared = sum(1 for r in rows if r.get('compared'))
+    out.append(f'{v} (' + (', '.join(f'{k} {c}' for k, c in n.items() if c) or '0 files')
+               + f'; {compared} compared; advisory, gate G2a)')
     return '\n'.join(out)
 
 
@@ -748,7 +799,7 @@ def main(argv=None):
             return 0
         v, rows, text = compare(args.a, args.b, 'within' if args.within else 'between' if args.between else None,
                                 args.normalise_timestamps)
-    except (OSError, ValueError, KeyError, TypeError, Unreadable) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, Unreadable) as e:
         print(f'outfiles: NOT COMPARABLE: {type(e).__name__}: {e}', file=sys.stderr)
         return 2
     print(text)

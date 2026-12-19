@@ -577,5 +577,114 @@ class E2eClose(Trees):
         self.assertIn('outfiles (C4): not recorded', notes[0])
 
 
+class Round2(Trees):
+    """Gemini's second review of #84."""
+    def test_instance_leak_under_user_roots_fails_both_modes(self):
+        for rel, data in (('Data/client/output/login.ini', b'[Login]\nName=karen\n'),
+                          ('release/enb_client.log', LOG)):
+            with self.subTest(rel=rel):
+                tag = rel.split('/')[-1].split('.')[0]
+                got = self.next_run('n1' + tag, instance_extra={rel: data})
+                self.next_run('n2' + tag, instance_extra={rel: data})
+                self.retail_run('r' + tag)
+                leak = next(r for r in got['files'] if r['root'] == 'instance')
+                self.assertTrue(outfiles.is_finding(leak))
+                self.assertIn('C-PRC-8', leak['note'])
+                self.assertIn(f'FINDING 1: instance:{rel}', outfiles.summary_line(got))
+                v, st, _ = self.rows('n1' + tag, 'n2' + tag)
+                self.assertEqual(st[f'instance:{rel}']['status'], 'FINDING')
+                self.assertIn('[content: SAME', st[f'instance:{rel}']['text'])
+                self.assertEqual(v, 'DIFF')
+                v, rows, _ = outfiles.compare(self.d('n1' + tag), self.d('r' + tag))
+                self.assertIn('FINDING', [r['status'] for r in rows])
+                self.assertEqual(v, 'DIFF')
+
+    def test_authlogin_under_user_roots_is_no_leak(self):
+        got = self.next_run('n1')
+        self.assertFalse([r for r in got['files'] if r['root'] == 'instance'])
+        self.assertIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+
+    def test_only_known_rows_compare_nothing(self):
+        out = self.d('k1')
+        write(os.path.join(out, 'user', 'settings', 'hidden_avatars.ini'), b'h')
+        outfiles.snapshot(out, user_root=os.path.join(out, 'user'), instance_base=self.instance('inst-k1'), det=True)
+        os.makedirs(self.d('e1'))
+        outfiles.snapshot(self.d('e1'), instance_base=self.instance('inst-e1'), det=True)
+        v, rows, text = outfiles.compare(self.d('k1'), self.d('e1'))
+        self.assertEqual([r['status'] for r in rows], ['KNOWN'])
+        self.assertEqual(v, 'NOTHING COMPARED')
+        self.assertIn('0 compared', text)
+        self.assertEqual(quiet(outfiles.main, ['compare', self.d('k1'), self.d('e1')])[0], 2)
+
+    def test_chat_append_row_counts_as_compared(self):
+        self.next_run('n1')
+        self.retail_run('r1')
+        _, rows, text = outfiles.compare(self.d('n1'), self.d('r1'))
+        chat = next(r for r in rows if r['key'] == 'chat.log')
+        self.assertEqual(chat['status'], 'KNOWN')
+        self.assertTrue(chat['compared'])
+
+    def test_append_known_needs_appended_against_new(self):
+        """A chat.log rewritten (changed) is never compared on an appended part."""
+        self.retail_run('r1')
+        base = self.instance('inst-r2')
+        write(os.path.join(base, 'release', 'chat.log'), CHAT_ADD)        # rewritten, not appended: 'changed'
+        write(os.path.join(base, 'release', 'enb_client.log'), LOG)
+        write(os.path.join(base, 'Data', 'client', 'output', 'login.ini'), b'[Login]\nName=karen\n')
+        os.makedirs(self.d('r2'))
+        got = outfiles.snapshot(self.d('r2'), instance_base=base, det=True)
+        self.assertEqual(next(r for r in got['files'] if r['rel'] == 'release/chat.log')['status'], 'changed')
+        v, st, _ = self.rows('r1', 'r2', how='between')
+        self.assertEqual(st['chat.log']['status'], 'DIFF')
+        self.assertEqual(v, 'DIFF')
+
+    def malformed(self, mutate):
+        self.next_run('n1')
+        self.next_run('n2')
+        rec = read_json(self.d('n2', 'outfiles.json'))
+        mutate(rec)
+        write(self.d('n2', 'outfiles.json'), json.dumps(rec).encode())
+        return quiet(outfiles.main, ['compare', self.d('n1'), self.d('n2')])
+
+    def test_malformed_fields_exit_2(self):
+        for name, mutate in (
+                ('rel not a string', lambda r: r['files'][0].update(rel=5)),
+                ('note not a string', lambda r: r['files'][0].update(note=['x'])),
+                ('size a string', lambda r: r['files'][0].update(size='3')),
+                ('excluded reason', lambda r: r['excluded'][0].update(reason=None)),
+                ('deleted not dicts', lambda r: r.update(deleted=['x'])),
+                ('notes not strings', lambda r: r.update(notes=[1])),
+                ('det a string', lambda r: r.update(det='yes')),
+                ('files not a list', lambda r: r.update(files={}))):
+            with self.subTest(name):
+                code, _, err = self.malformed(mutate)
+                self.assertEqual(code, 2, err)
+                self.assertIn('NOT COMPARABLE', err)
+                self.assertNotIn('Traceback', err)
+            self.tearDown()
+            self.setUp()
+
+    def test_stored_path_outside_the_run_exit_2(self):
+        for stored in ('../n1/outfiles/user/settings/login.ini', 'C:/Windows/win.ini', 'C:x', '/etc/x',
+                       '\\\\host\\share\\x', 'outfiles/./x', ''):
+            with self.subTest(stored):
+                code, _, err = self.malformed(lambda r: r['files'][0].update(stored=stored))
+                self.assertEqual(code, 2, err)
+                self.assertIn('not a relative path inside the run folder', err)
+            self.tearDown()
+            self.setUp()
+
+    def test_rule7_pld_under_client_output(self):
+        self.assertEqual(outfiles.user_logical('cache/data/client/output/sub/a.pld'),
+                         ('data:client\\output\\sub\\a.pld', None))
+        self.assertEqual(outfiles.user_logical('cache/data/client/a.pld')[1], outfiles.CACHE_SHARED_NOTE)
+
+    def test_timestamp_rule_only_on_one_location(self):
+        c = outfiles._common_logical
+        self.assertEqual(c({'logical': 'exe:chat.log'}, {'logical': 'EXE:Chat.log'}), 'exe:chat.log')
+        self.assertIsNone(c({'logical': 'exe:chat.log'}, {'logical': 'data:client\\output\\chat.log'}))
+        self.assertIsNone(c({'logical': None}, {'logical': 'exe:chat.log'}))
+
+
 if __name__ == '__main__':
     unittest.main()
