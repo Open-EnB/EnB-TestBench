@@ -2444,7 +2444,8 @@ class Session:
         try:
             got = outfiles.snapshot(self.out, user_root=user, temp_root=temp, instance_base=self.inst.base,
                                     exe_dlls=[d['file'] for d in self.inst.exe_dlls],
-                                    no_restore=getattr(self, 'no_restore', False))
+                                    no_restore=getattr(self, 'no_restore', False),
+                                    det=bool(getattr(self.args, 'det', False)))
             self.note(outfiles.summary_line(got))
         except Exception as e:      # noqa: BLE001: advisory, never fails the session
             self.note(f'outfiles (C4): not recorded ({type(e).__name__}: {e})')
