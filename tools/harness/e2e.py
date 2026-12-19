@@ -1348,6 +1348,8 @@ class Session:
         data_root = None
         if self.read_only:
             import readonly
+            if not args.instance:
+                raise SystemExit('e2e --read-only: needs --instance')
             data_root = readonly.data_copy(args.instance)
         self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None),
                                    data_root=data_root)
@@ -1358,6 +1360,7 @@ class Session:
             _, problems = readonly.lift_instance(self.inst.name, log=self.note)
             if problems:
                 raise SystemExit(f'e2e --read-only: a leftover deny could not be lifted: {"; ".join(problems)}')
+            # the copy verified by content against the shared data (a stale or damaged copy would change what loads)
             readonly.sync_copy(readonly.shared_data(), data_root, log=self.note)
         restore = not getattr(args, 'no_restore', False)
         # the per-user roots (userroots.py) live as long as the instance: a restoring prepare removes the instance's
@@ -2479,8 +2482,12 @@ class Session:
         if bad:
             raise SystemExit(f'e2e --read-only: {"; ".join(bad[:5])}')
         self.ro_protected = [self.inst.data_root, self.inst.dir, data]
+        # ENB_CREATOR_DIR is read-only to the client (C-PRC-8): its snapshot and the write-probe check cover it; it is
+        # not ACL-denied (the run folder is outside the instance's canonical paths a lost journal is recovered from)
+        self.ro_probe_protected = self.ro_protected + [self.creator_dir]
         self.ro_snap_roots = [('exe', self.inst.dir), ('data', data), ('creator', self.creator_dir)]
         t = time.time()
+        self.ro_host_before = readonly.host_state()
         self.ro_before = readonly.snapshot(self.ro_snap_roots)
         self.note(f'read-only: the install snapshot: {len(self.ro_before)} entries ({time.time() - t:.1f} s)')
         auth = os.path.join(self.inst.base, *readonly.AUTHLOGIN_REL.split('/'))
@@ -2507,6 +2514,18 @@ class Session:
         self.note(line)
         print(line, flush=True)
         self.ro_entry = None
+        try:
+            self.ro_host_after = readonly.host_state()
+        except OSError as e:
+            self.ro_host_after = None
+            self.note(f'read-only: the host state after the run failed ({e})')
+        if not problems:
+            # the instance's junctions back on the shared data (--keep, and the next run, find it as a normal one)
+            try:
+                moved = self.cp.repoint_data(self.inst.base)
+                self.note(f'read-only: {len(moved)} junction(s) of the instance pointed back at the shared data')
+            except (OSError, SystemExit) as e:
+                self.note(f'read-only: the junctions not pointed back ({e}); the next prepare does it')
 
     def _readonly_check(self):
         """--read-only: the run's checks (readonly.check_run) after the outfiles record; RUN\\readonly.json."""
@@ -2515,8 +2534,10 @@ class Session:
             return
         after = getattr(self, 'ro_after', None)
         res = readonly.check_run(self.out, self.ro_before, after if after is not None else {},
-                                 self.inst.dir, self.ro_protected, user_root=self.user_roots[0],
-                                 ignore=['exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1]])
+                                 self.inst.dir, self.ro_probe_protected, user_root=self.user_roots[0],
+                                 ignore=['exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1]],
+                                 host_before=getattr(self, 'ro_host_before', None),
+                                 host_after=getattr(self, 'ro_host_after', None))
         # C-PRC-8's exception: whether authlogin.dll wrote its log through the explicit allow ([size, mtime, sha256])
         res['authlogin_log'] = (after or {}).get('exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1])
         if after is None:
@@ -3731,6 +3752,7 @@ def gadgets_command(args):
 
 def main(argv=None):
     del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
+    del READONLY_RESULTS[:]
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')
@@ -3837,8 +3859,16 @@ def main(argv=None):
         args.exe = default_exe()
     if os.path.basename(args.exe or '').lower() == 'client-exact.exe':
         args.retail = True                  # the exact image runs as retail is (D326)
-    os.makedirs(OUT, exist_ok=True)
     sys.path.insert(0, HERE)
+    if args.read_only:
+        # refused before anything is lifted, copied or denied: retail, client-exact, another kind, no test server
+        import clientrun
+        import readonly
+        why = readonly.refusal(clientrun.Inst(args.instance, args.exe, args.retail, tag=args.tag), args)
+        if why:
+            print(f'e2e --read-only: {why}')
+            return 2
+    os.makedirs(OUT, exist_ok=True)
     snap = None
     if args.db_snapshot is not None:
         if not args.live:
@@ -3862,7 +3892,14 @@ def main(argv=None):
     try:
         if args.read_only:
             import readonly
-            with readonly.guard(args.instance) as g:    # every way out lifts the deny (and a leftover one first)
+            import clientrun
+
+            def repoint():
+                base = os.path.join(os.path.dirname(clientrun.RELEASE), 'inst', args.instance)
+                if os.path.isdir(base):
+                    clientrun.repoint_data(base)
+            # every way out lifts the deny (and a leftover one first), then points the junctions back
+            with readonly.guard(args.instance, after=repoint) as g:
                 results = run_all(scs, args, lambda res: print(summary_line(res), flush=True))
             if g.problems:
                 print(f'e2e --read-only: LIFT INCOMPLETE: {"; ".join(g.problems)}', flush=True)

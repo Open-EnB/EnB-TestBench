@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import ctypes
 import unittest
 from contextlib import redirect_stdout
 
@@ -113,6 +114,12 @@ class TestFixtureProof(Fixture):
             os.remove(os.path.join(self.rel, 'enb_client.log'))
         with self.assertRaises(PermissionError):
             os.makedirs(os.path.join(self.data, 'client', 'output', 'sub'))
+        with self.assertRaises(PermissionError):         # rename
+            os.rename(os.path.join(self.rel, 'enb_client.log'), os.path.join(self.rel, 'renamed.log'))
+        with self.assertRaises(PermissionError):         # times (write attributes)
+            os.utime(os.path.join(self.rel, 'client.exe'), (1, 1))
+        with self.assertRaises(PermissionError):         # attributes
+            os.chmod(os.path.join(self.rel, 'client.exe'), 0o444)
         # reads work
         with open(os.path.join(self.data, 'common', 'deep', 'art.mix'), 'rb') as f:
             self.assertEqual(f.read(), b'mix')
@@ -165,6 +172,10 @@ class TestFixtureProof(Fixture):
             f.write(b'authlogin\n')
         self.assertFalse(can_write(os.path.join(self.rel, 'enb_client.log')))
         self.assertFalse(can_create(os.path.join(self.rel, 'authlogin2.log')))
+        with self.assertRaises(PermissionError):         # the allow has no delete (ALLOW_RIGHTS)
+            os.remove(auth)
+        with self.assertRaises(PermissionError):
+            os.rename(auth, os.path.join(self.rel, 'moved.log'))
         _, problems = readonly.lift_instance('fx', self.jdir, log=self.out.write)
         self.assertEqual(problems, [])
         # the file stays (the next restoring prepare deletes it) with no explicit ACE left; the rest as before
@@ -253,6 +264,192 @@ class TestFixtureProof(Fixture):
                          [('data/common/deep/art.mix', 'changed')])
 
 
+@unittest.skipUnless(WIN, 'Windows ACLs')
+class TestSharedRefusal(Fixture):
+    """The shared data (here self.shared, and the real shared_data(), always forbidden) is refused however it is
+    reached; nothing is denied and no journal is left."""
+
+    def refused(self, roots, allow=(), text=None):
+        before = readonly.save_acl(self.shared)
+        with self.assertRaises(readonly.AclError) as e:
+            readonly.apply('fx', roots, allow, forbid=[self.shared], jdir=self.jdir, log=self.out.write)
+        if text:
+            self.assertIn(text, str(e.exception))
+        self.assertEqual(readonly.save_acl(self.shared), before)
+        self.assertEqual(readonly.denies_of(self.shared, self.sid), [])
+        self.assertEqual(readonly.journals(self.jdir), [])
+        for r in self.roots():
+            self.assertEqual(readonly.denies_of(r, self.sid), [])
+        return str(e.exception)
+
+    def test_a_junction_root_is_refused(self):
+        j = os.path.join(self.tmp, 'to-shared')
+        junction(j, self.shared)
+        try:
+            self.refused([self.rel, j], text='a link')
+            j2 = os.path.join(self.tmp, 'to-copy')     # a junction to anything else too: icacls would deny its target
+            junction(j2, self.copy)
+            self.refused([j2], text='a link')
+            os.rmdir(j2)
+        finally:
+            os.rmdir(j)
+
+    def test_an_8dot3_name_of_the_shared_data_is_refused(self):
+        buf = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(self.shared, buf, 1024)
+        short = buf.value
+        if not short or os.path.normcase(short) == os.path.normcase(self.shared):
+            self.skipTest('no 8.3 name on this volume')
+        self.assertEqual(readonly.canon(short), readonly.canon(self.shared))
+        self.refused([short], text='never denies')
+
+    def test_unc_and_device_paths_are_refused(self):
+        drive, rest = os.path.splitdrive(self.shared)
+        for p in (f'\\\\localhost\\{drive[0]}$' + rest, f'\\\\?\\UNC\\localhost\\{drive[0]}$' + rest,
+                  f'\\\\?\\unc\\localhost\\{drive[0]}$' + rest, '\\\\.\\' + self.shared,
+                  '\\\\?\\' + self.shared, '//localhost/' + drive[0] + '$' + rest.replace('\\', '/')):
+            self.refused([self.rel, p], text='UNC')
+        self.refused([self.rel], allow=['\\\\localhost\\x$\\a.log'], text='UNC')
+
+    def test_a_link_below_a_root_into_the_shared_data_is_refused(self):
+        evil = os.path.join(self.rel, 'evil')
+        junction(evil, os.path.join(self.shared, 'common'))
+        try:
+            self.refused(self.roots(), text='shared data')
+        finally:
+            os.rmdir(evil)
+
+    def test_a_chained_link_is_followed_to_its_end(self):
+        hop = os.path.join(self.tmp, 'hop')
+        junction(hop, self.shared)
+        evil = os.path.join(self.rel, 'evil')
+        junction(evil, hop)
+        try:
+            self.assertEqual(readonly.canon(evil), readonly.canon(self.shared))
+            self.refused(self.roots(), text='shared data')
+        finally:
+            os.rmdir(evil)
+            os.rmdir(hop)
+
+    def test_a_relative_symlink_resolves_from_its_folder(self):
+        evil = os.path.join(self.rel, 'evil')
+        try:
+            os.symlink(os.path.join('..', '..', 'shared'), evil, target_is_directory=True)
+        except OSError:
+            self.skipTest('no symbolic-link privilege')
+        try:
+            self.refused(self.roots(), text='shared data')
+        finally:
+            os.rmdir(evil)
+
+    def test_a_link_leading_outside_the_roots_is_refused(self):
+        out = os.path.join(self.tmp, 'outside')
+        os.makedirs(out)
+        evil = os.path.join(self.rel, 'out')
+        junction(evil, out)
+        try:
+            self.refused(self.roots(), text='outside the denied folders')
+        finally:
+            os.rmdir(evil)
+
+    def test_the_real_shared_data_is_always_forbidden(self):
+        shared = readonly.shared_data()
+        if not os.path.isdir(shared):
+            self.skipTest('no shared data on this machine')
+        before = readonly.save_acl(shared, tree=False)
+        with self.assertRaises(readonly.AclError):
+            readonly.apply('fx', [shared], jdir=self.jdir, log=self.out.write)    # no forbid given
+        with self.assertRaises(readonly.AclError):
+            readonly.apply('fx', [os.path.dirname(shared)], jdir=self.jdir, log=self.out.write)
+        self.assertEqual(readonly.save_acl(shared, tree=False), before)
+        self.assertEqual(readonly.journals(self.jdir), [])
+
+    def test_allow_files_must_be_regular_files_inside_a_root(self):
+        self.refused(self.roots(), allow=[os.path.join(self.tmp, 'elsewhere.log')], text='inside a denied folder')
+        os.makedirs(os.path.join(self.rel, 'adir'))
+        try:
+            self.refused(self.roots(), allow=[os.path.join(self.rel, 'adir')], text='regular file')
+        finally:
+            os.rmdir(os.path.join(self.rel, 'adir'))
+
+    def test_instance_data_itself_a_link(self):
+        link = os.path.join(self.tmp, 'data-link')
+        junction(link, self.data)
+        try:
+            self.assertIn('is a link itself', readonly.junction_problems(link, self.copy)[0])
+        finally:
+            os.rmdir(link)
+
+
+@unittest.skipUnless(WIN, 'Windows ACLs')
+class TestLiftPaths(Fixture):
+    def test_lift_is_two_pass_whatever_the_order(self):
+        before = self.saved()
+        roots = [self.data, self.rel, self.copy]       # the instance's Data (its junction into the copy) first
+        entry = readonly.apply('fx', roots, (), forbid=[self.shared], jdir=self.jdir, log=self.out.write)
+        self.assertEqual(readonly.lift(entry, os.path.join(self.jdir, 'fx.json'), log=self.out.write), [])
+        self.assertEqual(readonly.journals(self.jdir), [])
+        self.assertEqual(self.saved(), before)
+
+    def test_a_live_owner_is_never_lifted_unless_forced(self):
+        before = self.saved()
+        entry = self.apply()
+        jpath = os.path.join(self.jdir, 'fx.json')
+        entry['pid'] = os.getppid()
+        readonly._write_json(jpath, entry)
+        self.assertEqual(readonly.live_owner('fx', self.jdir), os.getppid())
+        lifted, problems = readonly.lift_instance('fx', self.jdir, log=self.out.write, scan=False)
+        self.assertFalse(lifted)
+        self.assertTrue(problems[0].startswith('busy'))
+        self.assertFalse(can_write(os.path.join(self.rel, 'enb_client.log')))
+        self.assertEqual(readonly.lift_instance('fx', self.jdir, force=True, log=self.out.write, scan=False)[1], [])
+        self.assertEqual(self.saved(), before)
+
+    def test_a_lost_journal_is_recovered_from_the_folders(self):
+        before = self.saved()
+        auth = os.path.join(self.rel, 'authlogin.log')
+        self.apply(allow=[auth])
+        os.remove(os.path.join(self.jdir, 'fx.json'))                  # the journal lost
+        found, problems = readonly.recover('fx', log=self.out.write,
+                                           paths={'roots': self.roots(), 'allow': [auth]})
+        self.assertTrue(found)
+        self.assertEqual(problems, [])
+        os.remove(auth)
+        self.assertEqual(self.saved(), before)
+        self.assertEqual(readonly.recover('fx', log=self.out.write,
+                                          paths={'roots': self.roots(), 'allow': [auth]}), (False, []))
+
+    def test_a_malformed_journal(self):
+        jpath = os.path.join(self.jdir, 'fx.json')
+        for bad in ('{}', '[]', '{"instance": "fx", "sid": "x", "pid": 1, "roots": [], "allow": []}', 'not json'):
+            os.makedirs(self.jdir, exist_ok=True)
+            with open(jpath, 'w', encoding='utf-8') as f:
+                f.write(bad)
+            self.assertIsNotNone(readonly._load(jpath)[1])
+            self.assertEqual(readonly.journals(self.jdir), [(jpath, None)])
+            self.assertTrue(readonly.lift(json.loads(bad) if bad.startswith(('{', '[')) else None))  # refused
+            _, problems = readonly.lift_instance('fx', self.jdir, log=self.out.write, scan=False)
+            self.assertTrue(problems)                                  # kept, said; never a crash
+            os.remove(jpath)
+
+    def test_pid_alive(self):
+        self.assertTrue(readonly.pid_alive(os.getpid()))
+        self.assertTrue(readonly.pid_alive(4))                         # System: not openable, but alive
+        self.assertFalse(readonly.pid_alive(0))
+        self.assertFalse(readonly.pid_alive('12'))
+        self.assertFalse(readonly.pid_alive(True))
+        self.assertFalse(readonly.pid_alive(0x7FFFFFF0))
+
+    def test_repoint_data(self):
+        import clientrun
+        base = self.inst
+        moved = clientrun.repoint_data(base, self.shared)
+        self.assertEqual(moved, ['common'])
+        self.assertEqual(readonly.canon(os.path.join(self.data, 'common')),
+                         readonly.canon(os.path.join(self.shared, 'common')))
+        self.assertEqual(clientrun.repoint_data(base, self.shared), [])
+
+
 class TestSyncCopy(unittest.TestCase):
     def test_copy_mirrors_and_leaves_the_source(self):
         tmp = tempfile.mkdtemp(prefix='ro-sync-')
@@ -262,11 +459,49 @@ class TestSyncCopy(unittest.TestCase):
             write(os.path.join(src, 'c.txt'), b'c')
             write(os.path.join(dst, 'stale.txt'), b's')
             snap = readonly.snapshot([('s', src)])
-            self.assertEqual(readonly.sync_copy(src, dst, log=lambda s: None), 2)
-            self.assertEqual(readonly.sync_copy(src, dst, log=lambda s: None), 0)
+            cache = os.path.join(tmp, 'hashes.json')
+            self.assertEqual(readonly.sync_copy(src, dst, log=lambda s: None, cache_path=cache)[0], 2)
+            self.assertEqual(readonly.sync_copy(src, dst, log=lambda s: None, cache_path=cache)[0], 0)
             self.assertEqual(sorted(os.listdir(dst)), ['a', 'c.txt'])
             self.assertEqual(readonly.snapshot_diff(readonly.snapshot([('s', dst)]), snap), [])
         finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipUnless(WIN, 'junctions')
+class TestSyncCopyKinds(unittest.TestCase):
+    def test_mismatches_links_read_only_and_bytes(self):
+        tmp = tempfile.mkdtemp(prefix='ro-sync2-')
+        try:
+            src, dst, other = (os.path.join(tmp, n) for n in ('src', 'dst', 'other'))
+            write(os.path.join(src, 'f_was_dir'), b'file')
+            write(os.path.join(src, 'd_was_file', 'x.txt'), b'x')
+            write(os.path.join(src, 'same.bin'), b'AAAA')
+            write(os.path.join(src, 'ro.txt'), b'new')
+            write(os.path.join(src, 'linked', 'y.txt'), b'y')
+            write(os.path.join(other, 'keep.txt'), b'keep')                # a junction's target: never entered
+            write(os.path.join(dst, 'f_was_dir', 'inner.txt'), b'i')
+            write(os.path.join(dst, 'd_was_file'), b'file')
+            write(os.path.join(dst, 'ro.txt'), b'old')
+            os.chmod(os.path.join(dst, 'ro.txt'), 0o444)
+            junction(os.path.join(dst, 'linked'), other)
+            write(os.path.join(dst, 'same.bin'), b'BBBB')                  # same size and time, other bytes
+            st = os.stat(os.path.join(src, 'same.bin'))
+            os.utime(os.path.join(dst, 'same.bin'), ns=(st.st_atime_ns, st.st_mtime_ns))
+            cache = os.path.join(tmp, 'hashes.json')
+            n, digest = readonly.sync_copy(src, dst, log=lambda s: None, cache_path=cache)
+            self.assertEqual(n, 5)
+            self.assertEqual(readonly.snapshot_diff(
+                {k: v[2] if isinstance(v, list) else v for k, v in readonly.snapshot([('t', src)]).items()},
+                {k: v[2] if isinstance(v, list) else v for k, v in readonly.snapshot([('t', dst)]).items()}), [])
+            self.assertFalse(readonly.is_link(os.path.join(dst, 'linked')))
+            with open(os.path.join(other, 'keep.txt'), 'rb') as f:
+                self.assertEqual(f.read(), b'keep')
+            self.assertEqual(readonly.sync_copy(src, dst, log=lambda s: None, cache_path=cache), (0, digest))
+        finally:
+            for dp, dn, fn in os.walk(tmp):
+                for f in fn:
+                    os.chmod(os.path.join(dp, f), 0o666)
             shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -301,31 +536,97 @@ class TestChecks(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix='ro-chk-')
         try:
             write(os.path.join(tmp, 'client-stderr.txt'), b'')
+            write(os.path.join(tmp, 'detnet.log'), b'..\\data\\client\\ini\\network.ini: served from memory with x\n'
+                                                   b'..\\data\\client\\ini\\auth.ini: served from memory with y\n')
             write(os.path.join(tmp, 'events.log'), b'   1.0 proxy   write: exe:chat.log = ok\n')
             write(os.path.join(tmp, 'd3d8shot.log'), b' 1 CreateFileA("x.mix", R, disposition 3) = ok\n')
             write(os.path.join(tmp, 'outfiles.json'), json.dumps(
                 {'instance_read': True, 'files': [{'root': 'user', 'rel': 'logs/enb_client.log', 'note': None}],
                  'deleted': []}).encode())
             snap = {'exe/client.exe': [1, 1, 'a']}
-            res = readonly.check_run(tmp, snap, dict(snap), r'C:\i\release', [r'C:\i\release'])
+            host = {'my_games': False, 'localappdata': False, 'virtualstore': {}}
+            kw = {'host_before': host, 'host_after': host}
+            res = readonly.check_run(tmp, snap, dict(snap), r'C:\i\release', [r'C:\i\release'], **kw)
             self.assertTrue(res['pass'], res)
+            self.assertEqual((res['event_count'], res['probe_count']), (1, 1))
             self.assertIn('PASS', readonly.summary(res))
             # each check fails on its own
             user = os.path.join(tmp, 'user')
             write(os.path.join(user, 'logs', 'enb_vfs.log'), b'open C:\\i\\release\\x: access denied\n')
-            res = readonly.check_run(tmp, snap, dict(snap), r'C:\i\release', [r'C:\i\release'], user_root=user)
+            res = readonly.check_run(tmp, snap, dict(snap), r'C:\i\release', [r'C:\i\release'], user_root=user,
+                                     **kw)
             self.assertFalse(res['pass'])
             self.assertEqual(len(res['access_denied']), 1)
             write(os.path.join(tmp, 'outfiles.json'), json.dumps(
                 {'instance_read': True, 'files': [{'root': 'instance', 'rel': 'release/chat.log',
                                                    'note': 'FINDING: written into the instance'}],
                  'deleted': []}).encode())
-            res = readonly.check_run(tmp, snap, {}, r'C:\i\release', [r'C:\i\release'])
+            res = readonly.check_run(tmp, snap, {}, r'C:\i\release', [r'C:\i\release'], **kw)
             self.assertEqual(res['instance_leaks'], ['instance:release/chat.log'])
             self.assertEqual(res['snapshot_diff'], ['exe/client.exe removed'])
             self.assertIn('FAIL', readonly.summary(res))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestNotVacuous(unittest.TestCase):
+    def test_u3a_stderr_line_is_access_denied(self):
+        tmp = tempfile.mkdtemp(prefix='ro-den-')
+        try:
+            p = os.path.join(tmp, 'client-stderr.txt')
+            write(p, b'enb: user folder setup failed: C:\\runs\\7\\user\\settings\\: 5 Access is denied\n')
+            self.assertEqual(len(readonly.denied_lines([p])), 1)
+            write(p, b'open: Permission denied\n')
+            self.assertEqual(len(readonly.denied_lines([p])), 1)
+            write(p, b'frame 5 drawn; 25 items\n')
+            self.assertEqual(readonly.denied_lines([p]), [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_nothing_to_read_fails(self):
+        tmp = tempfile.mkdtemp(prefix='ro-empty-')
+        try:
+            write(os.path.join(tmp, 'outfiles.json'), json.dumps({'instance_read': True, 'files': [],
+                                                                  'deleted': []}).encode())
+            host = {'my_games': False, 'localappdata': False, 'virtualstore': {}}
+            res = readonly.check_run(tmp, {}, {}, r'C:\i\release', [r'C:\i\release'], host_before=host,
+                                     host_after=host)
+            self.assertFalse(res['pass'])
+            self.assertEqual(set(res['not_checked']), {'the install snapshot is empty', 'events.log missing or empty',
+                                                       'no d3d8shot log', 'no CreateFile probe line',
+                                                       'client-stderr.txt missing'})
+            self.assertEqual(res['detnet'], {'network.ini': False, 'auth.ini': False})
+            self.assertIn('not checked', readonly.summary(res))
+            res = readonly.check_run(tmp, {'a': 'dir'}, {'a': 'dir'}, 'C:\\i', ['C:\\i'])
+            self.assertEqual(res['host'], ['the host state was not taken'])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_host_problems(self):
+        a = {'my_games': False, 'localappdata': False, 'virtualstore': {'x/y.ini': [1, 2]}}
+        b = {'my_games': True, 'localappdata': False, 'virtualstore': {'x/y.ini': [1, 3], 'x/z.ini': [1, 1]}}
+        self.assertEqual(readonly.host_problems(a, b), ['Documents\\My Games\\Earth & Beyond exists',
+                                                        'VirtualStore\\x/y.ini changed',
+                                                        'VirtualStore\\x/z.ini created'])
+
+    @unittest.skipUnless(WIN, 'known folders')
+    def test_host_state_reads(self):
+        h = readonly.host_state()
+        self.assertEqual(set(h), {'my_games', 'localappdata', 'virtualstore'})
+        self.assertIsNotNone(readonly.known_folder('local_appdata'))
+
+    def test_sddl_parse(self):
+        sid = 'S-1-5-21-1-2-3-1001'
+        s = f'O:BAG:SYD:PAI(D;OICI;DCLCRPDTCRSD;;;{sid})(A;;FA;;;SY)S:AI(AU;SA;FA;;;WD)'
+        self.assertTrue(readonly.dacl_protected(s))
+        self.assertEqual(len(readonly.aces(s)), 2)                    # the SACL's ACE left out
+        self.assertTrue(readonly.is_our_deny(readonly.deny_aces(s, sid)[0]))
+        self.assertFalse(readonly.dacl_protected('D:AI(A;ID;FA;;;SY)'))
+        self.assertFalse(readonly.dacl_protected('O:PSD:AI(A;ID;FA;;;SY)'))
+
+    def test_is_within_needs_a_separator(self):
+        self.assertFalse(readonly.is_within(r'C:\x\ClientPOC_EA\inst\a', r'C:\x\ClientPOC'))
+        self.assertTrue(readonly.is_within(r'C:\x\ClientPOC\inst\a', r'c:\X\clientpoc'))
 
 
 class TestRefusal(unittest.TestCase):
@@ -353,6 +654,21 @@ class TestRefusal(unittest.TestCase):
 
 
 class TestFlags(unittest.TestCase):
+    def test_e2e_refuses_before_the_guard(self):
+        import e2e
+        jd = tempfile.mkdtemp(prefix='ro-j-')
+        try:
+            os.environ['ENB_READONLY_JOURNAL'] = jd
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(e2e.main(['--read-only', '--instance', 'rox', '--exe',
+                                           r'C:\nowhere\enb_transitional_client.exe', 'run', '_det_idle']), 2)
+            self.assertIn('needs --testserver', out.getvalue())
+            self.assertNotIn('lifted', out.getvalue())
+        finally:
+            del os.environ['ENB_READONLY_JOURNAL']
+            shutil.rmtree(jd, ignore_errors=True)
+        self.assertEqual(e2e.READONLY_RESULTS, [])
+
     def test_e2e_refuses_retail_and_other_commands(self):
         import e2e
         with redirect_stdout(io.StringIO()) as out:

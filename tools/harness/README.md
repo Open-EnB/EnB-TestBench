@@ -106,39 +106,71 @@ for retail and client-exact (they write in place by design, C-PRC-8), for any ot
 start: there is no point between its last write and the launch).
 
 - **What is denied.** The instance's `release\` and `Data\`, and its data copy `CLIENT_DATA_ROOT\rodata\NAME\Data`, a
-  copy of `CLIENT_DATA_ROOT\Data` (synced by size and time before each session; `Inst(data_root=...)` points the
-  instance's junctions at it, re-pointing any that lead elsewhere). **The shared `CLIENT_DATA_ROOT\Data` is never
-  denied:** icacls does not propagate an ACE through a junction, and a write through one is checked against the
-  target's ACL, so the target must be a folder of the run's own (proved in `test_readonly.py`). `apply` refuses a root
-  that is or holds the shared data, and the session refuses a junction that does not lead into the copy.
+  copy of `CLIENT_DATA_ROOT\Data` synced and **verified by content** before each session (`readonly.sync_copy`: every
+  file of the copy hashed and compared with the shared file's SHA-256, the shared hashes cached by size and time in
+  `rodata\shared-hashes.json`; a differing file is copied again and checked; anything else in the copy, a link, a
+  folder where a file belongs or the other way, is removed without being followed; the manifest's digest in e2e.log).
+  `Inst(data_root=...)` points the instance's junctions at the copy for the session, and `clientrun.repoint_data`
+  points them back at the shared data after the lift (in `Session.close`, and on every way out of e2e's main), so a
+  `--keep` instance is a normal one again.
+- **The shared `CLIENT_DATA_ROOT\Data` is never denied.** icacls does not propagate an ACE through a junction, and a
+  write through one is checked against the target's ACL, so the target must be a folder of the run's own (proved in
+  `test_readonly.py`); but icacls given a junction as its root writes onto the target. So `apply`, whoever calls it,
+  always forbids `shared_data()`, compares canonical paths (`os.path.realpath`: junctions, symbolic links, chains,
+  relative links, `subst`, 8.3 names, `\\?\` and `\\.\` resolved; case folded), refuses a root given as a UNC or
+  device path (`\\localhost\C$\...`, `\\?\UNC\...`, `\\.\...`) or that is itself a link, and refuses any link
+  below a root that does not resolve inside one of the roots. Fixture tests refuse each of those.
 - **The deny.** One ACE for the user's SID, `(OI)(CI)(WD,AD,WEA,WA,DE,DC)` (SDDL `DCLCRPDTCRSD`): write, append, add
-  file or folder, write attributes and EAs, delete, delete child. Not `FILE_GENERIC_WRITE` (its `SYNCHRONIZE` would
-  fail every open); `WRITE_DAC` stays, so the user can always lift it. No elevation, no change of owner. Before it,
-  every entry below a root must carry only inherited ACEs and no protected DACL (an explicit allow would beat the
-  inherited deny); after it, every entry must hold the deny (`icacls /save`, read back), or it is lifted and the run
-  stops.
+  file or folder, write attributes and EAs, delete, delete child (rename and time changes fail too). Not
+  `FILE_GENERIC_WRITE` (its `SYNCHRONIZE` would fail every open); `WRITE_DAC` stays, so the user can always lift it.
+  No elevation, no change of owner. Before it, every entry below a root must carry only inherited ACEs and no protected
+  DACL (an explicit allow would beat the inherited deny); after it, every entry must hold the deny (`icacls /save`,
+  read back), or it is lifted and the run stops.
 - **authlogin.log** (C-PRC-8's one known third-party write: retail's `authlogin.dll`, which the transitional client
-  loads, writes `release\authlogin.log`): created empty before the deny with an explicit allow ACE for the same rights.
-  Explicit ACEs come before inherited ones, so that file alone stays writable; no new file can be created beside it.
-  The allow is removed with the deny; the file is the harness's, out of the pristine snapshot, deleted by the next
-  restoring prepare. `readonly.json` records what it held after the run.
+  loads, writes `release\authlogin.log`): created empty before the deny with an explicit allow ACE of
+  `(WD,AD,WEA,WA)` only (no delete: authlogin.dll writes the file in place; the real runs show it written). It must be a
+  regular file, not a link, inside a denied folder. Explicit ACEs come before inherited ones, so that file alone stays
+  writable; no new file can be created beside it, and it cannot be deleted or renamed. The allow is removed with the
+  deny; the file is the harness's, out of the pristine snapshot, deleted by the next restoring prepare.
+  `readonly.json` records what it held after the run.
 - **Order.** The harness's own writes all come first: prepare (restore, the exe and map copies, the exe DLL overlay),
   the proxy, the Mss32.dll swap, `tutorial: fresh`, the creator avatar, and the test server's mutex rename of the exe
   copy (`testserver/run.py start` calls `inst.before_launch` after it, just before the launch). Then the install's
-  snapshot and the deny. `Session.close` lifts as soon as the client is dead (after the snapshot of the install),
-  before the proxy is removed, Mss32.dll put back and the outfiles record taken.
+  snapshot, the host state and the deny. `Session.close` lifts as soon as the client is dead (after the snapshot of the
+  install), before the proxy is removed, Mss32.dll put back and the outfiles record taken.
 - **Lifted on every path.** The journal `CLIENT_DATA_ROOT\rodata\journal\NAME.json` (the roots, the allowed file,
-  the SID, the PID) is written before any ACE and removed only when no deny for the SID is left at or below any root.
-  e2e's `main` runs the sessions in `readonly.guard` (lifts a leftover on the way in, and on every way out: an error,
-  Ctrl-C, Ctrl-Break); `Inst.prepare` lifts the instance's leftover before it writes; `clientrun.py clean` lifts before
-  it removes an instance (and its data copy; `--all` lifts every journal whose run is gone); by hand,
-  `python tools/harness/readonly.py lift [--instance NAME] [--force]` (`status` shows the journals and their ACEs).
+  the SID, the PID; flushed to disk; its fields validated when read) is written before any ACE. `lift` removes every
+  ACE first, then checks every root (no deny for the SID at or below it) and the allowed file (no explicit allow
+  left); the journal goes only then. e2e's `main` refuses retail, client-exact, other kinds and a run without
+  `--testserver` before anything else, then runs the sessions in `readonly.guard` (lifts a leftover on the way in, and
+  on every way out: an error, Ctrl-C, Ctrl-Break). `Inst.prepare` (not for `--ea`) lifts the instance's leftover before
+  it writes. `clientrun.py clean` lifts before it removes an instance and its data copy (`--all` and `--instance` also
+  sweep copies left without an instance; the copies' size counts in the freed total). **A journal whose owner PID
+  still runs is never lifted unless forced:** `prepare` refuses, `clean` keeps the instance as busy, `lift` skips it
+  without `--force`. **A lost or malformed journal:** `lift --instance NAME`, `prepare` and `clean` scan the instance's
+  canonical folders (the copy, `release\`, `Data\`, `authlogin.log`) for this user's deny with our rights and allow
+  ACEs and remove them, the shared-data refusal kept. By hand: `python tools/harness/readonly.py lift [--instance
+  NAME] [--force]` (`status` shows the journals and their ACEs).
 - **The checks** (`RUN\readonly.json`, an e2e.log and console line `read-only: PASS` or `FAIL: ...`; a FAIL makes e2e's
-  exit code 1): the install's snapshot (size, write time and SHA-256 of every file and folder under `release\`, `Data\`
-  through its junctions, and the run's `ENB_CREATOR_DIR`) the same before and after, `release\authlogin.log` apart;
-  no instance-leak FINDING or removal in the outfiles record (C4); no `write: ... = failed` event; no probe line
-  (`CreateFileA/W`) of a write access or a creating disposition whose path lies in the denied folders; no
-  access-denied line in the client's stderr or the DLL's `logs\enb_vfs*.log`.
+  exit code 1). Never a PASS over nothing: an empty snapshot, a missing or empty `events.log`, no d3d8shot log or no
+  `CreateFile` probe line, or no `client-stderr.txt` is listed under `not_checked` and fails the run (`event_count`
+  and `probe_count` recorded):
+  - the install's snapshot (size, write time and SHA-256 of every file and folder under `release\`, `Data\` through
+    its junctions, and the run's `ENB_CREATOR_DIR`) the same before and after, `release\authlogin.log` apart;
+  - no instance-leak FINDING or removal in the outfiles record (C4);
+  - no `write: ... = failed` event;
+  - no probe line (`CreateFileA/W`) of a write access or a creating disposition whose path lies in the denied folders
+    or `ENB_CREATOR_DIR`;
+  - no access-denied line (`Access is denied`, `access denied`, `Permission denied`, error 5) in the client's stderr or
+    the DLL's `logs\enb_vfs*.log`;
+  - `detnet.log` shows `network.ini` and `auth.ini` served from memory (C-PRC-11);
+  - the host (design section 8): `Documents\My Games\Earth & Beyond` and `%LOCALAPPDATA%\Earth & Beyond` absent
+    after the run (the known folders through `SHGetKnownFolderPath`, never the environment), and
+    `%LOCALAPPDATA%\VirtualStore` unchanged (every entry's size and time). No host path is written.
+- **Scope.** `ENB_CREATOR_DIR` (in the run folder) is snapshotted and covered by the write-probe check, not ACL-denied:
+  the run folder lies outside the instance's canonical paths, from which a lost journal is recovered. The design's
+  "three default-set captures" are run by the caller (`detrun.py --read-only`, `--ours 3`); one session is checked at a
+  time.
 
 **The output files (test plan C4, G2a, advisory; contract 1.4 C-PRC-8, section 9.1 "Writable roots"; T2;
 `outfiles.py`):** at a session's end (`Session.close`, after the client is gone and the audio proxy is lifted) e2e

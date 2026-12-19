@@ -347,9 +347,13 @@ class Inst:
                 os.remove(roots)
         need_snapshot = False
         self.stale_killed = self.kill_stale() if self.name else []
-        if self.name:
-            # a read-only run's deny left on this instance (a crash: its journal) is lifted before anything is written
+        if self.name and not self.ea:
+            # a read-only run's deny left on this instance (a crash: its journal; a lost journal: a scan of its
+            # folders) is lifted before anything is written; a live read-only run's is never touched
             import readonly
+            owner = readonly.live_owner(self.name)
+            if owner:
+                raise SystemExit(f'instance {self.name}: a read-only run (pid {owner}) holds it: not prepared')
             _, problems = readonly.lift_instance(self.name)
             if problems:
                 raise SystemExit(f'instance {self.name}: a read-only deny could not be lifted: {"; ".join(problems)} '
@@ -1548,9 +1552,38 @@ def remove_instance(base):
     shutil.rmtree(base)
 
 
+def repoint_data(base, shared=None):
+    """After a read-only run (readonly.py): every junction under the instance's Data that leads anywhere but its
+    folder of the shared data (CLIENT_DATA_ROOT\\Data) is unlinked (never followed) and made again to it. Returns the
+    relative paths re-pointed."""
+    import readonly
+    shared = shared or os.path.join(CLIENT_DATA_ROOT, 'Data')
+    data = os.path.join(base, 'Data')
+    moved = []
+    if not os.path.isdir(data) or _is_link(data):
+        return moved
+    for dirpath, _, links in list(_walk_own(data)):
+        for d in links:
+            p = os.path.join(dirpath, d)
+            want = os.path.join(shared, os.path.relpath(p, data))
+            if os.path.isdir(want) and readonly.canon(p) != readonly.canon(want):
+                os.rmdir(p)                                  # the link only
+                Inst._link(want, p)
+                moved.append(os.path.relpath(p, data))
+    return moved
+
+
+def _tree_size(top):
+    return sum(os.path.getsize(os.path.join(d, f)) for d, fs, _ in _walk_own(top) for f in fs)
+
+
 def clean(name=None, older=None):
     """Delete CLIENT_DATA_ROOT\\inst\\NAME and EA_DATA_ROOT\\inst\\NAME (or every instance, or those unused for `older`
-    hours), skipping any whose client still runs. Shots and antprox logs stay in .work/poc/shots."""
+    hours), skipping any whose client still runs. Shots and antprox logs stay in .work/poc/shots. A read-only run's
+    deny (readonly.py) is lifted first and its data copy (CLIENT_DATA_ROOT\\rodata\\NAME) removed; an instance whose
+    read-only run still runs is kept as busy; orphaned data copies (no instance) are swept (by --all, or the name)."""
+    import readonly
+    main_inst = os.path.join(os.path.dirname(RELEASE), 'inst')
     tops = [os.path.join(os.path.dirname(r), 'inst') for r in (RELEASE, EA_RELEASE)]
     if name:
         found = [os.path.join(t, name) for t in tops if os.path.isdir(os.path.join(t, name))]
@@ -1561,7 +1594,6 @@ def clean(name=None, older=None):
         if older is None:
             # --all: every read-only deny a journal records is lifted too (a live run's is left alone), the instance
             # gone or not
-            import readonly
             readonly.lift_all()
     freed = 0
     for base in found:
@@ -1574,21 +1606,61 @@ def clean(name=None, older=None):
         if busy:
             print(f'{n}: client.exe still running (pid {", ".join(map(str, busy))}); kept')
             continue
-        # a read-only run's deny (readonly.py) is lifted first, and its data copy removed
-        import readonly
-        _, problems = readonly.lift_instance(n)
-        if problems:
-            print(f'{n}: the read-only deny could not be lifted ({"; ".join(problems)}); kept')
-            continue
-        copy = os.path.dirname(readonly.data_copy(n))
-        if base.startswith(os.path.dirname(RELEASE)) and os.path.isdir(copy):
-            shutil.rmtree(copy)
-            print(f'{n}: its read-only data copy removed')
-        size = sum(os.path.getsize(os.path.join(d, f)) for d, fs, _ in _walk_own(base) for f in fs)
+        ours = readonly.is_within(base, main_inst)          # an EA instance never has a read-only copy or deny
+        if ours:
+            owner = readonly.live_owner(n)
+            if owner:
+                print(f'{n}: its read-only run (pid {owner}) still runs; kept')
+                continue
+            _, problems = readonly.lift_instance(n)
+            if problems:
+                print(f'{n}: the read-only deny could not be lifted ({"; ".join(problems)}); kept')
+                continue
+        size = _tree_size(base)
         remove_instance(base)
         freed += size
         print(f'{n}: removed')
+        if ours:
+            freed += _remove_copy(n)
+    if older is None:
+        freed += sweep_copies(name)
     print(f'clean: {freed / 1048576:.0f} MB freed')
+
+
+def _remove_copy(n):
+    """Remove CLIENT_DATA_ROOT\\rodata\\N (its deny lifted first); its size, 0 when kept or absent."""
+    import readonly
+    copy = os.path.dirname(readonly.data_copy(n))
+    if not os.path.isdir(copy) or readonly.is_link(copy):
+        return 0
+    if readonly.live_owner(n):
+        print(f'{n}: its read-only data copy kept (its run still runs)')
+        return 0
+    _, problems = readonly.lift_instance(n)
+    if problems:
+        print(f'{n}: its read-only data copy kept (the deny could not be lifted: {"; ".join(problems)})')
+        return 0
+    size = _tree_size(copy)
+    readonly._remove_any(copy)
+    print(f'{n}: its read-only data copy removed')
+    return size
+
+
+def sweep_copies(name=None):
+    """The data copies in CLIENT_DATA_ROOT\\rodata with no instance (name: only that one), removed; the bytes freed."""
+    import readonly
+    root = readonly.rodata_root()
+    if not os.path.isdir(root):
+        return 0
+    freed = 0
+    for n in sorted(os.listdir(root)):
+        p = os.path.join(root, n)
+        if n == 'journal' or not os.path.isdir(p) or (name and n != name):
+            continue
+        if os.path.isdir(os.path.join(os.path.dirname(RELEASE), 'inst', n)):
+            continue                     # an instance of its own: removed with it
+        freed += _remove_copy(n)
+    return freed
 
 
 def main():
