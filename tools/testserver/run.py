@@ -225,6 +225,11 @@ def start(inst, out, env, args, scenario, stderr=None):
     if gate:
         env['DETNET_CONTROL_PORT'] = ready['control_port']
     argv = [inst.exe, '-PROTOCOL', 'UDP'] + ['-' + a.lstrip('-') for a in args]
+    # the harness's last write into the instance is done (own_mutex above): e2e --read-only denies the instance to
+    # writers here, just before the client starts (readonly.py, T4)
+    before_launch = getattr(inst, 'before_launch', None)
+    if before_launch:
+        before_launch()
     # the client's first window is not activated (STARTUPINFO SW_SHOWNOACTIVATE) when the proxy keeps the desktop
     # the user's (D3D8SHOT_DESKTOP=off: the later ones, d3d8shot.c Hook_Desktop)
     import deskguard

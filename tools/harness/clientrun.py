@@ -285,8 +285,11 @@ def exe_dll_record(exe, retail=False):
 
 class Inst:
     """Where a run happens: the release folder, or CLIENT_DATA_ROOT\\inst\\NAME\\release filled from it."""
-    def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None):
+    def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None, data_root=None):
         self.name = name
+        # the folder the instance's Data junctions lead to: the shared CLIENT_DATA_ROOT\\Data (beside the source
+        # release folder), or for a read-only run (readonly.py, e2e --read-only) the instance's own copy of it
+        self.data_root = data_root
         self.ea = ea
         self.tag_given = tag             # --tag: the window tag in place of window_tag's ('' for none)
         self.source = EA_RELEASE if ea else RELEASE      # the DLLs and, beside it, the shared Data
@@ -336,6 +339,12 @@ class Inst:
             raise SystemExit(f'{self.src_exe}: missing (build it in the EnB tree: python tools/vc6/build.py link --program client-exact, '
                              f'or give --exe PATH)')
         info = {'restored': [], 'deleted': [], 'snapshot': False}
+        if self.name and not self.ea:
+            # first of all: an instance a live read-only run holds is not touched at all (its user roots, its client)
+            import readonly
+            owner = readonly.live_owner(self.name)
+            if owner:
+                raise SystemExit(f'instance {self.name}: a read-only run (pid {owner}) holds it: not prepared')
         if restore and self.base:
             # a restored instance starts without its last launch's user roots (userroots.py: the next --no-restore
             # launch carries this one's)
@@ -344,6 +353,13 @@ class Inst:
                 os.remove(roots)
         need_snapshot = False
         self.stale_killed = self.kill_stale() if self.name else []
+        if self.name and not self.ea:
+            # a read-only run's deny left on this instance (a crash: its journal; a lost journal: a scan of its
+            # folders) is lifted before anything is written; a live read-only run's is never touched
+            _, problems = readonly.lift_instance(self.name)
+            if problems:
+                raise SystemExit(f'instance {self.name}: a read-only deny could not be lifted: {"; ".join(problems)} '
+                                 f'(python tools/harness/readonly.py lift --instance {self.name})')
         self.exe_dlls = []
         lifted = self._lift_overlay() if self.name else []
         if self.name:
@@ -646,7 +662,7 @@ class Inst:
     OWN = {'ini', 'output'}
 
     def _data(self):
-        shared = os.path.join(os.path.dirname(self.source), 'Data')
+        shared = self.data_root or os.path.join(os.path.dirname(self.source), 'Data')
         mine = os.path.join(self.base, 'Data')
         for top in os.listdir(shared):
             src, dst = os.path.join(shared, top), os.path.join(mine, top)
@@ -664,9 +680,20 @@ class Inst:
 
     @staticmethod
     def _link(src, dst):
-        """A junction to the shared folder src (a copy for a file), once."""
+        """A junction to the shared folder src (a copy for a file), once; a junction that leads elsewhere (the
+        shared data after a read-only run's copy, or the other way) is unlinked (never followed) and made again."""
         if os.path.lexists(dst):
-            return
+            if not (os.path.isdir(src) and _is_link(dst)):
+                return
+            try:
+                there = os.readlink(dst)
+            except OSError:
+                return
+            if there.startswith('\\\\?\\'):
+                there = there[4:]
+            if os.path.normcase(os.path.abspath(there)) == os.path.normcase(os.path.abspath(src)):
+                return
+            os.rmdir(dst)                                    # the link only
         if os.path.isdir(src):
             r = subprocess.run(['cmd', '/c', 'mklink', '/J', dst, src], capture_output=True, text=True)
             if r.returncode:
@@ -1527,9 +1554,38 @@ def remove_instance(base):
     shutil.rmtree(base)
 
 
+def repoint_data(base, shared=None):
+    """After a read-only run (readonly.py): every junction under the instance's Data that leads anywhere but its
+    folder of the shared data (CLIENT_DATA_ROOT\\Data) is unlinked (never followed) and made again to it. Returns the
+    relative paths re-pointed."""
+    import readonly
+    shared = shared or os.path.join(CLIENT_DATA_ROOT, 'Data')
+    data = os.path.join(base, 'Data')
+    moved = []
+    if not os.path.isdir(data) or _is_link(data):
+        return moved
+    for dirpath, _, links in list(_walk_own(data)):
+        for d in links:
+            p = os.path.join(dirpath, d)
+            want = os.path.join(shared, os.path.relpath(p, data))
+            if os.path.isdir(want) and readonly.canon(p) != readonly.canon(want):
+                os.rmdir(p)                                  # the link only
+                Inst._link(want, p)
+                moved.append(os.path.relpath(p, data))
+    return moved
+
+
+def _tree_size(top):
+    return sum(os.path.getsize(os.path.join(d, f)) for d, fs, _ in _walk_own(top) for f in fs)
+
+
 def clean(name=None, older=None):
     """Delete CLIENT_DATA_ROOT\\inst\\NAME and EA_DATA_ROOT\\inst\\NAME (or every instance, or those unused for `older`
-    hours), skipping any whose client still runs. Shots and antprox logs stay in .work/poc/shots."""
+    hours), skipping any whose client still runs. Shots and antprox logs stay in .work/poc/shots. A read-only run's
+    deny (readonly.py) is lifted first and its data copy (CLIENT_DATA_ROOT\\rodata\\NAME) removed; an instance whose
+    read-only run still runs is kept as busy; orphaned data copies (no instance) are swept (by --all, or the name)."""
+    import readonly
+    main_inst = os.path.join(os.path.dirname(RELEASE), 'inst')
     tops = [os.path.join(os.path.dirname(r), 'inst') for r in (RELEASE, EA_RELEASE)]
     if name:
         found = [os.path.join(t, name) for t in tops if os.path.isdir(os.path.join(t, name))]
@@ -1537,6 +1593,10 @@ def clean(name=None, older=None):
             print(f'{name}: no such instance')
     else:
         found = [os.path.join(t, n) for t in tops if os.path.isdir(t) for n in sorted(os.listdir(t))]
+        if older is None:
+            # --all: every read-only deny a journal records is lifted too (a live run's is left alone), the instance
+            # gone or not
+            readonly.lift_all()
     freed = 0
     for base in found:
         n = os.path.basename(base)
@@ -1548,11 +1608,61 @@ def clean(name=None, older=None):
         if busy:
             print(f'{n}: client.exe still running (pid {", ".join(map(str, busy))}); kept')
             continue
-        size = sum(os.path.getsize(os.path.join(d, f)) for d, fs, _ in _walk_own(base) for f in fs)
+        ours = readonly.is_within(base, main_inst)          # an EA instance never has a read-only copy or deny
+        if ours:
+            owner = readonly.live_owner(n)
+            if owner:
+                print(f'{n}: its read-only run (pid {owner}) still runs; kept')
+                continue
+            _, problems = readonly.lift_instance(n)
+            if problems:
+                print(f'{n}: the read-only deny could not be lifted ({"; ".join(problems)}); kept')
+                continue
+        size = _tree_size(base)
         remove_instance(base)
         freed += size
         print(f'{n}: removed')
+        if ours:
+            freed += _remove_copy(n)
+    if older is None:
+        freed += sweep_copies(name)
     print(f'clean: {freed / 1048576:.0f} MB freed')
+
+
+def _remove_copy(n):
+    """Remove CLIENT_DATA_ROOT\\rodata\\N (its deny lifted first); its size, 0 when kept or absent."""
+    import readonly
+    copy = os.path.dirname(readonly.data_copy(n))
+    if not os.path.isdir(copy) or readonly.is_link(copy):
+        return 0
+    if readonly.live_owner(n):
+        print(f'{n}: its read-only data copy kept (its run still runs)')
+        return 0
+    _, problems = readonly.lift_instance(n)
+    if problems:
+        print(f'{n}: its read-only data copy kept (the deny could not be lifted: {"; ".join(problems)})')
+        return 0
+    size = _tree_size(copy)
+    readonly._remove_any(copy)
+    print(f'{n}: its read-only data copy removed')
+    return size
+
+
+def sweep_copies(name=None):
+    """The data copies in CLIENT_DATA_ROOT\\rodata with no instance (name: only that one), removed; the bytes freed."""
+    import readonly
+    root = readonly.rodata_root()
+    if not os.path.isdir(root):
+        return 0
+    freed = 0
+    for n in sorted(os.listdir(root)):
+        p = os.path.join(root, n)
+        if n == 'journal' or not os.path.isdir(p) or (name and n != name):
+            continue
+        if os.path.isdir(os.path.join(os.path.dirname(RELEASE), 'inst', n)):
+            continue                     # an instance of its own: removed with it
+        freed += _remove_copy(n)
+    return freed
 
 
 def main():

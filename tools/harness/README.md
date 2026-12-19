@@ -41,6 +41,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `detrun.py`, `clientlock.py`, `deskguard.py`, `hostload.py` | the deterministic battery (test-plan section 2): retail and ours runs of e2e scenarios under `--det`, then `baseline.py compare-runs` pairs in a SAME / DIFF table. `--parallel N` runs up to N clients at once (docs/test-server.md §11): each in a slot of the client lock, an instance of its own (`NAME-LABEL`; NAME defaults to `dr-XXXX`, a hash of the batch's `--out` folder, so two batches started at once never share an instance and kill each other's clients; its copy of the exe with its own mutex name, retail's too when the test server starts it) and a test server of its own (its own random loopback address, serving that client only); per run it prints the loader barrier's timeouts and the gate's lost bytes (each 0 in a sound run), and the host's load (`hostload.py`: available memory, CPU, the clients' share; `hostload.csv`). `clientlock.py` is the host-wide client lock (`C:\EnBDevelopment\EnB\.work\coord`, installed there from this file): `ID -- CMD` alone on the machine, `ID --slot -- CMD` one of `ENB_CLIENT_SLOTS` (4) slots for runs that need no screen (virtual input, own instance, own test server); waiters go in order (a ticket each), a live holder is never taken over, holders keep their time fresh. `deskguard.py` watches the user's desktop during every e2e session (`desktop:` lines in e2e.log, a summary at its end: the foreground, focus, mouse capture, cursor clip and whether a client window is on a monitor); with replayed input `D3D8SHOT_DESKTOP=off` keeps the client from activating a window or capturing the mouse, makes its top-level windows WS_EX_NOACTIVATE and puts them past the right edge of the virtual screen, from WinMain on (the audio proxy mss32log's early hooks, which also answer the terms box and WinMain's message boxes unseen) and from the d3d8 proxy's load (`Hook_Desktop`); `D3D8SHOT_DESKTOP=on` keeps the window on screen. Every launch through the test server gets a fresh mutex name (`Inst.own_mutex`), the instance's leftover clients are killed first (`Inst.kill_stale`), the client and server sit in the harness's kill-on-close job (`clientrun.job`), a client showing WinMain's 'Error:' box is killed (`watch_refused`), and a detached guard kills for 90 s any non-harness client.exe starting from the instance after its session (`guard_relaunch`; docs/test-server.md §7, the compatibility assistant) | the proxy, mss32log, the test server |
 | `userroots.py`, `test_userroots.py` | the per-user roots e2e gives a client kind that honours them, and the early-exit report's text (below, "The per-user roots") | nothing |
 | `outfiles.py`, `test_outfiles.py` | the output-files diff (test plan C4, G2a, advisory; T2): `collect --run RUN [--instance NAME] [--user-root R --temp-root T]`, `show RUN`, `compare A B [--within \| --between] [--normalise-timestamps] [--json OUT]` (below, "The output files") | nothing |
+| `readonly.py`, `test_readonly.py` | the read-only install run (T4; EnB-Next's phase-2 user-files design section 8, section 11 item 1): `e2e.py --read-only` / `detrun.py --read-only` deny the instance and its data copy to writers while the client runs; `readonly.py lift [--instance NAME] [--force]`, `status` (below, "The read-only install run") | nothing (icacls) |
 | `camchan.py`, `tail.py`, their tests | the camera channel's reader (the proxy's `D3D8SHOT_CAMERAMAP` shared memory) and a growing log read through one handle (README, "Defender and file churn") | nothing |
 | `detnet.c` (in the proxy), `../testserver/run.py` | the client pointed at the test server in-process (`DETNET_SERVER`: its ini reads served from memory, authlogin.dll on plain HTTP); `e2e.py --testserver SCENARIO` runs a session against the server in place of antprox (`docs/test-server.md`) | VC6 (the proxy), MSVC + CMake (the server) |
 
@@ -95,6 +96,85 @@ with up to 64 KiB of the stderr (the rest stays in the file). The exit code come
 (the test server's launch) or from a handle e2e opens once antprox has started it; a client seen ending gets up to
 5 s for its code to be readable. Under antprox a client that ends before antprox's process scan first sees it
 (every 0.5 s) is reported as `no client process under antprox`, without its code.
+
+**The read-only install run (T4; `readonly.py`; EnB-Next's phase-2 user-files design, section 8 "The read-only
+test" and section 11 item 1; contract 1.4 C-PRC-8, appendix C 1; test plan G2a):** `e2e.py --read-only` (and
+`detrun.py --read-only`, which passes it to every run) runs a client that honours the per-user roots
+(`clientrun.USER_ROOT_KINDS`: next-transitional) with the instance's exe and data folders denied to writers. Refused
+for retail and client-exact (they write in place by design, C-PRC-8), for any other kind, without an instance, with
+`--ea`, and without `--testserver` (under antprox, antprox starts the client and rewrites `ini\auth.ini` at that
+start: there is no point between its last write and the launch).
+
+- **What is denied.** The instance's `release\` and `Data\`, and its data copy `CLIENT_DATA_ROOT\rodata\NAME\Data`, a
+  copy of `CLIENT_DATA_ROOT\Data` synced and **verified by content** before each session (`readonly.sync_copy`: every
+  file of the copy hashed and compared with the shared file's SHA-256, the shared hashes cached by size and time in
+  `rodata\shared-hashes.json`; a differing file is copied again and checked; anything else in the copy, a link, a
+  folder where a file belongs or the other way, is removed without being followed; the manifest's digest in e2e.log).
+  `Inst(data_root=...)` points the instance's junctions at the copy for the session, and `clientrun.repoint_data`
+  points them back at the shared data after the lift (in `Session.close`, and on every way out of e2e's main), so a
+  `--keep` instance is a normal one again.
+- **The shared `CLIENT_DATA_ROOT\Data` is never denied.** icacls does not propagate an ACE through a junction, and a
+  write through one is checked against the target's ACL, so the target must be a folder of the run's own (proved in
+  `test_readonly.py`); but icacls given a junction as its root writes onto the target. So `apply`, whoever calls it,
+  always forbids `shared_data()`, compares canonical paths (`os.path.realpath`: junctions, symbolic links, chains,
+  relative links, `subst`, 8.3 names, `\\?\` and `\\.\` resolved; case folded), refuses a root given as a UNC or
+  device path (`\\localhost\C$\...`, `\\?\UNC\...`, `\\.\...`) or that is itself a link, and refuses any link
+  below a root that does not resolve inside one of the roots. Fixture tests refuse each of those.
+- **The deny.** One ACE for the user's SID, `(OI)(CI)(WD,AD,WEA,WA,DE,DC)` (SDDL `DCLCRPDTCRSD`): write, append, add
+  file or folder, write attributes and EAs, delete, delete child (rename and time changes fail too). Not
+  `FILE_GENERIC_WRITE` (its `SYNCHRONIZE` would fail every open); `WRITE_DAC` stays, so the user can always lift it.
+  No elevation, no change of owner. Before it, every entry below a root must carry only inherited ACEs and no protected
+  DACL (an explicit allow would beat the inherited deny); after it, every entry must hold the deny (`icacls /save`,
+  read back), or it is lifted and the run stops.
+- **authlogin.log** (C-PRC-8's one known third-party write: retail's `authlogin.dll`, which the transitional client
+  loads, writes `release\authlogin.log`): created empty before the deny with an explicit allow ACE of
+  `(WD,AD,WEA,WA)` only (no delete: authlogin.dll writes the file in place; the real runs show it written). It must be a
+  regular file, not a link, inside a denied folder. Explicit ACEs come before inherited ones, so that file alone stays
+  writable; no new file can be created beside it, and it cannot be deleted or renamed. The allow is removed with the
+  deny; the file is the harness's, out of the pristine snapshot, deleted by the next restoring prepare.
+  `readonly.json` records what it held after the run.
+- **Order.** The harness's own writes all come first: prepare (restore, the exe and map copies, the exe DLL overlay),
+  the proxy, the Mss32.dll swap, `tutorial: fresh`, the creator avatar, and the test server's mutex rename of the exe
+  copy (`testserver/run.py start` calls `inst.before_launch` after it, just before the launch). Then the install's
+  snapshot, the host state and the deny. `Session.close` lifts as soon as the client is dead (after the snapshot of the
+  install), before the proxy is removed, Mss32.dll put back and the outfiles record taken.
+- **Lifted on every path.** The journal `CLIENT_DATA_ROOT\rodata\journal\NAME.json` (the roots, the allowed file,
+  the SID, the PID; flushed to disk; its fields validated when read) is written before any ACE. `lift` removes every
+  ACE first, then checks every root (no deny for the SID at or below it) and the allowed file (no explicit allow
+  left); the journal goes only then. e2e's `main` refuses retail, client-exact, other kinds and a run without
+  `--testserver` before anything else, then runs the sessions in `readonly.guard` (lifts a leftover on the way in, and
+  on every way out: an error, Ctrl-C, Ctrl-Break). `Inst.prepare` (not for `--ea`) lifts the instance's leftover before
+  it writes. `clientrun.py clean` lifts before it removes an instance and its data copy (`--all` and `--instance` also
+  sweep copies left without an instance; the copies' size counts in the freed total). **A journal whose owner PID
+  still runs is never lifted unless forced:** `prepare` refuses, `clean` keeps the instance as busy, `lift` skips it
+  without `--force`. **A lost or malformed journal:** `lift --instance NAME`, `prepare` and `clean` scan the instance's
+  canonical folders (the copy, `release\`, `Data\`, `authlogin.log`) for this user's deny with our rights and allow
+  ACEs and remove them, the shared-data refusal kept. By hand: `python tools/harness/readonly.py lift [--instance
+  NAME] [--force]` (`status` shows the journals and their ACEs).
+- **The checks** (`RUN\readonly.json`, an e2e.log and console line `read-only: PASS` or `FAIL: ...`; a FAIL makes e2e's
+  exit code 1). Never a PASS over nothing: an empty snapshot, a missing or empty `events.log`, no d3d8shot log or no
+  `CreateFile` probe line, or no `client-stderr.txt` is listed under `not_checked` and fails the run (`event_count`
+  and `probe_count` recorded):
+  - the install's snapshot (size, write time and SHA-256 of every file and folder under `release\`, `Data\` through
+    its junctions, and the run's `ENB_CREATOR_DIR`) the same before and after, `release\authlogin.log` apart;
+  - no instance-leak FINDING or removal in the outfiles record (C4);
+  - no `write: ... = failed` event;
+  - no probe line (`CreateFileA/W`) of a write access or a creating disposition whose path lies in the denied folders,
+    `ENB_CREATOR_DIR` or the shared data: compared lexically (a path through the instance's `Data` junctions counts
+    wherever they lead) and canonically (where the open landed). `Session.close` runs these checks before it points
+    the junctions back at the shared data;
+  - no access-denied line (`Access is denied`, `access denied`, `Permission denied`, error 5) in the client's stderr or
+    the DLL's `logs\enb_vfs*.log`;
+  - `detnet.log` shows `network.ini` served from memory (C-PRC-11; read at every start), and `auth.ini` served from
+    memory whenever the client opened it: when no probe or event line names `auth.ini` (an idle login page reads
+    none) it is recorded as not read, never as served; opened and not served fails;
+  - the host (design section 8): `Documents\My Games\Earth & Beyond` and `%LOCALAPPDATA%\Earth & Beyond` absent
+    after the run (the known folders through `SHGetKnownFolderPath`, never the environment), and
+    `%LOCALAPPDATA%\VirtualStore` unchanged (every entry's size and time). No host path is written.
+- **Scope.** `ENB_CREATOR_DIR` (in the run folder) is snapshotted and covered by the write-probe check, not ACL-denied:
+  the run folder lies outside the instance's canonical paths, from which a lost journal is recovered. The design's
+  "three default-set captures" are run by the caller (`detrun.py --read-only`, `--ours 3`); one session is checked at a
+  time.
 
 **The output files (test plan C4, G2a, advisory; contract 1.4 C-PRC-8, section 9.1 "Writable roots"; T2;
 `outfiles.py`):** at a session's end (`Session.close`, after the client is gone and the audio proxy is lifted) e2e
