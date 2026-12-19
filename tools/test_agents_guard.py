@@ -17,20 +17,24 @@ class Refusal(unittest.TestCase):
     def test_polling_is_refused(self):
         for cmd in ('sleep 240; tail -4 .work/p7.out', 'Start-Sleep -Seconds 60', 'Start-Sleep 45',
                     'timeout /t 120', 'while true; do tail -1 x.txt; sleep 5; done',
-                    'for i in 1 2 3; do sleep 2; done'):
+                    'for i in 1 2 3; do sleep 2; done', 'sleep 5m', 'sleep 1h; tail x', 'sleep 0.5d'):
             self.assertIsNotNone(agents_guard.refusal(cmd), cmd)
 
     def test_a_hand_detached_client_run_is_refused(self):
         for cmd in (RUN + ' &', 'nohup ' + RUN, 'nohup sh -c "' + RUN + '" &',
                     'Start-Process python -ArgumentList "tools/harness/e2e.py run starmap"',
-                    'start /b python tools/harness/baseline.py capture --set default'):
+                    'start /b python tools/harness/baseline.py capture --set default',
+                    RUN + ' & echo $!', RUN + ' & disown', RUN + ' &\nwait'):
             self.assertIsNotNone(agents_guard.refusal(cmd), cmd)
 
     def test_ordinary_commands_pass(self):
         for cmd in (RUN, RUN + ' && tail -3 .work/gate/x.txt', 'sleep 2', 'git status && git log -1',
                     'python -m unittest discover -s tools -p "test_*.py"',
                     'python tools/harness/baseline.py verify --exact --run .work/gate/x/ours-1 2>&1 | tail -1',
-                    'gh pr list &', 'python tools/harness/e2e.py list'):
+                    'gh pr list &', 'python tools/harness/e2e.py list', 'sleep 10s',
+                    RUN.replace('2>&1', '&> .work/gate/x.txt'), RUN + ' |& tail -1',
+                    '& "C:/Python/python.exe" tools/harness/e2e.py list',
+                    '$x = 1; & python tools/harness/detrun.py --help'):
             self.assertIsNone(agents_guard.refusal(cmd), cmd)
 
 

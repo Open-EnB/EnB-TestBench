@@ -3,8 +3,9 @@
     python tools/agentcost.py [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--root DIR] [--match TEXT] [--json]
 
 Reads ~/.claude/projects/*EnB-TestBench*/*.jsonl (--root: another projects folder), one row per session: model,
-model calls, tokens re-read from the cache, written to it and output, the largest context, sleeps and reads of
-images. FLAG marks a session that broke docs/runner.md: a context past 200K tokens, a sleep, or an image read.
+model calls, tokens re-read from the cache, written to it and output, the largest context, commands agents_guard.py
+refuses (polling, a hand-detached run) and reads of images. FLAG marks a session that broke docs/runner.md: a
+context past 200K tokens, such a command, or an image read.
 --match keeps the sessions whose opening (the brief) names TEXT (a coordinator's thread id: its children). Reads transcripts
 only; never prints their text. Other providers keep no such transcripts here.
 """
@@ -16,7 +17,9 @@ import re
 import sys
 
 CONTEXT_LIMIT = 200_000
-SLEEP = re.compile(r'\b(?:sleep|Start-Sleep(?:\s+-(?:s|Seconds))?)\s+\d', re.I)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agents_guard  # noqa: E402   the one rule for what counts as polling or detaching
+
 IMAGE = re.compile(r'\.(?:png|bmp|jpe?g|tga|dds)"', re.I)
 
 
@@ -28,7 +31,7 @@ def session(path, match=None):
         return None
     lines = text.splitlines()
     row = dict(session=os.path.basename(path)[:8], model='', first='', calls=0, cache_read=0, cache_write=0,
-               output=0, max_context=0, sleeps=0, image_reads=0)
+               output=0, max_context=0, polls=0, image_reads=0)
     seen = set()
     for line in lines:
         try:
@@ -52,11 +55,12 @@ def session(path, match=None):
         for b in m.get('content') or []:
             if isinstance(b, dict) and b.get('type') == 'tool_use':
                 arg = json.dumps(b.get('input'))
-                row['sleeps'] += bool(SLEEP.search(arg)) and b.get('name') in ('Bash', 'PowerShell')
+                if b.get('name') in ('Bash', 'PowerShell'):
+                    row['polls'] += agents_guard.refusal((b.get('input') or {}).get('command') or '') is not None
                 row['image_reads'] += b.get('name') == 'Read' and bool(IMAGE.search(arg))
     if not row['calls']:
         return None
-    row['flag'] = (row['max_context'] > CONTEXT_LIMIT or row['sleeps'] > 0 or row['image_reads'] > 0)
+    row['flag'] = (row['max_context'] > CONTEXT_LIMIT or row['polls'] > 0 or row['image_reads'] > 0)
     return row
 
 
@@ -85,10 +89,10 @@ def main(argv=None):
     for r in rows:
         print(f"{'FLAG' if r['flag'] else '    '} {r['session']} {r['first']} {r['model'][:20]:<20} calls={r['calls']:<5} "
               f"read={r['cache_read'] / m:.1f}M write={r['cache_write'] / m:.2f}M out={r['output'] / m:.2f}M "
-              f"maxctx={r['max_context'] // 1000}K sleeps={r['sleeps']} images={r['image_reads']}")
+              f"maxctx={r['max_context'] // 1000}K polls={r['polls']} images={r['image_reads']}")
     total = sum(r['cache_read'] for r in rows)
     print(f'agentcost: {len(rows)} sessions, {total / m:.1f}M tokens re-read, '
-          f'{sum(r["flag"] for r in rows)} flagged (context > {CONTEXT_LIMIT // 1000}K, a sleep or an image read)')
+          f'{sum(r["flag"] for r in rows)} flagged (context > {CONTEXT_LIMIT // 1000}K, polling or an image read)')
     return 0
 
 

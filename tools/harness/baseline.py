@@ -4118,26 +4118,33 @@ def same_line(most, outcomes):
     return line
 
 
+def _res_refused(rc, run, why):
+    """verify --exact stopped before comparing: still end with the runner's RES line (resline.py)."""
+    import resline
+    print(resline.res_line(rc, 0, 0, [], run, [f'error={why}']), flush=True)
+    return rc
+
+
 def verify_exact_run(args):
     """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs."""
     import e2e
     store = store_root(args)
     if getattr(args, 'audio_only', False):
         print('baseline: --audio-only is for the old method\'s stores; an exact compare holds the audio')
-        return 2
+        return _res_refused(2, args.run, 'audio-only')
     loaded = _load_run_exact(args.run)
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     run_dlls = run_dlls_of(dirs, man)
     if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
         if not build_guard(exe, retail, getattr(args, 'allow_stale', False), run_dlls=run_dlls):
-            return 2
+            return _res_refused(2, args.run, 'stale-build')
     client = verify_client(args.client, man)
     env = args.env or (man and man['env'])
     names = [n for n in results if not args.names or n in args.names]
     if not names:
         print(f'baseline: no result-*.json in {args.run}')
-        return 1
+        return _res_refused(1, args.run, 'no-results')
     dll_told = {}                               # stored client -> its DLLs differ from the run's (said once)
     holders = oracle_only([(c, e, s, d, dir_scenarios(d)) for c, e, s, d in scenario_dirs(store)
                            if (not client or c == client) and (not env or e == env)], client)

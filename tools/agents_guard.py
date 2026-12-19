@@ -14,19 +14,22 @@ import re
 import sys
 
 LONG_SLEEP = 30
-SLEEP = re.compile(r'\b(?:sleep|Start-Sleep(?:\s+-(?:s|Seconds))?|timeout\s+/t)\s+(\d+)', re.I)
+SLEEP = re.compile(r'\b(?:sleep|Start-Sleep(?:\s+-(?:s|Seconds))?|timeout\s+/t)\s+(\d+(?:\.\d+)?)([smhd]?)\b', re.I)
+UNIT = {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}
 LOOP = re.compile(r'\b(?:while|until|for|foreach)\b|\bdo\b', re.I)
 HARNESS = re.compile(r'\b(?:detrun\.py|e2e\.py|clientrun\.py|baseline\.py\s+capture)\b')
-DETACH = re.compile(r'\bnohup\b|\bStart-Process\b|\bstart\s+/b\b|(?<![&|])&\s*(?:$|;|\n|\))', re.I)
+# a bash '&' that ends a command word (not '&&', '2>&1', '&>', '|&', nor PowerShell's call operator after ; | or at
+# the start of a line), nohup, disown, Start-Process, start /b
+DETACH = re.compile(r'\bnohup\b|\bdisown\b|\bStart-Process\b|\bstart\s+/b\b|[^\s&|><;(]\s*&(?![&>\d])', re.I)
 RULE = ('docs/runner.md rule 1: start the run once with your tool\'s background mode (Claude Code: '
         'run_in_background, then t3_background_wait) and wait for its one completion notice; never poll')
 
 
 def refusal(cmd):
     """The reason CMD is refused, or None."""
-    sleeps = [int(n) for n in SLEEP.findall(cmd)]
+    sleeps = [float(n) * UNIT[u.lower()] for n, u in SLEEP.findall(cmd)]
     if any(n >= LONG_SLEEP for n in sleeps):
-        return f'a sleep of {max(sleeps)} s is polling. ' + RULE
+        return f'a sleep of {max(sleeps):g} s is polling. ' + RULE
     if sleeps and LOOP.search(cmd):
         return 'a sleep inside a loop is polling. ' + RULE
     if HARNESS.search(cmd) and DETACH.search(cmd):

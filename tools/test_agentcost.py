@@ -38,7 +38,7 @@ class AgentCost(unittest.TestCase):
         self.write('b.jsonl', [msg('n1', 5000, [('Bash', {'command': 'git status'})])])
         rows = agentcost.collect(self.root)
         a, b = rows
-        self.assertEqual((a['calls'], a['cache_read'], a['sleeps'], a['image_reads'], a['flag']),
+        self.assertEqual((a['calls'], a['cache_read'], a['polls'], a['image_reads'], a['flag']),
                          (2, 251_000, 1, 1, True))
         self.assertEqual(a['max_context'], 250_011)
         self.assertFalse(b['flag'])
