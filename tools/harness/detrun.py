@@ -384,6 +384,9 @@ def parse_args(argv=None):
                     help='take no client lock (the caller holds it: clientlock.py ID -- detrun.py ...)')
     ap.add_argument('--allow-stale', action='store_true',
                     help='run although a proxy or the test server is older than its sources')
+    ap.add_argument('--read-only', action='store_true',
+                    help='e2e.py --read-only for every run (readonly.py, T4: the instance and its data copy denied to '
+                         'writers; a client that honours the user roots, --testserver)')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
     args = ap.parse_args(raw)
@@ -397,6 +400,11 @@ def parse_args(argv=None):
     if args.parallel < 1:
         ap.error('--parallel must be at least 1')
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
+    if args.read_only:
+        if args.retail:
+            raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '
+                             '--retail 0')
+        args.extra_e2e.append('--read-only')
     return args
 
 

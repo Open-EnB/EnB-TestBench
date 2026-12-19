@@ -285,8 +285,11 @@ def exe_dll_record(exe, retail=False):
 
 class Inst:
     """Where a run happens: the release folder, or CLIENT_DATA_ROOT\\inst\\NAME\\release filled from it."""
-    def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None):
+    def __init__(self, name=None, exe=None, retail=False, ea=False, tag=None, data_root=None):
         self.name = name
+        # the folder the instance's Data junctions lead to: the shared CLIENT_DATA_ROOT\\Data (beside the source
+        # release folder), or for a read-only run (readonly.py, e2e --read-only) the instance's own copy of it
+        self.data_root = data_root
         self.ea = ea
         self.tag_given = tag             # --tag: the window tag in place of window_tag's ('' for none)
         self.source = EA_RELEASE if ea else RELEASE      # the DLLs and, beside it, the shared Data
@@ -344,6 +347,13 @@ class Inst:
                 os.remove(roots)
         need_snapshot = False
         self.stale_killed = self.kill_stale() if self.name else []
+        if self.name:
+            # a read-only run's deny left on this instance (a crash: its journal) is lifted before anything is written
+            import readonly
+            _, problems = readonly.lift_instance(self.name)
+            if problems:
+                raise SystemExit(f'instance {self.name}: a read-only deny could not be lifted: {"; ".join(problems)} '
+                                 f'(python tools/harness/readonly.py lift --instance {self.name})')
         self.exe_dlls = []
         lifted = self._lift_overlay() if self.name else []
         if self.name:
@@ -646,7 +656,7 @@ class Inst:
     OWN = {'ini', 'output'}
 
     def _data(self):
-        shared = os.path.join(os.path.dirname(self.source), 'Data')
+        shared = self.data_root or os.path.join(os.path.dirname(self.source), 'Data')
         mine = os.path.join(self.base, 'Data')
         for top in os.listdir(shared):
             src, dst = os.path.join(shared, top), os.path.join(mine, top)
@@ -664,9 +674,20 @@ class Inst:
 
     @staticmethod
     def _link(src, dst):
-        """A junction to the shared folder src (a copy for a file), once."""
+        """A junction to the shared folder src (a copy for a file), once; a junction that leads elsewhere (the
+        shared data after a read-only run's copy, or the other way) is unlinked (never followed) and made again."""
         if os.path.lexists(dst):
-            return
+            if not (os.path.isdir(src) and _is_link(dst)):
+                return
+            try:
+                there = os.readlink(dst)
+            except OSError:
+                return
+            if there.startswith('\\\\?\\'):
+                there = there[4:]
+            if os.path.normcase(os.path.abspath(there)) == os.path.normcase(os.path.abspath(src)):
+                return
+            os.rmdir(dst)                                    # the link only
         if os.path.isdir(src):
             r = subprocess.run(['cmd', '/c', 'mklink', '/J', dst, src], capture_output=True, text=True)
             if r.returncode:
@@ -1537,6 +1558,11 @@ def clean(name=None, older=None):
             print(f'{name}: no such instance')
     else:
         found = [os.path.join(t, n) for t in tops if os.path.isdir(t) for n in sorted(os.listdir(t))]
+        if older is None:
+            # --all: every read-only deny a journal records is lifted too (a live run's is left alone), the instance
+            # gone or not
+            import readonly
+            readonly.lift_all()
     freed = 0
     for base in found:
         n = os.path.basename(base)
@@ -1548,6 +1574,16 @@ def clean(name=None, older=None):
         if busy:
             print(f'{n}: client.exe still running (pid {", ".join(map(str, busy))}); kept')
             continue
+        # a read-only run's deny (readonly.py) is lifted first, and its data copy removed
+        import readonly
+        _, problems = readonly.lift_instance(n)
+        if problems:
+            print(f'{n}: the read-only deny could not be lifted ({"; ".join(problems)}); kept')
+            continue
+        copy = os.path.dirname(readonly.data_copy(n))
+        if base.startswith(os.path.dirname(RELEASE)) and os.path.isdir(copy):
+            shutil.rmtree(copy)
+            print(f'{n}: its read-only data copy removed')
         size = sum(os.path.getsize(os.path.join(d, f)) for d, fs, _ in _walk_own(base) for f in fs)
         remove_instance(base)
         freed += size

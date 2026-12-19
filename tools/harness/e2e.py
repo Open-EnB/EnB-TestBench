@@ -154,6 +154,21 @@ itself shows too) and 'the client exited'. `compare` then reads two runs' events
 packets the client sent (antprox.out's 'received NAME' lines between the scenario's marks) where the two differ:
 the retail run is the expected result.
 
+--read-only (T4; readonly.py): the read-only install run, for a client that honours the per-user roots
+(clientrun.USER_ROOT_KINDS: next-transitional) under --testserver only; refused for retail and client-exact, which
+write in place by design (C-PRC-8). The instance's Data junctions lead to a copy of the shared data of its own
+(CLIENT_DATA_ROOT\\rodata\\NAME\\Data, synced before the launch; the shared CLIENT_DATA_ROOT\\Data is never denied).
+After the harness's last write into the instance (prepare, the proxy, the Mss32.dll swap, the exe DLL overlay, the
+mutex rename) and just before the client starts, the instance's release\\ and Data\\ and the copy are denied to the
+user's writes (readonly.apply: an inherited deny ACE, journalled first), release\\authlogin.log kept writable (C-PRC-8's
+one third-party write). Session.close lifts the deny as soon as the client is dead, before the harness's own cleanup;
+main lifts again on any way out (readonly.guard: an error, Ctrl-C, Ctrl-Break), and the next prepare of the instance
+or `readonly.py lift` lifts what a crash left. Then RUN\\readonly.json and an e2e.log line, 'read-only: PASS' only
+when: the install's snapshot (every file's size, time and SHA-256 under release\\, Data\\ through the junctions, and
+the run's ENB_CREATOR_DIR) is the same before and after but for authlogin.log; outfiles (C4) records no instance-leak
+FINDING and no removal; no 'write: ... = failed' event; no probe line of a write open into those folders; no
+access-denied line in the client's stderr or the DLL's logs\\enb_vfs*.log. A FAIL makes e2e's exit code 1.
+
 stubs.log's 'STUB first call: gen NAME' lines are summarised per scenario: every generated stand-in hit while
 it ran, and those hit during its own steps that the session's login had not hit (the queue's score input,
 P-M2-6). At each scenario's first own step the harness writes a marker through the proxy ('mark NAME' in the
@@ -995,6 +1010,8 @@ class GateRows:
 # the DLLs the run's sessions laid over their instances from beside the exe (clientrun.Inst.exe_dlls: what prepare
 # copied, [] without an instance): e2e's --manifest names them
 RUN_EXE_DLLS = []
+# --read-only: each session's verdict (readonly.check_run's 'pass'); a False makes the exit code 1
+READONLY_RESULTS = []
 
 
 class Events:
@@ -1324,7 +1341,24 @@ class Session:
                 self.out = f'{base}-{n}'
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
-        self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None))
+        # --read-only (readonly.py, T4): the instance's junctions lead to its own data copy, denied with it
+        self.read_only = bool(getattr(args, 'read_only', False))
+        self.ro_entry = None
+        self.ro_result = None
+        data_root = None
+        if self.read_only:
+            import readonly
+            data_root = readonly.data_copy(args.instance)
+        self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None),
+                                   data_root=data_root)
+        if self.read_only:
+            why = readonly.refusal(self.inst, args)
+            if why:
+                raise SystemExit(f'e2e --read-only: {why}')
+            _, problems = readonly.lift_instance(self.inst.name, log=self.note)
+            if problems:
+                raise SystemExit(f'e2e --read-only: a leftover deny could not be lifted: {"; ".join(problems)}')
+            readonly.sync_copy(readonly.shared_data(), data_root, log=self.note)
         restore = not getattr(args, 'no_restore', False)
         # the per-user roots (userroots.py) live as long as the instance: a restoring prepare removes the instance's
         # record of its last launch's (Inst.USER_ROOTS_FILE); without an instance e2e forgets its own
@@ -1438,6 +1472,8 @@ class Session:
         client_args = ['-ENABLE_MESSAGES'] if self.messages else []
         if self.messages:
             self.note(f'message port {clientrun.message_port(env, self.out)} (msgport.txt: the client\'s)')
+        if self.read_only:
+            self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
         if getattr(args, 'testserver', None):
             import importlib.util
             spec = importlib.util.spec_from_file_location(
@@ -2434,6 +2470,64 @@ class Session:
             ev.remove_listener(on_event)
             ev.flush_repeats()
 
+    def _deny(self):
+        """--read-only: the install's snapshot, then the deny (readonly.apply) on the data copy, the instance's
+        release\\ and Data\\, authlogin.log allowed. The instance's junctions must all lead into the copy."""
+        import readonly
+        data = os.path.join(self.inst.base, 'Data')
+        bad = readonly.junction_problems(data, self.inst.data_root)
+        if bad:
+            raise SystemExit(f'e2e --read-only: {"; ".join(bad[:5])}')
+        self.ro_protected = [self.inst.data_root, self.inst.dir, data]
+        self.ro_snap_roots = [('exe', self.inst.dir), ('data', data), ('creator', self.creator_dir)]
+        t = time.time()
+        self.ro_before = readonly.snapshot(self.ro_snap_roots)
+        self.note(f'read-only: the install snapshot: {len(self.ro_before)} entries ({time.time() - t:.1f} s)')
+        auth = os.path.join(self.inst.base, *readonly.AUTHLOGIN_REL.split('/'))
+        self.ro_entry = readonly.apply(self.inst.name, self.ro_protected, [auth], forbid=[readonly.shared_data()],
+                                       log=self.note)
+        self.note(f'read-only: denied: the data copy, release\\, Data\\ ({readonly.DENY_SPEC}); allowed: '
+                  f'{readonly.AUTHLOGIN_REL} (C-PRC-8)')
+
+    def _lift(self):
+        """--read-only: the install's snapshot after the run (the client dead), then the deny lifted."""
+        import readonly
+        if self.ro_entry is None:
+            return
+        if self.pid and _alive(self.pid):
+            self.inst.kill_stale()
+        try:
+            self.ro_after = readonly.snapshot(self.ro_snap_roots)
+        except OSError as e:
+            self.ro_after = None
+            self.note(f'read-only: the snapshot after the run failed ({e})')
+        problems = readonly.lift(self.ro_entry, readonly._journal_path(self.inst.name), log=self.note)
+        line = ('read-only: the deny lifted' if not problems
+                else f'read-only: LIFT INCOMPLETE ({"; ".join(problems)}): python tools/harness/readonly.py lift')
+        self.note(line)
+        print(line, flush=True)
+        self.ro_entry = None
+
+    def _readonly_check(self):
+        """--read-only: the run's checks (readonly.check_run) after the outfiles record; RUN\\readonly.json."""
+        import readonly
+        if not getattr(self, 'ro_snap_roots', None):
+            return
+        after = getattr(self, 'ro_after', None)
+        res = readonly.check_run(self.out, self.ro_before, after if after is not None else {},
+                                 self.inst.dir, self.ro_protected, user_root=self.user_roots[0],
+                                 ignore=['exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1]])
+        if after is None:
+            res['pass'] = False
+            res['snapshot_diff'].insert(0, 'the snapshot after the run was not taken')
+        with open(os.path.join(self.out, 'readonly.json'), 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(res, f, indent=1)
+        self.ro_result = res
+        READONLY_RESULTS.append(res['pass'])
+        line = readonly.summary(res)
+        self.note(line)
+        print(line, flush=True)
+
     def _record_outfiles(self):
         """The output-files record (outfiles.py, test plan C4): what the client wrote under the per-user roots this
         launch set, and what it wrote, changed or removed in the instance against its pristine snapshot, as
@@ -2469,6 +2563,8 @@ class Session:
             import ctypes
             ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.client_handle))
             self.client_handle = None
+        # --read-only: lifted before any of the harness's own cleanup writes into the instance
+        self._lift()
         # the client's last camera publication, as the camera.txt the runs keep (baseline.py LOGS)
         self.camera.save(os.path.join(self.out, 'camera.txt'))
         self.camera.close()
@@ -2504,6 +2600,8 @@ class Session:
         if os.path.exists(self.inst.log):
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
         self._record_outfiles()
+        if self.read_only:
+            self._readonly_check()
         for name in sorted(os.listdir(self.out)):
             if name.endswith('.bmp'):
                 import bmp2png
@@ -3670,6 +3768,9 @@ def main(argv=None):
     ap.add_argument('--no-shots', action='store_true', help='compare / retail: packets and verdicts only')
     ap.add_argument('--detail', action='store_true', help='retail: the packet and shot details under each DIFF')
     ap.add_argument('--retail-run', metavar='MANIFEST', help='retail: reuse this retail run instead of a new one')
+    ap.add_argument('--read-only', action='store_true',
+                    help='the read-only install run (readonly.py, T4): the instance and its data copy denied to '
+                         'writers while the client runs; --testserver and a client that honours the user roots only')
     ap.add_argument('--camera-track', action='store_true',
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
@@ -3681,6 +3782,12 @@ def main(argv=None):
         sys.path.insert(0, HERE)
         import machine
         args.net7bin = machine.get('net7_bin')
+    if args.read_only and args.command != 'run':
+        print('e2e: --read-only is for run')
+        return 2
+    if args.read_only and args.retail:
+        print('e2e: --read-only refused for retail: it writes in place by design (C-PRC-8)')
+        return 2
     if args.record:
         if args.retail and args.instance == 'e2e':
             print('e2e: --retail needs --instance NAME of its own')
@@ -3751,7 +3858,15 @@ def main(argv=None):
         print(f'e2e: db-sql: {q}', flush=True)
     t0 = time.time()
     try:
-        results = run_all(scs, args, lambda res: print(summary_line(res), flush=True))
+        if args.read_only:
+            import readonly
+            with readonly.guard(args.instance) as g:    # every way out lifts the deny (and a leftover one first)
+                results = run_all(scs, args, lambda res: print(summary_line(res), flush=True))
+            if g.problems:
+                print(f'e2e --read-only: LIFT INCOMPLETE: {"; ".join(g.problems)}', flush=True)
+                READONLY_RESULTS.append(False)
+        else:
+            results = run_all(scs, args, lambda res: print(summary_line(res), flush=True))
     finally:
         if snap:
             db_restore(snap, args.net7bin, lambda m: print(m, flush=True))
@@ -3764,6 +3879,11 @@ def main(argv=None):
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
                                      for r in results]}, f, indent=1)
     print(f'e2e: {len(scs) - bad} of {len(scs)} as expected in {time.time() - t0:.0f} s; logs under {OUT}')
+    if args.read_only:
+        ro_bad = READONLY_RESULTS.count(False) + (not READONLY_RESULTS)
+        print(f'e2e --read-only: {READONLY_RESULTS.count(True)} of {len(READONLY_RESULTS)} session(s) PASS'
+              + ('' if READONLY_RESULTS else ' (no session checked)'), flush=True)
+        bad += ro_bad
     if not args.keep:
         import clientrun
         clientrun.clean(args.instance)
