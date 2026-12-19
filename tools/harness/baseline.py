@@ -4144,6 +4144,7 @@ def verify_exact_run(args):
     mask = e2e.load_shot_mask()
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
+    failed = []
     with_declared, total_declared, values_nothing, nothing_all = 0, {}, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     for p in loaded['build'].problems:
@@ -4158,6 +4159,7 @@ def verify_exact_run(args):
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
+            failed.append(name)
             continue
         c, e, s, d, held = cands[0]
         if c not in dll_told:
@@ -4176,6 +4178,7 @@ def verify_exact_run(args):
                 print(f'{name}: DIFF no other stored run to compare with (the run itself is left out)'
                       f'  [{c}/{e}/{s}]')
                 bad += 1
+                failed.append(name)
                 continue
             left_out += 1
         stored_audio = [read_json(en['audio']) for en in ents if en.get('audio')]
@@ -4228,6 +4231,7 @@ def verify_exact_run(args):
             masked = f' ({best[3]})' if best[3] else ''
             print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{masked}{tag}')
             bad += 1
+            failed.append(name)
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
@@ -4240,7 +4244,12 @@ def verify_exact_run(args):
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
           + (f'; DLLS DIFFER from stored client(s) {", ".join(c for c, v in dll_told.items() if v)} (above)'
              if any(dll_told.values()) else ''))
-    return 1 if bad or (missed and args.set) else 0
+    rc = 1 if bad or (missed and args.set) else 0
+    import resline
+    print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
+                           ([f'missed={missed}'] if missed else [])
+                           + (['DLLS-DIFFER'] if any(dll_told.values()) else [])), flush=True)
+    return rc
 
 
 def compare_runs_cmd(args):

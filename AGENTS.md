@@ -16,14 +16,16 @@ to run anything, [the runner card](docs/runner.md).
   those merges; other PRs merge after an independent review.
 - **Pick the procedure from `.agents/skills`.** Other tools may read the same SKILL.md directly. Edit the canonical
   skill, then run `python tools/agents.py sync`. CI fails on drift (`tools/test_agents.py`). Keep provider
-  configuration local.
+  configuration local; the one shared piece is the guard hook in `.claude/settings.json` (`tools/agents_guard.py`,
+  which other providers can call with `--check`).
 - **Match the model to the role.** Running a gate or a capture by the card: the provider's smallest model. Building
   a specified harness change: a mid-tier model. Contract drafts, integrity reviews, diagnosing a DIFF or a flaky run,
   and coordination: the strongest model. Independent review: Gemini (see G0).
 - **Keep context small.** Start long runs in the background and wait for the one completion notice; never poll with
   `sleep` and `tail`. Write logs to the run folder and read only the summary the tool prints. Never read screenshots,
   raw logs or draw dumps into context: the comparison tools give the verdict. Don't re-read docs the card already
-  summarizes.
+  summarizes. At the end of a phase, `python tools/agentcost.py --since <date>` lists what each Claude session
+  cost and flags the ones that broke these rules.
 - **Report tersely**, in the formats in [the runner card](docs/runner.md#messages): one `RES` line per result, prose
   only for a FAIL or a FLAG.
 - Work in this checkout. Leave sibling repositories, installs, the store and other agents' running sessions untouched

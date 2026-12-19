@@ -12,9 +12,12 @@ the section you need.
    block until they finish and then print their summary. Start the step with your tool's background mode (Claude
    Code: `run_in_background`, then `t3_background_wait`), its output sent to a file in the run folder, and wait for
    the one completion notice. Never `nohup ... &` with `sleep` / `tail` loops: every poll re-reads your whole
-   context.
-2. **Read only the summary.** `tail` the output file for the per-scenario table, and `baseline.py verify --exact`'s
-   last line. Don't open screenshots, draw logs, `audio.jsonl`, `state` logs or dumps.
+   context. `tools/agents_guard.py` refuses both (a Claude Code hook in `.claude/settings.json`; another agent can
+   run `python tools/agents_guard.py --check "<command>"` first). It reads the command's text, so a command that only
+   mentions such a pattern (an edit script, a grep) is refused too: put that text in a file.
+2. **Read only the last line.** `detrun.py` and `baseline.py verify --exact` end with the `RES` line
+   (`tools/harness/resline.py`): `tail -1` the output file and report that line as it is. Read the per-scenario table
+   above it only for a FAIL. Don't open screenshots, draw logs, `audio.jsonl`, `state` logs or dumps.
 3. **Check inputs first.** Verify the SHA-256 of the build the brief names before running; a mismatch is a FAIL with
    reason `sha`. `python tools/harness/builds.py` must show no stale build (no `--allow-stale` unless the brief says).
 4. **Take the client lock only through the tools.** `detrun.py` and `baseline.py capture` take it themselves. A run
@@ -64,6 +67,7 @@ RES  PASS|FAIL <same>/<total> exit=<n> fail=[<scenario>:<first diff>] run=<out>
 FLAG <PR#> <file> <one-line concern>
 ```
 
-`RES` lists the scenarios as the tools reported them (SAME, SAME with declared deviations, DIFF, NOT COMPARED); a
+The tools print the `RES` line themselves; a runner copies it, adding the build or PR it ran. It lists the scenarios as
+the tools reported them (SAME, SAME with declared deviations, DIFF, NOT COMPARED); a
 declared deviation is not a DIFF. Add prose only to a FAIL or a FLAG, and keep it to what the tool printed. A
 coordinator batches questions into one message rather than several.

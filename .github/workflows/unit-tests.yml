@@ -7,11 +7,11 @@ name: unit-tests
 on:
   pull_request:
     paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md',
-            'AGENTS.md', 'CLAUDE.md', '.agents/**', '.claude/skills/**', 'docs/runner.md']
+            'AGENTS.md', 'CLAUDE.md', '.agents/**', '.claude/skills/**', '.claude/settings.json', 'docs/runner.md']
   push:
     branches: [main]
     paths: ['tools/**', '.github/workflows/unit-tests.yml', 'docs/client-contract.md', 'docs/test-plan.md',
-            'AGENTS.md', 'CLAUDE.md', '.agents/**', '.claude/skills/**', 'docs/runner.md']
+            'AGENTS.md', 'CLAUDE.md', '.agents/**', '.claude/skills/**', '.claude/settings.json', 'docs/runner.md']
   workflow_dispatch:
 
 concurrency:
