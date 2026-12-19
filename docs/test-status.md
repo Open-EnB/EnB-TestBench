@@ -118,7 +118,7 @@ yet) are marked *EnB log*.
 | **No self-hosted runners.** The `--det` suite (the install, the store) runs by hand on the machine with the retail install; hosted CI runs only what needs no game data | 2026-12-17 |
 | **Hosted CI for TestBench's own tests**: the `unit-tests` workflow, lean (one Windows job, docs-only changes skipped) | 2026-12-16 |
 | **The issue migration** (`issue-migration.md`): the labels and the list approved and filed | 2026-12-16 |
-| **Contract changes**: reviewed, then approved by the user before merge; 1.1 approved (2026-12-17), 1.2 (2026-12-17), 1.3 (2026-12-18) | 2026-12-18 |
+| **Contract changes**: reviewed, then approved by the user before merge; 1.1 approved (2026-12-17), 1.2 (2026-12-17), 1.3 (2026-12-18), 1.4 (2026-12-19) | 2026-12-19 |
 | **Deliberate re-baselines of the transitional reference** (test-plan section 7.2): prepared and held, stored only with the owner's approval; W3 (`next-transitional-12d57086`) and D3 (`next-transitional-c70ae740`) approved | 2026-12-18 |
 | **Re-captures with audio values** (test-plan section 7.2, "Re-captures for a stored field"; contract C-AUD-4, O-AUD-2): approved for `next-transitional-c70ae740` and retail's stored references (`retail-249f8524`), on conditions: a re-capture only (same image, data and harness settings); a summary to the owner before any swap; the old captures kept until the owner approves the swap. Done, swapped at `baselines-det` 51dbc67 (the schema-2 code: #81) | 2026-12-19 |
 | **client-exact must equal retail byte for byte, memory layout included**: a data address that differs from retail's is a client-exact bug, never masked; only what retail itself varies run to run is masked (`pktmask.py`) | 2026-12-16 |
