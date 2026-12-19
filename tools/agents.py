@@ -37,7 +37,7 @@ def problems():
     if not src:
         out.append('no canonical skills in .agents/skills')
     for name, path in src.items():
-        head = read(path).split(b'\n', 3)
+        head = read(path).split(b'\n', 3) + [b'', b'']
         if head[0] != b'---' or head[1] != b'name: ' + name.encode():
             out.append(f'{name}: SKILL.md must open with --- and name: {name}')
         if name not in dst or read(dst[name]) != read(path):
@@ -52,8 +52,9 @@ def sync():
     src = skills(SRC)
     if os.path.isdir(DST):
         for name in os.listdir(DST):
+            stale = os.path.join(DST, name)
             if name not in src:
-                shutil.rmtree(os.path.join(DST, name))
+                shutil.rmtree(stale) if os.path.isdir(stale) else os.remove(stale)
     for name, path in src.items():
         os.makedirs(os.path.join(DST, name), exist_ok=True)
         with open(os.path.join(DST, name, 'SKILL.md'), 'wb') as f:

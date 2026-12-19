@@ -40,8 +40,8 @@ python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default
 
 **Read-only install run (G2a, T4):** add `--read-only` to the ours runs (refused for retail).
 
-**Output files (G2a, C4, advisory):** `python tools/harness/outfiles.py compare --within|--between A B`, A and B the two
-runs' `outfiles.json` (`--within`: two runs of one client; `--between`: retail against it).
+**Output files (G2a, C4, advisory):** `python tools/harness/outfiles.py compare --within|--between RUN_A RUN_B`, the two
+run folders (each holds `outfiles.json`; `--within`: two runs of one client; `--between`: retail against it).
 
 **Capture or re-capture into the store:** not a runner's job without an explicit brief that names the store, the
 exe and its held copy (`tools/held/`); then `baseline.py capture` as the brief says, and `check-recapture` before

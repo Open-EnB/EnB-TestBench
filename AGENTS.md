@@ -8,8 +8,10 @@ to run anything, [the runner card](docs/runner.md).
 - **Keep the oracle independent.** Never weaken a test, tolerance, deviation (`tools/harness/deviations.json`),
   skip, scenario assertion or reference run to make a change pass. An intended baseline change is its own PR under
   test-plan section 7.2, with the owner's approval. A PR from another project that touches `tools/test_*.py`,
-  `tools/harness/test_*.py`, `deviations.json`, `docs/client-contract.md`, `docs/test-plan.md` or the store gets an
-  integrity review (skill `testbench-integrity`) before it merges.
+  `tools/harness/test_*.py`, `deviations.json`, the scenarios (`tools/harness/e2e/`), the masks (`pktmask.py`,
+  `drawmask.py`), a comparator or its defaults (`baseline.py`, `detrun.py`, `ssim.py`, `loadevents.py`,
+  `outfiles.py`, `readonly.py` and the other checks in `tools/harness/README.md`), `docs/client-contract.md`,
+  `docs/test-plan.md` or the store gets an integrity review (skill `testbench-integrity`) before it merges.
 - **Contract and gates change in lockstep** with EnB-Next's decision record 0003 (test-plan G0). The owner approves
   those merges; other PRs merge after an independent review.
 - **Pick the procedure from `.agents/skills`.** Other tools may read the same SKILL.md directly. Edit the canonical
