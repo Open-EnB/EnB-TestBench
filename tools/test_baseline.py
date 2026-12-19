@@ -2295,8 +2295,8 @@ class AudioValues(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('scn: SAME 4 packets', out)               # from the run whose values were compared
         self.assertIn('audio values equal (1 changes', out)
-        self.assertIn('against 20261216-000001: audio values not compared (its summaries are schema 1; compared '
-                      'against another stored run)', out)
+        self.assertIn('audio values not compared against 20261216-000001 (schema 1 summaries; compared against '
+                      'another stored run)', out)
         self.assertIn('1 of 1 scenarios the same as the baseline', out)
         rc, out = self.verify(store, self.items(v=64))
         self.assertEqual(rc, 1, out)
@@ -2412,6 +2412,62 @@ class AudioValues(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('stored run 1: its raw audio log cannot be rebuilt: audio.jsonl is not the log the manifest '
                       'names', out)
+
+    def test_same_line_takes_the_skin_clause_and_names_every_schema_1_sibling(self):
+        nothing = 'audio values: NOTHING COMPARED (reference summaries are schema 1)'
+        most = ({'run': 'r2'}, True, [], '4 packets, audio values equal (1 changes, 1 positions, 0 float frames)', {})
+        older = [({'run': r}, True, [], f'4 packets, {baseline.SKIN_NOTE}: 1 draw, {nothing}', {}) for r in ('r1', 'r3')]
+        line = baseline.same_line(most, [older[0], most, older[1]])
+        self.assertIn(f', {baseline.SKIN_NOTE}: 1 draw', line)
+        self.assertNotIn(baseline.VALUES_NOTHING, line)         # the sibling's note never downgrades the SAME
+        self.assertEqual(baseline.same_word({}, line), 'SAME')
+        self.assertIn('audio values not compared against r1, r3 (schema 1 summaries; compared against another stored '
+                      'run)', line)
+
+    def test_unread_files_reads_the_raw_log_only_when_needed(self):
+        d = self._run_dir(self.tmp.name, 'a', audio_items=self.items())
+        summ = baseline.session_audio(d, [('scn', {'tick_end': 500})], 'end')[0]
+        for f in ('shot_one_00010.png', 'shot_one_00010.json'):         # the audio alone
+            os.remove(os.path.join(d, f))
+        with mock.patch('audiolog.load', side_effect=AssertionError('read')):
+            self.assertEqual(baseline.unread_files(d, [], [], summ), [])      # every scenario cut, items in them
+        os.remove(os.path.join(d, 'audio.jsonl'))
+        with open(os.path.join(d, 'audio.jsonl.gz'), 'wb') as f:
+            f.write(b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03garbage')
+        self.assertEqual(baseline.unread_files(d, [], [], summ), [])
+        out = baseline.unread_files(d, [], [], {'scn': None})
+        self.assertTrue(out and out[0].startswith('NOTHING COMPARED: audio.jsonl.gz unreadable'), out)
+        with open(os.path.join(d, 'audio.jsonl.gz'), 'wb') as f:
+            f.write(baseline.LFS_HEAD + b'\n')
+        self.assertEqual(baseline.unread_files(d, [], [], {'scn': None}),
+                         ['NOTHING COMPARED: audio.jsonl.gz is a Git LFS pointer (run git lfs pull)'])
+
+    def test_check_recapture_counts_and_a_rebuilt_summary_that_is_not_the_stored_one(self):
+        new, old = (os.path.join(self.tmp.name, x, 'retail-00000000', 'box-64x64') for x in ('new', 'old'))
+        self._run_dir(os.path.join(new, 'scn'), '3', stored=True, audio_items=self.items())
+        o = self._run_dir(os.path.join(old, 'scn'), '1', stored=True, audio_items=self.items())
+        self._run_dir(os.path.join(old, 'other'), '1', stored=True, audio_items=self.items())
+        rc, out = self._run_cli('check-recapture', new, old)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('other: DIFF only in the stored runs', out)
+        self.assertIn('baseline check-recapture: 1 of 1 scenarios exact against the stored runs with every schema-1 '
+                      'audio field equal; 1 DIFF', out)
+        shutil.rmtree(os.path.join(old, 'other'))
+        a = baseline.read_json(os.path.join(o, 'audio-scn.json'))       # stored, but not what the raw log gives
+        baseline.write_json(os.path.join(o, 'audio-scn.json'), dict(a, frames=False))
+        rc, out = self._run_cli('check-recapture', new, old)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn/scn: DIFF stored run 1: its raw audio log cannot be rebuilt: scn: the rebuilt summary '
+                      'differs from the stored one in frames', out)
+        for side in (new, old):                 # paired runs with no scenario in them
+            for root, _, files in os.walk(side):
+                for f in files:
+                    if f.startswith('result-'):
+                        os.remove(os.path.join(root, f))
+        rc, out = self._run_cli('check-recapture', new, old)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF no scenarios in the runs; stored run 1: its raw audio log cannot be rebuilt', out)
+        self.assertIn('baseline check-recapture: 0 of 0 scenarios exact', out)
 
     def test_check_recapture(self):
         def unit(root, run, schema1=False, keep_raw=True, **change):

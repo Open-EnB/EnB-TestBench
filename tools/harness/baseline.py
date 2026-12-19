@@ -1234,15 +1234,19 @@ def unread_files(folder, shots, drawlogs, audio):
         elif left:
             out.append(f'NOT COMPARED: {len(left)} of {len(have)} {kind}(s) on disk ({left[0]} ...)')
     log = raw_audio_log(folder)                 # audio.jsonl, or a stored run's audio.jsonl.gz
-    if audio and log and not is_lfs_pointer(log):
+    uncut = [name for name, a in (audio or {}).items() if a is None]
+    # the log is read only when what was cut may have missed it: a scenario with no slice, or no item in any
+    if audio and log and (uncut or not any(audio_exact_items(a) for a in audio.values())):
         import zlib
-        try:
-            n = sum(e.get('ev') in AUDIO_SEQ for e in audiolog.load(log))
-        except (OSError, EOFError, zlib.error):
-            n = 0               # a stored run's corrupt raw copy: its summaries are what is compared (verify checks
-            #                     the file's SHA-256 against the manifest)
+        n = None
+        if is_lfs_pointer(log):
+            out.append(f'NOTHING COMPARED: {os.path.basename(log)} is a Git LFS pointer (run git lfs pull)')
+        else:
+            try:
+                n = sum(e.get('ev') in AUDIO_SEQ for e in audiolog.load(log))
+            except (OSError, EOFError, zlib.error) as e:
+                out.append(f'NOTHING COMPARED: {os.path.basename(log)} unreadable ({e})')
         if n:
-            uncut = [name for name, a in audio.items() if a is None]
             if uncut:
                 out.append(f'NOTHING COMPARED: {n} audio event(s) on disk, none cut for {", ".join(uncut)} '
                            f'(no scenario bounds in the result)')
@@ -4093,17 +4097,24 @@ def same_line(most, outcomes):
     schema-1 run kept beside re-captured ones) is said as a note that does not qualify the SAME.
     outcomes: (entry, same, diffs, summary, declared)."""
     line = most[3]
-    skin = next((o[3] for o in outcomes if SKIN_NOTE in o[3]), None)
+    skin = next((part for o in outcomes for part in o[3].split(', ') if part.startswith(SKIN_NOTE)), None)
     if skin and SKIN_NOTE not in line:
-        line += ', ' + skin[skin.index(SKIN_NOTE):]
+        line += ', ' + skin                     # the skin rule's own clause, never what follows it
     compared = VALUES_NOTHING not in most[3]
+    older = []                                  # schema-1 siblings of a stored run whose values were compared
     for o in outcomes:
+        run = o[0].get('run', 'another stored run')
         for part in o[3].split(', '):
             if part.startswith(VALUES_NOTHING) and compared:
-                # an older schema-1 sibling of a stored run whose values were compared (test-plan 7.2 keeps both)
-                part = 'audio values not compared (its summaries are schema 1; compared against another stored run)'
-            if ('NOT COMPARED' in part or 'NOTHING COMPARED' in part or 'not compared' in part) and part not in line:
-                line += f', against {o[0].get("run", "another stored run")}: {part}'
+                if run not in older:            # test-plan 7.2 keeps them beside the re-captured runs
+                    older.append(run)
+                continue
+            if ('NOT COMPARED' in part or 'NOTHING COMPARED' in part) and f'against {run}: {part}' not in line \
+                    and part not in most[3]:
+                line += f', against {run}: {part}'
+    if older:
+        line += (f', audio values not compared against {", ".join(older)} (schema 1 summaries; compared against '
+                 'another stored run)')
     return line
 
 
@@ -4524,7 +4535,7 @@ def check_recapture_cmd(args):
         return 1
     if stored_runs(new_root) and stored_runs(old_root):        # two run folders: paired whatever their names
         new_units = {next(iter(old_units)): new_root}
-    bad, lines = 0, 0
+    exact, bad, lines = 0, 0, 0                 # scenarios exact; DIFF lines (units or scenarios); scenarios checked
     for unit in sorted(set(new_units) | set(old_units)):
         if unit not in new_units or unit not in old_units:
             print(f'{unit}: DIFF only in {"the re-capture" if unit in new_units else "the stored runs"}')
@@ -4547,13 +4558,23 @@ def check_recapture_cmd(args):
         for r, run in old:
             pairs, why = resummarized(os.path.join(old_units[unit], r), run['man'])
             if pairs:
-                raw_old[r] = pairs
+                wrong = next(((n, 'no slice for the scenario' if new_a is None else audio_schema1_diff(old_a, new_a))
+                              for n, (old_a, new_a) in pairs.items()
+                              if new_a is None or audio_schema1_diff(old_a, new_a)), None)
+                if wrong:                   # rebuilt, but not the summary stored: never a silent schema 1
+                    raw_bad[r] = f'{wrong[0]}: the rebuilt summary differs from the stored one in {wrong[1]}'
+                else:
+                    raw_old[r] = pairs
             elif raw_audio_log(os.path.join(old_units[unit], r)) is not None:
                 raw_bad[r] = why            # kept a raw log that cannot be rebuilt: never a silent schema 1
         unit_problems += [f'stored run {r}: its raw audio log cannot be rebuilt: {why}' for r, why in raw_bad.items()]
         names = []
         for _, run in new + old:
             names += [n for n in run['scenarios'] if n not in names]
+        if not names:
+            print(f'{unit}: DIFF no scenarios in the runs' + ''.join(f'; {p}' for p in unit_problems))
+            bad += 1
+            continue
         for name in names:
             problems, words, compared = list(unit_problems), set(), 0
             for rn, a in new:
@@ -4596,8 +4617,9 @@ def check_recapture_cmd(args):
                 print(f'{unit}/{name}: DIFF {problems[0]}' + (f' (+{len(problems) - 1} more)' if len(problems) > 1
                                                               else ''))
             else:
+                exact += 1
                 print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)')
-    print(f'baseline check-recapture: {lines - bad} of {lines} scenarios exact against the stored runs with every '
+    print(f'baseline check-recapture: {exact} of {lines} scenarios exact against the stored runs with every '
           'schema-1 audio field equal' + (f'; {bad} DIFF' if bad else '') + ('; NOTHING COMPARED' if not lines else ''))
     return 1 if bad or not lines else 0
 
