@@ -42,7 +42,7 @@ DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 # builds.py): modprobe.exe, a D3D8 program, and modprobe_dll.dll, the second module beside it
 PROBE_SOURCES = ('modprobe.c', 'modprobe_dll.c')
 PROBE_DIR = os.path.join(DLL_DIR, 'probe')
-SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'd3d8shot_state.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
+SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'd3d8shot_state.c', 'd3d8shot_panel.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
            'creator_path.h')
 # the exports by name: the __stdcall ones mapped to their decorated names, the __cdecl D3D8Shot_Event and D3D8Shot_State
 # by their plain names (LINK adds the underscore; '=_D3D8Shot_Event' fails, LNK2001)
@@ -56,7 +56,7 @@ def build(pool):
     os.makedirs(DLL_DIR, exist_ok=True)
     if os.path.isdir(PROBE_DIR):
         shutil.rmtree(PROBE_DIR)
-    for f in SOURCES:                # d3d8shot.c includes d3d8shot_ui.c (the UI query), d3d8shot_state.c, detnet.c
+    for f in SOURCES:                # d3d8shot.c includes d3d8shot_ui.c (the UI query), d3d8shot_state.c, detnet.c, d3d8shot_panel.c
         shutil.copy(os.path.join(HERE, f), os.path.join(DLL_DIR, f))
     open(os.path.join(DLL_DIR, 'd3d8shot.def'), 'w', newline='').write(DEF)
     # the source copies above say what the DLL was built from (builds.py), so a failed build must leave no old DLL
