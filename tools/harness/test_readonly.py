@@ -595,10 +595,20 @@ class TestNotVacuous(unittest.TestCase):
             self.assertEqual(set(res['not_checked']), {'the install snapshot is empty', 'events.log missing or empty',
                                                        'no d3d8shot log', 'no CreateFile probe line',
                                                        'client-stderr.txt missing'})
-            self.assertEqual(res['detnet'], {'network.ini': False, 'auth.ini': False})
+            self.assertEqual(res['detnet'], {'network.ini': False, 'auth.ini': None})
             self.assertIn('not checked', readonly.summary(res))
             res = readonly.check_run(tmp, {'a': 'dir'}, {'a': 'dir'}, 'C:\\i', ['C:\\i'])
             self.assertEqual(res['host'], ['the host state was not taken'])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_detnet_served(self):
+        tmp = tempfile.mkdtemp(prefix='ro-dn-')
+        try:
+            write(os.path.join(tmp, 'detnet.log'), b'..\\data\\client\\ini\\network.ini: served from memory with\n')
+            self.assertEqual(readonly.detnet_served(tmp), {'network.ini': True, 'auth.ini': None})
+            opened = [' 1 CreateFileA("..\\data\\client\\ini\\auth.ini", R, disposition 3) = ok']
+            self.assertEqual(readonly.detnet_served(tmp, opened), {'network.ini': True, 'auth.ini': False})
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

@@ -942,10 +942,20 @@ def instance_leaks(out_dir):
     return leaks + removed
 
 
-def detnet_served(out_dir):
-    """{'network.ini', 'auth.ini': whether detnet.log shows it served from memory} (contract C-PRC-11)."""
+def detnet_served(out_dir, other_lines=()):
+    """{'network.ini', 'auth.ini': True when detnet.log shows it served from memory (contract C-PRC-11), None when it
+    was never opened (no line of other_lines, the probe and event lines, names it: the client read no such file, as
+    at an idle login page for auth.ini), False when it was opened but not served}. network.ini is read at every start:
+    only True passes for it."""
     got = {m.group(1).lower() + '.ini' for l in _lines(os.path.join(out_dir, 'detnet.log')) if (m := _SERVED.search(l))}
-    return {n: n in got for n in ('network.ini', 'auth.ini')}
+    out = {}
+    for n in ('network.ini', 'auth.ini'):
+        if n in got:
+            out[n] = True
+        else:
+            named = any(n in l.lower() for l in other_lines)
+            out[n] = False if named or n == 'network.ini' else None
+    return out
 
 
 def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore=(), host_before=None,
@@ -977,7 +987,7 @@ def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore
         not_checked.append('no CreateFile probe line')
     if not os.path.exists(stderr):
         not_checked.append('client-stderr.txt missing')
-    served = detnet_served(out_dir)
+    served = detnet_served(out_dir, events + probes)
     res = {
         'snapshot_entries': len(before or {}),
         'snapshot_diff': [f'{k} {w}' for k, w in snapshot_diff(before or {}, after or {}, ignore)],
@@ -993,7 +1003,7 @@ def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore
     }
     res['pass'] = (not not_checked and not res['snapshot_diff'] and res['instance_leaks'] == []
                    and not res['write_failed'] and not res['probe_writes'] and not res['access_denied']
-                   and all(served.values()) and not res['host'])
+                   and all(v is not False for v in served.values()) and not res['host'])
     return res
 
 
@@ -1001,8 +1011,9 @@ def summary(res):
     if res['pass']:
         return (f'read-only: PASS: {res["snapshot_entries"]} install entries unchanged; no instance leak, no failed '
                 f'write ({res["event_count"]} event lines), no write probe into the install ({res["probe_count"]} '
-                'probe lines), no access-denied diagnostics; network.ini and auth.ini served from memory; the host '
-                'profile and VirtualStore unchanged (readonly.json)')
+                'probe lines), no access-denied diagnostics; '
+                + ', '.join(f'{n} {"served from memory" if v else "not read"}' for n, v in res['detnet'].items())
+                + '; the host profile and VirtualStore unchanged (readonly.json)')
     parts = []
     if res.get('not_checked'):
         parts.append(f'not checked: {", ".join(res["not_checked"])}')
@@ -1019,7 +1030,7 @@ def summary(res):
     if res['access_denied']:
         parts.append(f'{len(res["access_denied"])} access-denied line(s): '
                      f'{"; ".join(f"{n}: {l}" for n, l in res["access_denied"][:4])}')
-    missing = [n for n, ok in res.get('detnet', {}).items() if not ok]
+    missing = [n for n, ok in res.get('detnet', {}).items() if ok is False]
     if missing:
         parts.append(f'detnet.log does not show {", ".join(missing)} served from memory')
     if res.get('host'):
