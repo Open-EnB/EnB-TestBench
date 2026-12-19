@@ -519,8 +519,9 @@ client's ledger. A re-baseline never carries a behaviour change with it. Before 
 arithmetic, the client writes the state log (gate G5 (b)).
 
 **Re-captures for a stored field.** When the store's summary of a layer gains a field (the audio summary's schema 2,
-contract C-AUD-4), a reference that lacks it is re-captured from the same image, data and harness settings, only with
-the owner's approval. The new runs must equal the stored ones exactly on every field both hold; then they are
+contract C-AUD-4, proposed (harness): its code is a separate PR), a reference that lacks it may be re-captured from the
+same image, data and harness settings once that code has landed, and only with the owner's approval (none is
+approved yet: `next-transitional-c70ae740`'s waits for the owner). The new runs must equal the stored ones exactly on every field both hold; then they are
 added beside them (or replace them, named in the commit), and the reference keeps its name. It is not a
 re-baseline: nothing in the client changed. Until a reference is re-captured, a comparison against it reports the
 missing field as NOTHING COMPARED, never SAME (contract C-DCL-4).
