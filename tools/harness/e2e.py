@@ -2517,6 +2517,8 @@ class Session:
         res = readonly.check_run(self.out, self.ro_before, after if after is not None else {},
                                  self.inst.dir, self.ro_protected, user_root=self.user_roots[0],
                                  ignore=['exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1]])
+        # C-PRC-8's exception: whether authlogin.dll wrote its log through the explicit allow ([size, mtime, sha256])
+        res['authlogin_log'] = (after or {}).get('exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1])
         if after is None:
             res['pass'] = False
             res['snapshot_diff'].insert(0, 'the snapshot after the run was not taken')
