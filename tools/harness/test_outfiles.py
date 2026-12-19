@@ -655,6 +655,9 @@ class Round2(Trees):
                 ('deleted not dicts', lambda r: r.update(deleted=['x'])),
                 ('notes not strings', lambda r: r.update(notes=[1])),
                 ('det a string', lambda r: r.update(det='yes')),
+                ('det an int', lambda r: r.update(det=0)),
+                ('pristine_size a bool', lambda r: r['files'][0].update(pristine_size=True)),
+                ('pristine_size negative', lambda r: r['files'][0].update(pristine_size=-1)),
                 ('files not a list', lambda r: r.update(files={}))):
             with self.subTest(name):
                 code, _, err = self.malformed(mutate)
@@ -666,7 +669,8 @@ class Round2(Trees):
 
     def test_stored_path_outside_the_run_exit_2(self):
         for stored in ('../n1/outfiles/user/settings/login.ini', 'C:/Windows/win.ini', 'C:x', '/etc/x',
-                       '\\\\host\\share\\x', 'outfiles/./x', ''):
+                       '\\\\host\\share\\x', 'outfiles/./x', '', 'a/C:\\Windows\\win.ini',
+                       'a/D:/Windows/win.ini', 'outfiles\\user\\x'):
             with self.subTest(stored):
                 code, _, err = self.malformed(lambda r: r['files'][0].update(stored=stored))
                 self.assertEqual(code, 2, err)

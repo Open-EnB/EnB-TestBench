@@ -437,7 +437,7 @@ def _validate(rec, got):
     stored copy is a relative path inside the run folder (no drive, no root, no '..')."""
     if got.get('mode') not in ('user_roots', 'instance', 'none') or not isinstance(got.get('notes', []), list) \
             or not all(isinstance(n, str) for n in got.get('notes', [])) \
-            or got.get('det') not in (True, False, None) or not isinstance(got.get('instance_read', False), bool):
+            or type(got.get('det')) not in (bool, type(None)) or not isinstance(got.get('instance_read', False), bool):
         raise Unreadable(f'{rec}: malformed record (mode, notes, det or instance_read)')
     for key, fields in _FIELDS.items():
         items = got.get(key, [])
@@ -447,10 +447,13 @@ def _validate(rec, got):
             if not isinstance(r, dict) or any(not isinstance(r.get(f), t) or isinstance(r.get(f), bool)
                                               for f, t in fields.items()):
                 raise Unreadable(f'{rec}: {key}[{i}] malformed')
+            ps = r.get('pristine_size') if key == 'files' else None
+            if ps is not None and (type(ps) is not int or ps < 0):
+                raise Unreadable(f'{rec}: {key}[{i}] pristine_size malformed')
     for i, r in enumerate(got.get('files', [])):
         st = r['stored']
         parts = st.replace('\\', '/').split('/')
-        if not st or os.path.isabs(st) or re.match(r'^[A-Za-z]:', st) or st.startswith(('/', '\\')) \
+        if not st or os.path.isabs(st) or ':' in st or '\\' in st or st.startswith('/') \
                 or any(x in ('', '.', '..') for x in parts):
             raise Unreadable(f'{rec}: files[{i}] stored path {st!r} is not a relative path inside the run folder')
 
@@ -468,6 +471,9 @@ def load(run_dir):
         _validate(rec, got)
         for r in got['files']:
             r['path'] = os.path.join(run_dir, *r['stored'].split('/'))
+            run_abs = os.path.abspath(run_dir)
+            if os.path.commonpath([run_abs, os.path.abspath(r['path'])]) != run_abs:
+                raise Unreadable(f'{rec}: {r["stored"]} is outside the run folder')
             if not os.path.isfile(r['path']) or sha256_file(r['path']) != r['sha256']:
                 raise Unreadable(f'{run_dir}: {r["stored"]} missing or not the bytes recorded')
         return got
