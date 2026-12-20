@@ -41,6 +41,16 @@ python tools/harness/detrun.py <set> --det --retail 0 --ours 3 --exe <exe> --tes
 python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default --client <ref>     # K = 1..3, last line each
 ```
 
+**Self-exactness with the sign-in split (only when the brief says `--split-at`, e.g. EnB-Next A2):** the same runs, each
+verified with the split at the client's GLOBAL_CONNECT. The network layer is judged from it on, every other layer whole; the
+network lines before it and the `network.ini` / `auth.ini` load events (wherever they fall) are listed in
+`<out>/ours-K/split-pre-<ref>.txt` and are not a DIFF. The RES line ends `split=GLOBAL_CONNECT pre=<n>`: report it
+as it is, it is not a full comparison. A run without a GLOBAL_CONNECT is NOT COMPARABLE (`exit=2`), a FAIL.
+
+```
+python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default --client <ref> --split-at GLOBAL_CONNECT     # K = 1..3, last line each
+```
+
 **Retail against itself (G1):** `--retail N --ours 0` and no `--exe`; verify each `<out>/retail-K` with `--set default`.
 
 **A live set (`sp_*`, `sb_*`, `ui_*`) on the test server:** one scenario at a time, its recorded conversation as the
