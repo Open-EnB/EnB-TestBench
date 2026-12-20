@@ -210,6 +210,14 @@ class Derive(unittest.TestCase):
         self.assertEqual(env, {})
 
 
+    def test_clientrun_applies_the_hook_on_a_live_state_log(self):
+        # outside the virtual clock, a run with ENB_STATE_LOG still gets the retail hook's file (TB3's live state log)
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clientrun.py'), encoding='utf-8').read()
+        i = src.index('self.det_switches = detswitches.apply(env, self.src_exe)')
+        tail = src[i:i + 800]
+        self.assertIn("elif env.get('ENB_STATE_LOG'):", tail)
+        self.assertIn('statehook.apply(env, self.src_exe)', tail)
+
 class Real(unittest.TestCase):
     """The derivation on this machine's retail and client-exact, when both are there."""
 
