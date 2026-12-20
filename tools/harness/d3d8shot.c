@@ -189,7 +189,9 @@
 **   - the line written is '{"f":N,"ms":M,' then the text after its '{' (leading whitespace dropped), every inner CR
 **     or LF a space, and '\n' ('{"f":N,"ms":M}' for '{}'). N is the frame being drawn at the call (the stamps file's
 **     @F: frames presented + 1); M is detclock's Detclock_Step_Ms() as frame point N - 1 left it (C-STA-2: the clock
-**     after that step, not at the call; 0 for frame 1, the clock at activation; 0 with the clock layer off);
+**     after that step, not at the call; 0 for frame 1, the clock at activation; with the clock layer off (Detclock_Mode() 0: a live run, harness-only until
+**     contract 1.6) the real ms since activation from timeGetTime(), frame 1 0, and with ENB_STATE_LOG a range the
+**     side file state_clock.json beside state.jsonl: both clocks at activation, so state.jsonl's lines are unchanged);
 **   - one line a frame: a second call in a frame is refused and the first line stands;
 **   - refused (NULL, too long, not '{' .. '}', a second call) is counted and noted in state_diag.txt (at most 200
 **     lines, the counts at detach), opened at the first refusal. Never d3d8shot.log or the stamps file: wait-quiet
@@ -2237,6 +2239,9 @@ static int				StateShots[STATE_SHOTS];		/* the queue's 's F NAME' frames, F not 
 static int				StateShotCount = 0, StateShotsFull = 0;
 static volatile int		StateFrame = 0;		/* the frame being drawn, when its call is to be written; else 0 */
 static volatile unsigned long StateMs = 0;	/* its "ms": the virtual clock after the previous frame point's step */
+static int				StateReal = 0;		/* the clock layer is off: "ms" is the real ms since activation (State_Real_Ms) */
+static DWORD			StateBase = 0;		/* timeGetTime() at activation (State_Init) */
+static DWORD (WINAPI *StateTime)(void) = NULL;	/* timeGetTime, by GetProcAddress (GetTickCount if winmm is missing) */
 static int				StateDone = 0;		/* the last frame a line was written for */
 static long				StateLines = 0, StateRefused = 0, StateRepeats = 0, StateVelBad = 0;
 static int				StateVelKnown = 0;	/* the last line written had a ship: its pos and ms below (StateLock) */
@@ -2320,6 +2325,44 @@ static void State_Frame_Begin(void)
 	LeaveCriticalSection(&StateLock);
 }
 
+/* The real-clock state log (harness-only, not a contract claim until 1.6): with the clock layer off, "ms" is the real
+   ms since activation from timeGetTime(), the clock the client reads (frame 1 is 0), and state_clock.json beside
+   state.jsonl holds both clocks at activation. With the layer on none of this runs. */
+static unsigned long State_Real_Ms(void)
+{
+	return (unsigned long)(StateTime() - StateBase);		/* DWORD arithmetic: wraps like the clock */
+}
+
+/* state_clock.json: {"timeGetTime":N,"wall":"YYYY-MM-DD HH:MM:SS.mmm"} (local time), written once at activation.
+   GetSystemTimePreciseAsFileTime by GetProcAddress (Windows 8 and later), else GetSystemTimeAsFileTime. */
+static void State_Clock_File(DWORD tgt)
+{
+	typedef void (WINAPI *FileTimeFn)(LPFILETIME);
+	FileTimeFn fn = NULL;
+	HMODULE k32 = GetModuleHandleA("kernel32.dll");
+	FILETIME ft, lt;
+	SYSTEMTIME st;
+	char path[MAX_PATH];
+	FILE *f;
+	if (k32) fn = (FileTimeFn)GetProcAddress(k32, "GetSystemTimePreciseAsFileTime");
+	if (!fn) fn = GetSystemTimeAsFileTime;
+	fn(&ft);
+	if (!FileTimeToLocalFileTime(&ft, &lt) || !FileTimeToSystemTime(&lt, &st)) {
+		State_Note("D3D8Shot_State: state_clock.json: the wall clock could not be converted: no side file\n");
+		return;
+	}
+	_snprintf(path, sizeof(path) - 1, "%s\\state_clock.json", Dir);
+	path[sizeof(path) - 1] = 0;
+	if (!(f = fopen(path, "wb"))) {
+		State_Note("D3D8Shot_State: cannot open %s (%d): no side file\n", path, errno);
+		return;
+	}
+	fprintf(f, "{\"timeGetTime\":%lu,\"wall\":\"%04u-%02u-%02u %02u:%02u:%02u.%03u\"}\n", (unsigned long)tgt,
+		(unsigned)st.wYear, (unsigned)st.wMonth, (unsigned)st.wDay, (unsigned)st.wHour, (unsigned)st.wMinute,
+		(unsigned)st.wSecond, (unsigned)st.wMilliseconds);
+	fclose(f);
+}
+
 /* at the end of the frame point (Hook_Present, after the queue is read: C-FRM-3 (e)), main thread: whether the next
    frame's call is written, with the ms the clock step left (detclock.c records it at the step, under its lock) */
 static void State_Frame_Point(void)
@@ -2331,7 +2374,11 @@ static void State_Frame_Point(void)
 	if (j < STATE_SHOTS) StateShotsFull = 0;
 	EnterCriticalSection(&StateLock);
 	if (StateReady) {
-		StateMs = Detclock_Step_Ms();
+		if (StateReal) {
+			StateMs = State_Real_Ms();
+		} else {
+			StateMs = Detclock_Step_Ms();
+		}
 		StateFrame = State_Wanted(next) ? next : 0;
 	}
 	LeaveCriticalSection(&StateLock);
@@ -2361,6 +2408,18 @@ static void State_Init(void)
 		}
 	}
 	StateMs = 0;
+	if (Detclock_Mode() == 0) {		/* the clock layer is off: the real clock (a live run) */
+		HMODULE mm = GetModuleHandleA("winmm.dll");
+		if (!mm) mm = LoadLibraryA("winmm.dll");
+		StateTime = mm ? (DWORD (WINAPI *)(void))GetProcAddress(mm, "timeGetTime") : NULL;
+		if (!StateTime) {
+			StateTime = GetTickCount;
+			State_Note("D3D8Shot_State: no timeGetTime: \"ms\" from GetTickCount\n");
+		}
+		StateReal = 1;
+		StateBase = StateTime();
+		if (StateFirst) State_Clock_File(StateBase);
+	}
 	StateFrame = State_Wanted(1) ? 1 : 0;
 	StateReady = 1;
 }

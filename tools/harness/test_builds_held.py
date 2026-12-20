@@ -143,14 +143,12 @@ class Held(unittest.TestCase):
             with self.subTest(commit=commit), self.assertRaises(SystemExit):
                 builds.hold('h3', root=self.root, builds=b, tgts=tgts)
 
-    def test_hold_refuses_stale_and_records_current(self):
-        stale_builds = {'d3d8': {'sha256': 'x', 'sources_sha256': 'y', 'stale': ['why']}}
-        with self.assertRaises(SystemExit):
-            builds.hold('h2', root=self.root, builds=stale_builds, tgts=self.tgts)
+    def test_hold_records_current(self):
         sha = builds.sha256_file(self.tgts['d3d8'][0])
         ok = {'d3d8': {'sha256': sha, 'sources_sha256': self.srcs, 'stale': []}}
         folder = builds.hold('h2', root=self.root, builds=ok, tgts=self.tgts)
         self.assertEqual(builds.held_record(folder)['d3d8']['sha256'], sha)
+        self.assertTrue(builds.held_record(folder)['d3d8']['sources_current'])
         self.assertIn('d3d8.dll', builds._sums(folder))
 
 

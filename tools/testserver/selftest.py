@@ -3,13 +3,20 @@ testserver, as the client does it: GET /AuthLogin, the global connection's RSA k
 VERSION_REQUEST, GLOBAL_CONNECT (expects GLOBAL_LOGIN then GLOBAL_AVATAR_LIST) and GLOBAL_TICKET_REQUEST for
 slot 0. Prints one line per step and the names in the avatar list; exit code 0 when every step passed.
 
-    python tools/testserver/selftest.py --ready READY_FILE
+    python tools/testserver/selftest.py --ready READY_FILE [--serverinfo absent|full|norenewal]
+
+--serverinfo says what the scenario's [ServerInfo] is: absent (no section: GET /ServerInfo is a 404), full
+(`serverinfo.ini`: answered, LKeyUrl at /renew/touch) or norenewal (`serverinfo_norenewal.ini`: LKeyUrl empty).
+The last two check only the HTTP side (ServerInfo, POST /AuthLogin, POST renewal and the log's lines).
 """
 import argparse
 import random
 import socket
 import struct
+import os
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -72,12 +79,156 @@ def prefixed(text):
     return struct.pack('<I', len(b)) + b
 
 
+def http(addr, port, path, data=None):
+    """(status, body) of GET path, or of POST path with data (a dict, form-encoded)."""
+    req = urllib.request.Request(
+        f'http://{addr}:{port}{path}',
+        data=None if data is None else urllib.parse.urlencode(data).encode(),
+        headers={} if data is None else {'Content-Type': 'application/x-www-form-urlencoded'})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def check(cond, what):
+    if not cond:
+        raise SystemExit(f'FAIL: {what}')
+    print(f'ok   {what}')
+
+
+def reply_lines(body):
+    return [line.split('=', 1) for line in body.replace('\r\n', '\n').split('\n') if '=' in line]
+
+
+def raw(addr, port, chunks, pause=0.3):
+    """Sends the byte chunks with a pause between them; the whole reply as bytes."""
+    import time
+    sock = socket.create_connection((addr, int(port)), timeout=10)
+    for c in chunks:
+        sock.sendall(c)
+        time.sleep(pause)
+    data = b''
+    try:
+        while True:
+            more = sock.recv(4096)
+            if not more:
+                break
+            data += more
+    except OSError:
+        pass
+    sock.close()
+    return data
+
+
+def post_head(length_lines, path='/AuthLogin'):
+    return f'POST {path} HTTP/1.1\r\nHost: t\r\n{length_lines}Connection: close\r\n\r\n'.encode()
+
+
+def wire_checks(addr, port, mode):
+    # the right password behind an encoded name, split across segments: Valid=TRUE only if the whole body was read
+    body = b'username=tester&mark=enc1&pass%77ord=secret-pw-value&serviceID=2184&version=2.5'
+    r = raw(addr, port, [post_head(f'Content-Length: {len(body)}\r\n') + body[:10], body[10:30], body[30:]])
+    check(b' 200 ' in r.split(b'\r\n')[0] and b'Valid=TRUE' in r, 'POST body in three segments: read whole, Valid=TRUE')
+    r = raw(addr, port, [post_head('Content-Length: %d\r\n' % len(body)) + body], pause=0)
+    check(b' 200 ' in r.split(b'\r\n')[0], 'POST body with its head: answered')
+    r = raw(addr, port, [post_head(f'Content-Length: {len(body)}\r\n') + body[:20]], pause=0.5)
+    check(b'200' not in r, 'POST body cut short: never answered')
+    for bad in ('Content-Length: 1x\r\n', 'Content-Length: 1 2\r\n', 'Content-Length: -5\r\n', 'Content-Length: +5\r\n',
+                'Content-Length: \r\n', 'Content-Length: 5\r\nContent-Length: 6\r\n'):
+        r = raw(addr, port, [post_head(bad) + b'username=a'], pause=0)
+        check(r.startswith(b'HTTP/1.1 400 '), f'POST with {bad.strip()!r}: 400')
+    for big in ('16385', '99999999999999999999', '999999999'):
+        r = raw(addr, port, [post_head(f'Content-Length: {big}\r\n')], pause=0)
+        check(r.startswith(b'HTTP/1.1 413 ') or r.startswith(b'HTTP/1.1 400 '), f'POST with Content-Length {big}: refused')
+    r = raw(addr, port, [post_head('Content-Length: 16385\r\n')], pause=0)
+    check(r.startswith(b'HTTP/1.1 413 '), 'POST with Content-Length 16385: 413')
+    r = raw(addr, port, [post_head('Content-Length: 5\r\ncontent-length: 5 \r\n') + b'a=b&c'], pause=0)
+    check(r.startswith(b'HTTP/1.1 200 '), 'POST with the same Content-Length twice: answered')
+    pad = b'username=tester&x=' + b'a' * (16384 - 18)
+    r = raw(addr, port, [post_head('Content-Length: 16384\r\n') + pad], pause=0)
+    check(len(pad) == 16384 and r.startswith(b'HTTP/1.1 200 '), 'POST of exactly 16 KiB: answered')
+    r = raw(addr, port, [post_head('Content-Length: 5\r\n', '/base/path/AuthLogin') + b'a=b&c'], pause=0)
+    check(r.startswith(b'HTTP/1.1 200 ') and b'Valid=' in r, 'POST <base>/AuthLogin: routed by its last segment')
+    r = raw(addr, port, [post_head('Content-Length: %d\r\n' % len('l%6bey=lkeyvalue2'), '/b/misc/touchsession.jsp') + b'l%6bey=lkeyvalue2'],
+            pause=0)
+    check(r.startswith(b'HTTP/1.1 200 ') and r.endswith(b'Success'), 'POST <base>/touchsession.jsp, name l%6bey: Success')
+    if mode != 'absent':
+        status, _ = http(addr, port, '/some/base/ServerInfo')
+        check(status == 200, 'GET <base>/ServerInfo: answered')
+
+
+LEGACY_GET_REPLY = (b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nServer: AuthServer/2.5\r\nContent-Length: 32\r\n'
+                    b'Connection: close\r\n\r\nValid=TRUE\r\nTicket=testbench-1\r\n')
+
+
+def legacy_get(addr, port, log):
+    """The retail GET /AuthLogin: its reply bytes and its two log lines are fixed strings (as on main)."""
+    r = raw(addr, port, [b'GET /AuthLogin?username=tester&password=secret&serviceID=2184&version=2.5 HTTP/1.1\r\n'
+                         b'Host: t\r\nConnection: close\r\n\r\n'], pause=0)
+    check(r == LEGACY_GET_REPLY, 'legacy GET /AuthLogin: reply bytes unchanged')
+    tails = log.replace('\r\n', '\n').split('\n')
+    check(any(l.endswith('<- GET /AuthLogin password=(not logged) serviceid=2184 username=tester version=2.5') for l in tails),
+          'legacy GET /AuthLogin: request log line unchanged')
+    check(any(l.endswith('-> 200 Valid=TRUE Ticket=testbench-1') for l in tails),
+          'legacy GET /AuthLogin: answer log line unchanged')
+
+
+def http_checks(addr, port, mode, log_path):
+    status, body = http(addr, port, '/ServerInfo')
+    if mode == 'absent':
+        check(status == 404, 'ServerInfo absent: 404')
+    else:
+        pairs = reply_lines(body)
+        check(status == 200 and ['Features', 'post-auth'] in pairs, 'ServerInfo answered: Features=post-auth')
+        want = '/renew/touch' if mode == 'full' else ''
+        lkey = dict(pairs[::-1]).get('LKeyUrl')
+        check(lkey is not None and lkey.endswith(want) and (mode == 'full') == bool(lkey),
+              f'ServerInfo LKeyUrl {"set" if want else "empty (renewal off)"}')
+    form = {'username': 'tester', 'password': 'secret-pw-value', 'serviceID': '2184', 'version': '2.5'}
+    status, body = http(addr, port, '/AuthLogin', form)
+    f = dict(reply_lines(body))
+    check(status == 200 and f.get('Valid') == 'TRUE' and f.get('Ticket'), 'POST /AuthLogin: Valid=TRUE with a ticket')
+    if mode != 'absent':  # a scenario with an account password
+        status, body = http(addr, port, '/AuthLogin', dict(form, password='wrong'))
+        check(status == 200 and dict(reply_lines(body)).get('Valid') == 'FALSE', 'POST /AuthLogin, wrong password: Valid=FALSE')
+    touch = '/renew/touch' if mode == 'full' else '/misc/touchsession.jsp'
+    status, body = http(addr, port, touch, {'lkey': 'session-key-value'})
+    check(status == 200 and body.startswith('Success'), f'POST {touch}: Success')
+    if mode == 'full':  # LKeyUrl's path exactly: another path with the same last segment is not the renewal
+        try:
+            status, body = http(addr, port, '/wrong/touch', {'lkey': 'session-key-value'})
+        except Exception as e:      # an HTTP error status is a refusal too
+            status, body = getattr(e, 'code', 0), ''
+        check(not (status == 200 and body.startswith('Success')), 'POST /wrong/touch: not the renewal')
+    status, body = http(addr, port, touch, {'lkey': ''})
+    check(status == 200 and not body.startswith('Success'), f'POST {touch}, empty lkey: not Success')
+    wire_checks(addr, port, mode)
+    log = open(log_path, encoding='utf-8', errors='replace').read()
+    for want in ('POST /AuthLogin password=(not logged) serviceid=2184 username=tester version=2.5',
+                 f'POST {touch} lkey=(not logged)'):
+        check(want in log, f'log has "{want}"')
+    secrets = ['secret-pw-value', 'session-key-value', 'hunter2value', 'lkeyvalue2']
+    if mode != 'absent':  # (the legacy GET /AuthLogin logs its ticket, as before; only these scenarios never send it)
+        secrets.append('ticket-secret-value')
+    check(not [v for v in secrets if v in log], 'log holds no password, lkey or ticket value')
+    check('pass%77ord' not in log and 'mark=enc1 password=(not logged) serviceid=2184 username=tester' in log,
+          'a percent-encoded name (pass%77ord, l%6bey) is decoded, then redacted')
+    if mode == 'absent':
+        legacy_get(addr, port, log)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ready', required=True)
+    ap.add_argument('--serverinfo', choices=('absent', 'full', 'norenewal'), default='absent')
     a = ap.parse_args()
     cfg = dict(line.strip().split('=', 1) for line in open(a.ready) if '=' in line)
     addr = cfg['address']
+    if a.serverinfo != 'absent':
+        http_checks(addr, cfg['auth_port'], a.serverinfo, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
+        return 0
     url = f"http://{addr}:{cfg['auth_port']}/AuthLogin?username=tester&password=secret&serviceID=2184&version=2.5"
     body = urllib.request.urlopen(url, timeout=10).read().decode()
     fields = dict(line.split('=', 1) for line in body.split('\r\n') if '=' in line)
@@ -85,6 +236,7 @@ def main():
         raise SystemExit(f'FAIL: account login: {body!r}')
     ticket = fields['Ticket']
     print(f'ok   account login: ticket {ticket}')
+    http_checks(addr, cfg['auth_port'], 'absent', os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
 
     g = Global(addr, int(cfg['global_port']))
     g.send(0, struct.pack('>ii', 42, 0))

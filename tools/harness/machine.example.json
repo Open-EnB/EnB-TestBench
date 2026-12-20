@@ -10,7 +10,7 @@
   "antreplay": "D:\\EnB\\baselines-det\\tools\\antprox\\antreplay.exe",
   "net7_bin": "D:\\EnB\\Net7\\bin_local",
   "baselines": "D:\\EnB\\baselines-det",
-  "captures": "D:\\EnB\\AntaresProxy\\captures",
+  "n7trace": "D:\\EnB\\baselines-det\\tools\\n7trace\\n7trace.exe",
   "recordings": "D:\\EnB\\baselines-det\\inputs\\captures",
   "label": "rtx4070-desk"
 }
