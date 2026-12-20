@@ -281,7 +281,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False, serverinfo=None):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -299,7 +299,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None):
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
-            argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else [])
+            argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else []) \
+                + (['--adv-expect', str(adv_expect)] if adv_expect is not None else [])
             r = subprocess.run(argv, timeout=120)
         if r.returncode == 0:
             server.wait(10)         # the self-test's 'quit'; a failed one leaves the server to the kill below
@@ -309,13 +310,20 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None):
     return r.returncode, out
 
 
-def make_synthetic_playback_scenario():
-    """Creates a self-contained synthetic replay scenario and .replay file under .work/testserver/."""
+# an ADVANCED_POSITIONAL_UPDATE of the synthetic recording: flags 0, GameID 0x40000070, TimeStamp 1000 (the recording's
+# CLIENT_SET_TIME of session 2 says 9000 at its start: 8 s behind, as the real ones are 10.4 s), zeros after
+ADV_RECORDED = '0000' + '70000040' + 'e8030000' + '00' * 32
+ADV_REBASED = 9010          # session 2's CLIENT_SET_TIME clock 9000 at 0 ms, the message at 10 ms
+
+
+def make_synthetic_playback_scenario(rebase_adv=None, datagrams=None):
+    """Creates a self-contained synthetic replay scenario and .replay file under .work/testserver/. rebase_adv /
+    datagrams: None leaves the option's key out of the scenario, else its value (0 or 1) is written."""
     import shutil
     d = os.path.join(REPO, '.work', 'testserver', 'selftest-playback')
     os.makedirs(d, exist_ok=True)
     replay_path = os.path.join(d, 'synthetic.replay')
-    scn_path = os.path.join(d, 'synthetic.ini')
+    scn_path = os.path.join(d, 'synthetic' + ''.join(f'-{k}{v}' for k, v in (('adv', rebase_adv), ('dg', datagrams)) if v is not None) + '.ini')
     # CLIENT_SET_TIME: (client_sent=1, server_received=5000, server_sent=5000) and (1, 9000, 9000)
     cst_5000 = '010000008813000088130000'
     cst_9000 = '010000002823000028230000'
@@ -331,10 +339,15 @@ def make_synthetic_playback_scenario():
         f.write('50 s>c 0x001d MESSAGE_STRING 030005613100\n')
         f.write('session proxy:1#2 45051 30000\n')
         f.write(f'0 s>c 0x0034 CLIENT_SET_TIME {cst_9000}\n')
+        f.write(f'10 s>c 0x003e ADVANCED_POSITIONAL_UPDATE {ADV_RECORDED}\n')
         f.write(f'20 s>c 0x001d MESSAGE_STRING {msg_b1}\n')
         f.write('5000 s>c 0x001d MESSAGE_STRING 030005623200\n')
     replay_src = open(scenario_path('replay'), encoding='utf-8').read()
     base_head = replay_src.split('[Recording1]')[0]
+    if rebase_adv is not None:
+        base_head = base_head.replace('[Replay]\n', f'[Replay]\nRebaseAdvTime={rebase_adv}\n', 1)
+    if datagrams is not None:
+        base_head += f'\n[Log]\nDatagrams={datagrams}\n'
     with open(scn_path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(base_head)
         f.write(f'[Recording1]\nFile={replay_path.replace(chr(92), "/")}\n')
@@ -354,6 +367,35 @@ def oversize_serverinfo_check():
     return 0 if ok else 1
 
 
+def scenario_with_log(scenario, datagrams):
+    """A copy of the scenario (a name or a file) with [Log] Datagrams=datagrams, under .work/testserver."""
+    src = scenario_path(scenario)
+    d = os.path.join(REPO, '.work', 'testserver', 'opts')
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, os.path.splitext(os.path.basename(src))[0] + f'-dg{datagrams}.ini')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(open(src, encoding='utf-8').read() + f'\n[Log]\nDatagrams={datagrams}\n')
+    return path
+
+
+def datagram_file_check(out, want, label):
+    """datagrams.log of run folder out: absent when want is False; else a datagram line per line, the byte count
+    never going down, and (when it says so) a LOGIN (opcode 2) and an ack-only datagram. 0 when as wanted."""
+    path = os.path.join(out, 'datagrams.log')
+    if not want:
+        ok = not os.path.exists(path) and not os.path.exists(os.path.join(out, 'datagrams.txt'))
+        print(('ok   ' if ok else 'FAIL: ') + f'{label}: no datagrams.log with the option off')
+        return 0 if ok else 1
+    import datagrams
+    if not os.path.isfile(path):
+        print(f'FAIL: {label}: no datagrams.log with the option on')
+        return 1
+    lines, bad = datagrams.read_datagrams(path)
+    ok = not bad and all(b[1] >= a[1] for a, b in zip(lines, lines[1:]))
+    print(('ok   ' if ok else 'FAIL: ') + f'{label}: datagrams.log {len(lines)} datagram line(s), {bad} not datagram lines')
+    return 0 if ok else 1
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
@@ -362,15 +404,76 @@ def cmd_selftest(a):
         for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
             rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
             rc = rc or rc2
+        # [Log] Datagrams: off writes no file; on writes one (no UDP in this self-test: it is empty or has lines only
+        # from the HTTP-free global server, none here) and the join tool runs on it
+        rc3, out_off = selftest_once(a.scenario, python=True)
+        rc4, out_on = selftest_once(scenario_with_log(a.scenario, 1), python=True)
+        rc = rc or rc3 or rc4 or datagram_file_check(out_off, False, 'python selftest') or \
+            datagram_file_check(out_on, True, 'python selftest')
+        if not rc:
+            import datagrams
+            total, unmatched, bad, _ = datagrams.join(out_on)
+            print(f'ok   join on the python self-test run: {total} datagram(s), {unmatched} unmatched, {bad} bad')
         return rc or oversize_serverinfo_check()
-    scenario = make_synthetic_playback_scenario() if a.playback else a.scenario
+    if a.playback:
+        return playback_options_selftest()
+    scenario = a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
-    rc1, out1 = selftest_once(scenario, playback=a.playback)
-    rc2, out2 = selftest_once(scenario, playback=a.playback)
+    rc1, out1 = selftest_once(scenario)
+    rc2, out2 = selftest_once(scenario)
     print('logs:', out1, out2)
     if rc1 or rc2:
         return rc1 or rc2
-    return subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), out1, out2, '--time']).returncode
+    rc = subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), out1, out2, '--time']).returncode
+    # [Log] Datagrams=1 on this scenario: the server log the same as with it off, datagrams.log there (a LOGIN, acks)
+    rc3, out3 = selftest_once(scenario_with_log(scenario, 1))
+    if rc3:
+        return rc3
+    rc = rc or subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), out1, out3, '--time']).returncode
+    rc = rc or datagram_file_check(out1, False, 'selftest') or datagram_file_check(out3, True, 'selftest')
+    if not rc:
+        import datagrams
+        lines, _ = datagrams.read_datagrams(os.path.join(out3, 'datagrams.log'))
+        has_login = any('2' in d[4].split(',') for d in lines)
+        has_ack = any(d[3] == 1 for d in lines)
+        print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
+        rc = 0 if has_login and has_ack else 1
+    return rc
+
+
+def playback_options_selftest():
+    """The synthetic playback, with the options off (keys absent, then both 0: the logs the same), then
+    RebaseAdvTime=1 + Datagrams=1 (the ADV's TimeStamp on the CLIENT_SET_TIME clock, the datagram file the same in
+    two runs)."""
+    def pair(scenario, adv):
+        r1, o1 = selftest_once(scenario, playback=True, adv_expect=adv)
+        r2, o2 = selftest_once(scenario, playback=True, adv_expect=adv)
+        print('logs:', o1, o2)
+        if r1 or r2:
+            return r1 or r2, o1, o2
+        return subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), o1, o2, '--time']).returncode, o1, o2
+    rc, off1, _ = pair(make_synthetic_playback_scenario(), 1000)          # the recorded TimeStamp kept
+    rc = rc or datagram_file_check(off1, False, 'playback, options absent')
+    if rc:
+        return rc
+    zero = make_synthetic_playback_scenario(rebase_adv=0, datagrams=0)
+    r0, off0 = selftest_once(zero, playback=True, adv_expect=1000)
+    if r0:
+        return r0
+    rc = subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), off1, off0, '--time']).returncode
+    rc = rc or datagram_file_check(off0, False, 'playback, options 0')
+    if rc:
+        return rc
+    rc, on1, on2 = pair(make_synthetic_playback_scenario(rebase_adv=1, datagrams=1), ADV_REBASED)
+    rc = rc or datagram_file_check(on1, True, 'playback, options on') or datagram_file_check(on2, True, 'playback, options on')
+    if not rc:
+        same = open(os.path.join(on1, 'datagrams.log'), 'rb').read() == open(os.path.join(on2, 'datagrams.log'), 'rb').read()
+        note = 'RebaseAdvTime=1' in open(os.path.join(on1, 'testserver.log'), encoding='utf-8').read()
+        quiet = 'RebaseAdvTime' not in open(os.path.join(off1, 'testserver.log'), encoding='utf-8').read()
+        print(('ok   ' if same else 'FAIL: ') + 'playback: datagrams.log the same in two runs')
+        print(('ok   ' if note and quiet else 'FAIL: ') + 'playback: the RebaseAdvTime note line only with the option on')
+        rc = 0 if same and note and quiet else 1
+    return rc
 
 
 def cmd_run(a):

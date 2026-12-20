@@ -1,5 +1,6 @@
 #include "conv_controller.h"
 
+#include "playback.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
 #include "packets/world_packets.h"
@@ -134,6 +135,11 @@ void ConversationController::tick() {
         if (p.echo_login_time && payload.size() >= 4 && login_time_.size() == 4) {
             std::copy(login_time_.begin(), login_time_.end(), payload.begin());
             what = "(recorded, the client's LOGIN time echoed)";
+        }
+        if (rebase_adv_ && p.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::advanced_positional_update) &&
+            script_.recorded_server_clock()) {
+            // the game clock as REQUEST_TIME answers it, at the moment the reply was due
+            set_adv_time_stamp(payload, *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_));
         }
         sector_.send_frame(*peer, p.message->opcode, payload, what);
     }

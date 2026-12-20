@@ -564,6 +564,13 @@ void ReplayController::tick() {
             anchor_pos_ms_ = m.time_ms;
             write_le32(std::span<std::uint8_t>(payload).subspan(0, 4), client_now(peer_key_));
         }
+        if (scenario_.rebase_adv_time && has_clock_anchor_ &&
+            m.opcode == static_cast<std::uint16_t>(enb::PacketOpcode::advanced_positional_update)) {
+            // the game clock the client was given, at the message's recorded moment (not at this tick's)
+            const auto at = static_cast<std::int64_t>(clock_anchor_) + static_cast<std::int64_t>(m.time_ms) -
+                            static_cast<std::int64_t>(anchor_pos_ms_);
+            set_adv_time_stamp(payload, static_cast<std::uint32_t>(at));
+        }
         if (m.opcode == handoff_op) {
             if (has_next) {
                 next_ = NextTarget{rec_idx_, session_idx_ + 1};

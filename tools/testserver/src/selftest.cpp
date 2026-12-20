@@ -242,11 +242,13 @@ struct CordClient {
 int run(int argc, char **argv) {
     std::string ready_path;
     bool playback = false;
+    long adv_expect = -1; // --adv-expect N: the TimeStamp session 2 of the synthetic recording's ADVANCED_POSITIONAL_UPDATE must carry
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ready" && i + 1 < argc) ready_path = argv[++i];
         else if (a == "--step" && i + 1 < argc) g_step = std::stoi(argv[++i]);
         else if (a == "--playback") playback = true;
+        else if (a == "--adv-expect" && i + 1 < argc) adv_expect = std::stol(argv[++i]);
     }
     std::ifstream ready(ready_path);
     std::string line;
@@ -436,6 +438,18 @@ int run(int argc, char **argv) {
         auto sec2 = enter_sector(ho1.value->ticket, 0x5878, 0x555566667777888aull, login_t);
         run_until([&] { sec2->step(); },
                   [&] { return sec2->count(enb::PacketOpcode::message_string) >= 1; }, "session 2 first message");
+        if (adv_expect >= 0) { // ADVANCED_POSITIONAL_UPDATE: flags u16, GameID i32, TimeStamp u32
+            const auto adv = sec2->payload_of(enb::PacketOpcode::advanced_positional_update);
+            if (adv.size() < 10) {
+                fail("session 2 ADVANCED_POSITIONAL_UPDATE missing");
+            }
+            const std::uint32_t stamp = adv[6] | adv[7] << 8 | adv[8] << 16 | static_cast<std::uint32_t>(adv[9]) << 24;
+            if (stamp != static_cast<std::uint32_t>(adv_expect)) {
+                fail("session 2 ADVANCED_POSITIONAL_UPDATE TimeStamp " + std::to_string(stamp) + ", expected " +
+                     std::to_string(adv_expect));
+            }
+            ok("playback: ADVANCED_POSITIONAL_UPDATE TimeStamp " + std::to_string(stamp));
+        }
         send_chat(*sec2, "/pause");
         run_until([&] { sec2->step(); },
                   [&] { return sec2->count(enb::PacketOpcode::message_string) >= 2; }, "/pause answer");

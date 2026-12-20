@@ -32,6 +32,8 @@ struct Scenario {
     std::string home_sector_name = "Jupiter";
     bool replay_log_format = false;  // [Replay] LogFormat=antreplay: log lines match antreplay's events
     int auto_play = 0;               // [Replay] AutoPlay=N: start recording N on first LOGIN
+    bool rebase_adv_time = false;    // [Replay] RebaseAdvTime=1: replayed ADVANCED_POSITIONAL_UPDATEs get the game clock
+    bool log_datagrams = false;      // [Log] Datagrams=1: datagrams.log beside the server log (a line per client datagram)
     std::vector<RecordingSpec> recordings;
     std::string conversation;                 // [Conversation] File: a recorded conversation (conversation.h)
     std::vector<std::uint16_t> chatter;        // [Conversation] Chatter: more client opcodes that trigger nothing

@@ -241,6 +241,8 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.home_sector_name = ini.get_string("World", "SectorName", "Jupiter");
     s.replay_log_format = iequals(ini.get_string("Replay", "LogFormat"), "antreplay");
     s.auto_play = ini.get_int("Replay", "AutoPlay", 0);
+    s.rebase_adv_time = ini.get_int("Replay", "RebaseAdvTime", 0) != 0;
+    s.log_datagrams = ini.get_int("Log", "Datagrams", 0) != 0;
     for (std::size_t i = 0; i < ini.section_count(); ++i) {
         const auto sec = ini.section_name(i);
         if (sec.size() <= 9 || !iequals(sec.substr(0, 9), "Recording")) {
