@@ -603,8 +603,7 @@ private:
                 for (auto &c : want) {
                     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 }
-                const auto last = [](const std::string &p) { return p.substr(p.rfind('/') + 1); };
-                return last(want) == last(lower); // by the last segment: the server URL may carry a base path
+                return want == lower; // LKeyUrl is a full URL (section 5): its path exactly, not another path ending alike
             }
         }
         return false;
@@ -642,9 +641,9 @@ private:
         }
         if (method == "POST" && lower.ends_with("/authlogin")) { // <base>/AuthLogin: the server URL may carry a path (section 1) // EnB-Next's server interface 0.1, section 4
             auto values = query_values(body_in, true);
+            log_.message(h.name, "<-", "POST " + path + shown_fields(values)); // before the lookups add empty keys
             const auto &user = values["username"];
             const auto &password = values["password"];
-            log_.message(h.name, "<-", "POST " + path + shown_fields(values));
             const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
                             (scenario_.password.empty() || scenario_.password == password);
             const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";

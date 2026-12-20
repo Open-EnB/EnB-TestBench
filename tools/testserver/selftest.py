@@ -127,9 +127,10 @@ def post_head(length_lines, path='/AuthLogin'):
 
 
 def wire_checks(addr, port, mode):
-    body = b'username=tester&pass%77ord=hunter2value&serviceID=2184&version=2.5'
+    # the right password behind an encoded name, split across segments: Valid=TRUE only if the whole body was read
+    body = b'username=tester&mark=enc1&pass%77ord=secret-pw-value&serviceID=2184&version=2.5'
     r = raw(addr, port, [post_head(f'Content-Length: {len(body)}\r\n') + body[:10], body[10:30], body[30:]])
-    check(b' 200 ' in r.split(b'\r\n')[0] and b'Valid=' in r, 'POST body in three segments: answered')
+    check(b' 200 ' in r.split(b'\r\n')[0] and b'Valid=TRUE' in r, 'POST body in three segments: read whole, Valid=TRUE')
     r = raw(addr, port, [post_head('Content-Length: %d\r\n' % len(body)) + body], pause=0)
     check(b' 200 ' in r.split(b'\r\n')[0], 'POST body with its head: answered')
     r = raw(addr, port, [post_head(f'Content-Length: {len(body)}\r\n') + body[:20]], pause=0.5)
@@ -195,6 +196,12 @@ def http_checks(addr, port, mode, log_path):
     touch = '/renew/touch' if mode == 'full' else '/misc/touchsession.jsp'
     status, body = http(addr, port, touch, {'lkey': 'session-key-value'})
     check(status == 200 and body.startswith('Success'), f'POST {touch}: Success')
+    if mode == 'full':  # LKeyUrl's path exactly: another path with the same last segment is not the renewal
+        try:
+            status, body = http(addr, port, '/wrong/touch', {'lkey': 'session-key-value'})
+        except Exception as e:      # an HTTP error status is a refusal too
+            status, body = getattr(e, 'code', 0), ''
+        check(not (status == 200 and body.startswith('Success')), 'POST /wrong/touch: not the renewal')
     status, body = http(addr, port, touch, {'lkey': ''})
     check(status == 200 and not body.startswith('Success'), f'POST {touch}, empty lkey: not Success')
     wire_checks(addr, port, mode)
@@ -206,7 +213,7 @@ def http_checks(addr, port, mode, log_path):
     if mode != 'absent':  # (the legacy GET /AuthLogin logs its ticket, as before; only these scenarios never send it)
         secrets.append('ticket-secret-value')
     check(not [v for v in secrets if v in log], 'log holds no password, lkey or ticket value')
-    check('pass%77ord' not in log and 'password=(not logged) username=tester' in log,
+    check('pass%77ord' not in log and 'mark=enc1 password=(not logged) serviceid=2184 username=tester' in log,
           'a percent-encoded name (pass%77ord, l%6bey) is decoded, then redacted')
     if mode == 'absent':
         legacy_get(addr, port, log)
