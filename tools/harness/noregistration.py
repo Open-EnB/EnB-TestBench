@@ -17,9 +17,12 @@ checks:
                   requests to the test server: nothing does that for retail's `rg_regdata.ini` `regserverurl` (the
                   proxy's detnet.c serves network.ini and auth.ini only, so a registration request goes where that
                   file says, never to testserver.log). Without --server-routed the item is left out of the count and
-                  the RES line says `server-log=NOT-COMPARABLE`; pass --server-routed only for a client whose
-                  requests all go to the one test-server URL (the test profile, C-NET-9 (a)) or where the redirect
-                  exists. The positive control (tools/test_testserver.py): a registration request sent to the built
+                  the RES line says `server-log=NOT-COMPARABLE`. --server-routed says the client's
+                  requests all go to the one test-server URL (the test profile, C-NET-9 (a)); it is accepted only
+                  when the run shows it was under that profile (readonly.py's own evidence check, #108: detnet.log
+                  is evidence, and neither network.ini nor auth.ini was opened), else the whole check is NOT
+                  COMPARABLE (`server-routed-unproven`). Accepted, the clean item counts and the RES line says
+                  `server-log=routed`. The positive control (tools/test_testserver.py): a registration request sent to the built
                   server is in its log and this check fires on it
   no-registration no frame's `ui.windows` holds a class whose name contains --registration (default `Registration`:
                   retail's RegistrationInterface), case ignored
@@ -90,9 +93,33 @@ def windows_by_frame(path):
     return out
 
 
+def test_profile_evidence(run_dir):
+    """Why the run is not shown to have been under the test profile, or None when it is: readonly.py's own check
+    (#108; C-NET-9 (a), C-PRC-11): detnet.log must be evidence (readable, `detnet: hooks installed`, the file imports
+    present) and neither network.ini nor auth.ini may have been opened, by detnet.log or by the event and probe lines
+    beside it. Every folder of the run that holds a detnet.log must pass."""
+    import readonly
+    folders = [os.path.dirname(p) for p in find(run_dir, 'detnet.log')]
+    if not folders:
+        return 'no detnet.log in the run'
+    for folder in folders:
+        text, why = readonly.read_detnet(folder)
+        why = why or readonly.detnet_evidence(folder, text)
+        if why:
+            return why
+        other = [l for n in ('events.log', 'd3d8shot.log', 'd3d8shot_stamps.log')
+                 for l in readonly._lines(os.path.join(folder, n))]
+        opened = [n for n, v in readonly.detnet_served(folder, other, True, text).items() if v is not None]
+        if opened:
+            return f'{" and ".join(opened)} opened: the client is not under the test profile'
+    return None
+
+
 def check(run_dir, login='Login', registration='Registration', server_routed=False):
     """(verdict, clean, checked, fail items, notes): PASS, FAIL or NOT-COMPARABLE. The server-log item counts when
-    it has a hit, or when server_routed says the run's registration requests would have reached the test server."""
+    it has a hit, or when server_routed says the run's registration requests would have reached the test server and
+    the run shows it was under the test profile (test_profile_evidence): else NOT-COMPARABLE, since a clean log is then
+    no evidence. A hit is a FAIL either way."""
     logs, states = find(run_dir, 'testserver.log'), find(run_dir, 'state.jsonl')
     missing = [n for n, found in (('testserver.log', logs), ('state.jsonl', states)) if not found]
     if missing:
@@ -109,6 +136,11 @@ def check(run_dir, login='Login', registration='Registration', server_routed=Fal
     elif not server_routed:
         counted = 2
         notes.append('server-log=NOT-COMPARABLE')
+    else:
+        why = test_profile_evidence(run_dir)
+        if why:
+            return 'NOT-COMPARABLE', 0, 0, ['server-routed-unproven'], [f'--server-routed needs the test profile\'s evidence: {why}']
+        notes.append('server-log=routed')
     reg = next(((f, w) for f, ws in frames for w in ws if registration.lower() in w.lower()), None)
     if reg:
         fails.append('no-registration')

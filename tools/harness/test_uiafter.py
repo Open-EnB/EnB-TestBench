@@ -56,13 +56,13 @@ class CheckTest(Case):
         self.good()
         verdict, clean, checked, fails, notes = uiafter.check(self.run_dir, AFTER, no_window=['Login'])
         self.assertEqual((verdict, clean, checked, fails), ('PASS', 1, 1, []))
-        self.assertEqual(notes, ['after t=1000 (2 frames)'])
+        self.assertEqual(notes, ['after t=1000 (2 frames)', 'coverage: open-ended'])
 
     def test_login_screen_back_after_the_drop_fails(self):
         self.good(GOOD + frame(300, 4000, 'LoginInterface') + '\n')
         verdict, clean, _, fails, notes = uiafter.check(self.run_dir, AFTER, no_window=['login'])
         self.assertEqual((verdict, clean, fails), ('FAIL', 0, ['no-window:login']))
-        self.assertEqual(notes[1], 'frame 300: window LoginInterface')
+        self.assertEqual(notes[2], 'frame 300: window LoginInterface')
 
     def test_the_frame_at_the_line_counts(self):
         self.good(state(frame(1, 16), frame(2, 1000, 'LoginInterface')))
@@ -98,6 +98,49 @@ class CheckTest(Case):
         self.assertEqual(uiafter.check(self.run_dir, AFTER, no_window=['Login'])[0], 'PASS')
 
 
+class UntilTest(Case):
+    """L3: --until bounds the window and the state log must reach it; without it the coverage is open-ended."""
+
+    def test_window_is_bounded_and_covered(self):
+        # the login screen is back at ms 4000, after the sign-in line at t=3000 that --until names: not read
+        self.good(GOOD + frame(300, 4000, 'LoginInterface') + '\n')
+        verdict, clean, checked, fails, notes = uiafter.check(self.run_dir, AFTER, no_window=['Login'], until='auth#2 <- GET /AuthLogin')
+        self.assertEqual((verdict, clean, checked, fails), ('PASS', 1, 1, []))
+        self.assertEqual(notes, ['after t=1000 until t=3000 (1 frames)'])       # the frame at 3100 is past it too: only 1100 is in
+
+    def test_a_login_screen_inside_the_window_fails(self):
+        self.good(GOOD + frame(250, 2500, 'LoginInterface') + '\n')
+        verdict, _, _, fails, notes = uiafter.check(self.run_dir, AFTER, no_window=['Login'], until='auth#2 <- GET /AuthLogin')
+        self.assertEqual((verdict, fails), ('FAIL', ['no-window:Login']))
+        self.assertEqual(notes[1], 'frame 250: window LoginInterface')
+
+    def test_the_state_log_must_reach_the_until_line(self):
+        self.good(state(frame(1, 16), frame(70, 1100, 'LoadingInterface'), frame(80, 2900, 'LoadingInterface')))
+        verdict, _, _, fails, notes = uiafter.check(self.run_dir, AFTER, no_window=['Login'], until='auth#2 <- GET /AuthLogin')
+        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['state-log-ends-before-until']))
+        self.assertIn('t=3000', notes[0])
+        self.assertIn('2900', notes[0])
+        self.good(state(frame(1, 16), frame(70, 1100, 'LoadingInterface'), frame(80, 3000, 'LoadingInterface')))   # at the line: covered
+        self.assertEqual(uiafter.check(self.run_dir, AFTER, no_window=['Login'], until='auth#2 <- GET /AuthLogin')[0], 'PASS')
+
+    def test_until_must_be_a_later_line(self):
+        self.good()
+        verdict, _, _, fails, _ = uiafter.check(self.run_dir, AFTER, no_window=['Login'], until='no such line')
+        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['no-until-line']))
+        # a line before the --after line does not count (MASTER_JOIN is at t=1000 too, but before the drop line)
+        verdict, _, _, fails, _ = uiafter.check(self.run_dir, AFTER, no_window=['Login'], until='MASTER_JOIN \\(0x0035\\)')
+        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['no-until-line']))
+
+    def test_command_line(self):
+        self.good()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = uiafter.main(['check', self.run_dir, '--after', AFTER, '--until', 'auth#2 <- GET', '--no-window', 'Login'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), f'RES PASS 1/1 exit=0 fail=[] run={self.run_dir} after t=1000 until t=3000 (1 frames)')
+        self.assertNotIn('open-ended', out.getvalue())
+
+
 class CommandTest(Case):
     def run_cli(self, *args):
         out = io.StringIO()
@@ -108,7 +151,7 @@ class CommandTest(Case):
     def test_lines(self):
         self.good()
         self.assertEqual(self.run_cli('--after', AFTER, '--no-window', 'Login'),
-                         (0, [f'RES PASS 1/1 exit=0 fail=[] run={self.run_dir} after t=1000 (2 frames)']))
+                         (0, [f'RES PASS 1/1 exit=0 fail=[] run={self.run_dir} after t=1000 (2 frames) coverage: open-ended']))
         self.put('state.jsonl', GOOD + frame(300, 4000, 'LoginInterface') + '\n')
         rc, lines = self.run_cli('--after', AFTER, '--no-window', 'Login')
         self.assertEqual(rc, 1)

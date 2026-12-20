@@ -30,6 +30,7 @@ def frame(f, *windows):
     return json.dumps({'f': f, 'ms': f * 16, 'ui': {'windows': list(windows), 'focus': '', 'cursor': [0, 0]}})
 
 
+DETNET_OK = 'detnet: hooks installed\n'       # detnet.log as a client under the test profile leaves it: no ini opened
 STATE = '\n'.join([frame(1), frame(2, 'LoginInterface'), frame(3, 'LoginInterface', 'Gadget::Button')]) + '\n'
 
 
@@ -56,7 +57,8 @@ class CheckTest(Case):
         left out of the count and reported NOT COMPARABLE, unless the caller says the requests would reach it."""
         self.good()
         self.assertEqual(noregistration.check(self.run_dir), ('PASS', 2, 2, [], ['server-log=NOT-COMPARABLE']))
-        self.assertEqual(noregistration.check(self.run_dir, server_routed=True), ('PASS', 3, 3, [], []))
+        self.put('detnet.log', DETNET_OK)
+        self.assertEqual(noregistration.check(self.run_dir, server_routed=True), ('PASS', 3, 3, [], ['server-log=routed']))
 
     def test_other_account_server_routes_fail(self):
         self.put('state.jsonl', STATE)
@@ -118,6 +120,51 @@ class CheckTest(Case):
         self.assertEqual(noregistration.check(self.run_dir)[0], 'FAIL')
 
 
+class ServerRoutedTest(Case):
+    """L2: --server-routed counts a clean server log only for a run that shows it was under the test profile (readonly.py's
+    check, #108): detnet.log is evidence and neither network.ini nor auth.ini was opened."""
+
+    def check(self, **kw):
+        return noregistration.check(self.run_dir, server_routed=True, **kw)
+
+    def test_no_detnet_log_is_not_comparable(self):
+        self.good()
+        verdict, clean, checked, fails, notes = self.check()
+        self.assertEqual((verdict, clean, checked, fails), ('NOT-COMPARABLE', 0, 0, ['server-routed-unproven']))
+        self.assertIn('no detnet.log in the run', notes[0])
+
+    def test_detnet_log_that_cannot_show_an_absence(self):
+        self.good()
+        for text, why in (('', 'detnet.log empty'), ('something else\n', 'lacks "detnet: hooks installed"'),
+                          (DETNET_OK + 'detnet: the ini files are read as they are\n', 'lacks the file imports')):
+            self.put('detnet.log', text)
+            verdict, _, _, fails, notes = self.check()
+            self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['server-routed-unproven']), text)
+            self.assertIn(why, notes[0])
+
+    def test_an_opened_ini_means_the_client_is_not_under_the_profile(self):
+        self.good()
+        self.put('detnet.log', DETNET_OK + 'C:\\x\\network.ini: served from memory with\n')
+        verdict, _, _, fails, notes = self.check()
+        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['server-routed-unproven']))
+        self.assertIn('network.ini opened', notes[0])
+        self.put('detnet.log', DETNET_OK)                      # opened per the proxy's own log, not detnet's
+        self.put('events.log', 'load: C:\\x\\ini\\auth.ini = ok\n')
+        self.assertIn('auth.ini opened', self.check()[4][0])
+
+    def test_a_hit_fails_with_or_without_the_evidence(self):
+        self.put('state.jsonl', STATE)
+        self.put('testserver.log', SERVER_LOG + 't=20 #9 auth#4 <- POST /Register\n')
+        self.assertEqual(self.check()[:4], ('FAIL', 2, 3, ['server-log']))          # no detnet.log: a hit still fails
+        self.put('detnet.log', DETNET_OK)
+        self.assertEqual(self.check()[:4], ('FAIL', 2, 3, ['server-log']))
+
+    def test_the_flag_changes_nothing_without_it(self):
+        self.good()
+        self.put('detnet.log', 'C:\\x\\auth.ini opened\n')
+        self.assertEqual(noregistration.check(self.run_dir)[:3], ('PASS', 2, 2))
+
+
 class CommandTest(Case):
     def run_cli(self, *args):
         out = io.StringIO()
@@ -128,7 +175,8 @@ class CommandTest(Case):
     def test_lines(self):
         self.good()
         self.assertEqual(self.run_cli(), (0, [f'RES PASS 2/2 exit=0 fail=[] run={self.run_dir} server-log=NOT-COMPARABLE']))
-        self.assertEqual(self.run_cli('--server-routed'), (0, [f'RES PASS 3/3 exit=0 fail=[] run={self.run_dir}']))
+        self.put('detnet.log', DETNET_OK)
+        self.assertEqual(self.run_cli('--server-routed'), (0, [f'RES PASS 3/3 exit=0 fail=[] run={self.run_dir} server-log=routed']))
         self.put('testserver.log', SERVER_LOG + 't=20 #9 auth#4 <- POST /Register\n')
         rc, lines = self.run_cli()
         self.assertEqual(rc, 1)
