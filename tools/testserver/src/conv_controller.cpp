@@ -1,5 +1,6 @@
 #include "conv_controller.h"
 
+#include "playback.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
 #include "packets/world_packets.h"
@@ -42,6 +43,7 @@ void ConversationController::on_packet(CordPeer &peer, std::uint16_t opcode, std
             login_time_.assign(payload.begin() + 64, payload.begin() + 68);
         }
         login_at_ = clock_.now_ms();
+        clock_given_ = false;
         pending_.clear(); // a new sector connection: what the last one still owed is not sent
         const auto out = script_.begin_session(payload);
         if (out.kind == ConversationScript::Outcome::Kind::no_session) {
@@ -67,6 +69,7 @@ void ConversationController::on_packet(CordPeer &peer, std::uint16_t opcode, std
             time.client_sent = request.value ? request.value->time_sent : 0;
             time.server_received = time.server_sent = world_clock();
             sector_.send(peer, time, "(server clock " + std::to_string(time.server_sent) + ")");
+            clock_given_ = true;
         } else if (opcode == conv_op::logoff_request) {
             sector_.send(peer, enb::LogoffConfirmationPacket{}, "(the client logs off)");
         }
@@ -135,7 +138,18 @@ void ConversationController::tick() {
             std::copy(login_time_.begin(), login_time_.end(), payload.begin());
             what = "(recorded, the client's LOGIN time echoed)";
         }
+        // only an ADV that follows a CLIENT_SET_TIME the client has been sent (in send order) is on that clock: one
+        // queued before it (the entry's) goes as recorded
+        if (rebase_adv_ && clock_given_ &&
+            p.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::advanced_positional_update) &&
+            script_.recorded_server_clock()) {
+            // the game clock as REQUEST_TIME answers it, at the moment the reply was due
+            set_adv_time_stamp(payload, *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_));
+        }
         sector_.send_frame(*peer, p.message->opcode, payload, what);
+        if (p.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::set_client_time)) {
+            clock_given_ = true;
+        }
     }
 }
 } // namespace testserver

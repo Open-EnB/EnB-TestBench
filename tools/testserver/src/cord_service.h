@@ -77,6 +77,12 @@ public:
     }
 
     Handler on_packet;
+    // [Log] Datagrams=1: called once for every datagram the run's client sent this service and that was read: its
+    // size, whether it was a data datagram that carried no complete packet (an ack, or a part of a larger packet) and
+    // the opcodes of the packets it completed, in order. Unset: nothing is recorded.
+    using DatagramHandler = std::function<void(const std::string &service, std::size_t size, bool ack_only,
+                                               const std::vector<std::uint16_t> &opcodes)>;
+    DatagramHandler on_datagram;
     std::function<void(CordPeer &)> on_closed;
     void set_prefix(std::string prefix) { prefix_ = std::move(prefix); }
     // datagrams from anyone but the run's client are dropped before they are counted or answered (#47)
@@ -107,6 +113,7 @@ private:
     SOCKET data_ = INVALID_SOCKET;
     std::map<std::uint64_t, std::unique_ptr<CordPeer>> peers_; // by client address << 32 | port << 16 | session
     int count_ = 0;
+    std::vector<std::uint16_t> read_ops_; // the opcodes read_messages took since receive() cleared it
     std::uint64_t last_pump_ = 0;
 };
 } // namespace testserver

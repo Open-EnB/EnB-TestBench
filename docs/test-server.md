@@ -1078,4 +1078,76 @@ Retired from the old store (`Open-EnB/baselines`, real clock): sp_combat, sp_lan
 ui_charname now have `--det` runs. What still needs it: sb_buysell, sb_jobs_accept and sb_vendor (the station's two
 avatars' skin order, item 1, builder leaks' #37); the old store's `station` set holds them.
 
+## 13. Two opt-in options for motion measurements (2026-12-19)
 
+Both are off by default. With them off the server's every output is what it was (the self-test compares the server
+log with and without the keys, and with each key set to 0); a stored run does not change.
+
+### `[Replay] RebaseAdvTime=1`: the replayed ADVANCED_POSITIONAL_UPDATEs on the client's game clock
+
+**The problem.** The playback rebases CLIENT_SET_TIME's client field onto the client's clock and keeps the recorded
+server clock (section 8), but it sends every other message as recorded. An ADVANCED_POSITIONAL_UPDATE's `TimeStamp`
+(payload bytes 6-9: the flags u16, GameID i32, then TimeStamp u32) is on the recording's own stamp clock, about 10.4 s
+behind the server clock the recording's CLIENT_SET_TIME gave (and the replay gives the client). The client takes each
+update as old.
+
+**The option.** The key is read from the scenario's `[Replay]` section, so one place covers `--testserver replay` and
+`--testserver live/NAME` (a live scenario is a base scenario plus a conversation). Each ADV's TimeStamp is rewritten to
+the game clock the client was given, **at the message's recorded moment**:
+
+- replay: the recording's server clock from its CLIENT_SET_TIME (bytes 8-11, kept as recorded) plus the recorded time
+  of the ADV after that message. This is the clock REQUEST_TIME's answers show at that moment. An ADV before the
+  recording's first CLIENT_SET_TIME is sent as recorded.
+- live conversation: the recorded server clock (`ConversationScript::recorded_server_clock`) plus the virtual ms since
+  the client's LOGIN at the moment the reply was due, the clock `world_clock()` answers REQUEST_TIME with. Only an ADV
+  sent after a CLIENT_SET_TIME (or a scripted REQUEST_TIME answer) has gone to the client since its LOGIN, in send
+  order, is re-based; one queued before it, as the entry's are, goes as recorded. No recorded clock: as recorded.
+
+**Why not "the recording's own offset" or "the clock now".** Keeping the offset the recording had between its
+CLIENT_SET_TIME and the ADV reproduces the 10.4 s lag (the recorded stamps are that far behind in the recording
+too). The clock at the moment the message is due, not the tick that sends it, keeps the stamp the same in runs whose
+ticks fall differently, and equals the server's game time at send when the playback is on schedule.
+
+**Log.** One note line in testserver.log at startup (`note: [Replay] RebaseAdvTime=1: ...`); none without the option.
+Self-test: `run.py selftest --playback` (a synthetic recording whose session 2 has CLIENT_SET_TIME 9000 and an ADV
+stamped 1000 at 10 ms: 1000 without the option or with it 0, 9010 with it) and `--conv-adv` (the live fixture
+`tools/testserver/scenarios/conv_adv.conv`: an ADV, CLIENT_SET_TIME 5000, an ADV, START, an ADV 5 ms later; on: 1000,
+5000, 5005; off: 1000 three times). Off equals origin/main: `selftest --playback --baseline-exe PATH` (PATH: a
+`testserver.exe` built from origin/main's tools/testserver, its `testserver_selftest.exe` beside it) runs the self-test
+scenario and the synthetic playback against both builds and compares every message of the two logs, payloads in hex.
+
+### `[Log] Datagrams=1` and `tools/testserver/datagrams.py join RUN`: when the client sent each datagram
+
+**datagrams.log** (beside testserver.log, only with the option) has a line for each datagram the server read from the
+run's client on the game's UDP sockets (the master's and the sector's, handshake datagrams and acks included; a
+datagram from another process, refused by the client guard, is not read and not listed):
+
+```
+t=<virtual ms read> cum=<every game-socket byte read so far, this datagram's included, and those counted lost> lost=<bytes counted lost so far> size=<bytes> ack=<0|1> svc=<master|sector> ops=<opcodes in order, or ->
+```
+
+`ack=1`: a data datagram from which no complete packet came out, so an ack or keep-alive, but also a part of a packet
+larger than one datagram until its last part arrives (the packet's opcode is then on that last datagram). A handshake
+datagram is `ack=0` and has no opcodes. `cum` is the byte count the det gate's rows use (below). When a sync gives up on
+bytes that never came (`sync_short`: the answer says so in the server log), they are counted into `cum` from then on
+(`lost=` is their total), so `cum` stays on the basis of the gate's SENT.
+
+**The send time** is known only to the gate. `detnet_gate.txt` has a row `FRAMES T SENT ANSWER` for each sync that
+moved bytes (section 9): SENT is every byte the client had sent on all its sockets (TCP included) when it synced at
+virtual ms T. The server reads exactly SENT bytes before it answers a sync (`in=` in the answer), so a datagram's
+`cum` falls in one sync's interval: the first row with SENT >= `cum`. Its T is the datagram's `sent_ms`: the client
+sent it after the row before's T and at or before this one, and the gate saw it at T (the server reads it then, so
+`read_ms` equals `sent_ms` under `--pace gate`; under `--pace manual` or `wall` there is no gate file).
+
+`python tools/testserver/datagrams.py join RUN` reads RUN/datagrams.log and RUN/detnet_gate.txt and writes
+RUN/datagrams.txt: `sent_ms read_ms size ack_only opcodes` (a header line, then one line per datagram, opcodes as
+decimal numbers separated by commas). It prints `datagrams.txt: N datagram(s), M matched, UNMATCHED K`; a datagram
+beyond the last gate row, or all of them without detnet_gate.txt, get `-` for sent_ms and are counted in K. Lines of
+datagrams.log that are no datagram lines are left out and counted apart. The exit code is 0 either way: the count is
+the verdict. A datagram read after bytes were counted lost (`lost=` above 0) is matched, but the match may be one row
+early or late if a lost datagram turns up after all: its `sent_ms` is marked `~` (`250~`) and the summary adds
+`UNCERTAIN K`.
+
+Tests: `tools/test_datagrams.py` (the join, with fixture files); `run.py selftest` and `selftest --python` (no file
+without the option, a valid one with it, the server log unchanged); `selftest --playback` (the datagram file the same
+in two runs).

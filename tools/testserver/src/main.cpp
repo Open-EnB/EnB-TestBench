@@ -329,6 +329,9 @@ public:
         };
         master_.set_guard(&guard_);
         sector_.set_guard(&guard_);
+        if (scenario_.log_datagrams) {
+            open_datagram_log();
+        }
         sector_.on_closed = [this](CordPeer &peer) {
             if (conv_) {
                 conv_->on_peer_closed(peer);
@@ -356,6 +359,7 @@ public:
         conv_script_.set_lookahead(static_cast<std::size_t>(std::max(0, scenario_.lookahead)));
         set_opcode_names(conv_script_.names());
         conv_.emplace(clock_, log_, sector_, conv_script_);
+        conv_->set_rebase_adv_time(scenario_.rebase_adv_time);
         if (conv_script_.has_global()) {
             // the recording's login connections answer the global side (character creation's name checks and
             // results, docs/test-server.md section 12); without them the global side is the script below
@@ -374,7 +378,41 @@ public:
     [[nodiscard]] std::size_t conversation_sessions() const { return conv_ ? conv_script_.sessions().size() : 0; }
     [[nodiscard]] bool conversation_global() const { return global_recorded_; }
 
+    // [Log] Datagrams=1: datagrams.log beside the server log, one line per client datagram read on the game's UDP
+    // sockets: "t=<virtual ms read> cum=<every game-socket byte read so far, this datagram's included, and those a short
+    // sync counted lost: the N the detnet gate's rows carry> lost=<the bytes counted lost so far> size=<bytes> ack=<0|1> svc=<master|sector> ops=<opcodes in order, or ->".
+    // datagrams.py join RUN adds the send time from detnet_gate.txt.
+    void open_datagram_log() {
+        std::string path = "datagrams.log";
+        const auto slash = options_.log.find_last_of("/\\");
+        if (slash != std::string::npos) {
+            path = options_.log.substr(0, slash + 1) + path;
+        }
+        dgram_file_ = std::fopen(path.c_str(), "wb");
+        if (!dgram_file_) {
+            return;
+        }
+        const auto handler = [this](const std::string &service, std::size_t size, bool ack_only,
+                                    const std::vector<std::uint16_t> &opcodes) {
+            std::string ops;
+            for (const auto op : opcodes) {
+                ops += (ops.empty() ? "" : ",") + std::to_string(op);
+            }
+            // cum: the bytes read plus those a short sync counted lost (lost_), the basis of the gate's SENT
+            std::fprintf(dgram_file_, "t=%llu cum=%llu lost=%llu size=%zu ack=%d svc=%s ops=%s\n",
+                         static_cast<unsigned long long>(clock_.now_ms()),
+                         static_cast<unsigned long long>(received() + lost_), static_cast<unsigned long long>(lost_),
+                         size, ack_only ? 1 : 0, service.c_str(), ops.empty() ? "-" : ops.c_str());
+            std::fflush(dgram_file_);
+        };
+        master_.on_datagram = handler;
+        sector_.on_datagram = handler;
+    }
+
     ~Server() {
+        if (dgram_file_) {
+            std::fclose(dgram_file_);
+        }
         close_socket(auth_);
         close_socket(global_);
         close_socket(control_);
@@ -1338,6 +1376,7 @@ private:
     int auth_count_ = 0;
     int global_count_ = 0;
     bool quit_ = false;
+    std::FILE *dgram_file_ = nullptr;
 };
 
 std::optional<enb::BigUint> hex_number(const std::string &text) {
@@ -1478,6 +1517,10 @@ int run(int argc, char **argv) {
         std::ofstream ready(o.ready, std::ios::binary);
         ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port
               << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\nworld=" << server.world_.size() << "\ncontrol_port=" << o.control_port << "\n";
+    }
+    if (scenario->rebase_adv_time) {
+        log.event("server", "note: [Replay] RebaseAdvTime=1: each replayed ADVANCED_POSITIONAL_UPDATE's TimeStamp is "
+                            "put on the game clock the client was given (CLIENT_SET_TIME), at the message's recorded moment");
     }
     std::printf("testserver listening on %s\n", where.c_str());
     std::fflush(stdout);

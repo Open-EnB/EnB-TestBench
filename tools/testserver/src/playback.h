@@ -51,6 +51,18 @@ private:
     [[nodiscard]] std::size_t count_messages() const;
 };
 
+// The TimeStamp of an ADVANCED_POSITIONAL_UPDATE's payload (flags u16, GameID i32, TimeStamp u32, ...): false when the
+// payload is too short to hold it. [Replay] RebaseAdvTime=1 writes the game clock there (docs/test-server.md).
+inline bool set_adv_time_stamp(std::vector<std::uint8_t> &payload, std::uint32_t time_stamp) {
+    if (payload.size() < 10) {
+        return false;
+    }
+    for (int i = 0; i < 4; ++i) {
+        payload[6 + i] = static_cast<std::uint8_t>(time_stamp >> (8 * i));
+    }
+    return true;
+}
+
 // Loads header + message counts (lazy) or full messages from a .replay file made by replay_from_trace.py.
 [[nodiscard]] std::optional<RecordingEntry> load_recording(int id, const std::string &path, std::string &error,
                                                            bool load_messages = true);

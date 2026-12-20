@@ -137,7 +137,11 @@ void CordService::receive(SOCKET s, bool handshake) {
             continue;
         }
         received_bytes += static_cast<std::uint64_t>(got);
+        read_ops_.clear();
         if (!session) {
+            if (on_datagram) {
+                on_datagram(name_, datagram.size(), false, read_ops_);
+            }
             continue;
         }
         if (unknown) {
@@ -150,6 +154,9 @@ void CordService::receive(SOCKET s, bool handshake) {
                 }
                 log_.event(name_, std::string("a datagram from a client port with no session") +
                                       (reply ? ": GO_AWAY sent" : ": ignored"));
+                if (on_datagram) {
+                    on_datagram(name_, datagram.size(), false, read_ops_);
+                }
                 continue;
             }
             // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
@@ -162,6 +169,9 @@ void CordService::receive(SOCKET s, bool handshake) {
             peer->conn = enb::CordConnection::server(hs, config, clock_, *peer);
             if (!peer->conn) {
                 log_.event(name_, "no CORD connection could be made");
+                if (on_datagram) {
+                    on_datagram(name_, datagram.size(), false, read_ops_);
+                }
                 continue;
             }
             log_.event(peer->name_, "a client: waiting for its handshake");
@@ -181,6 +191,9 @@ void CordService::receive(SOCKET s, bool handshake) {
                          peer.handshake_bytes);
         }
         read_messages(peer);
+        if (on_datagram) {
+            on_datagram(name_, datagram.size(), !handshake && read_ops_.empty(), read_ops_);
+        }
     }
 }
 
@@ -197,6 +210,7 @@ void CordService::read_messages(CordPeer &peer) {
             const auto payload = rest.subspan(enb::packet_header_size, header->size - enb::packet_header_size);
             log_.message(peer.name_, "<-", log_.label(header->opcode, payload.size()) + " on channel " +
                                                std::to_string(message->channel), payload);
+            read_ops_.push_back(header->opcode);
             if (on_packet) {
                 on_packet(peer, header->opcode, payload);
             }

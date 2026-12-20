@@ -23,6 +23,8 @@ public:
     void on_packet(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload);
     void on_peer_closed(CordPeer &peer);
     void tick();
+    // [Replay] RebaseAdvTime=1: each recorded ADVANCED_POSITIONAL_UPDATE gets the game clock REQUEST_TIME answers with
+    void set_rebase_adv_time(bool on) { rebase_adv_ = on; }
 
 private:
     struct Pending {
@@ -45,5 +47,7 @@ private:
     std::uint64_t order_ = 0;
     std::vector<std::uint8_t> login_time_; // the client's LOGIN time_sent (its 4 bytes after the ticket)
     std::uint64_t login_at_ = 0;
+    bool rebase_adv_ = false;
+    bool clock_given_ = false; // a CLIENT_SET_TIME has been sent to the client since its LOGIN (send order)
 };
 } // namespace testserver
