@@ -1,19 +1,24 @@
-# Calibrated 2026-12-20 on retail 249f8524 and EnB-Next b3-83a8804e8 (.work/g3/dropretail, .work/g3/a0203): both clients
-# behave the same here, step for step in testserver.log.
+# AUTH-02, the master connection. The server (drop_master_join.ini: [Drop] Connection=master, Opcode=53, When=before) closes
+# the master connection on the client's first MASTER_JOIN without sending CLIENT_REDIRECT.
+# Recorded behaviour (2026-12-20, retail 249f8524 and EnB-Next b3-83a8804e8, identical step for step in testserver.log;
+# .work/g3/dropretail, drop5): the client re-makes the master connection at once (master#2), sends MASTER_JOIN again, gets
+# CLIENT_REDIRECT and connects to the sector, with no new sign-in and no new global connection. The probe asserts that
+# sequence, then holds 30 s (alive) with no sign-in and no global#2. A sector dropped DURING PLAY (tsk_game.cpp: a new login
+# task from memory) is not this drop point; it needs a world-serving scenario and is a later item.
+# Run it with the test server scenario drop_master_join, WITHOUT --det (plain e2e run): charselect_two serves no world, and
+# under the virtual clock the stalled sector entry keeps the session from ending. Not in any default set (a `_` probe).
+
 name: AUTH-02 a dropped master connection: as retail: the master connection is re-made and MASTER_JOIN sent again, no new sign-in
 # AUTH-02, the master connection. The server (drop_master_join.ini: [Drop] Connection=master, Opcode=53, When=before) closes
 # the master connection on the client's first MASTER_JOIN without sending CLIENT_REDIRECT. Expected, as retail does it and
 # EnB-Next's client unchanged: a dropped master connection starts a new login task (retail LoginTaskClass(1)) with the account
-# name and password kept in memory: a second sign-in and global connection (global#2) and avatar list, with no typing.
 # Run it with the test server scenario drop_master_join (e2e's --testserver) against the client the checks are for.
 #
 # Not in any default set (a `_` probe, run only when named; baseline.py's DET_SERVERS does not list it). The assertions are
 # the test server's log lines and the client's observable behaviour only. CALIBRATE ON RETAIL before it is relied on: the
-# second sign-in's request line and the login screen's absence below are the expected behaviour, not yet observed.
 # The login screen's absence is the state log's (ui.windows), checked after the run, not a step (the scenario language
 # cannot read it): with ENB_STATE_LOG=1-100000 and the virtual clock, then
 #   python tools/harness/uiafter.py check RUN_DIR --after 'master#1 -- drop: closed by the server at client message 1st MASTER_JOIN' --until 'AuthLogin password=\(not logged\)' --no-window Login
-# (--until: the second sign-in's request, the window the login screen's absence is claimed for; the state log must reach it)
 timeout: 300
 include _login_ts
 click gadget select.slot0
@@ -22,15 +27,11 @@ wait-quiet proxy 1.0 within 20
 click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
 wait-event antprox 'master#1 <- MASTER_JOIN' within 60
 wait-event antprox 'master#1 -- drop: closed by the server at client message 1st MASTER_JOIN' within 30
-# the new login task, with nothing typed: a second global connection signs in and gets the avatar list again
-# the second sign-in's request: the new login task sends the account name and a password from memory (the log shows the
-# keys, the password redacted), after the drop (the wait starts at the last input step: the first sign-in is before it)
 expect-no antprox 'auth#\d+ <- (?:GET|POST) \S*AuthLogin'
 wait-event antprox 'master#2 -- reconnect after the drop: accepted' within 30
 wait-event antprox 'master#2 <- MASTER_JOIN' within 30
 wait-event antprox 'master#2 -> CLIENT_REDIRECT' within 30
 wait-event antprox 'sector#1 -- a client' within 30
 expect-no CRASH
-# charselect_two serves no world: the sector entry the client goes on to never completes (under --det it stops presenting
-# frames there), so the probe ends at the sector connection. Run it WITHOUT --det (plain e2e run): under the virtual clock
-# the stalled sector entry keeps the session from ending (scenario timeout) after every assertion has matched.
+expect-no antprox 'global#2'
+alive 30
