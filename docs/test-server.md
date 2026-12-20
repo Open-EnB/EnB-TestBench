@@ -194,11 +194,13 @@ connection from that process only, by the owner of the loopback port in the syst
   `[AuthLogin] Answer=` applies to `GET /AuthLogin` and `POST <base>/AuthLogin` alike; without it nothing changes
   (the reply bytes and log lines are the same as before). Values: `valid_false` (200, `Valid=FALSE`);
   `valid_false_code` (that, then `Code=<[AuthLogin] Code, default 1>` and `Message=<[AuthLogin] Message, default
-  "Login failed">`); `http500` (500, empty body); `no_valid` (200, body `Ticket=x`, no `Valid` key); `refuse` (the auth
+  "Login failed">`); `valid_false_reason` (200, body lines `Valid=FALSE`, `reasoncode=<[AuthLogin] ReasonCode,
+  default 3>`, `reasontext=<ReasonText, default "Account suspended">` and `reasonurl=<ReasonUrl, default
+  "https://example.invalid/help">`, in that order, each ending `\r\n`; scenario `auth_valid_false_reason.ini`); `http500` (500, empty body); `no_valid` (200, body `Ticket=x`, no `Valid` key); `refuse` (the auth
   port is not listened on: the connect is refused; the other listeners start as usual); `hang` (the request is read,
   never answered, the connection kept open; when the client closes it the log says `closed by the client after N ms
   of the server's clock, unanswered`, N on the server's clock: real time under `--pace wall`); `redirect302` (302,
-  `Location: <[AuthLogin] Location, default /elsewhere/AuthLogin>`, empty body). `[Log] RawAuthRequest=1` logs, for
+  `Location: <[AuthLogin] Location, default /elsewhere/AuthLogin>`, empty body). Probes: `tools/harness/e2e/auth_probe.scn` (one shot after 60 s) and `auth_probe_timed.scn` (shots `auth_3s`, `auth_10s`, `auth_60s` at about 3, 10 and 60 s after the login click); both click the username field, wait 1 s and empty it with 8 backspaces before typing, because the settings' prefilled `admin` was sent in 6 of 7 retail runs instead of the typed `tester` (cause not confirmed; the fix is unverified on retail). `[Log] RawAuthRequest=1` logs, for
   `/AuthLogin` requests, `raw request line:` (as received, the query's items in their order and spelling), one `raw
   header:` per header (arrival order, original case, the User-Agent as is) and `raw body keys:` (a POST's names, in
   order, as spelled). The value of `password`, `lkey` and `ticket` (name percent-decoded, any case) is `(not logged)`

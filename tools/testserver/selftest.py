@@ -251,6 +251,8 @@ AUTH_ANSWERS = {
     'raw': (b'HTTP/1.1 200 ', b'Valid=TRUE\r\nTicket=testbench-1\r\n'),   # auth_raw.ini: no fault answer
     'valid_false': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\n'),
     'valid_false_code': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\nCode=3\r\nMessage=Account suspended\r\n'),
+    'valid_false_reason': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\nreasoncode=3\r\nreasontext=Account suspended\r\n'
+                           b'reasonurl=https://example.invalid/help\r\n'),
     'http500': (b'HTTP/1.1 500 ', b''),
     'no_valid': (b'HTTP/1.1 200 ', b'Ticket=x\r\n'),
     'redirect302': (b'HTTP/1.1 302 ', b''),

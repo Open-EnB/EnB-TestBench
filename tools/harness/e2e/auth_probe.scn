@@ -2,7 +2,7 @@
 # tools/testserver/scenarios/auth_*.ini, docs/test-server.md section 4). Types the test account's name and password
 # on the login screen, presses login, waits for the client's reaction and takes one shot. One run per answer:
 #   python tools/harness/e2e.py --retail --testserver auth_<answer> --instance auth run auth_probe
-# with <answer> one of valid_false, valid_false_code, http500, no_valid, refuse, hang, redirect302.
+# with <answer> one of valid_false, valid_false_code, valid_false_reason, http500, no_valid, refuse, hang, redirect302.
 # No pass condition and no expected-fail: each answer fails differently, so the run only records (expected-fail
 # would be XPASS, a failed run, for an answer that ends cleanly). The text retail shows is in the run folder:
 # d3d8shot.log's 'MessageBoxA(...) from authlogin.dll' / 'MessageBoxW' / 'DialogBoxParamA' lines (the proxy answers
@@ -18,6 +18,17 @@ wait-event msg 'Server initialized & ready to go' within 60
 click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
 wait-quiet proxy 0.5 within 20
 click gadget login.username
+# the settings prefill the field (admin): 6 of 7 retail runs sent it, the typed name never landed. Let the click
+# focus the field, then empty it (extra backspaces on an empty field do nothing) before typing
+alive 1
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
 text tester
 click gadget login.password
 text secret
