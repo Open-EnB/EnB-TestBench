@@ -242,5 +242,25 @@ class InstallHeld(Base):
                 self.assertTrue(any('reference-exact' in line for line in lines))
 
 
+    def test_reference_exact_server_stamp_claims_no_sources(self):
+        # a legacy held record whose sources are tree A's: installed reference-exact, the stamp must not carry them,
+        # so going back to tree A cannot make the server current
+        write(os.path.join(self.folder, 'testserver.exe'), b'held server')
+        ts = builds.sha256_file(os.path.join(self.folder, 'testserver.exe'))
+        write(os.path.join(self.folder, 'SHA256SUMS'), f'{ts} *testserver.exe\n'.encode())
+        write(os.path.join(self.folder, 'builds.json'), json.dumps({'testserver': {
+            'sha256': ts, 'sources_sha256': 'a' * 64, 'enb_next': 'ca'}}).encode())
+        stamp = self.t('st.json')
+        builds.install_held(self.folder, only={'testserver'}, root=self.root,
+                            tgts={'testserver': self.tgts['testserver']}, stamp=stamp,
+                            tree={'testserver': {'sources_sha256': 'b' * 64, 'enb_next': 'cb'}},
+                            reference='ref1', manifests=[('r1', {'testserver': ts})])
+        with open(stamp, encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertIsNone(data['sources_sha256'])
+        self.assertIsNone(data['enb_next'])
+        self.assertEqual(data['reference_exact'], 'ref1')
+        self.assertEqual(data['exe_sha256'], ts)
+
 if __name__ == '__main__':
     unittest.main()

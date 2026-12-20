@@ -413,9 +413,10 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None,
                 os.remove(copy)
         if sources is None:
             os.makedirs(os.path.dirname(stamp), exist_ok=True)
+            # a reference-exact server claims no sources at all: a held record's sources may be the holding tree's
+            # (folders held before sources_current existed), so carrying them over could make it current later
             built = tree['testserver'] if exact is None else {
-                'sources_sha256': None if exact.get('sources_sha256') == tree['testserver']['sources_sha256']
-                else exact.get('sources_sha256'), 'enb_next': exact.get('enb_next')}
+                'sources_sha256': None, 'enb_next': None, 'reference_exact': reference}
             with open(stamp, 'w', encoding='utf-8', newline='\n') as f:
                 json.dump(dict(built, exe_sha256=sha256_file(path)), f, indent=1)
         lines.append(f'{key}: installed {sha256_file(path)[:16]} from {folder}')
