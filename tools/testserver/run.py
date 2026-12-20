@@ -259,7 +259,12 @@ def control(ready, line):
     import socket
     with socket.create_connection((ready['address'], int(ready['control_port'])), timeout=5) as s:
         s.sendall(line.encode() + b'\n')
-        return s.recv(100).decode().strip()
+        try:
+            return s.recv(100).decode().strip()
+        except ConnectionResetError:
+            if line == 'quit':  # the server exits without answering: a reset is its answer
+                return ''
+            raise
 
 
 def cmd_build(_a):
@@ -336,6 +341,19 @@ def make_synthetic_playback_scenario():
     return scn_path
 
 
+def oversize_serverinfo_check():
+    """A [ServerInfo] whose reply would pass 16 KiB (server interface 0.1, section 1) is a startup error."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, 'serverinfo_oversize.ini')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('[Scenario]\nName=oversize\n\n[ServerInfo]\nAnswer=1\nPanel.HELP=' + 'a' * 16400 + '\n')
+    r = subprocess.run([EXE, '--scenario', path, '--key', KEY], capture_output=True, text=True, timeout=30)
+    ok = r.returncode != 0 and 'over 16384' in r.stderr
+    print(('ok   ' if ok else 'FAIL: ') + 'oversized ServerInfo: the server refuses to start')
+    return 0 if ok else 1
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
@@ -344,7 +362,7 @@ def cmd_selftest(a):
         for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
             rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
             rc = rc or rc2
-        return rc
+        return rc or oversize_serverinfo_check()
     scenario = make_synthetic_playback_scenario() if a.playback else a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
     rc1, out1 = selftest_once(scenario, playback=a.playback)

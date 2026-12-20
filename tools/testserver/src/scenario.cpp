@@ -180,6 +180,14 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             }
         }
     }
+    std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
+    for (const auto &[k, v] : s.server_info) {
+        info_size += k.size() + 1 + v.size() + 2;
+    }
+    if (info_size > 16384) {
+        error = "ServerInfo: the reply would be " + std::to_string(info_size) + " bytes, over 16384";
+        return std::nullopt;
+    }
     s.version_status = ini.get_int("Global", "VersionStatus", 0);
     s.create_sector = ini.get_int("Create", "Sector", 0);
     s.create_sector_name = ini.get_string("Create", "SectorName");
