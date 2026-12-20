@@ -44,8 +44,8 @@ sys.path.insert(0, HERE)
 
 TESTSERVER_STAMP = os.path.join(TESTSERVER, 'build', 'testserver.sources.json')
 CONTRACT_DOC = os.path.join(ROOT, 'docs', 'client-contract.md')
-CONTRACT_VERSION = '1.5'
-CONTRACT_TAG = 'contract-v1.5'
+CONTRACT_VERSION = '1.6'
+CONTRACT_TAG = 'contract-v1.6'
 
 
 def sha256_file(path):
