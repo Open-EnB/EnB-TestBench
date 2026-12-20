@@ -17,7 +17,7 @@ click gadget login.ok
 # the request reaches the server
 wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
 # the client's reaction: rejected with the server's message
-wait-event msg 'EATicket failure: Account suspended' within 90
+wait-event msg 'EATicket failure: Account suspended 3  tsk_login\.cpp' within 90
 wait-quiet proxy 1.0 within 30
 expect-no CRASH
 shot auth_valid_false_code_box

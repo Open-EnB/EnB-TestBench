@@ -17,7 +17,7 @@ click gadget login.ok
 # the request reaches the server
 wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
 # the client's reaction: timeout
-wait-event msg 'EATicket failure: The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\)' within 90
+wait-event msg 'EATicket failure: The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\) 0  tsk_login\.cpp' within 90
 wait-quiet proxy 1.0 within 30
 expect-no CRASH
 shot auth_hang_box
@@ -28,6 +28,6 @@ click gadget dialog.ok
 wait-quiet proxy 0.5 within 10
 click gadget login.ok
 wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
-wait-event msg 'EATicket failure: The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\)' within 90
+wait-event msg 'EATicket failure: The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\) 0  tsk_login\.cpp' within 90
 wait-quiet proxy 1.0 within 30
 shot auth_hang_again

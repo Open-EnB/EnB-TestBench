@@ -17,7 +17,7 @@ click gadget login.ok
 # the request reaches the server
 wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
 # the client's reaction: rejected without a message
-wait-event msg 'EATicket failure: The account name or password was not accepted\.' within 90
+wait-event msg 'EATicket failure: The account name or password was not accepted\. 0  tsk_login\.cpp' within 90
 wait-quiet proxy 1.0 within 30
 expect-no CRASH
 shot auth_valid_false_box
