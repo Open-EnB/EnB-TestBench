@@ -174,8 +174,8 @@ def resolve(key, environ=None, root=ROOT):
         d = resolve('antprox_dir', environ, root)[0]
         if os.path.isdir(d):
             return os.path.join(d, DIR_EXES[key]), 'default (antprox_dir)'
-        if key == 'antreplay':          # the store's path, wherever baselines points
-            v = os.path.join(d, DIR_EXES[key])
+        if key == 'antreplay':          # the store's path, wherever baselines points (not a missing antprox_dir)
+            v = os.path.join(resolve('baselines', environ, root)[0], 'tools', 'antprox', DIR_EXES[key])
         return v, 'default: no antprox_dir folder, the fallback'
     return v, 'default'
 

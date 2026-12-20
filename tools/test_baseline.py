@@ -91,6 +91,14 @@ class Resolution(unittest.TestCase):
         env['N7TRACE'] = r'Z:\n7trace.exe'
         self.assertEqual(machine.resolve('n7trace', env), (r'Z:\n7trace.exe', 'env N7TRACE'))
 
+    def test_antreplay_fallback_ignores_a_missing_antprox_dir(self):
+        store = os.path.join(self.tmp.name, 'store')
+        env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store,
+               'ENB_ANTPROX_DIR': os.path.join(self.tmp.name, 'no-such-dir')}
+        v, src = machine.resolve('antreplay', env)
+        self.assertEqual(v, os.path.join(store, 'tools', 'antprox', 'antreplay.exe'))
+        self.assertIn('fallback', src)
+
     def test_antreplay_fallback_is_the_store_and_captures_is_retired(self):
         store = os.path.join(self.tmp.name, 'store')         # no tools/antprox folder in it
         env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store}
