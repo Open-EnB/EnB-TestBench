@@ -178,7 +178,10 @@ start: there is no point between its last write and the launch).
     the DLL's `logs\enb_vfs*.log`;
   - for a client under the test profile (`ENB_NET_PROFILE=test` in the run's environment, C-NET-9 (a), C-PRC-11): neither
     `network.ini` nor `auth.ini` is opened (no `served from memory` line in `detnet.log`, no probe or event line naming
-    either), and the file fails the run when it is; every other run keeps the check below exactly;
+    either, nor any other `detnet.log` line that names one: the `no free slot; the real file is read` line included), and
+    the file fails the run when it is. A `detnet.log` that is missing, empty or unreadable, lacks `detnet: hooks installed`
+    or says the program lacks the file imports is `not_checked` ("no evidence"), which fails: an absence is no
+    evidence. Every other run keeps the check below exactly;
   - `detnet.log` shows `network.ini` served from memory (C-PRC-11; read at every start), and `auth.ini` served from
     memory whenever the client opened it: when no probe or event line names `auth.ini` (an idle login page reads
     none) it is recorded as not read, never as served; opened and not served fails;
@@ -201,7 +204,8 @@ apart), each given retail's logical location by the location rules of EnB-Next's
 `settings\Chat Logs\chat.log` `exe:chat.log`, `logs\enb_client.log` `exe:enb_client.log`, ...); for every client, the
 instance's own files (`release\`, `Data\client\ini`, `Data\client\output`; the other `Data` folders are junctions
 to the shared data and are not read) against its pristine snapshot, so only what the run wrote, changed or removed
-counts. Excluded and listed: `release\authlogin.log` (C-PRC-8's third-party write), `settings\enb.lock` under
+counts. Excluded and listed: `release\authlogin.log` (C-PRC-8's third-party write; only when the instance's `release\` holds
+`authlogin.dll`, else it is listed and a FINDING like any instance write), `settings\enb.lock` under
 `ENB_USER_ROOT` only (C-PRC-5, the client's own lock file; an `enb.lock` anywhere else is a FINDING), the harness's own files
 (`client.exe`, `client.map`, `d3d8.dll`, `stubs.log`, `d3d8shot.log`, `stderr.txt`, `Mss32.dll`, `mss32r.dll`, the exe
 DLL overlay its `.exe_dlls.json` names), `Data\client\ini\auth.ini` (antprox rewrites it), `.user_roots.json` and

@@ -22,7 +22,8 @@ Nothing is masked silently: every exclusion, every normalisation and every known
 reason, and a SAME over nothing is never given (NOTHING COMPARED, NOT COMPARABLE: exit 2).
 
   Exclusions (listed, never compared):
-    release\\authlogin.log          C-PRC-8's one known third-party write (retail's authlogin.dll), ignored for testing
+    release\\authlogin.log          C-PRC-8's one known third-party write (retail's authlogin.dll), ignored for testing,
+                                   only in an instance whose release\\ holds authlogin.dll; otherwise listed as any write
     release\\client.exe, client.map, d3d8.dll, stubs.log, d3d8shot.log, stderr.txt, Mss32.dll, mss32r.dll, the exe
                                    DLL overlay (the instance's .exe_dlls.json, read here): harness files
                                    (clientrun.Inst: prepare, use_proxy, use_audio_log)
@@ -89,9 +90,12 @@ EXE_DLLS_FILE = '.exe_dlls.json'        # clientrun.Inst.EXE_DLLS_FILE
 USER_ROOTS_FILE = '.user_roots.json'    # clientrun.Inst.USER_ROOTS_FILE
 
 # the instance's files that are not the client's output (lower-case, relative to the instance's base)
+AUTHLOGIN_LOG = 'release/authlogin.log'
+AUTHLOGIN_DLL = 'release/authlogin.dll'
+# C-PRC-8's one known third-party write, excluded only for an instance whose copy holds authlogin.dll
+# (instance_exclude); without the DLL the file is an instance write like any other
+AUTHLOGIN_REASON = "C-PRC-8: retail's authlogin.dll writes it (the one known third-party write); ignored for testing"
 INSTANCE_EXCLUDE = {
-    'release/authlogin.log': "C-PRC-8: retail's authlogin.dll writes it (the one known third-party write); "
-                             'ignored for testing',
     'release/client.exe': 'harness: the exe prepare copies in (managed)',
     'release/client.map': 'harness: the map prepare copies in (managed)',
     'release/d3d8.dll': 'harness: the d3d8shot proxy (use_proxy)',
@@ -335,6 +339,15 @@ def _overlay_dlls(base):
         return []
 
 
+def instance_exclude(base):
+    """INSTANCE_EXCLUDE for the instance at base: with release\\authlogin.log (C-PRC-8) when the instance's copy holds
+    release\\authlogin.dll, without it when it does not."""
+    got = dict(INSTANCE_EXCLUDE)
+    if os.path.isfile(os.path.join(base, *AUTHLOGIN_DLL.split('/'))):
+        got[AUTHLOGIN_LOG] = AUTHLOGIN_REASON
+    return got
+
+
 def collect_instance(base, exe_dlls=(), manifest=None):
     """(files, excluded, deleted, notes, read) of an instance: its own files against its pristine snapshot
     (base\\.pristine\\manifest.json, or manifest: that file's {'files': {lower rel: {'rel', 'size', 'sha256'}}}).
@@ -347,11 +360,12 @@ def collect_instance(base, exe_dlls=(), manifest=None):
             manifest = json.load(f)
     pristine = manifest['files']
     dlls = {f'release/{d.lower()}' for d in list(exe_dlls) + _overlay_dlls(base)}
+    exclude = instance_exclude(base)
     files, excluded, seen = [], [], set()
     for rel, full in _walk(base, skip_top=('.pristine', '.pristine.tmp')):
         k = rel.lower()
         seen.add(k)
-        reason = INSTANCE_EXCLUDE.get(k) or (EXE_DLL_REASON if k in dlls else None) \
+        reason = exclude.get(k) or (EXE_DLL_REASON if k in dlls else None) \
             or (ENBTMP_REASON if k.endswith('.enbtmp') else None)
         size = os.path.getsize(full)
         entry = pristine.get(k)
@@ -372,7 +386,7 @@ def collect_instance(base, exe_dlls=(), manifest=None):
                           **extra))
     deleted = []
     for k, entry in sorted(pristine.items()):
-        if k not in seen and k not in INSTANCE_EXCLUDE and k not in dlls:
+        if k not in seen and k not in exclude and k not in dlls:
             deleted.append({'root': 'instance', 'rel': entry['rel'], 'logical': instance_logical(entry['rel']),
                             'note': HARNESS_DELETES.get(k)})
     return files, excluded, deleted, [], True

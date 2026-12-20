@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import outfiles  # noqa: E402
+import readonly  # noqa: E402
 
 # the formats as the client writes them: ui_chat_panel.cpp ("\r\n\r\nLog Started at: %s\r\n" with asctime's own
 # '\n'; "%s(%d):%2d:%2d:%2d  %s\r\n") and unknown_log.cpp ("%s: %s:" with "%m/%d/%y %H:%M:%S", then "\n")
@@ -56,9 +57,12 @@ class Trees(unittest.TestCase):
         return os.path.join(self.tmp, *p)
 
     # an instance as clientrun.Inst lays it out: base\release, base\Data\client\{ini,output}, base\.pristine
+    dll = True      # the instance's copy holds authlogin.dll (retail's does); a test sets False for one that does not
+
     def instance(self, name='inst', extra=None):
         base = self.d(name)
-        files = {'release/chat.log': PRISTINE_CHAT, 'release/tutorial.dat': b'tut',
+        files = {'release/authlogin.dll': b'MZ'} if self.dll else {}
+        files |= {'release/chat.log': PRISTINE_CHAT, 'release/tutorial.dat': b'tut',
                  'release/Mss32.dll': b'mss', 'Data/client/ini/auth.ini': b'[auth]\n',
                  'Data/client/output/login.ini': b'[Login]\nName=old\n', 'Data/client/output/cam-1.ini': b'cam\n'}
         files.update(extra or {})
@@ -629,6 +633,31 @@ class Round2(Trees):
                 v, rows, _ = outfiles.compare(self.d('n1' + tag), self.d('r' + tag))
                 self.assertIn('FINDING', [r['status'] for r in rows])
                 self.assertEqual(v, 'DIFF')
+
+    def test_authlogin_log_without_the_dll_is_a_finding(self):
+        """C-PRC-8: the exclusion needs release\\authlogin.dll in the instance's copy; without it the write is listed
+        and a FINDING (instance_leaks), for a client under the user roots and for one that writes in place."""
+        self.dll = False
+        got = self.next_run('n1')
+        self.assertNotIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+        rows = [r for r in got['files'] if r['rel'] == 'release/authlogin.log']
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(outfiles.is_finding(rows[0]))
+        self.assertEqual(readonly.instance_leaks(self.d('n1')), ['instance:release/authlogin.log'])
+        got = self.retail_run('r1')
+        self.assertNotIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+        self.assertIn('release/authlogin.log', {r['rel'] for r in got['files']})
+        self.next_run('n2')
+        v, _, _ = outfiles.compare(self.d('n1'), self.d('n2'))
+        self.assertEqual(v, 'DIFF')
+
+    def test_authlogin_log_with_the_dll_is_excluded_and_no_leak(self):
+        self.assertTrue(self.dll)
+        self.next_run('n1')
+        self.assertEqual(readonly.instance_leaks(self.d('n1')), [])
+        got = outfiles.load(self.d('n1'))
+        self.assertIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+        self.assertNotIn('release/authlogin.log', {r['rel'] for r in got['files']})
 
     def test_authlogin_under_user_roots_is_no_leak(self):
         got = self.next_run('n1')

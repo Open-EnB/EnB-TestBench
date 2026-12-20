@@ -1010,19 +1010,53 @@ def holds_authlogin(exe_dir):
     return os.path.isfile(os.path.join(exe_dir, 'authlogin.dll'))
 
 
+def allowed_files(base, exe_dir):
+    """The files e2e --read-only keeps writable (C-PRC-8): release\\authlogin.log, only for an instance whose copy of
+    the exe folder (exe_dir) holds authlogin.dll; otherwise none."""
+    return [os.path.join(base, *AUTHLOGIN_REL.split('/'))] if holds_authlogin(exe_dir) else []
+
+
+def snapshot_ignore(exe_dir):
+    """The snapshot keys check_run's diff ignores: authlogin.log under the same condition as allowed_files."""
+    return ['exe/' + AUTHLOGIN_REL.split('/', 1)[1]] if holds_authlogin(exe_dir) else []
+
+
+def detnet_evidence(out_dir):
+    """Why detnet.log cannot show that a file was not opened, or None when it can (the test profile's check, which
+    reads an absence). detnet.log must be readable, hold detnet.c's `detnet: hooks installed` line and not its
+    `the ini files are read as they are` line (the program lacks the file imports: opens go unseen)."""
+    p = os.path.join(out_dir, 'detnet.log')
+    try:
+        with open(p, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+    except OSError as e:
+        return f'detnet.log unreadable ({e.__class__.__name__})'
+    if not text.strip():
+        return 'detnet.log empty'
+    low = text.lower()
+    if 'detnet: hooks installed' not in low:
+        return 'detnet.log lacks "detnet: hooks installed"'
+    if 'the ini files are read as they are' in low:
+        return 'detnet.log: the program lacks the file imports, its opens go unseen'
+    return None
+
+
 def detnet_served(out_dir, other_lines=(), test_profile=False):
     """{'network.ini', 'auth.ini': True when detnet.log shows it served from memory (contract C-PRC-11), None when it
     was never opened (no line of other_lines, the probe and event lines, names it: the client read no such file, as
     at an idle login page for auth.ini), False when it was opened but not served}. network.ini is read at every start:
     only True passes for it.
     test_profile (ENB_NET_PROFILE=test, C-NET-9 (a), C-PRC-11): the client reads neither file, so the values are
-    False for a file that was opened at all (served from memory, or named by a line of other_lines) and None for one
-    that was not: only None passes, for both."""
-    got = {m.group(1).lower() + '.ini' for l in _lines(os.path.join(out_dir, 'detnet.log')) if (m := _SERVED.search(l))}
+    False for a file that was opened at all and None for one that was not: only None passes, for both. Every line of
+    detnet.log that names the file is evidence of an open, whatever it says (detnet.c prints the name only when it
+    served the file from memory, or when it found no free slot and the real file is read), and so is a line of
+    other_lines. That detnet.log is itself evidence is checked by detnet_evidence."""
+    dlines = _lines(os.path.join(out_dir, 'detnet.log'))
+    got = {m.group(1).lower() + '.ini' for l in dlines if (m := _SERVED.search(l))}
     out = {}
     for n in ('network.ini', 'auth.ini'):
         if test_profile:
-            out[n] = False if n in got or any(n in l.lower() for l in other_lines) else None
+            out[n] = False if n in got or any(n in l.lower() for l in list(dlines) + list(other_lines)) else None
         elif n in got:
             out[n] = True
         else:
@@ -1061,6 +1095,10 @@ def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore
         not_checked.append('no CreateFile probe line')
     if not os.path.exists(stderr):
         not_checked.append('client-stderr.txt missing')
+    if test_profile:        # an absence is no evidence without a detnet.log that could have shown the open: fail closed
+        why = detnet_evidence(out_dir)
+        if why:
+            not_checked.append(f'test profile: no evidence that network.ini and auth.ini were not opened ({why})')
     served = detnet_served(out_dir, events + probes, test_profile)
     res = {
         'snapshot_entries': len(before or {}),

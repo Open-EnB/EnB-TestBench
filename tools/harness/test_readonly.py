@@ -790,12 +790,15 @@ class TestTestProfile(unittest.TestCase):
     checked as before."""
     NET = b'..\\data\\client\\ini\\network.ini: served from memory with x\n'
     AUTH = b'..\\data\\client\\ini\\auth.ini: served from memory with y\n'
+    HOOKS = b'detnet: the test server at 127.0.0.1\ndetnet: hooks installed\n'
 
-    def run_check(self, detnet, other=(), **kw):
+    def run_check(self, detnet, other=(), hooks=True, **kw):
+        """detnet: detnet.log's bytes after detnet.c's start-up lines (hooks True), or as given (None: no file)."""
         tmp = tempfile.mkdtemp(prefix='ro-tp-')
         try:
             write(os.path.join(tmp, 'client-stderr.txt'), b'')
-            write(os.path.join(tmp, 'detnet.log'), detnet)
+            if detnet is not None:
+                write(os.path.join(tmp, 'detnet.log'), self.HOOKS + detnet if hooks else detnet)
             write(os.path.join(tmp, 'events.log'), b'   1.0 proxy   write: exe:chat.log = ok\n')
             write(os.path.join(tmp, 'd3d8shot.log'), b' 1 CreateFileA("x.mix", R, disposition 3) = ok\n'
                   + ''.join(other).encode())
@@ -812,9 +815,9 @@ class TestTestProfile(unittest.TestCase):
     def test_detnet_served_under_the_test_profile(self):
         tmp = tempfile.mkdtemp(prefix='ro-dn-')
         try:
-            write(os.path.join(tmp, 'detnet.log'), b'')
+            write(os.path.join(tmp, 'detnet.log'), self.HOOKS)
             self.assertEqual(readonly.detnet_served(tmp, (), True), {'network.ini': None, 'auth.ini': None})
-            write(os.path.join(tmp, 'detnet.log'), self.NET)
+            write(os.path.join(tmp, 'detnet.log'), self.HOOKS + self.NET)
             self.assertEqual(readonly.detnet_served(tmp, (), True), {'network.ini': False, 'auth.ini': None})
             opened = [' 1 CreateFileA("..\\data\\client\\ini\\auth.ini", R, disposition 3) = ok']
             self.assertEqual(readonly.detnet_served(tmp, opened, True), {'network.ini': False, 'auth.ini': False})
@@ -838,6 +841,41 @@ class TestTestProfile(unittest.TestCase):
             self.assertIn('FAIL', line)
             self.assertIn('test profile', line)
             self.assertNotIn('served from memory', line.split('test profile')[1].split('|')[0])
+
+    def test_no_free_slot_names_the_real_file_read(self):
+        """detnet.c's other line that names a file: the real one is read (no free slot): opened, so FAIL."""
+        for name in ('network.ini', 'auth.ini'):
+            line = f'..\\data\\client\\ini\\{name}: no free slot; the real file is read\n'.encode()
+            res = self.run_check(line, test_profile=True)
+            self.assertFalse(res['pass'], name)
+            self.assertIs(res['detnet'][name], False)
+            self.assertIn('opened', readonly.summary(res))
+        # a line naming a file in any other words is evidence of an open too
+        self.assertFalse(self.run_check(b'  [Auth] x=auth.ini\n', test_profile=True)['pass'])
+
+    def test_no_evidence_fails_closed(self):
+        """The absence of an open is shown only by a detnet.log that could have shown it."""
+        for detnet, hooks in ((None, True), (b'', False), (b'  \r\n', False), (b'detnet: the test server at x\n', False),
+                              (self.HOOKS + b'detnet: the program lacks one of the six file imports: the ini files '
+                               b'are read as they are\n', False)):
+            res = self.run_check(detnet, hooks=hooks, test_profile=True)
+            self.assertFalse(res['pass'], detnet)
+            self.assertTrue(any('no evidence' in n for n in res['not_checked']), res['not_checked'])
+            self.assertIn('no evidence', readonly.summary(res))
+        res = self.run_check(b'', test_profile=True)           # with the hooks line and no open: PASS
+        self.assertTrue(res['pass'], res)
+        # an unreadable detnet.log (a folder in its place) is no evidence either
+        tmp = tempfile.mkdtemp(prefix='ro-ev-')
+        try:
+            os.makedirs(os.path.join(tmp, 'detnet.log'))
+            self.assertIn('unreadable', readonly.detnet_evidence(tmp))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_no_evidence_is_not_asked_of_other_runs(self):
+        res = self.run_check(None)
+        self.assertEqual(res['not_checked'], [])      # only the old failure: network.ini not served
+        self.assertEqual(res['detnet'], {'network.ini': False, 'auth.ini': None})
 
     def test_other_runs_unchanged(self):
         """Without the test profile: both served passes; network.ini not served fails; auth.ini opened, not served
@@ -872,6 +910,49 @@ class TestTestProfile(unittest.TestCase):
         after = dict(before, **{'exe/authlogin.log': [5, 9, 'f']})
         self.assertTrue(readonly.snapshot_diff(before, after, ignore=[]))
         self.assertEqual(readonly.snapshot_diff(before, after, ignore=['exe/authlogin.log']), [])
+
+
+@unittest.skipUnless(WIN, 'Windows ACLs')
+class TestAuthloginCondition(Fixture):
+    """C-PRC-8 through the callers e2e uses (allowed_files into apply; snapshot_ignore into snapshot_diff), for an
+    instance with and without release\\authlogin.dll."""
+    def run_case(self, with_dll):
+        if with_dll:
+            write(os.path.join(self.rel, 'authlogin.dll'), b'MZ')
+        auth = os.path.join(self.rel, 'authlogin.log')
+        allow = readonly.allowed_files(self.inst, self.rel)
+        roots = [('exe', self.rel)]
+        before = readonly.snapshot(roots)
+        self.apply(allow=allow)
+        writable = can_write(auth) if os.path.exists(auth) else can_create(auth)
+        self.assertFalse(can_write(os.path.join(self.rel, 'enb_client.log')))
+        _, problems = readonly.lift_instance('fx', self.jdir, log=self.out.write)
+        self.assertEqual(problems, [])
+        return auth, allow, writable, before, roots
+
+    def test_with_the_dll_the_log_is_allowed_and_ignored(self):
+        auth, allow, writable, before, roots = self.run_case(True)
+        self.assertEqual(allow, [auth])
+        self.assertTrue(writable)                      # the ACL allowance held while the deny did
+        after = readonly.snapshot(roots)
+        self.assertEqual(readonly.snapshot_ignore(self.rel), ['exe/authlogin.log'])
+        self.assertEqual(readonly.snapshot_diff(before, after, ignore=readonly.snapshot_ignore(self.rel)), [])
+
+    def test_without_the_dll_the_log_is_denied_and_a_diff(self):
+        auth, allow, writable, before, roots = self.run_case(False)
+        self.assertEqual(allow, [])
+        self.assertFalse(writable)                     # no allowance: the folder's deny held for this file too
+        self.assertFalse(os.path.exists(auth))
+        self.assertEqual(readonly.snapshot_ignore(self.rel), [])
+        write(auth, b'written anyway\n')              # were it written (the deny failed), it is a snapshot diff
+        after = readonly.snapshot(roots)
+        diff = readonly.snapshot_diff(before, after, ignore=readonly.snapshot_ignore(self.rel))
+        self.assertEqual([k for k, _ in diff], ['exe/authlogin.log'])
+
+    def test_a_folder_named_authlogin_dll_is_no_dll(self):
+        os.makedirs(os.path.join(self.rel, 'authlogin.dll'))
+        self.assertEqual(readonly.allowed_files(self.inst, self.rel), [])
+        self.assertEqual(readonly.snapshot_ignore(self.rel), [])
 
 
 class TestNotVacuous(unittest.TestCase):

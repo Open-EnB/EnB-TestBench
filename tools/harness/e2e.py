@@ -2505,8 +2505,7 @@ class Session:
         self.note(f'read-only: the install snapshot: {len(self.ro_before)} entries ({time.time() - t:.1f} s)')
         # C-PRC-8: release\\authlogin.log is allowed only for an instance that holds authlogin.dll; without it a write
         # of the file is an instance write like any other
-        self.ro_authlogin = readonly.holds_authlogin(self.inst.dir)
-        auth = [os.path.join(self.inst.base, *readonly.AUTHLOGIN_REL.split('/'))] if self.ro_authlogin else []
+        auth = readonly.allowed_files(self.inst.base, self.inst.dir)
         self.ro_entry = readonly.apply(self.inst.name, self.ro_protected, auth, forbid=[readonly.shared_data()],
                                        log=self.note)
         self.note(f'read-only: denied: the data copy, release\\, Data\\ ({readonly.DENY_SPEC}); allowed: '
@@ -2564,8 +2563,7 @@ class Session:
         after = getattr(self, 'ro_after', None)
         res = readonly.check_run(self.out, self.ro_before, after if after is not None else {},
                                  self.inst.dir, self.ro_probe_protected, user_root=self.user_roots[0],
-                                 ignore=(['exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1]]
-                                         if getattr(self, 'ro_authlogin', False) else []),
+                                 ignore=readonly.snapshot_ignore(self.inst.dir),
                                  host_before=getattr(self, 'ro_host_before', None),
                                  host_after=getattr(self, 'ro_host_after', None),
                                  test_profile=getattr(self, 'net_profile', None) == userroots.NET_PROFILE_VALUE)
