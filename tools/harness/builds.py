@@ -1,6 +1,15 @@
 """Which builds a run used, and whether each is current with its sources (test-plan gate G1, issue #21).
 
     python tools/harness/builds.py          the d3d8 proxy, mss32log and the test server: SHA-256, sources, stale or not
+    python tools/harness/builds.py hold NAME                  copy the current builds into tools/held/NAME
+    python tools/harness/builds.py install-held DIR [KEYS]    put a held folder's builds in place (KEYS: d3d8,...)
+
+The builds are not reproducible (a VC6 or MSVC rebuild of the same sources gives another hash), so a build that backs
+a stored reference is held before anything rebuilds it, and a stale build is replaced from a held folder whose
+sources match the tree's before anyone rebuilds. A held folder holds d3d8.dll, mss32.dll and testserver.exe, SHA256SUMS
+and builds.json (each build's sha256 and sources_sha256; older folders: the builds.py lines in README.txt).
+install-held checks every file first and installs nothing unless all pass; the builds it replaces are kept in
+tools/held/replaced-<time>.
 
 The proxies' builds keep a copy of the sources they were compiled from beside the DLL (run_reference.py build,
 audiolog.py build): the build is current when every copy equals the tree's file. The test server's build writes
@@ -10,8 +19,11 @@ they did then. A stale or missing build is named; `baseline.py capture` and detr
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -138,7 +150,141 @@ def contract():
             'document_matches_tag': bool(tagged) and tagged == here}
 
 
+# ---------------------------------------------------------------- held builds (the builds are not reproducible)
+HELD = os.path.join(ROOT, 'tools', 'held')
+HELD_FILES = {'d3d8': 'd3d8.dll', 'mss32log': 'mss32.dll', 'testserver': 'testserver.exe'}
+_LEGACY = re.compile(r'^(d3d8|mss32log|testserver)\s+([0-9a-f]{16})\s+sources ([0-9a-f]{16})', re.M)
+
+
+def targets():
+    """{name: (installed path, [tree sources])} of the builds a held folder can hold. The test server's sources are
+    its stamp (testserver_sources()), not copies."""
+    import audiolog
+    import clientrun
+    import run_reference
+    return {'d3d8': (clientrun.PROXY, [os.path.join(HERE, f) for f in run_reference.SOURCES]),
+            'mss32log': (clientrun.AUDIO_PROXY, [audiolog.SRC]),
+            'testserver': (testserver_exe(), None)}
+
+
+def held_record(folder):
+    """{name: {'sha256', 'sources_sha256'[, 'enb_next']}} of a held folder: its builds.json, else the builds.py lines
+    of its README.txt / builds.txt (16-digit prefixes, as `builds.py` prints them)."""
+    path = os.path.join(folder, 'builds.json')
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    for name in ('builds.txt', 'README.txt'):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8', errors='replace') as f:
+                return {m[0]: {'sha256': m[1], 'sources_sha256': m[2]} for m in _LEGACY.findall(f.read())}
+    return {}
+
+
+def _sums(folder):
+    path = os.path.join(folder, 'SHA256SUMS')
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding='utf-8') as f:
+        return {line.split()[1].lstrip('*'): line.split()[0] for line in f if line.strip()}
+
+
+def _same(full, recorded):
+    return bool(full and recorded) and full.startswith(recorded)
+
+
+def hold(name, root=HELD, builds=None, tgts=None):
+    """Copy the current builds into ROOT/NAME with SHA256SUMS and builds.json. Refuses a stale build or an existing
+    folder. Returns the folder."""
+    builds, tgts = builds or all_builds(), tgts or targets()
+    folder = os.path.join(root, name)
+    if os.path.exists(folder):
+        raise SystemExit(f'builds hold: {folder} exists')
+    if stale(builds):
+        raise SystemExit('builds hold: a build is stale; hold only current builds:\n  ' + '\n  '.join(stale(builds)))
+    os.makedirs(folder)
+    sums, record = [], {}
+    for key, (path, _) in tgts.items():
+        dest = os.path.join(folder, HELD_FILES[key])
+        shutil.copy2(path, dest)
+        sums.append(f'{sha256_file(dest)} *{HELD_FILES[key]}')
+        record[key] = {k: builds[key][k] for k in ('sha256', 'sources_sha256', 'enb_next') if builds[key].get(k)}
+    with open(os.path.join(folder, 'SHA256SUMS'), 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(sums) + '\n')
+    with open(os.path.join(folder, 'builds.json'), 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(dict(record, testbench=_git('rev-parse', 'HEAD')), f, indent=1)
+    return folder
+
+
+def install_held(folder, only=None, root=HELD, tgts=None, tree=None):
+    """Install a held folder's builds in place of the tree's, so builds.py reads them current: only when each file
+    matches SHA256SUMS and its record, and was built from the tree's sources as they are now. Every check runs
+    before anything is copied; the builds replaced go to ROOT/replaced-<time>. Returns the lines to print."""
+    tgts = tgts or targets()
+    tree = tree or {'d3d8': None, 'mss32log': None, 'testserver': testserver_sources()}
+    record, sums = held_record(folder), _sums(folder)
+    if sums is None:
+        raise SystemExit(f'builds install-held: no SHA256SUMS in {folder}')
+    plan, problems, notes = [], [], []
+    for key, (path, sources) in tgts.items():
+        if only and key not in only:
+            continue
+        held = os.path.join(folder, HELD_FILES[key])
+        if not os.path.isfile(held):
+            continue
+        rec, got = record.get(key, {}), sha256_file(held)
+        if sources is None and 'enb_next' not in rec and not only:
+            notes.append(f'{key}: left as it is (the folder records no EnB-Next commit for it; name it to be told why)')
+            continue
+        current = (files_hash((os.path.basename(s), s) for s in sources) if sources
+                   else tree['testserver']['sources_sha256'])
+        if sums.get(HELD_FILES[key]) != got:
+            problems.append(f'{key}: {HELD_FILES[key]} does not match SHA256SUMS')
+        elif not _same(got, rec.get('sha256')):
+            problems.append(f'{key}: no record of {HELD_FILES[key]} in builds.json / README.txt')
+        elif not _same(current, rec.get('sources_sha256')):
+            problems.append(f'{key}: held build is of sources {rec.get("sources_sha256", "?")[:16]}, '
+                            f'the tree\'s are {current[:16]}: rebuild instead')
+        elif sources is None and rec.get('enb_next') != tree['testserver'].get('enb_next'):
+            problems.append(f'{key}: no EnB-Next commit recorded, or another than the submodule\'s')
+        else:
+            plan.append((key, held, path, sources))
+    if problems:
+        raise SystemExit('builds install-held: nothing installed:\n  ' + '\n  '.join(problems))
+    if not plan:
+        raise SystemExit(f'builds install-held: no held build in {folder}')
+    backup = os.path.join(root, 'replaced-' + time.strftime('%Y%m%d-%H%M%S'))
+    lines = list(notes)
+    for key, held, path, sources in plan:
+        if os.path.isfile(path) and sha256_file(path) != sha256_file(held):
+            os.makedirs(os.path.join(backup, key), exist_ok=True)
+            shutil.copy2(path, os.path.join(backup, key, os.path.basename(path)))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        shutil.copy2(held, path)
+        for s in sources or ():
+            shutil.copy2(s, os.path.join(os.path.dirname(path), os.path.basename(s)))
+        if sources is None:
+            os.makedirs(os.path.dirname(TESTSERVER_STAMP), exist_ok=True)
+            with open(TESTSERVER_STAMP, 'w', encoding='utf-8', newline='\n') as f:
+                json.dump(dict(tree['testserver'], exe_sha256=sha256_file(path)), f, indent=1)
+        lines.append(f'{key}: installed {sha256_file(path)[:16]} from {folder}')
+    if os.path.isdir(backup):
+        lines.append(f'the builds replaced: {backup}')
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, 'installed.log'), 'a', encoding='utf-8', newline='\n') as f:   # which held build is in place
+        f.write(''.join(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {line}\n' for line in lines))
+    return lines
+
+
 def main():
+    if sys.argv[1:2] == ['hold'] and len(sys.argv) == 3:
+        print(f'builds hold: {hold(sys.argv[2])}')
+        return 0
+    if sys.argv[1:2] == ['install-held'] and len(sys.argv) in (3, 4):
+        only = set(sys.argv[3].split(',')) if len(sys.argv) == 4 else None
+        print('\n'.join(install_held(sys.argv[2], only)))
+        sys.argv[1:] = []
     builds = all_builds()
     for name, b in builds.items():
         print(f'{name:11} {(b["sha256"] or "-")[:16]}  sources {(b["sources_sha256"] or "-")[:16]}  '

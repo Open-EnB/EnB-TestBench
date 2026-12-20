@@ -20,6 +20,8 @@ the section you need.
    above it only for a FAIL. Don't open screenshots, draw logs, `audio.jsonl`, `state` logs or dumps.
 3. **Check inputs first.** Verify the SHA-256 of the build the brief names before running; a mismatch is a FAIL with
    reason `sha`. `python tools/harness/builds.py` must show no stale build (no `--allow-stale` unless the brief says).
+   A stale build is `RES FAIL 0/0 exit=1 fail=[stale:<build>]`: stop there. Never rebuild a proxy or the test server
+   yourself; the coordinator replaces it (see Coordinators).
 4. **Take the client lock only through the tools.** `detrun.py` and `baseline.py capture` take it themselves. A run
    waiting on the lock is normal; don't kill other clients.
 5. **One retry, never more.** A run that fails its health check (real time let in, a crashed client) may be rerun
@@ -41,6 +43,28 @@ python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default
 
 **Retail against itself (G1):** `--retail N --ours 0` and no `--exe`; verify each `<out>/retail-K` with `--set default`.
 
+**A live set (`sp_*`, `sb_*`, `ui_*`) on the test server:** one scenario at a time, its recorded conversation as the
+server (`live/NAME`, test-server.md section 12):
+
+```
+python tools/harness/detrun.py NAME --det --retail 2 --ours 0 --testserver live/NAME --parallel 2 --out <out> > <out>.txt 2>&1
+```
+
+**With the state log (C-STA-1; motion and UI state per frame):** put `ENB_STATE_LOG=1-1000000` (a frame range) in
+front of the command; each run folder then holds `state.jsonl`. Check and compare with the tool, never by reading:
+
+```
+python tools/harness/statelog.py check <run>/state.jsonl --clock <run>/detclock_frames.txt
+python tools/harness/statelog.py compare <runA>/state.jsonl <runB>/state.jsonl [--to N]
+```
+
+Two runs can end one frame apart (the client logs a last frame as it exits): `compare` then says NOT COMPARABLE with
+`1 frames in A only` at the end. Compare again with `--to` the shorter run's last frame and report both lines; any
+other NOT COMPARABLE is a FAIL.
+
+**The test server's message logs:** `python tools/testserver/logcmp.py RUN_A RUN_B` (each run picks its own loopback
+address, which it masks; never `cmp` the files).
+
 **Read-only install run (G2a, T4):** add `--read-only` to the ours runs (refused for retail).
 
 **Output files (G2a, C4, advisory):** `python tools/harness/outfiles.py compare --within|--between RUN_A RUN_B`, the two
@@ -56,6 +80,24 @@ anything is committed.
 python -m unittest discover -s tools -p "test_*.py"
 python -m unittest discover -s tools/harness -p "test_*.py"
 ```
+
+## Coordinators
+
+What a coordinator does around a runner. The policy is in `AGENTS.md`, the procedure in the `testbench-coordinate`
+skill.
+
+- **Brief:** the repo and commit, "read AGENTS.md and docs/runner.md", the exact commands from the recipes with
+  `<out>` filled in, and the reply wanted (the `RES` lines and any paths). Nothing else: the card carries the rules.
+- **A stale build:** prefer a held one. `python tools/harness/builds.py install-held tools/held/<name>` installs a held
+  folder's builds only when they were built from the tree's sources as they are now, keeps the builds it replaces
+  (`tools/held/replaced-<time>`) and logs what is in place (`tools/held/installed.log`). Rebuild
+  (`run_reference.py build`, `audiolog.py build`, `tools/testserver/run.py build`) only when no held folder matches,
+  and never in a checkout whose builds back a stored reference: hold them first (`builds.py hold <name>`).
+- **Check a PASS before passing it on:** two runs of one client that differ in size, frame count or line count are
+  checked with the tool for that log (statelog `compare`, `logcmp.py`) before anyone else gets them.
+- **Data for another project** stays in `.work` (not stored, not committed, cleaned up): say so, give the folders
+  and the format references (state log: `statelog.py`'s docstring and contract C-STA-1/2; server log: test-server.md
+  section 4).
 
 ## Messages
 

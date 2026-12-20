@@ -26,6 +26,12 @@ to run anything, [the runner card](docs/runner.md).
   raw logs or draw dumps into context: the comparison tools give the verdict. Don't re-read docs the card already
   summarizes. At the end of a phase, `python tools/agentcost.py --since <date>` lists what each Claude session
   cost and flags the ones that broke these rules.
+- **Coordinate cheaply** (skill `testbench-coordinate`). A coordinator's every wake-up re-reads its whole context:
+  compact or hand off to a fresh thread (with a short note of what is open) at about 200K tokens; batch questions
+  to other coordinators; wait for completion notices rather than reading child threads. An independent review is
+  one full round and at most one delta round; the coordinator fixes what is left. Replace a stale build from a held
+  folder (`builds.py install-held`) before rebuilding, and hold builds that back a stored reference
+  (`builds.py hold`) before anything rebuilds them: the builds are not reproducible.
 - **Report tersely**, in the formats in [the runner card](docs/runner.md#messages): one `RES` line per result, prose
   only for a FAIL or a FLAG.
 - Work in this checkout. Leave sibling repositories, installs, the store and other agents' running sessions untouched
