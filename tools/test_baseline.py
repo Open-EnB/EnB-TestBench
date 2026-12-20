@@ -21,6 +21,7 @@ import builds as buildinfo  # noqa: E402
 import e2e  # noqa: E402
 import machine  # noqa: E402
 import loadevents  # noqa: E402
+import splitgc  # noqa: E402
 
 baseline._CONTENT[:] = [loadevents.NoContent()]     # the load events' SIZE / HASH: no game data read (`? ?`)
 
@@ -3166,6 +3167,168 @@ class FileLayersCli(unittest.TestCase):
         rc, out = self.cli('verify', '--exact', '--store', store, '--run', a, '--client', 'retail-00000000',
                            '--env', 'box-64x64')
         self.assertEqual(rc, 0, out)
+
+class SplitAtGlobalConnect(unittest.TestCase):
+    """verify --exact --split-at GLOBAL_CONNECT: the network and events layers judged from each run's GLOBAL_CONNECT on,
+    what comes before listed in a file and not a DIFF; a run without a GLOBAL_CONNECT NOT COMPARABLE; without the
+    option nothing changes."""
+
+    CLIENT, ENV = 'retail-00000000', 'box-64x64'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = os.path.join(self.tmp.name, 'store')
+        self.scen_dir = os.path.join(self.store, 'runs', self.CLIENT, self.ENV, 'scn')
+
+    def session(self, parent, name, pre, loads, post=('LOGIN_OK',), gc=True, clock=True, gc_t=1000):
+        """A run folder of the test server: PRE the sign-in's server log lines (before the GLOBAL_CONNECT), the
+        GLOBAL_CONNECT at virtual ms GC_T (frame 11 of a clock of 100 ms a frame), POST the messages after it, LOADS
+        [(frame, file name)] the client's file lookups."""
+        d = ExactMode._run_dir(self, parent, name, stored=False)
+        server = ['t=0 #1 server -- scenario "s", listening on 127.0.0.2: auth 3800']
+        for k, text in enumerate(pre):
+            server.append(f't={500 + 100 * k} #{len(server) + 1} {text}')
+        if gc:
+            server.append(f't={gc_t} #{len(server) + 1} global#1 <- GLOBAL_CONNECT (0x006d) 3 bytes | 010203')
+        for text in post:
+            server.append(f't={gc_t + 100} #{len(server) + 1} sector#1 -> {text} (0x0001) 4 bytes | 00000000')
+        with open(os.path.join(d, 'testserver.log'), 'w', newline='\n') as f:
+            f.write('\n'.join(server) + '\n')
+        with open(os.path.join(d, 'events.log'), 'w') as f:
+            f.write('  0.01 e2e     scenario scn\n' + ''.join(f'  1.00 antprox {x}\n' for x in server))
+        if clock:
+            with open(os.path.join(d, 'detclock_frames.txt'), 'w') as f:
+                f.write('# frame virtual_ms\n' + ''.join(f'{n} {100.0 * n}\n' for n in range(1, 60)))
+        stamps(d, [x for frame, name_ in loads for x in walk(name_, frame)])
+        return d
+
+    def stored(self, name, pre, loads, **kw):
+        d = self.session(self.scen_dir, name, pre, loads, **kw)
+        # the manifest and audio summary of a stored run (ExactMode._run_dir(stored=True), after this session's files)
+        shot = 'shot_one_00010.png'
+        aud = 'audio-scn.json'
+        summ = baseline.session_audio(d, [('scn', {'tick_end': 500})], 'end')[0]['scn']
+        baseline.write_json(os.path.join(d, aud), summ)
+        files = {fn: {'sha256': baseline.sha256_file(os.path.join(d, fn)), 'bytes': os.path.getsize(os.path.join(d, fn))}
+                 for fn in sorted(os.listdir(d))}
+        baseline.write_json(os.path.join(d, 'manifest.json'), {
+            'schema': 1, 'scenario': 'scn', 'verdict': 'PASS', 'client': {'name': self.CLIENT}, 'env': self.ENV,
+            'shots': [['one', shot]], 'drawlogs': [['one', 'shot_one_00010.json']], 'audio': aud, 'files': files})
+        return d
+
+    def verify(self, mine, *extra):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = baseline.main(['verify', '--exact', '--store', self.store, '--run', mine, '--client', self.CLIENT,
+                                '--env', self.ENV] + list(extra))
+        return rc, out.getvalue()
+
+    OLD = ('auth#1 <- GET /AuthLogin user=a', 'auth#1 -> 200 Valid=TRUE')
+    NEW = ('auth#1 <- GET /ServerInfo', 'auth#1 -> 200 ServerInfo', 'auth#1 <- POST /AuthLogin user=a',
+           'auth#1 -> 200 Valid=TRUE')
+    # the reference reads network.ini and auth.ini before the GLOBAL_CONNECT (frames 3, 11), the run does not
+    REF_LOADS = [(3, 'network.ini'), (11, 'auth.ini'), (20, 'a.ini'), (30, 'b.ini')]
+    RUN_LOADS = [(20, 'a.ini'), (30, 'b.ini')]
+
+    def test_identical_after_the_split_with_differences_before(self):
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        mine = self.session(self.tmp.name, 'mine', self.NEW, self.RUN_LOADS)
+        rc, out = self.verify(mine)                                  # without the option: the whole comparison
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF', out)
+        self.assertNotIn('split', out)
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME', out)
+        self.assertIn('split=GLOBAL_CONNECT at frame 11 (the reference 11)', out)
+        res = out.strip().splitlines()[-1]
+        self.assertRegex(res, r'^RES PASS 1/1 exit=0 fail=\[\] run=.* split=GLOBAL_CONNECT pre=\d+$')
+        n = int(res.rsplit('pre=', 1)[1])
+        with open(os.path.join(mine, 'split-pre-20261219-000001.txt'), encoding='utf-8') as fh:
+            listed = fh.read()
+        self.assertIn(f'# {n} difference(s)', listed)
+        self.assertGreater(n, 4)
+        self.assertIn('network only in the run run: auth#1 <- POST /AuthLogin user=a', listed)
+        self.assertIn('network only in the reference run: auth#1 <- GET /AuthLogin user=a', listed)
+        self.assertRegex(listed, r'events load frame 3: only in the reference run: load network\.ini ok')
+        self.assertRegex(listed, r'events load frame 11: only in the reference run: load auth\.ini ok')
+        self.assertIn(f', {n} pre-split difference(s) listed', out)
+        self.assertIn(f'{n} difference(s) before it listed, not judged (not a full comparison)', out)
+
+    def test_frame_of_the_split_belongs_to_what_comes_before(self):
+        self.stored('20261219-000001', self.OLD, [(11, 'x.ini'), (30, 'b.ini')])
+        mine = self.session(self.tmp.name, 'mine', self.OLD, [(30, 'b.ini')])
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 0, out)                                 # frame 11 is the GLOBAL_CONNECT's own
+        other = self.session(self.tmp.name, 'other', self.OLD, [(30, 'b.ini')])
+        shutil.rmtree(self.scen_dir)
+        self.stored('20261219-000001', self.OLD, [(12, 'x.ini'), (30, 'b.ini')])
+        rc, out = self.verify(other, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 1, out)                                 # frame 12 is after it
+        self.assertIn('scn: DIFF load events', out)
+
+    def test_a_difference_after_the_split_is_a_diff(self):
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        late = self.session(self.tmp.name, 'late', self.NEW, [(20, 'a.ini'), (31, 'b.ini')])
+        rc, out = self.verify(late, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF load events', out)
+        self.assertIn('RES FAIL 0/1 exit=1 fail=[scn]', out)
+        self.assertTrue(out.strip().endswith('split=GLOBAL_CONNECT pre=' + out.rsplit('pre=', 1)[1].strip()))
+        msg = self.session(self.tmp.name, 'msg', self.NEW, self.RUN_LOADS, post=('LOGIN_BAD',))
+        rc, out = self.verify(msg, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF packets', out)
+
+    def test_no_global_connect_is_not_comparable(self):
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        for name, kw in (('nogc', dict(gc=False)), ('noclock', dict(clock=False))):
+            mine = self.session(self.tmp.name, name, self.OLD, self.REF_LOADS, **kw)
+            rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 2, out)
+            self.assertIn('scn: NOT COMPARABLE split=GLOBAL_CONNECT: the run\'s no ', out)
+            self.assertNotIn('SAME', out)
+            self.assertRegex(out.strip().splitlines()[-1],
+                             r'^RES FAIL 0/1 exit=2 fail=\[scn:NOT-COMPARABLE\] run=.* split=GLOBAL_CONNECT pre=0$')
+        shutil.rmtree(self.scen_dir)                                  # the reference without one
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS, gc=False)
+        mine = self.session(self.tmp.name, 'ok', self.OLD, self.REF_LOADS)
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 2, out)
+        self.assertIn("NOT COMPARABLE split=GLOBAL_CONNECT: the reference no client GLOBAL_CONNECT", out)
+
+    def test_without_the_option_nothing_changes(self):
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        same = self.session(self.tmp.name, 'same', self.OLD, self.REF_LOADS)
+        rc, out = self.verify(same)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('split', out)
+        self.assertFalse([f for f in os.listdir(same) if f.startswith('split')])
+        rc2, out2 = self.verify(same, '--split-at', 'GLOBAL_CONNECT')      # identical runs: only the notes differ
+        self.assertEqual(rc2, 0, out2)
+        self.assertIn('split=GLOBAL_CONNECT', out2)
+        diffs = self.session(self.tmp.name, 'diffs', self.NEW, self.RUN_LOADS)
+        rc, out = self.verify(diffs)
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn('split', out)
+
+    def test_only_for_verify_exact_run(self):
+        out = io.StringIO()
+        for argv in (['compare-runs', 'a', 'b', '--split-at', 'GLOBAL_CONNECT'],
+                     ['verify', '--run', 'a', '--split-at', 'GLOBAL_CONNECT']):
+            with contextlib.redirect_stderr(out), self.assertRaises(SystemExit):
+                baseline.main(argv)
+
+    def test_the_point(self):
+        steps = {1: 100, 2: 200, 10: 1000}
+        self.assertEqual(splitgc.first_frame_at(steps, 0), 1)
+        self.assertEqual(splitgc.first_frame_at(steps, 1000), 11)      # frame 11 runs at the clock after step 10
+        self.assertEqual(splitgc.first_frame_at(steps, 150), 3)
+        self.assertIsNone(splitgc.first_frame_at(steps, 1001))
+        pt = splitgc.Point(5, 4, 1000, 11)
+        self.assertEqual(splitgc.post_items([(3, 'a'), (5, 'b'), (None, 'c'), (9, 'd')], pt), ['b', 'c', 'd'])
+
 
 
 if __name__ == '__main__':

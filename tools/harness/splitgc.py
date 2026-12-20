@@ -1,0 +1,111 @@
+"""The split point of `baseline.py verify --exact --run RUN --split-at GLOBAL_CONNECT`: where a run's sign-in ends.
+
+An opt-in comparison for a change that touches only what comes before the client's GLOBAL_CONNECT (EnB-Next phase 3
+A2: the sign-in becomes a POST and a ServerInfo request, two `load:` events go). The network and the events layers
+are cut there; every other layer is compared as it always was, the whole scenario.
+
+The split point of a run (one session folder: testserver.log, detclock_frames.txt, d3d8shot_stamps.log beside each
+other) comes from its test server log, which every run of the deterministic method keeps (DET_LOGS):
+
+  - the line: the first message the client sent that is a GLOBAL_CONNECT (`received GLOBAL_CONNECT` of the replay
+    format, `<- GLOBAL_CONNECT` of the message log), its number `#N` and its `t=` (the TestClock's virtual ms, the same
+    in every run of a deterministic session, test-server.md section 4);
+  - the frame F: the first frame whose virtual ms (C-STA-2: frame f runs at the clock after frame point f - 1's step,
+    floor; frame 1 at 0, detclock_frames.txt) has reached that `t`. F is the frame the message was read in. The
+    frame's events cannot be ordered against the read, so F counts with what comes before.
+
+Network layer: the messages before the line are the pre-split ones, the line and everything after it are compared as
+before (the per-scenario message lists, the lines' numbers decide). Events layer: the frames up to and including F are
+pre-split, the frames after F are compared as before (loadevents.compare_files cut=). The pre-split differences are
+listed (network: the server log's lines before the line, masked as logcmp.py masks them, the `t=` and `#N` columns
+left out, a line diff; events: loadevents.pre_differences) and are not a DIFF.
+
+A run without a GLOBAL_CONNECT line, a server log, a clock record, or a clock that never reached its `t`, has no split
+point: the comparison is NOT COMPARABLE, never SAME.
+"""
+import difflib
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
+import logcmp                                   # noqa: E402
+import statelog                                 # noqa: E402  (clock_steps: detclock_frames.txt, C-FRM-4)
+
+POINTS = ('GLOBAL_CONNECT',)
+_LINE = re.compile(r'^t=(\d+) #(\d+) (.*)$')
+_CLIENT_GC = re.compile(r'(?:\breceived |<- )GLOBAL_CONNECT\b')
+
+
+class Point:
+    """number: the server log line's #N; index: its place in the masked log; t: its virtual ms; frame: F."""
+
+    def __init__(self, number, index, t, frame):
+        self.number, self.index, self.t, self.frame = number, index, t, frame
+
+    def __repr__(self):
+        return f'Point(#{self.number}, t={self.t}, frame {self.frame})'
+
+
+def first_frame_at(steps, t):
+    """F: the first frame f whose clock (C-STA-2: 0 for frame 1, else steps[f - 1]) has reached T, or None."""
+    if t <= 0:
+        return 1
+    for n in sorted(steps):
+        if steps[n] >= t:
+            return n + 1
+    return None
+
+
+def server_lines(folder):
+    """The masked server log's lines of a session folder, the `t=` column kept (logcmp.mask), or None."""
+    path = os.path.join(folder, 'testserver.log')
+    return logcmp.lines(path, True) if os.path.isfile(path) else None
+
+
+def find_point(folder):
+    """(Point, None) of the session folder, or (None, why) when the run has none."""
+    lines = server_lines(folder) if folder else None
+    if lines is None:
+        return None, 'no testserver.log'
+    index = number = t = None
+    for i, line in enumerate(lines):
+        m = _LINE.match(line)
+        if m and _CLIENT_GC.search(m.group(3).partition(' | ')[0]):
+            index, number, t = i, int(m.group(2)), int(m.group(1))
+            break
+    if index is None:
+        return None, 'no client GLOBAL_CONNECT in testserver.log'
+    clock = os.path.join(folder, 'detclock_frames.txt')
+    if not os.path.isfile(clock):
+        return None, 'no detclock_frames.txt (the frame of the GLOBAL_CONNECT is unknown)'
+    try:
+        steps = statelog.clock_steps(clock)
+    except (OSError, ValueError) as e:
+        return None, f'detclock_frames.txt unreadable ({e})'
+    frame = first_frame_at(steps, t)
+    if frame is None:
+        return None, f'detclock_frames.txt never reaches t={t}, the GLOBAL_CONNECT\'s virtual ms'
+    return Point(number, index, t, frame), None
+
+
+def network_pre(folder_a, folder_b, pa, pb, names=('first', 'second')):
+    """[line] of the line diff of the two server logs before their GLOBAL_CONNECT: '- ' only in the first run, '+ ' only
+    in the second (in order; the loopback address, the `t=` and `#N` columns left out)."""
+    def pre(folder, p):
+        return [re.sub(r'^t=\d+ #\d+ ', '', x) for x in server_lines(folder)[:p.index]]
+    a, b = pre(folder_a, pa), pre(folder_b, pb)
+    out = []
+    for x in difflib.unified_diff(a, b, n=0, lineterm=''):
+        if x.startswith(('---', '+++', '@@')):
+            continue
+        out.append(f'network {"only in the " + names[0] if x[0] == "-" else "only in the " + names[1]} run: {x[1:][:240]}')
+    return out
+
+
+def post_items(numbered, point):
+    """The scenario's message items (number, text) from the split line on: the items before the line are cut away; an
+    item without a number cannot be placed, so it stays (never left out)."""
+    return [item for n, item in numbered if n is None or n >= point.number]
