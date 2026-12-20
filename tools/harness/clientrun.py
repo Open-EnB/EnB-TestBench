@@ -1181,33 +1181,36 @@ _CLIENTKIND_CACHE = {}
 
 
 def antprox_knows_clientkind(path):
-    """True when `path /DESCRIBE` (antprox 1.3.0 and later: JSON) lists the /CLIENTKIND option. antprox 1.2.1 rejects
-    unknown switches and exits, so any failure (no exe, no JSON, option absent) is False. One /DESCRIBE per exe
-    (cached by path, mtime and size)."""
+    """True when `path /DESCRIBE` (antprox 1.3.0 and later: JSON) exits 0 and lists the /CLIENTKIND option by name.
+    antprox 1.2.1 rejects unknown switches and exits, so any failure (no exe, nonzero exit, no JSON, option absent) is
+    False. A probe that answered (exit 0, JSON) is cached by path, mtime and size; a failed one (timeout, no exe, bad
+    output) is not, so the next launch asks again."""
     try:
         st = os.stat(path)
         key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
     except (OSError, TypeError):
         return False
     if key not in _CLIENTKIND_CACHE:
-        found = False
         try:
             r = subprocess.run([path, '/DESCRIBE'], capture_output=True, text=True, timeout=20)
-            found = _mentions_clientkind(json.loads(r.stdout))
+            if r.returncode != 0:
+                return False
+            doc = json.loads(r.stdout)
         except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
-            pass
-        _CLIENTKIND_CACHE[key] = found
+            return False
+        _CLIENTKIND_CACHE[key] = _names_clientkind(doc)
     return _CLIENTKIND_CACHE[key]
 
 
-def _mentions_clientkind(node):
-    """Any string (dict key or value, at any depth) of a /DESCRIBE document that names CLIENTKIND."""
+def _names_clientkind(node):
+    """A string of a /DESCRIBE document (dict key or value, at any depth) that is the option's name: CLIENTKIND,
+    case ignored, with an optional leading '/' or '-' and trailing ':' or '='. A sentence that mentions it is not."""
     if isinstance(node, str):
-        return 'clientkind' in node.lower()
+        return node.strip().lstrip('/-').rstrip(':=').lower() == 'clientkind'
     if isinstance(node, dict):
-        return any(_mentions_clientkind(k) or _mentions_clientkind(v) for k, v in node.items())
+        return any(_names_clientkind(k) or _names_clientkind(v) for k, v in node.items())
     if isinstance(node, (list, tuple)):
-        return any(_mentions_clientkind(v) for v in node)
+        return any(_names_clientkind(v) for v in node)
     return False
 
 

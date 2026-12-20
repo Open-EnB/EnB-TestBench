@@ -3,6 +3,7 @@ with its harness, the relaunch guard's notion of a harness-started client. No ga
 
     python -m unittest discover -s tools/harness -p "test_launch.py"
 """
+import json
 import os
 import socket
 import subprocess
@@ -192,7 +193,7 @@ class ClientKindTest(unittest.TestCase):
     D130 = '{"version": "1.3.0", "options": [{"name": "/CLIENT"}, {"name": "/CLIENTKIND", "values": ["retail"]}]}'
     D121 = '{"version": "1.2.1", "options": [{"name": "/CLIENT"}, {"name": "/LOGDIR"}]}'
 
-    def _argv(self, describe, retail=True):
+    def _argv(self, describe, retail=True, mode=None):
         """The argv start_antprox hands to Popen, with antprox's /DESCRIBE answering `describe` (an Exception: fails)."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             exe = os.path.join(tmp, 'antprox.exe')
@@ -215,7 +216,7 @@ class ClientKindTest(unittest.TestCase):
                     mock.patch.object(clientrun.subprocess, 'run', run), \
                     mock.patch.object(clientrun.subprocess, 'Popen', popen):
                 with self.assertRaises(RuntimeError):
-                    clientrun.start_antprox(inst, out, {}, [])
+                    clientrun.start_antprox(inst, out, {}, [], mode=mode)
             return popen.call_args[0][0]
 
     def test_1_3_0_gets_the_switch(self):
@@ -246,6 +247,56 @@ class ClientKindTest(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertFalse(clientrun.antprox_knows_clientkind(os.path.join(tmp, 'missing.exe')))
 
+
+    def _probe(self, answers):
+        """antprox_knows_clientkind on one exe, /DESCRIBE giving each of answers in turn; the results and the call count."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            exe = os.path.join(tmp, 'antprox.exe')
+            with open(exe, 'wb') as f:
+                f.write(b'x')
+            clientrun._CLIENTKIND_CACHE.clear()
+            run = mock.Mock(side_effect=answers)
+            with mock.patch.object(clientrun.subprocess, 'run', run):
+                got = [clientrun.antprox_knows_clientkind(exe) for _ in answers]
+            return got, run.call_count
+
+    def test_nonzero_exit_is_false(self):
+        got, _ = self._probe([subprocess.CompletedProcess([], 1, stdout=self.D130, stderr='')])
+        self.assertEqual(got, [False])
+
+    def test_a_mention_is_not_the_option(self):
+        for doc in ('{"error": "CLIENTKIND unsupported"}', '{"options": [{"name": "/CLIENT", "help": "see /CLIENTKIND"}]}',
+                    '{"options": [{"name": "/CLIENTKINDS"}]}'):
+            got, _ = self._probe([subprocess.CompletedProcess([], 0, stdout=doc, stderr='')])
+            self.assertEqual(got, [False], doc)
+        for name in ('CLIENTKIND', '/clientkind:', '-ClientKind='):
+            doc = json.dumps({'options': [{'name': name}]})
+            got, _ = self._probe([subprocess.CompletedProcess([], 0, stdout=doc, stderr='')])
+            self.assertEqual(got, [True], name)
+
+    def test_a_failed_probe_is_asked_again(self):
+        ok = subprocess.CompletedProcess([], 0, stdout=self.D130, stderr='')
+        got, calls = self._probe([subprocess.TimeoutExpired('x', 20), ok, ok])
+        self.assertEqual((got, calls), ([False, True, True], 2))
+
+    def test_a_replaced_exe_is_asked_again(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            exe = os.path.join(tmp, 'antprox.exe')
+            with open(exe, 'wb') as f:
+                f.write(b'x')
+            clientrun._CLIENTKIND_CACHE.clear()
+            run = mock.Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=self.D121, stderr=''),
+                                         subprocess.CompletedProcess([], 0, stdout=self.D130, stderr='')])
+            with mock.patch.object(clientrun.subprocess, 'run', run):
+                self.assertFalse(clientrun.antprox_knows_clientkind(exe))
+                with open(exe, 'wb') as f:
+                    f.write(b'xy')
+                self.assertTrue(clientrun.antprox_knows_clientkind(exe))
+
+    def test_live_mode_gets_the_switch_too(self):
+        argv = self._argv(self.D130, mode=['/SERVER:localhost'])
+        self.assertIn('/CLIENTKIND:retail', argv)
+        self.assertNotIn('/REPLAY', argv)
 
 if __name__ == '__main__':
     unittest.main()
