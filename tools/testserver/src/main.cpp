@@ -195,6 +195,8 @@ std::string raw_fields(std::string_view fields, bool names_only) {
 // Whether the head's Content-Type is application/x-www-form-urlencoded (parameters allowed): only then is a body's text
 // read as fields
 bool form_content_type(const std::string &head) {
+    int types = 0;
+    bool form = false;
     std::size_t at = head.find("\r\n");
     while (at != std::string::npos) {
         const auto next = head.find("\r\n", at + 2);
@@ -215,9 +217,10 @@ bool form_content_type(const std::string &head) {
         v.erase(0, v.find_first_not_of(" \t"));
         while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
         for (auto &c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return v == "application/x-www-form-urlencoded";
+        ++types;
+        form = v == "application/x-www-form-urlencoded";
     }
-    return false;
+    return types == 1 && form; // two Content-Types (even alike): not read as a form
 }
 
 // The Content-Length of a POST head: 0 when absent, the number, or -1 when malformed (not 1 to 9 digits alone,
@@ -389,6 +392,13 @@ public:
         if (scenario_.auth_answer != "refuse") {
             auth_ = open_listener(address, options_.auth_port, SOCK_STREAM);
         } else {
+            const auto a = options_.auth_port;
+            if (a == options_.global_port || a == options_.control_port || a == options_.master_port ||
+                a == options_.master_data_port || a == options_.sector_port || a == options_.sector_data_port) {
+                std::fprintf(stderr, "[AuthLogin] Answer=refuse: the auth port %u is one of this server's own ports, so the "
+                                     "connection would not be refused\n", static_cast<unsigned>(a));
+                return false;
+            }
             SOCKET probe = open_listener(address, options_.auth_port, SOCK_STREAM); // free, or another listener would answer
             const bool taken = probe == INVALID_SOCKET;
             close_socket(probe);
@@ -752,10 +762,17 @@ private:
             }
             log_.message(h.name, "<-", "raw request line: " + shown_line);
             std::string content_type;
+            bool folded_secret = false;
             for (auto at = line_end; at != std::string::npos && at < head.size();) {
                 const auto next = head.find("\r\n", at + 2);
                 std::string header = head.substr(at + 2, next == std::string::npos ? std::string::npos : next - at - 2);
                 at = next;
+                if (!header.empty() && (header[0] == ' ' || header[0] == '\t')) { // a folded line goes with its header
+                    log_.message(h.name, "<-", folded_secret ? std::string("raw header: (continuation, not logged)")
+                                                             : "raw header: " + header);
+                    continue;
+                }
+                folded_secret = false;
                 const auto colon = header.find(':');
                 std::string name = colon == std::string::npos ? std::string() : header.substr(0, colon);
                 while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
@@ -764,6 +781,7 @@ private:
                 }
                 if (name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "set-cookie") {
                     header = header.substr(0, colon + 1) + " (not logged)"; // the name and its place stay
+                    folded_secret = true;
                 } else if (name == "content-type") {
                     const auto v = header.find_first_not_of(" \t", colon + 1);
                     content_type = v == std::string::npos ? std::string() : header.substr(v);
@@ -1011,7 +1029,8 @@ private:
         case enb::PacketOpcode::global_connect: {
             const auto connect = enb::decode_payload<enb::GlobalConnectPacket>(frame.payload);
             if (connect.value) {
-                log_.event(g.name_, "ticket \"" + connect.value->ticket + "\"" +
+                log_.event(g.name_, (scenario_.raw_auth_request ? std::string("ticket (not logged)")    // RawAuthRequest: no secret
+                                                                : "ticket \"" + connect.value->ticket + "\"") +
                                         (connect.value->ticket == scenario_.ticket ? " (ours)" : " (not ours)"));
             }
             // GLOBAL_LOGIN first: the login screen reads its creation time once the avatar list is in

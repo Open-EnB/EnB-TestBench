@@ -287,6 +287,10 @@ def raw_extras(addr, port):
         post(b'a=1&a=2&b+c=3&d%20e=4&%2526f=5&PassWord=rep-secret&password=rep-secret',
              'Application/X-WWW-Form-Urlencoded; charset=UTF-8'),
         post(b'x=1&Ticket=rep-secret', 'application/x-www-form-urlencoded'),
+        # a folded credential header: its continuation line is redacted too
+        post(b'y=1', 'application/x-www-form-urlencoded', 'Authorization: Basic\r\n fold-secret\r\n'),
+        # two Content-Types (a form one first): not read as a form
+        post(b'dup-secret=1', 'application/x-www-form-urlencoded', 'Content-Type: application/json\r\n'),
         b'GET /AuthLogin?a=1&a=2&PASSWORD=rep-secret&Pass+word=1&password=rep-secret HTTP/1.1\r\nHost: t\r\n'
         b'Connection: close\r\n\r\n',
     ):
@@ -298,6 +302,8 @@ EXTRA_LOG = (
     'raw header: Proxy-Authorization: (not logged)', 'raw header: Set-Cookie: (not logged)',
     'raw body: 19 bytes, Content-Type application/json (not logged)',
     'raw body: 10 bytes, Content-Type (none) (not logged)',
+    'raw header: (continuation, not logged)',
+    'raw body: 12 bytes, Content-Type application/x-www-form-urlencoded (not logged)',
     'raw body keys: a,a,b+c,d%20e,%2526f,PassWord,password',
     'raw body keys: x,Ticket',
     'raw request line: GET /AuthLogin?a=1&a=2&PASSWORD=(not logged)&Pass+word=1&password=(not logged) HTTP/1.1')
@@ -347,7 +353,7 @@ def auth_checks(addr, port, cfg, answer, log_path):
     heads = [l.split('raw header: ', 1)[1] for l in lines if 'raw header: ' in l][:3]
     check(heads == ['user-AGENT: EnBTestClient/1.0 (x)', 'X-MiXeD-Case: Yes', 'Host: t'], 'raw log: headers in arrival order')
     check(not [v for v in ('get-secret', 'post-secret', 'bearer-secret', 'cookie-secret', 'proxy-secret', 'json-secret',
-                           'raw-secret', 'rep-secret') if v in log], 'raw log: no password, lkey, ticket, credential header or odd-body value')
+                           'raw-secret', 'rep-secret', 'fold-secret', 'dup-secret') if v in log], 'raw log: no password, lkey, ticket, credential header or odd-body value')
 
 
 def main():
