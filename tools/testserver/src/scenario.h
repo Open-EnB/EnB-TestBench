@@ -23,6 +23,13 @@ struct Scenario {
     std::string password; // empty: any password is accepted
     std::string ticket = "testbench-1";
     bool server_info_answered = false; // [ServerInfo] Answer=1: GET /ServerInfo answers server_info (else 404)
+    // [AuthLogin] Answer=: how GET and POST /AuthLogin answer (docs/test-server.md section 4): "" the normal answer,
+    // else valid_false, valid_false_code, http500, no_valid, refuse (no auth listener), hang, redirect302
+    std::string auth_answer;
+    std::int32_t auth_code = 1;                         // [AuthLogin] Code= (valid_false_code)
+    std::string auth_message = "Login failed";          // [AuthLogin] Message= (valid_false_code)
+    std::string auth_location = "/elsewhere/AuthLogin"; // [AuthLogin] Location= (redirect302)
+    bool raw_auth_request = false;                      // [Log] RawAuthRequest=1: the request's line and headers, as received
     std::vector<std::pair<std::string, std::string>> server_info; // its lines, in order ("LKeyUrl" may be empty)
     std::int32_t version_status = 0; // VERSION_RESPONSE: 0 accepted, 1 too old, 2 too new
     std::int32_t create_sector = 0;  // [Create] Sector: where a created character starts

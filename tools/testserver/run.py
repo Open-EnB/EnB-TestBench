@@ -281,7 +281,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False, serverinfo=None):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None, auth=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -295,7 +295,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None):
         if python:
             r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
                                 os.path.join(out, 'testserver.ready')]
-                               + (['--serverinfo', serverinfo] if serverinfo else []))
+                               + (['--serverinfo', serverinfo] if serverinfo else [])
+                               + (['--auth', auth] if auth else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
@@ -354,6 +355,23 @@ def oversize_serverinfo_check():
     return 0 if ok else 1
 
 
+def refuse_port_taken_check():
+    """[AuthLogin] Answer=refuse with the auth port already held: the server refuses to start (another listener
+    would answer where the client expects a refusal)."""
+    import socket
+    holder = socket.socket()
+    holder.bind(('127.0.0.1', 0))
+    holder.listen(1)
+    try:
+        r = subprocess.run([EXE, '--scenario', scenario_path('auth_refuse'), '--key', KEY, '--bind', '127.0.0.1',
+                            '--auth-port', str(holder.getsockname()[1])], capture_output=True, text=True, timeout=30)
+    finally:
+        holder.close()
+    ok = r.returncode != 0 and 'auth port' in r.stderr and 'already in use' in r.stderr
+    print(('ok   ' if ok else 'FAIL: ') + 'refuse with the auth port taken: the server refuses to start')
+    return 0 if ok else 1
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
@@ -362,7 +380,11 @@ def cmd_selftest(a):
         for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
             rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
             rc = rc or rc2
-        return rc or oversize_serverinfo_check()
+        # AUTH-01: each failure answer of /AuthLogin, and the raw request log (scenarios auth_ANSWER.ini)
+        for answer in ('raw', 'valid_false', 'valid_false_code', 'http500', 'no_valid', 'refuse', 'hang', 'redirect302'):
+            rc2, _ = selftest_once('auth_' + answer, python=True, auth=answer)
+            rc = rc or rc2
+        return rc or oversize_serverinfo_check() or refuse_port_taken_check()
     scenario = make_synthetic_playback_scenario() if a.playback else a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
     rc1, out1 = selftest_once(scenario, playback=a.playback)

@@ -180,6 +180,20 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             }
         }
     }
+    s.auth_answer = ini.get_string("AuthLogin", "Answer");
+    for (auto &c : s.auth_answer) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (!s.auth_answer.empty() && s.auth_answer != "valid_false" && s.auth_answer != "valid_false_code" &&
+        s.auth_answer != "http500" && s.auth_answer != "no_valid" && s.auth_answer != "refuse" &&
+        s.auth_answer != "hang" && s.auth_answer != "redirect302") {
+        error = "AuthLogin.Answer: \"" + s.auth_answer + "\" is not valid_false, valid_false_code, http500, no_valid, refuse, hang or redirect302";
+        return std::nullopt;
+    }
+    s.auth_code = ini.get_int("AuthLogin", "Code", s.auth_code);
+    s.auth_message = ini.get_string("AuthLogin", "Message", s.auth_message);
+    s.auth_location = ini.get_string("AuthLogin", "Location", s.auth_location);
+    s.raw_auth_request = ini.get_int("Log", "RawAuthRequest", 0) != 0;
     std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
     for (const auto &[k, v] : s.server_info) {
         info_size += k.size() + 1 + v.size() + 2;
