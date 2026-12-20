@@ -1,4 +1,13 @@
-name: AUTH-02 a dropped global connection: the client's own handling (expected: it quits the game)
+# AUTH-02, the global connection. The server (drop_global_connect.ini: [Drop] Connection=global, Opcode=109, When=before)
+# closes the global connection on the client's first GLOBAL_CONNECT without answering it, just after the sign-in.
+# Recorded behaviour (2026-12-20, retail 249f8524 and EnB-Next b3-83a8804e8, identical step for step in testserver.log;
+# .work/g3/dropretail, drop2): nothing more is sent on any connection, and the client neither reconnects nor quits.
+# The probe asserts exactly that: no new global, master or sector connection (the expect-no watches) while the client stays up
+# for 60 s (alive). A lost global connection DURING PLAY (tsk_game.cpp: the game quits) is not this drop point; it needs a
+# world-serving scenario and is a later item.
+# Run it with the test server scenario drop_global_connect (e2e's --testserver). Not in any default set (a `_` probe).
+
+name: AUTH-02 a dropped global connection: the client's own handling (as retail: nothing more is sent and the client stays up)
 # AUTH-02, the global connection. The server (drop_global_connect.ini: [Drop] Connection=global, Opcode=109, When=before)
 # closes the global connection on the client's first GLOBAL_CONNECT without answering it, i.e. just after the sign-in. Expected,
 # as retail does it and EnB-Next's client unchanged: a lost global connection quits the game; the client does not sign in again.
@@ -18,8 +27,11 @@ click gadget login.username
 text tester
 click gadget login.password
 text secret
-# the connection must never be served again: no second global connection (a second sign-in) from here on
 expect-no antprox 'global#2'
+# no master or sector connection either (a sign-in line can't be watched here: EnB-Next's first sign-in is auth#2, after
+# its ServerInfo request, and this watch starts before it)
+expect-no antprox '(master#|sector#)'
 click gadget login.ok
 wait-event antprox 'global#1 -- drop: closed by the server at client message 1st GLOBAL_CONNECT' within 60
-wait-exit within 60
+alive 60
+expect-no CRASH
