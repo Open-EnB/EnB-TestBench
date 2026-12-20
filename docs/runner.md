@@ -90,9 +90,13 @@ skill.
   `<out>` filled in, and the reply wanted (the `RES` lines and any paths). Nothing else: the card carries the rules.
 - **A stale build:** prefer a held one. `python tools/harness/builds.py install-held tools/held/<name>` installs a held
   folder's builds only when they were built from the tree's sources as they are now, keeps the builds it replaces
-  (`tools/held/replaced-<time>`) and logs what is in place (`tools/held/installed.log`). Rebuild
-  (`run_reference.py build`, `audiolog.py build`, `tools/testserver/run.py build`) only when no held folder matches,
-  and never in a checkout whose builds back a stored reference: hold them first (`builds.py hold <name>`).
+  (`tools/held/replaced-<time>`) and logs what is in place (`tools/held/installed.log`). The plain `builds.py` listing
+  says which held folder has a stale build's exact binary. For a run compared against a stored reference, the
+  reference's own binary is right even when the sources moved on: `install-held tools/held/<name> --reference <client>`
+  installs it, and `detrun.py --reference <client>` accepts it as `reference-exact` (the stale builds taken are, key for key, those of one run of
+  the reference; current ones are judged by their sources); captures always need current sources. Rebuild (`run_reference.py build`, `audiolog.py build`,
+  `tools/testserver/run.py build`) only when no held folder matches, and never in a checkout whose builds back a stored
+  reference: hold them first (`builds.py hold <name> [d3d8,mss32log,testserver]`, which holds stale builds too).
 - **Check a PASS before passing it on:** two runs of one client that differ in size, frame count or line count are
   checked with the tool for that log (statelog `compare`, `logcmp.py`) before anyone else gets them.
 - **Data for another project** stays in `.work` (not stored, not committed, cleaned up): say so, give the folders
