@@ -187,18 +187,17 @@ def reference_manifests(reference, store=None):
 
 def gate(builds, reference=None, manifests=None):
     """(problems, exact, manifest): the reasons that stop a run; {build: reference} of the stale builds the run may use
-    because they are, key for key, the builds of ONE manifest of REFERENCE (named in `manifest`; a mix of binaries
-    from several manifests is refused); that manifest's name. A build the manifest does not record is checked by its
-    sources. Without a reference every stale or missing build is a problem (a capture, or a run not compared
+    because they are, key for key among themselves, the builds of ONE manifest of REFERENCE (named in `manifest`; a
+    mix of binaries from several manifests is refused). A current build is judged by its sources alone, whatever the
+    manifest records. Without a reference every stale or missing build is a problem (a capture, or a run not compared
     against a reference)."""
     stale_keys = [k for k, b in builds.items() if b['stale']]
     if not stale_keys:
         return [], {}, None
     if reference and manifests is not None:
         need = {k: builds[k]['sha256'] for k in stale_keys if builds[k].get('sha256')}
-        every = {k: b['sha256'] for k, b in builds.items() if b.get('sha256')}
         for name, rec in manifests:
-            if all(rec.get(k) == v for k, v in need.items()) and all(rec.get(k, v) == v for k, v in every.items()) \
+            if all(rec.get(k) == v for k, v in need.items()) \
                     and len(need) == len(stale_keys):
                 return [], {k: reference for k in stale_keys}, name
     return [why for k in stale_keys for why in builds[k]['stale']], {}, None
@@ -337,8 +336,8 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None,
     matches SHA256SUMS and its record, and was built from the tree's sources as they are now. Every check runs
     before anything is copied; the builds replaced go to ROOT/replaced-<time>. A build recorded `sources_current: false`
     (held stale), of other sources than the tree's, or (test server) of another EnB-Next, is installed only for a
-    reference run (REFERENCE, with its MANIFESTS, reference_manifests()): when it and the other builds installed are,
-    key for key, the builds of ONE manifest of the reference (by sha256 alone, whatever the sources or EnB-Next).
+    reference run (REFERENCE, with its MANIFESTS, reference_manifests()): when those builds are, key for key among
+    themselves (the others installed are judged by their sources), the builds of ONE manifest of the reference (by sha256 alone, whatever the sources or EnB-Next).
     It is then installed as reference-exact, never as current: no copies of the tree's sources beside the proxy, a
     test server stamp that does not claim the tree's sources, so builds.py still calls it stale and a run accepts
     it by identity. Returns the lines to print."""
@@ -385,9 +384,7 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None,
         match = None
         if reference and manifests is not None:
             need = {k: v[4] for k, v in by_identity.items()}
-            every = dict(need, **{k: sha256_file(h) for k, h, _, _, _ in plan})
-            match = next((n for n, rec in manifests if all(rec.get(k) == v for k, v in need.items())
-                          and all(rec.get(k, v) == v for k, v in every.items())), None)
+            match = next((n for n, rec in manifests if all(rec.get(k) == v for k, v in need.items())), None)
         for key, (held, path, sources, rec, got, why) in sorted(by_identity.items()):
             if match is None:
                 problems.append(f'{key}: {why}: rebuild instead' + (

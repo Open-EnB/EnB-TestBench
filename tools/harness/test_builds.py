@@ -84,10 +84,10 @@ class Identity(Base):
         store = self.store({'d3d8': self.sha, 'testserver': ts}, run='r3')
         self.assertEqual(builds.gate(b, 'ref1', builds.reference_manifests('ref1', store))[2], 'env/scn/r3/manifest.json')
 
-    def test_a_current_build_must_agree_with_the_manifest_too(self):
+    def test_a_current_build_differing_from_the_manifest_is_accepted(self):
         self.store({'d3d8': self.sha, 'testserver': '1' * 64})       # the (current) test server is another binary
-        problems, exact, _ = builds.gate(self.b(), 'ref1', builds.reference_manifests('ref1', self.t('store')))
-        self.assertEqual(exact, {})
+        problems, exact, man = builds.gate(self.b(), 'ref1', builds.reference_manifests('ref1', self.t('store')))
+        self.assertEqual((problems, exact, man), ([], {'d3d8': 'ref1'}, 'env/scn/r1/manifest.json'))
 
     def test_unknown_reference_or_without_builds_exits(self):
         store = self.store({'d3d8': self.sha})
