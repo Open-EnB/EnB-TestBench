@@ -3,16 +3,24 @@ the test server with the state log on: EnB-Next's client (registration removed a
 screen with no registration screen first, and the test server's log shows no registration request. Opt-in; nothing calls
 it by itself.
 
-    python tools/harness/noregistration.py check RUN_DIR [--login TEXT] [--registration TEXT]
+    python tools/harness/noregistration.py check RUN_DIR [--login TEXT] [--registration TEXT] [--server-routed]
 
 RUN_DIR holds `testserver.log` (the test server's log of every message) and `state.jsonl` (the client's state log: run
 with `ENB_STATE_LOG=A-B`, client contract C-STA-1; read here in the folder and its sub-folders two levels down). Three
-checks, each one item of the RES line:
+checks:
 
   server-log      no line of testserver.log is a request to the account server other than /AuthLogin, /ServerInfo and
                   the renewal (touchsession.jsp), or names the registration server (regdata, regserver, registrat).
                   The same patterns as the scenario's `expect-no antprox` lines (a test pins them equal); a scenario
-                  whose LKeyUrl is a path of its own (serverinfo.ini) is outside this check
+                  whose LKeyUrl is a path of its own (serverinfo.ini) is outside this check.
+                  A hit is a FAIL. NO hit is not a pass, though, unless the run routes the client's registration
+                  requests to the test server: nothing does that for retail's `rg_regdata.ini` `regserverurl` (the
+                  proxy's detnet.c serves network.ini and auth.ini only, so a registration request goes where that
+                  file says, never to testserver.log). Without --server-routed the item is left out of the count and
+                  the RES line says `server-log=NOT-COMPARABLE`; pass --server-routed only for a client whose
+                  requests all go to the one test-server URL (the test profile, C-NET-9 (a)) or where the redirect
+                  exists. The positive control (tools/test_testserver.py): a registration request sent to the built
+                  server is in its log and this check fires on it
   no-registration no frame's `ui.windows` holds a class whose name contains --registration (default `Registration`:
                   retail's RegistrationInterface), case ignored
   login-screen    some frame's `ui.windows` holds a class whose name contains --login (default `Login`: retail's
@@ -22,7 +30,7 @@ A file missing, or a state log with no frame, is NOT COMPARABLE (exit 2), never 
 scripted (C-NET-3: it is fixed as registered), so a retail run proves nothing here: it is for EnB-Next's client only,
 and this tool does not know the client kind.
 
-The last line is `RES PASS|FAIL <clean>/3 exit=N fail=[...] run=RUN_DIR` (resline.py); exit 0 PASS, 1 FAIL, 2 NOT COMPARABLE.
+The last line is `RES PASS|FAIL <clean>/<counted> exit=N fail=[...] run=RUN_DIR [server-log=NOT-COMPARABLE]` (resline.py); exit 0 PASS, 1 FAIL, 2 NOT COMPARABLE.
 """
 import argparse
 import json
@@ -82,8 +90,9 @@ def windows_by_frame(path):
     return out
 
 
-def check(run_dir, login='Login', registration='Registration'):
-    """(verdict, clean, checked, fail items, notes): PASS, FAIL or NOT-COMPARABLE."""
+def check(run_dir, login='Login', registration='Registration', server_routed=False):
+    """(verdict, clean, checked, fail items, notes): PASS, FAIL or NOT-COMPARABLE. The server-log item counts when
+    it has a hit, or when server_routed says the run's registration requests would have reached the test server."""
     logs, states = find(run_dir, 'testserver.log'), find(run_dir, 'state.jsonl')
     missing = [n for n, found in (('testserver.log', logs), ('state.jsonl', states)) if not found]
     if missing:
@@ -93,9 +102,13 @@ def check(run_dir, login='Login', registration='Registration'):
         return 'NOT-COMPARABLE', 0, 0, ['no-frames-in-state.jsonl'], []
     fails, notes = [], []
     hits = [h for p in logs for h in server_log_hits(p)]
+    counted = 3
     if hits:
         fails.append('server-log')
         notes.append(f'testserver.log:{hits[0][0]}: "{hits[0][1][:160]}"')
+    elif not server_routed:
+        counted = 2
+        notes.append('server-log=NOT-COMPARABLE')
     reg = next(((f, w) for f, ws in frames for w in ws if registration.lower() in w.lower()), None)
     if reg:
         fails.append('no-registration')
@@ -104,7 +117,7 @@ def check(run_dir, login='Login', registration='Registration'):
         fails.append('login-screen')
         seen = sorted({w for _, ws in frames for w in ws})
         notes.append('windows seen: ' + (','.join(seen[:8]) or '(none)'))
-    return ('FAIL' if fails else 'PASS'), 3 - len(fails), 3, fails, notes
+    return ('FAIL' if fails else 'PASS'), counted - len(fails), counted, fails, notes
 
 
 def main(argv=None):
@@ -114,11 +127,12 @@ def main(argv=None):
     c.add_argument('run')
     c.add_argument('--login', default='Login', help='a substring of the login screen\'s class name in ui.windows')
     c.add_argument('--registration', default='Registration', help='a substring of the registration screen\'s class name')
+    c.add_argument('--server-routed', action='store_true', help='the run routes the client\'s registration requests to the test server: a clean server log counts')
     a = ap.parse_args(argv)
     if not os.path.isdir(a.run):
         print(f'RES NOT-COMPARABLE 0/0 exit=2 fail=[no-run-folder] run={a.run}')
         return 2
-    verdict, clean, checked, fails, notes = check(a.run, a.login, a.registration)
+    verdict, clean, checked, fails, notes = check(a.run, a.login, a.registration, a.server_routed)
     if verdict == 'NOT-COMPARABLE':
         print(f'RES NOT-COMPARABLE {clean}/{checked} exit=2 fail=[{",".join(fails)}] run={a.run}')
         return 2

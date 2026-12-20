@@ -15,6 +15,10 @@ name: AUTH-03 EnB-Next's client reaches the login screen with no registration sc
 #    renewal (touchsession.jsp) (a 404 is not matched: the transitional client's GET /ServerInfo gets one from a scenario
 #    that does not answer it), and any line naming the registration server (rg_regdata.ini's regserverurl), checked
 #    continuously from here to the end;
+#    LIMIT: nothing routes retail's rg_regdata.ini regserverurl to the test server (detnet.c serves network.ini and
+#    auth.ini only), so a registration request of a client that reads that file goes where the file says, not here. The
+#    lines see only what the client sends to the one test-server URL (the test profile, C-NET-9 (a)); noregistration.py
+#    reports the item NOT COMPARABLE unless told --server-routed;
 #  - the proxy's log: the file opens of rg_regdata.ini and the registration interface's own names (retail's
 #    RegistrationInterface, ui_registration, gadgets.txt's reg.*);
 #  - the screen: with a registration screen first the client never opens the global connection, so

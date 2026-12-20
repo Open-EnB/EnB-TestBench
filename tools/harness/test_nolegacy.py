@@ -91,15 +91,24 @@ class DetclockTest(Case):
 
 
 class ProxyLogsTest(Case):
-    def test_authlogin_not_loaded_lines_are_the_evidence(self):
+    def test_not_loaded_at_init_lines_are_no_evidence(self):
+        """d3d8shot.c and detnet.c say 'not loaded' at the proxy's Init; a later LoadLibrary is not seen (M2)."""
         self.result()
         self.put('detnet.log', 'detnet: authlogin.dll is not loaded: the account login is not redirected\n')
         self.put('d3d8shot.log', 'safety: authlogin.dll not loaded at init (a later LoadLibrary is not patched)\n')
         verdict, _, _, fails, _ = self.check(allow=['BrowserEngine.dll'])
-        self.assertEqual((verdict, fails), ('PASS', []))
-        # but they say nothing of BrowserEngine.dll
+        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['no-evidence:authlogin.dll']))
         verdict, _, _, fails, _ = self.check()
-        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['no-evidence:BrowserEngine.dll']))
+        self.assertEqual((verdict, fails), ('NOT-COMPARABLE', ['no-evidence:BrowserEngine.dll', 'no-evidence:authlogin.dll']))
+        # with the module tracker's log they change nothing: it is the tracker that says "not loaded"
+        self.put('detclock.log', CLEAN_DETCLOCK)
+        self.assertEqual(self.check()[0], 'PASS')
+
+    def test_a_later_load_after_a_not_loaded_at_init_line_fails(self):
+        self.result()
+        self.put('d3d8shot.log', 'safety: authlogin.dll not loaded at init (a later LoadLibrary is not patched)\n')
+        self.put('detclock.log', CLEAN_DETCLOCK + 'module authlogin.dll at 02000000 (code 1-2): 3 imports patched\n')
+        self.assertEqual(self.check()[3], ['loaded:authlogin.dll@detclock.log'])
 
     def test_authlogin_use_in_the_logs_fails(self):
         self.result()
@@ -118,10 +127,29 @@ class ProxyLogsTest(Case):
 
 
 class InstanceTest(Case):
-    def test_clean_instance_alone_is_conclusive(self):
+    def test_a_clean_instance_is_not_load_evidence(self):
+        """M1: a DLL absent from the instance folder says nothing of what the client loaded."""
         self.result()
-        verdict, clean, checked, _, _ = self.check(instance_dir=self.instance('client.exe', 'enb_vfs.dll'))
-        self.assertEqual((verdict, clean, checked), ('PASS', 2, 2))
+        verdict, clean, checked, fails, notes = self.check(instance_dir=self.instance('client.exe', 'enb_vfs.dll'))
+        self.assertEqual((verdict, clean, checked), ('NOT-COMPARABLE', 2, 2))
+        self.assertEqual(fails, ['no-evidence:BrowserEngine.dll', 'no-evidence:authlogin.dll'])
+        self.assertIn('instance=clean', notes)
+        self.put('detnet.log', 'detnet: authlogin.dll is not loaded\n')       # nor do the proxies' init-time lines
+        self.assertEqual(self.check(instance_dir=self.instance('client.exe'))[0], 'NOT-COMPARABLE')
+
+    def test_a_clean_instance_and_the_tracker_pass_with_separate_items(self):
+        self.result()
+        self.put('detclock.log', CLEAN_DETCLOCK)
+        verdict, clean, checked, fails, notes = self.check(instance_dir=self.instance('client.exe'))
+        self.assertEqual((verdict, clean, checked, fails), ('PASS', 4, 4, []))     # two loads, two presences
+        rc, line = nolegacy.line_for(verdict, clean, checked, fails, 'RUN', notes)
+        self.assertEqual(line, 'RES PASS 4/4 exit=0 fail=[] run=RUN instance=clean')
+
+    def test_a_present_file_fails_even_with_no_tracker(self):
+        self.result()
+        verdict, _, _, fails, notes = self.check(instance_dir=self.instance('authlogin.dll'))
+        self.assertEqual((verdict, fails), ('FAIL', ['present:authlogin.dll@instance']))
+        self.assertIn('instance=present', notes)
 
     def test_files_in_the_instance_fail(self):
         self.result()

@@ -6,7 +6,11 @@ name: AUTH-02 a dropped sector connection: a new login task signs in again (acco
 # Run it with the test server scenario drop_sector_login (e2e's --testserver) against the client the checks are for.
 #
 # Not in any default set (a `_` probe, run only when named; baseline.py's DET_SERVERS does not list it). The assertions are
-# the test server's log lines and the client's observable behaviour only, to be calibrated on retail by the coordinator.
+# the test server's log lines and the client's observable behaviour only. CALIBRATE ON RETAIL before it is relied on: the
+# second sign-in's request line and the login screen's absence below are the expected behaviour, not yet observed.
+# The login screen's absence is the state log's (ui.windows), checked after the run, not a step (the scenario language
+# cannot read it): with ENB_STATE_LOG=1-100000 and the virtual clock, then
+#   python tools/harness/uiafter.py check RUN_DIR --after 'sector#1 -- drop: closed by the server at client message 1st LOGIN' --no-window Login
 timeout: 300
 include _login_ts
 click gadget select.slot0
@@ -14,6 +18,9 @@ wait-quiet proxy 1.0 within 20
 click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
 wait-event antprox 'master#1 <- MASTER_JOIN' within 60
 wait-event antprox 'sector#1 -- drop: closed by the server at client message 1st LOGIN' within 60
+# the second sign-in's request: the new login task sends the account name and a password from memory (the log shows the
+# keys, the password redacted), after the drop (the wait starts at the last input step: the first sign-in is before it)
+wait-event antprox 'auth#\d+ <- (?:GET|POST) \S*AuthLogin password=\(not logged\) .*username=tester' within 90
 wait-event antprox 'global#2 -> GLOBAL_AVATAR_LIST' within 90
 wait-quiet proxy 1.0 within 40
 shot after_sector_drop

@@ -1052,6 +1052,108 @@ class GateRowsTest(unittest.TestCase):
             gate.close()
 
 
+class WaitExitTest(unittest.TestCase):
+    """The step `wait-exit [within S]` (AUTH-02: a lost global connection quits the game): parsed, and its loop
+    (e2e.wait_exit) on a fake clock, client and watches. No existing step's behaviour is touched."""
+
+    def parse(self, text):
+        return P(text)['steps']
+
+    def test_parse(self):
+        steps = self.parse('expect-no antprox x\nwait-exit\n')
+        self.assertEqual((steps[-1]['op'], steps[-1]['within']), ('wait-exit', 30.0))
+        self.assertEqual(self.parse('wait-exit within 12.5')[-1]['within'], 12.5)
+
+    def test_parse_refusals(self):
+        for bad in ('wait-exit 5', 'wait-exit within', 'wait-exit within x', 'wait-exit within 0', 'wait-exit within -3'):
+            with self.assertRaises(e2e.ScenarioError, msg=bad):
+                self.parse(bad)
+        with self.assertRaises(e2e.ScenarioError) as cm:
+            self.parse('wait-exit within 5\nalive 1')
+        self.assertIn('must be the last step', str(cm.exception))
+
+    def test_other_steps_still_parse_after_the_default_set_check(self):
+        self.assertEqual([s['op'] for s in self.parse('alive 3\nwait-event antprox x within 5')], ['alive', 'wait-event'])
+
+    class Fake:
+        """A clock the loop's sleeps advance; the client exits at `exit_at`; `lines` are (time, text) the watch sees."""
+
+        def __init__(self, exit_at=None, server_ends_at=None, lines=()):
+            self.t = 0.0
+            self.exit_at, self.server_ends_at, self.lines = exit_at, server_ends_at, list(lines)
+            self.hit = None
+            self.polls = self.releases = 0
+
+        def clock(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s
+
+        def poll(self):
+            self.polls += 1
+            for at, text in self.lines:
+                if at <= self.t and self.hit is None:
+                    self.hit = text
+
+        def check(self):
+            return (f'3: expect-no antprox matched: {self.hit}' if self.hit else None), None
+
+        def client(self):
+            return self.exit_at is None or self.t < self.exit_at
+
+        def server(self):
+            return self.server_ends_at is None or self.t < self.server_ends_at
+
+        def release(self):
+            self.releases += 1
+
+    def run_loop(self, f, within=10, deadline=1000):
+        return e2e.wait_exit(within, deadline, f.poll, f.check, f.client, f.server, lambda: 'REPORT',
+                             clock=f.clock, sleep=f.sleep, release=f.release)
+
+    def test_the_client_exits_in_time(self):
+        f = self.Fake(exit_at=2.0)
+        self.assertIsNone(self.run_loop(f))
+        self.assertGreater(f.polls, 2)
+        self.assertGreater(f.releases, 0)
+
+    def test_already_gone_passes(self):
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=0.0)))
+
+    def test_still_running_at_the_limit_fails(self):
+        f = self.Fake()
+        out = self.run_loop(f, within=3)
+        self.assertEqual(out, 'wait-exit: the client still runs 3 s after the step began')
+        self.assertTrue(3 <= f.t < 3.2)
+
+    def test_an_expect_no_line_before_the_exit_fails(self):
+        f = self.Fake(exit_at=5.0, lines=[(1.0, 'global#2 -> GLOBAL_AVATAR_LIST')])
+        out = self.run_loop(f)
+        self.assertIn('matched: global#2 -> GLOBAL_AVATAR_LIST', out)
+        self.assertLess(f.t, 1.2)          # at once: the client is not waited for
+
+    def test_a_line_written_as_the_client_exits_fails_too(self):
+        # the line appears only in the poll after the exit has been seen
+        f = self.Fake(exit_at=2.0, lines=[(2.0, 'global#2 appeared')])
+        calls = []
+        orig = f.client
+        f.client = lambda: calls.append(1) or orig()
+        out = e2e.wait_exit(10, 1000, f.poll, lambda: (None, None) if f.polls < 1000 and not f.hit else f.check(),
+                            f.client, f.server, lambda: 'REPORT', clock=f.clock, sleep=f.sleep)
+        self.assertIsNotNone(out)
+        self.assertIn('global#2 appeared', out)
+
+    def test_the_server_ending_with_the_client_is_no_failure(self):
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=2.0, server_ends_at=2.0)))
+
+    def test_the_server_ending_while_the_client_runs_is_the_early_exit_report(self):
+        self.assertEqual(self.run_loop(self.Fake(server_ends_at=1.0)), 'REPORT')
+
+    def test_the_scenario_deadline_wins(self):
+        self.assertEqual(self.run_loop(self.Fake(), within=100, deadline=4), 'scenario timeout')
+
+
 class DefaultSetTest(unittest.TestCase):
     """The default set of docs/runner.md: `e2e.py list` without the ts_* scenarios, the ones the stored reference
     next-transitional-c70ae740 holds. A scenario added to the list fails this until someone decides it joins the

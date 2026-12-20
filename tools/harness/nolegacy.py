@@ -10,14 +10,20 @@ sub-folders two levels down). It fails (exit 1) when the client loaded, or its i
   - detclock.log (the module tracker, --det runs): `module NAME at ...`, `module NAME: its file's ImageBase ...`
     and `module NAME gone` lines (detclock.c). A module the tracker saw load counts even if it was freed later;
   - d3d8shot.log and detnet.log: any line naming the DLL that does not say it is not loaded (e.g. `safety:
-    authlogin.dll found`, `GetProcAddress(...BrowserEngine.dll, DllRegisterServer)`, `authlogin InternetConnectA(`);
+    authlogin.dll found`, `GetProcAddress(...BrowserEngine.dll, DllRegisterServer)`, `authlogin InternetConnectA(`):
+    evidence of a load, never of its absence (`authlogin.dll not loaded at init` is said at the proxy's Init; a later
+    LoadLibrary is not seen);
   - the instance folder (`--instance DIR`: the instance's `release` folder, or its base; the folder and its
-    `release` sub-folder are listed, not recursed): a file of that name, in any case.
+    `release` sub-folder are listed, not recursed): a file of that name, in any case. Its own item
+    (`present:<dll>@instance`, `instance=clean|present` on the RES line): a DLL not in the folder is not a DLL not
+    loaded (the exe may be anywhere), so it never stands in for the load evidence.
+
+Only detclock's module tracker shows that a DLL was NOT loaded: a `--det` run's detclock.log with at least one `module`
+line. Without it a DLL has no conclusive load evidence and the result is NOT COMPARABLE (exit 2), whatever the
+proxies' logs and the instance say, unless something was found (FAIL).
 
 Applies to the kind next-transitional only (--kind, else the `window_tag` of the run's result-NAME.json, else e2e.log's
-`window tag`): for retail, client-exact and any other kind it prints `RES NA` and exits 2 (not a pass). A DLL with no
-conclusive evidence (the tracker did not run, no instance folder, no log saying it was not loaded) is NOT COMPARABLE:
-exit 2, never a pass over nothing. `--allow NAME` removes one DLL from the check (for the transitional client at its
+`window tag`): for retail, client-exact and any other kind it prints `RES NA` and exits 2 (not a pass). `--allow NAME` removes one DLL from the check (for the transitional client at its
 step A2, which still loads authlogin.dll: `--allow authlogin.dll`); it is printed on the RES line.
 
 The last line, `RES PASS|FAIL <clean>/<checked> exit=N fail=[...] run=RUN_DIR`, in the shape of resline.py:
@@ -164,20 +170,21 @@ def check(run_dir, instance_dir=None, kind=None, allow=()):
                 hit, absent = check_text_log(read(path), dll)
                 rel = os.path.relpath(path, run_dir).replace('\\', '/')
                 record(f'loaded:{dll}@{rel}' if hit else None)
-                # "not loaded" lines are the proxies' own word, for authlogin.dll only (d3d8shot.c Hook_Safety, detnet.c)
-                if absent and not hit and dll.lower() == 'authlogin.dll':
-                    conclusive[dll] = True
+                # a "not loaded at init" line is no evidence of anything: a later LoadLibrary is not seen (d3d8shot.c
+                # Hook_Safety says so itself). Only detclock's module tracker follows the loads
                 if hit:
                     notes.append(f'{rel}: {hit}')
         if instance_dir:
             files, read_any = instance_files(instance_dir, dll)
-            if read_any:
+            if read_any:      # a file's absence from the folder says nothing of what the client loaded: not conclusive
                 record(f'present:{dll}@instance' if files else None)
-                conclusive[dll] = True
                 if files:
                     notes.append(f'instance: {files[0]}')
             else:
                 notes.append(f'instance folder {instance_dir} not readable')
+    if instance_dir and not any(n.startswith('instance folder') for n in notes):
+        notes.insert(len([n for n in notes if n.startswith('allow=')]), 'instance=' + ('present' if any(
+            f.startswith('present:') for f in fails) else 'clean'))
     if fails:
         return 'FAIL', clean, checked, fails, notes
     open_ = [d for d in dlls if not conclusive[d]]
@@ -188,8 +195,8 @@ def check(run_dir, instance_dir=None, kind=None, allow=()):
 
 def line_for(verdict, clean, checked, fails, run, notes):
     """(exit code, the RES line). Notes are the allow= tags, then the evidence lines (at most 3, each in quotes)."""
-    tags = [n for n in notes if n.startswith('allow=')]
-    evidence = [f'"{n}"' for n in notes if not n.startswith('allow=')][:3]
+    tags = [n for n in notes if n.startswith(('allow=', 'instance='))]
+    evidence = [f'"{n}"' for n in notes if not n.startswith(('allow=', 'instance='))][:3]
     if verdict in ('PASS', 'FAIL'):
         rc = 0 if verdict == 'PASS' else 1
         return rc, resline.res_line(rc, clean, checked, fails, run, tags + evidence)

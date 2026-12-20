@@ -6,9 +6,9 @@ name: AUTH-02 a dropped global connection: the client's own handling (expected: 
 #
 # Not in any default set (a `_` probe, run only when named; baseline.py's DET_SERVERS does not list it). The assertions are
 # the test server's log lines and the client's observable behaviour only, to be calibrated on retail by the coordinator.
-# The client's exit is not a step here (e2e has no expect-exit step, and a wait after it fails with 'the client exited'),
-# so the last wait is the server's log of the client's end of the connection: the scenario ends at it, and the exit code
-# is in e2e.log.
+# The last step is `wait-exit`: it passes when the client process exits (the exit code is in e2e.log) and fails if it still
+# runs at its limit, so a client that quits and one that signs in again are told apart; the expect-no above stays on until
+# the exit. Calibrate the limit on retail (how long a lost connection takes to end the game).
 timeout: 300
 messages: on
 wait-event msg 'Server initialized & ready to go' within 60
@@ -22,4 +22,4 @@ text secret
 expect-no antprox 'global#2'
 click gadget login.ok
 wait-event antprox 'global#1 -- drop: closed by the server at client message 1st GLOBAL_CONNECT' within 60
-wait-event antprox 'global#1 -- closed by the client' within 30
+wait-exit within 60

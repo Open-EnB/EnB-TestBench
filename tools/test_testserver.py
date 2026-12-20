@@ -417,6 +417,47 @@ class DropScenarioTest(unittest.TestCase):
             rc, _ = self.testserver.selftest_once('drop_' + mode, python=True, drop=mode)
             self.assertEqual(rc, 0, mode)
 
+    def test_a_registration_request_reaches_the_log_and_the_item_fires(self):
+        """H2's positive control: a registration request that does hit the server is in testserver.log, and the AUTH-03
+        server-log check (noregistration.py, the scenario's patterns) fires on it, and not on the sign-in routes."""
+        sys.path.insert(0, os.path.join(HERE, 'harness'))
+        import noregistration
+        with tempfile.TemporaryDirectory() as out:
+            server, ready = self.testserver.start_server(out, 'charselect_two')
+            try:
+                port = int(ready['auth_port'])
+                import urllib.request
+                for path in ('/AuthLogin?username=tester&password=x&serviceID=2184&version=2.5', '/ServerInfo',
+                             '/misc/touchsession.jsp?lkey=x'):
+                    try:
+                        urllib.request.urlopen(f'http://{ready["address"]}:{port}{path}', timeout=10).read()
+                    except Exception:      # a 404 is an answer too
+                        pass
+                with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
+                    quiet = noregistration.server_log_hits(os.path.join(out, 'testserver.log'))
+                self.assertEqual(quiet, [], 'the sign-in routes are not registration requests')
+                body = b'regserverurl=x&firstname=a'
+                req = urllib.request.Request(f'http://{ready["address"]}:{port}/reg/complete', data=body,
+                                             headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                try:
+                    urllib.request.urlopen(req, timeout=10).read()
+                except Exception:
+                    pass
+                self.testserver.control(ready, 'quit')
+                server.wait(10)
+            finally:
+                if server.poll() is None:
+                    server.kill()
+            log = os.path.join(out, 'testserver.log')
+            hits = noregistration.server_log_hits(log)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn('POST /reg/complete', hits[0][1])
+            # and through the whole check: a run folder holding this log (and a state log) FAILs on server-log
+            with open(os.path.join(out, 'state.jsonl'), 'w') as f:
+                f.write('{"f":1,"ms":0,"ui":{"windows":["LoginInterface"]}}\n')
+            verdict, _, _, fails, _ = noregistration.check(out)
+            self.assertEqual((verdict, fails), ('FAIL', ['server-log']))
+
     def test_no_drop_section_no_drop(self):
         """A scenario without [Drop] never drops: the ordinary Python self-test holds two global logins in a row."""
         rc, out = self.testserver.selftest_once('charselect_two', python=True)

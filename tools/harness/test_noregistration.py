@@ -51,9 +51,12 @@ class Case(unittest.TestCase):
 
 
 class CheckTest(Case):
-    def test_clean_run_passes(self):
+    def test_clean_run_passes_without_counting_the_server_log(self):
+        """H2: nothing routes retail's regserverurl to the test server, so a quiet log proves nothing: the item is
+        left out of the count and reported NOT COMPARABLE, unless the caller says the requests would reach it."""
         self.good()
-        self.assertEqual(noregistration.check(self.run_dir), ('PASS', 3, 3, [], []))
+        self.assertEqual(noregistration.check(self.run_dir), ('PASS', 2, 2, [], ['server-log=NOT-COMPARABLE']))
+        self.assertEqual(noregistration.check(self.run_dir, server_routed=True), ('PASS', 3, 3, [], []))
 
     def test_other_account_server_routes_fail(self):
         self.put('state.jsonl', STATE)
@@ -61,6 +64,7 @@ class CheckTest(Case):
             self.put('testserver.log', SERVER_LOG + f't=20 #9 auth#4 <- POST {path} a=b\n')
             verdict, clean, _, fails, notes = noregistration.check(self.run_dir)
             self.assertEqual((verdict, clean, fails), ('FAIL', 2, ['server-log']), path)
+            self.assertEqual(noregistration.check(self.run_dir, server_routed=True)[:3], ('FAIL', 2, 3), path)
             self.assertIn(path, notes[0])
 
     def test_a_line_naming_the_registration_server_fails(self):
@@ -79,20 +83,20 @@ class CheckTest(Case):
         self.put('testserver.log', SERVER_LOG)
         self.put('state.jsonl', STATE + frame(9, 'RegistrationInterface') + '\n')
         verdict, clean, _, fails, notes = noregistration.check(self.run_dir)
-        self.assertEqual((verdict, clean, fails), ('FAIL', 2, ['no-registration']))
-        self.assertEqual(notes, ['frame 9: window RegistrationInterface'])
+        self.assertEqual((verdict, clean, fails), ('FAIL', 1, ['no-registration']))
+        self.assertEqual(notes, ['server-log=NOT-COMPARABLE', 'frame 9: window RegistrationInterface'])
 
     def test_registration_first_fails_both_ways(self):
         self.put('testserver.log', SERVER_LOG)
         self.put('state.jsonl', frame(1, 'RegistrationInterface') + '\n' + frame(2, 'RegistrationInterface') + '\n')
         verdict, clean, _, fails, notes = noregistration.check(self.run_dir)
-        self.assertEqual((verdict, clean, fails), ('FAIL', 1, ['no-registration', 'login-screen']))
-        self.assertIn('windows seen: RegistrationInterface', notes[1])
+        self.assertEqual((verdict, clean, fails), ('FAIL', 0, ['no-registration', 'login-screen']))
+        self.assertIn('windows seen: RegistrationInterface', notes[2])
 
     def test_login_screen_never_drawn_fails(self):
         self.put('testserver.log', SERVER_LOG)
         self.put('state.jsonl', frame(1) + '\n' + frame(2, 'SplashScreen') + '\n')
-        self.assertEqual(noregistration.check(self.run_dir)[3:], (['login-screen'], ['windows seen: SplashScreen']))
+        self.assertEqual(noregistration.check(self.run_dir)[3:], (['login-screen'], ['server-log=NOT-COMPARABLE', 'windows seen: SplashScreen']))
 
     def test_names_are_options(self):
         self.put('testserver.log', SERVER_LOG)
@@ -123,7 +127,8 @@ class CommandTest(Case):
 
     def test_lines(self):
         self.good()
-        self.assertEqual(self.run_cli(), (0, [f'RES PASS 3/3 exit=0 fail=[] run={self.run_dir}']))
+        self.assertEqual(self.run_cli(), (0, [f'RES PASS 2/2 exit=0 fail=[] run={self.run_dir} server-log=NOT-COMPARABLE']))
+        self.assertEqual(self.run_cli('--server-routed'), (0, [f'RES PASS 3/3 exit=0 fail=[] run={self.run_dir}']))
         self.put('testserver.log', SERVER_LOG + 't=20 #9 auth#4 <- POST /Register\n')
         rc, lines = self.run_cli()
         self.assertEqual(rc, 1)
