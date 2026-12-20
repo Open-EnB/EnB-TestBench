@@ -45,6 +45,12 @@ struct Scenario {
     std::string auth_reason_url = "https://example.invalid/"; // [AuthLogin] ReasonUrl= (valid_false_reason)
     std::string auth_location = "/elsewhere/AuthLogin"; // [AuthLogin] Location= (redirect302)
     bool raw_auth_request = false;                      // [Log] RawAuthRequest=1: the request's line and headers, as received
+    // [Renewal] FailFirst=N (AUTH-04, docs/test-server.md section 4): the first N session touches (the POST of
+    // the renewal, and retail's GET touchsession.jsp) are answered `Failed`, the later ones as before
+    std::int32_t renewal_fail_first = 0;
+    // [Clock] Marks=MS,MS,...: the server logs `clock mark MS` once its clock reaches each (a wait for a virtual time
+    // the scenario names: the network gate moves the clock with the client's virtual clock, section 9), ascending
+    std::vector<std::uint64_t> clock_marks;
     std::vector<std::pair<std::string, std::string>> server_info; // its lines, in order ("LKeyUrl" may be empty)
     std::int32_t version_status = 0; // VERSION_RESPONSE: 0 accepted, 1 too old, 2 too new
     std::int32_t create_sector = 0;  // [Create] Sector: where a created character starts

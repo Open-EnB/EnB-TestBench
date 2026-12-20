@@ -327,8 +327,8 @@ it opens.
 
 | ID | Pri | Test | Oracle | Base | Scenario files | Case | Baseline |
 |---|---|---|---|---|---|---|---|
-| WB-01 | P0 | Open and close each panel from its real trigger | Opened, name, rectangle, address (C17) | R | `browser_credits`, `browser_manual`, `browser_petition_*`, `browser_selfhelp`, `help_windows`, `petition` (RP: shots only) | part | D, S |
-| WB-02 | P0 | The rectangle follows its UI element at each resolution | Rectangle per resolution | R | | no | - |
+| WB-01 | P0 | Open and close each panel from its real trigger | Opened, name, rectangle, address (C17) | R | `browser_credits`, `browser_manual`, `browser_petition_*`, `browser_selfhelp`, `help_windows`, `petition` (RP: shots only); `ts_panels_*` (EnB-Next's client against the server's panel routes, named only; PIT's trigger not covered) | part | D, S |
+| WB-02 | P0 | The rectangle follows its UI element at each resolution | Rectangle per resolution | R | `ts_panels_*` and `panelrect.py` (retail's `panels.jsonl` against our open and closed shots, one resolution a run: no selector until RD-04) | part | - |
 | WB-03 | P0 | The script bridge: `window.external.AudioInfo`, the query data each panel sends | Bridge log (C17) | R (old) / O (new) | | no | - |
 | WB-04 | P1 | Input to a panel, focus back to the game, hot keys off while a field has focus | Page-side event log, messages | O | | no | - |
 | WB-05 | P1 | Navigation rules | Navigation log | O | | no | - |
@@ -345,10 +345,10 @@ scripts (gate G3).
 
 | ID | Pri | Case | Needs | Base | Case | Baseline |
 |---|---|---|---|---|---|---|
-| AUTH-01 | P1 | Ticket rejected, error, timeout, renewal | the test server's fault answers | R | no | - |
+| AUTH-01 | P1 | Ticket rejected, error, timeout, renewal | the test server's fault answers | R | part (`ts_auth_*`, eight faults, EnB-Next's client only, named only; retail's boxes are `_auth_probe*`'s; written, not yet run) | - |
 | AUTH-02 | P1 | login, global, master, sector, then reconnect after a dropped connection | a drop and reconnect in the test server | R | no | - |
 | AUTH-03 | P2 | Registration is absent in EnB-Next's client (removed at its Phase 3 step A3): on a clean machine the client reaches the login screen with no registration screen first, and the test server's log shows no registration request (retail's registration POST, completion and cancel are not scripted: C-NET-3 fixes it as registered) | an A3-era login scenario: the test server's log, and the scenario's UI checks or the state log's `ui.windows` | O | no | - |
-| AUTH-04 | P2 | The LKey touch at 90 / 115 min, the 15-minute retry | the virtual clock (built) and an LKey endpoint | R | no | - |
+| AUTH-04 | P2 | The LKey touch at 90 / 115 min, the 15-minute retry | the virtual clock (built) and an LKey endpoint | R | part (`ts_lkey_soft`, `_hard`, `_retry`, `_hard_retry`, named only, judged by `touchcheck.py`; the server's `[Renewal]` and `[Clock]` options; written, not yet run) | - |
 
 ### 4.7 Rendering fidelity
 
