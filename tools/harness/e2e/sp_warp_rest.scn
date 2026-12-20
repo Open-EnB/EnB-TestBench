@@ -1,15 +1,17 @@
 # Space (live server): a warp from rest, the control for sp_warp_moving. Elanor logs in at rest in Jupiter
-# (_login_space); W targets the nearest nav point (Jupiter Path the First, 1.35k: too close to warp to, see
-# sp_flight), the target panel's >> (1248,987) steps to the next one twice (Nav Group Shrine, 54.95k), and Q warps:
-# WARP, then the server's WARP_INDEX when the ship drops out, about 19 s later, some 50k on. Same steps and values
-# as sp_flight's end (run 095049: the warp 49928).
+# (_login_space); a pose-mark, then W targets the nearest nav point (Jupiter Path the First, 1.35k: too close to warp
+# to, see sp_flight), the target panel's >> (1248,987) steps to the next one twice (Nav Group Shrine, 54.95k), and Q
+# warps: WARP, then the server's WARP_INDEX when the ship drops out, some 50k on. sp_flight's ending (run 095049: the
+# warp 49928), with the pose-mark first (expect-pose needs one) and only the shots it keeps here.
+# Recorded on retail 2026-12-19 (run 182839); no value needed calibration.
 # Run (a live recording, then the deterministic runs on the test server; docs/test-server.md section 12, docs/runner.md
-# 'A live set'; it moves Elanor, the snapshot puts her back):
+# 'A live set'; it moves Elanor, the snapshot puts her back; ENB_STATE_LOG=1-1000000 in front of the first and third):
 #   e2e.py --live --retail --db-snapshot 7 --instance warp --antprox-arg=/DUMP:0000,0001,...,00ed run sp_warp_rest
-#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_warp_rest.conv --name sp_warp_rest
+#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_warp_rest.conv
 #   python tools/harness/detrun.py sp_warp_rest --det --retail 2 --ours 0 --testserver live/sp_warp_rest --parallel 2 --out OUT
 # (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
 # authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
+# Recorded and captured 2026-12-19 with antprox-rs 1.2.1.0 (the store's, f123b25c).
 name: space warp from rest (control for the warps from motion)
 timeout: 300
 include _login_space

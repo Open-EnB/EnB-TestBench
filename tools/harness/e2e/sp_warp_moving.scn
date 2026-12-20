@@ -1,33 +1,30 @@
 # Space (live server): warps from motion. Elanor logs in at rest in Jupiter (_login_space). Six warps, each to a
-# far nav point (W, the target panel's >> twice, as sp_flight / sp_warp: Jupiter Path the First is too close, the
-# second step on is Nav Group Shrine, 54.95k), the ship moving when Q is pressed; the packet the client sends (WARP)
-# and what the server does with the ship moving (WARP_INDEX when it drops out, about 19 s later) is compared with
-# retail's. The target is set at rest, then the ship set in motion, then Q:
-# 1. cruise: A held n = 2 s (sp_flight's A: 3 s gave 1425 units, so 2 s is a steady mid speed, below the top speed
-#    the gadget reaches), Q with A still down, then A released;
-# 2. full: the thrust gadget (640,878) clicked and left on for 8 s (the top speed; calibrated on retail 2026-12-19, run 183943: sp_flight's
-#    3 s gave 1041 units), Q;
-# 3. the gadget's start click (640,878) then Q 0.3 s after it (within about 0.5 s), the ship barely under way;
-# 4. the gadget's stop click: thrust up for 3 s, then the stop click and Q 0.3 s after it, the ship at the speed it
-#    had and not yet slowed;
-# 5. the same as 1 (cruise), the closing repeat: a warp's own state (the speed the ship leaves it with) may carry;
-# 6. cruise as 1, with 0x25 (Turn Left) down from 1 s before Q to 1 s after it: the rotation and the thrust overlap Q.
-# Before each case the ship is brought to rest with no thrust: this pilot has no step that waits for speed 0, so an
-# alive (calibrated on retail 2026-12-19, run 183943) lets it coast down, and the pose-mark that follows waits for the camera to be still; no
-# gadget stop click is sent (the gadget's state after a warp is unknown, and a click with it off starts the thrust).
-# After each warp drops out the next is set up: the ship is at the next nav point's neighbourhood, so W then >>
-# twice again (calibrated on retail 2026-12-19, run 183943: which nav point W and >> reach from each landing, and that the warp's target is
-# still far enough; the warps may need other >> counts), and the thrust the warp left, if any, is stopped by the
-# gadget (calibrated 2026-12-19: whether the gadget is still on after a warp; a click would then turn it off, one more would
-# reverse it).
-# Calibrated: none yet, a draft for the retail run. Thresholds are sp_flight's (run 095049: the warp 49928).
+# far nav point, the ship moving when Q is pressed; the packet the client sends (WARP) and what the server does
+# (WARP_INDEX when the ship drops out) are compared with retail's. Before the first case W targets the nearest nav
+# point and the target panel's >> steps on twice (Nav Group Shrine, 54.95k, as sp_flight); after each landing only
+# >> twice: W then would send nothing, the nav point arrived at being the target already (run 183337).
+# 1. cruise: A held n = 2 s (sp_flight's A: 3 s gave 1425 units; 2 s is a steady mid speed), Q, A released at once;
+# 2. full: the gadget (640,878) clicked and left on for 8 s (the top speed), Q;
+# 3. the gadget's start click, Q 0.3 s after it, the ship barely under way;
+# 4. thrust up 3 s, the gadget's stop click, Q 0.3 s after it;
+# 5. the same as 1, the closing repeat: a warp's own state (the speed the ship leaves it with) may carry;
+# 6. cruise as 1 (A held 2 s before Q), with 0x25 (Turn Left) down from 1 s before Q; both released 1 s after Q.
+# A key released 0.1 s after Q still sends its packet (MOVE); one released a second later sends none, the warp's
+# charge having the controls: so cases 1 and 5 release A at once (the replayed conversation waits for that MOVE),
+# and case 6's rotation is rotation up to Q. Retail brings the ship to rest during the charge in every case.
+# Before each case the ship is at rest with no thrust: no step waits for speed 0, so an alive 5 lets it coast down
+# and the pose-mark that follows waits for the camera to be still; no gadget click is sent after a landing (a
+# click with the thrust off would start it).
+# Calibrated on retail 2026-12-19 (runs 183337, 183943): six warps, the ship at rest before every case's thrust.
+# Thresholds are sp_flight's (run 095049: the warp 49928).
 # Run (a live recording, then the deterministic runs on the test server; docs/test-server.md section 12, docs/runner.md
-# 'A live set'; it moves Elanor, the snapshot puts her back):
+# 'A live set'; it moves Elanor, the snapshot puts her back; ENB_STATE_LOG=1-1000000 in front of the first and third):
 #   e2e.py --live --retail --db-snapshot 7 --instance warpm --antprox-arg=/DUMP:0000,0001,...,00ed run sp_warp_moving
-#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_warp_moving.conv --name sp_warp_moving
+#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_warp_moving.conv
 #   python tools/harness/detrun.py sp_warp_moving --det --retail 2 --ours 0 --testserver live/sp_warp_moving --parallel 2 --out OUT
 # (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
 # authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
+# Recorded and captured 2026-12-19 with antprox-rs 1.2.1.0 (the store's, f123b25c).
 name: space warps from motion: cruise, full thrust, Q at a thrust start and stop
 timeout: 1100
 include _login_space
