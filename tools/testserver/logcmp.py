@@ -51,6 +51,8 @@ def mask(log, keep_time):
             if m:
                 address = '.'.join(m.groups())
                 packed = bytes(int(x) for x in reversed(m.groups())).hex()
+        if 'listening on' in line: # the panel listener's port (127.0.0.1, the OS picks it) is each run's own
+            line = re.sub(r', panel (127\.0\.0\.1):\d+', r', panel \1:PORT', line)
         if address:
             head, bar, payload = line.partition(' | ')
             if ADDRESS_CARRIERS.search(head):

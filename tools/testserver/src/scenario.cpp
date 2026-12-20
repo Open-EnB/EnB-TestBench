@@ -176,6 +176,7 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             if (name != "Answer") {
                 // the INI reader drops an entry with no value: "(empty)" stands for the empty value ("LKeyUrl=(empty)")
                 auto value = ini.get_string("ServerInfo", name);
+                s.panel_host_used = s.panel_host_used || value.find("@PANELHOST@") != std::string::npos;
                 s.server_info.emplace_back(name, value == "(empty)" ? std::string() : std::move(value));
             }
         }

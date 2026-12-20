@@ -162,6 +162,10 @@ exclusively (`SO_EXCLUSIVEADDRUSE`), writes it to its ready file, and run.py giv
 `DETNET_SERVER`. No start lock is needed: binding is the claim. (Until 2026-12-17 it took the first free of
 127.0.0.2 .. 254, as antprox does, so the next run got the address a run had just freed: a server received
 datagrams from a client that was not its own, #47.) Three digits an octet, so every run's address is as long.
+One more listener, **only when a `[ServerInfo]` value holds `@PANELHOST@`** (section 4): the panel listener, on 127.0.0.1 at
+a port the OS picks (port 0, so parallel servers never collide; not exclusive, so it keeps no other user of 127.0.0.1
+away). Its port is `panel_port=` in the ready file and `, panel 127.0.0.1:PORT` on the start-up log line (none of the two
+without a route that uses it).
 
 **One server, one client**: run.py names the client's PID on the control port (`client PID`) and starts the server
 with `--expect-client 1` (the game's sockets are not read before that). The server takes a game datagram or
@@ -233,10 +237,24 @@ the client's account login are two processes; the guard knows one), then `fn(rea
   is a start-up error. In a `[ServerInfo]` value `@SERVER@` is this server's own `host:port` (each run picks its address),
   so a scenario can name its own routes: `Panel.RNW=http://@SERVER@/panel/rnw`. With `[ServerInfo] Answer=1`, `GET
   <anything>/panel/NAME` answers `200 text/html` (a small page that names the panel) and logs `<- GET /panel/name` and
-  `-> 200 panel name`, the path only (the query a client appends is not logged). The G3 server scenarios built on these,
+  `-> 200 panel name`, the path only (the query a client appends is not logged).
+  **`@PANELHOST@`** is `127.0.0.1:PORT` of the panel listener, for the routes a web panel has to load. Why: EnB-Next's
+  client shows its panels in WebView2, whose sandboxed network service (the Edge/Chromium network-service sandbox) reaches
+  loopback only at 127.0.0.1; the server's own random 127.x.y.z (`@SERVER@`) gets `ERR_CONNECTION_RESET` / `_REFUSED` there, so a
+  panel route `http://@SERVER@/panel/rnw` is unreachable from the panel (found in G3's first real runs). A scenario that uses
+  `@PANELHOST@` makes the server open a listener on 127.0.0.1 at an OS-picked port (`panel_port=` in the ready file), which
+  serves the same `GET <anything>/panel/NAME` pages and **nothing else**: any other request (`/AuthLogin`, `/ServerInfo`,
+  the renewal) is `404`, no sign-in or ServerInfo is ever answered there. A path under `/panel/` is always the page, whatever
+  its last segment (`GET /panel/serverinfo` is the page for "serverinfo", not the ServerInfo reply). The connection is `panel#N` in the log (`panel#1
+  <- GET /panel/rnw`, `panel#1 -> 200 panel rnw`, `panel#2 <- GET /AuthLogin`, `panel#2 -> 404`), so a reader can tell it
+  from `auth#N`; `wait-event antprox 'received GET /panel/rnw'` matches both. The client guard (section 3) does not apply to
+  it: the page's reader is WebView2's network process, not the client, and it can only fetch these fixed pages. A scenario
+  without `@PANELHOST@` opens no such listener. `@SERVER@` and the auth port's own `/panel/NAME` work as before. Selftest:
+  `run.py selftest --python` (`renewal.ini`) checks the expansion, the page on 127.0.0.1, the 404s, the refused connect on the
+  server's own address, the log lines and the ready file. The G3 server scenarios built on these,
   each `replay.ini` plus what its header says (`tools/test_g3_scenarios.py` fails when one drifts): `lkey_soft`,
   `lkey_hard`, `lkey_retry` and `lkey_hard_retry` (a synthetic `[GlobalLogin] LoginKey`, without which no touch is sent)
-  and `panels_mixed` (RNW and PIT routed here, SUPPORT on a host that is not loopback, BUG, HELP and CREDITS unrouted).
+  and `panels_mixed` (RNW and PIT routed to the panel listener, `@PANELHOST@`; SUPPORT on a host that is not loopback, BUG, HELP and CREDITS unrouted).
   Judged by `tools/testserver/touchcheck.py` (the touches' times and answers from the log) and
   `tools/harness/panelrect.py` (README, "The G3 scenarios").
 - A dropped connection and its reconnect (AUTH-02; `scenarios/drop_*.ini`, each charselect_two plus a `[Drop]`).
@@ -697,7 +715,7 @@ under the virtual clock and the network gate, with results byte-equal to serial 
 
 | Shared thing | How a parallel run gets its own |
 |---|---|
-| The server's addresses and ports (3800, 3805, 3801/3101, 3500/3102, the control port 3899) | Each test server binds all its listeners on a loopback address of its own, a random one of 127.100-254.x.y (§3): the same ports on different addresses, and no address a finished run's client still knows. The client learns its server through its environment (`DETNET_*`), and the server takes the game's datagrams and connections from that client only (§3). |
+| The server's addresses and ports (3800, 3805, 3801/3101, 3500/3102, the control port 3899) | Each test server binds all its listeners on a loopback address of its own, a random one of 127.100-254.x.y (§3): the same ports on different addresses, and no address a finished run's client still knows. (The panel listener, when a scenario routes a panel to it, is on 127.0.0.1 at an OS-picked port, §4.) The client learns its server through its environment (`DETNET_*`), and the server takes the game's datagrams and connections from that client only (§3). |
 | The client's folder, exe, ini and output files | An instance each (`clientrun.py`: `CLIENT_DATA_ROOT\inst\NAME`; detrun names it `NAME-LABEL` with `--parallel`), restored from its pristine snapshot at each start. The d3d8shot logs of the default set show the client writes only into the instance's own folders: `enb_client.log` and `chat.log` in its release folder and `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output` (its own copy). The other `Data` folders are junctions to the shared install and only read. |
 | WinMain's mutex `enb_mutex_lock` (a second holder: "Earth & Beyond is already running.", a modal box before any proxy, and exit) | run.py's `start` gives the instance's copy of every client it starts a fresh mutex name at every launch (`Inst.own_mutex`: `enb_mutex_XXXX`, same length, one no live process holds, printed with the client's pid), retail's and the exact image's copy too (antprox, which renamed retail's in memory, is not in these runs). A name per instance was not enough: an earlier client of the same instance, or a relaunch of one, held it (2026-12-16 11:19-11:27). Retail's renamed copy is stamped a second older than the source, so the next `prepare()` copies the original back for an antprox run (antprox knows retail by its bytes). The name is read only by that one `CreateMutexA`; nothing a test compares holds it. `ENB_OWN_MUTEX=0` turns it off. |
 | The debug-message port (`-ENABLE_MESSAGES`) | A port of each launch's own: `clientrun.message_port` picks a free one (20000-29999) and the d3d8shot proxy makes the client's bind of 9999-10009 on it (`detnet.c` section 5; another free one if it was taken since), writing it to the run's `msgport.txt`. `msglisten.py --port-file` reads it, and the proxy holds the client at its splash until msglisten is connected: without a listener the client drops its start-up reports, "Server initialized & ready to go" among them, which failed runs on a loaded host (#46). |

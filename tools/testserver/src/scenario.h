@@ -52,6 +52,7 @@ struct Scenario {
     // the scenario names: the network gate moves the clock with the client's virtual clock, section 9), ascending
     std::vector<std::uint64_t> clock_marks;
     std::vector<std::pair<std::string, std::string>> server_info; // its lines, in order ("LKeyUrl" may be empty)
+    bool panel_host_used = false; // a server_info value holds @PANELHOST@: the server opens its 127.0.0.1 panel listener
     std::int32_t version_status = 0; // VERSION_RESPONSE: 0 accepted, 1 too old, 2 too new
     std::int32_t create_sector = 0;  // [Create] Sector: where a created character starts
     std::string create_sector_name;  // [Create] SectorName: its location on character select

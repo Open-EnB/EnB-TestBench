@@ -480,7 +480,7 @@ def cmd_selftest(a):
         for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
             rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
             rc = rc or rc2
-        # AUTH-04 and WB-01: [Renewal] FailFirst, [Clock] Marks, ServerInfo's @SERVER@ and the panel pages (renewal.ini)
+        # AUTH-04 and WB-01: [Renewal] FailFirst, [Clock] Marks, ServerInfo's @SERVER@ and @PANELHOST@, the panel pages and the 127.0.0.1 panel listener (renewal.ini)
         rc2, _ = selftest_once('renewal', python=True, renewal=True)
         rc = rc or rc2 or bad_renewal_options_check()
         # [Log] Datagrams: off writes no file; on writes one (no UDP in this self-test: it is empty or has lines only

@@ -407,6 +407,52 @@ def renewal_checks(addr, port, cfg, log_path):
     check(int(first.split()[0][2:]) >= 1000, 'the mark 1000 is logged at t=1000 or later')
     check('never-logged-value' not in log and 'GET /panel/help' in log and '200 panel help' in log,
           'the panel page is logged by its path only, with no query')
+    # last: the server runs --pace wall, and a refused connect takes seconds on Windows (the clock marks above would be passed)
+    panel_checks(addr, port, cfg, pairs, log_path)
+
+
+def panel_checks(addr, port, cfg, pairs, log_path):
+    """The panel listener (WebView2 reaches loopback at 127.0.0.1 only): @PANELHOST@ is 127.0.0.1 and the port the ready
+    file names, the page is served there, and nothing else is."""
+    panel = int(cfg.get('panel_port', 0))
+    check(panel > 0 and panel != int(port), 'the ready file names a panel_port (the OS picked it, not the auth port)')
+    check(pairs.get('Panel.RNW') == f'http://127.0.0.1:{panel}/panel/rnw',
+          '@PANELHOST@ in Panel.RNW becomes 127.0.0.1:<panel_port>')
+    status, body = http('127.0.0.1', panel, '/panel/rnw?characterid=1&lkey=never-logged-value')
+    check(status == 200 and 'panel rnw' in body, 'GET /panel/rnw on 127.0.0.1:<panel_port>: the page that names the panel')
+    status, body = http('127.0.0.1', panel, '/panel/anything')
+    check(status == 200 and 'panel anything' in body, 'any /panel/NAME is served, as on the auth port')
+    # a panel name that is another route's last segment is still a page, never that route's answer
+    for name in ('serverinfo', 'authlogin', 'touchsession.jsp'):
+        status, body = http('127.0.0.1', panel, f'/panel/{name}?lkey=session-key-value')
+        check(status == 200 and f'panel {name}' in body and 'Features=' not in body and 'Valid=' not in body and 'Success' not in body,
+              f'GET /panel/{name} on the panel listener: the panel page for "{name}", not that route\'s answer')
+    for what, args in (('GET /AuthLogin', ('/AuthLogin?username=tester&password=secret-pw-value&serviceID=2184&version=2.5',)),
+                       ('POST /AuthLogin', ('/AuthLogin', {'username': 'tester', 'password': 'secret-pw-value'})),
+                       ('GET /ServerInfo', ('/ServerInfo',)),
+                       ('POST /renew/touch', ('/renew/touch', {'lkey': 'session-key-value'})),
+                       ('GET touchsession.jsp', ('/misc/touchsession.jsp?lkey=session-key-value',)),
+                       ('GET /', ('/',))):
+        status, body = http('127.0.0.1', panel, *args)
+        check(status == 404 and not body, f'{what} on the panel listener: 404, nothing served')
+    try:
+        socket.create_connection((addr, panel), timeout=3).close()
+        refused = False
+    except OSError:
+        refused = True
+    check(refused, f'the panel listener is on 127.0.0.1 only: {addr}:<panel_port> is refused')
+    log = open(log_path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n').split('\n')
+    start = next(l for l in log if 'listening on' in l)
+    check(f', panel 127.0.0.1:{panel}' in start, 'the start-up line names the panel listener')
+    mine = [l for l in log if ' panel#' in l]
+    check(any(' panel#1 <- GET /panel/rnw' in l for l in mine) and any(' -> 200 panel rnw' in l for l in mine),
+          'log: the page is logged on panel#N as on the auth port ("<- GET /panel/rnw", "-> 200 panel rnw")')
+    answers = [l.split(' -> ', 1)[1] for l in mine if ' -> ' in l]
+    check(any(' <- GET /AuthLogin' in l for l in mine) and answers.count('404') == 6 and
+          all(a == '404' or a.startswith('200 panel ') for a in answers) and 'secret-pw-value' not in '\n'.join(log),
+          'log: a refused request is "<- GET /AuthLogin" and "-> 404" on panel#N, no answer but 404 or a panel page, no secret')
+    check(any(' panel#' in l and l.endswith(' -> 200 panel serverinfo') for l in log), 'log: /panel/serverinfo is "200 panel serverinfo" on panel#N')
+    check(not any('never-logged-value' in l for l in log), 'the panel page is logged by its path only, with no query')
 
 
 def global_login(addr, cfg, ticket):
@@ -508,7 +554,7 @@ def main():
     ap.add_argument('--auth', choices=sorted(list(AUTH_ANSWERS) + ['refuse', 'hang']))
     ap.add_argument('--drop', choices=('global', 'global_refuse', 'global_silent', 'global_connect'))
     ap.add_argument('--serverinfo', choices=('absent', 'full', 'norenewal'), default='absent')
-    ap.add_argument('--renewal', action='store_true', help='renewal.ini: FailFirst, clock marks, @SERVER@, panel pages')
+    ap.add_argument('--renewal', action='store_true', help='renewal.ini: FailFirst, clock marks, @SERVER@, @PANELHOST@, panel pages and the panel listener')
     a = ap.parse_args()
     cfg = dict(line.strip().split('=', 1) for line in open(a.ready) if '=' in line)
     addr = cfg['address']
@@ -522,6 +568,7 @@ def main():
         auth_checks(addr, cfg['auth_port'], cfg, a.auth, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
         return 0
     if a.serverinfo != 'absent':
+        check('panel_port' not in cfg, 'no panel listener without @PANELHOST@ in ServerInfo (no panel_port in the ready file)')
         http_checks(addr, cfg['auth_port'], a.serverinfo, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
         return 0
     url = f"http://{addr}:{cfg['auth_port']}/AuthLogin?username=tester&password=secret&serviceID=2184&version=2.5"

@@ -51,6 +51,17 @@ class LogcmpTest(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertIn('SAME (3 lines)', out)
 
+    def test_panel_port_masked(self):
+        """Two runs of a scenario with a panel listener compare SAME: its OS-picked port is masked on the start-up line."""
+        first = LOG_A.replace(', pace manual', ', panel 127.0.0.1:50321, pace manual')
+        with tempfile.TemporaryDirectory() as d:
+            a = self.write(os.path.join(d, 'a'), first)
+            b = self.write(os.path.join(d, 'b'), first.replace(':50321', ':61000'))
+            rc, out = self.run_cmp(a, b, '--time')
+            self.assertEqual(rc, 0, out)
+            c = self.write(os.path.join(d, 'c'), first.replace('3500)', '3501)'))
+            self.assertEqual(self.run_cmp(a, c, '--time')[0], 1)
+
     def test_address_only_in_its_messages(self):
         """The address's bytes are masked in the galaxy entry and CLIENT_REDIRECT only, byte-aligned: a recorded
         payload that holds the same bytes by chance (sb_vendor's ITEM_BASE) stays as it is."""
