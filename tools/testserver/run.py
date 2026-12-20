@@ -281,7 +281,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False, serverinfo=None):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None, auth=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -295,7 +295,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None):
         if python:
             r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
                                 os.path.join(out, 'testserver.ready')]
-                               + (['--serverinfo', serverinfo] if serverinfo else []))
+                               + (['--serverinfo', serverinfo] if serverinfo else [])
+                               + (['--auth', auth] if auth else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
@@ -361,6 +362,10 @@ def cmd_selftest(a):
         # /ServerInfo answered, and with renewal off: their own scenarios (the HTTP side only)
         for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
             rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
+            rc = rc or rc2
+        # AUTH-01: each failure answer of /AuthLogin, and the raw request log (scenarios auth_ANSWER.ini)
+        for answer in ('valid_false', 'valid_false_code', 'http500', 'no_valid', 'refuse', 'hang', 'redirect302'):
+            rc2, _ = selftest_once('auth_' + answer, python=True, auth=answer)
             rc = rc or rc2
         return rc or oversize_serverinfo_check()
     scenario = make_synthetic_playback_scenario() if a.playback else a.scenario

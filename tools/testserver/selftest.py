@@ -4,10 +4,13 @@ VERSION_REQUEST, GLOBAL_CONNECT (expects GLOBAL_LOGIN then GLOBAL_AVATAR_LIST) a
 slot 0. Prints one line per step and the names in the avatar list; exit code 0 when every step passed.
 
     python tools/testserver/selftest.py --ready READY_FILE [--serverinfo absent|full|norenewal]
+    python tools/testserver/selftest.py --ready READY_FILE --auth ANSWER
 
 --serverinfo says what the scenario's [ServerInfo] is: absent (no section: GET /ServerInfo is a 404), full
 (`serverinfo.ini`: answered, LKeyUrl at /renew/touch) or norenewal (`serverinfo_norenewal.ini`: LKeyUrl empty).
-The last two check only the HTTP side (ServerInfo, POST /AuthLogin, POST renewal and the log's lines).
+--auth ANSWER (`auth_ANSWER.ini`: [AuthLogin] Answer=, [Log] RawAuthRequest=1) checks that one failure answer on GET and
+POST /AuthLogin and the raw request's log lines.
+The serverinfo modes check only the HTTP side (ServerInfo, POST /AuthLogin, POST renewal and the log's lines).
 """
 import argparse
 import random
@@ -173,6 +176,7 @@ def legacy_get(addr, port, log):
           'legacy GET /AuthLogin: request log line unchanged')
     check(any(l.endswith('-> 200 Valid=TRUE Ticket=testbench-1') for l in tails),
           'legacy GET /AuthLogin: answer log line unchanged')
+    check(' raw ' not in log, 'RawAuthRequest off: no raw lines in the log')
 
 
 def http_checks(addr, port, mode, log_path):
@@ -219,13 +223,91 @@ def http_checks(addr, port, mode, log_path):
         legacy_get(addr, port, log)
 
 
+AUTH_GET = (b'GET /AuthLogin?username=tester&PassWord=get-secret-pw&Ticket=get-secret-ticket&l%4bey=get-secret-lkey'
+            b'&serviceID=2184 HTTP/1.1\r\nuser-AGENT: EnBTestClient/1.0 (x)\r\nX-MiXeD-Case: Yes\r\nHost: t\r\n'
+            b'Connection: close\r\n\r\n')
+AUTH_BODY = b'username=tester&PassWord=post-secret-pw&TICKET=post-secret-ticket&l%4bey=post-secret-lkey&serviceID=2184'
+AUTH_POST = (b'POST /AuthLogin HTTP/1.1\r\nHost: t\r\nUser-Agent: EnBTestClient/1.0 (x)\r\n'
+             b'Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\nConnection: close\r\n\r\n'
+             % len(AUTH_BODY) + AUTH_BODY)
+# (status line prefix, body) per answer; the scenarios give Code=3, Message=Account suspended, the default Location
+AUTH_ANSWERS = {
+    'valid_false': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\n'),
+    'valid_false_code': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\nCode=3\r\nMessage=Account suspended\r\n'),
+    'http500': (b'HTTP/1.1 500 ', b''),
+    'no_valid': (b'HTTP/1.1 200 ', b'Ticket=x\r\n'),
+    'redirect302': (b'HTTP/1.1 302 ', b''),
+}
+
+
+def hang_once(addr, port, request, what):
+    """The request is read and never answered: nothing comes back within the client's own timeout; closing is the
+    client giving up."""
+    import time
+    sock = socket.create_connection((addr, int(port)), timeout=10)
+    sock.sendall(request)
+    sock.settimeout(1.5)
+    try:
+        got = sock.recv(4096)
+    except socket.timeout:
+        got = None
+    check(got is None, f'{what}: no answer within the client\'s 1.5 s timeout, the connection still open')
+    sock.close()
+    time.sleep(0.6)
+
+
+def auth_checks(addr, port, cfg, answer, log_path):
+    if answer == 'refuse':
+        try:
+            socket.create_connection((addr, int(port)), timeout=5).close()
+            refused = False
+        except ConnectionRefusedError:
+            refused = True
+        check(refused, 'refuse: the connection to the auth port is refused')
+        socket.create_connection((addr, int(cfg['global_port'])), timeout=5).close()
+        check(True, 'refuse: the global port still listens')
+        return
+    if answer == 'hang':
+        hang_once(addr, port, AUTH_GET, 'hang, GET /AuthLogin')
+        hang_once(addr, port, AUTH_POST, 'hang, POST /AuthLogin')
+    else:
+        status, body = AUTH_ANSWERS[answer]
+        for what, request in (('GET', AUTH_GET), ('POST', AUTH_POST)):
+            r = raw(addr, port, [request], pause=0)
+            head, _, got = r.partition(b'\r\n\r\n')
+            check(head.startswith(status), f'{answer}, {what} /AuthLogin: {status.decode().strip()}')
+            check(got == body, f'{answer}, {what} /AuthLogin: body {body!r}')
+            if answer == 'redirect302':
+                check(b'\r\nLocation: /elsewhere/AuthLogin\r\n' in head, 'redirect302: Location /elsewhere/AuthLogin')
+    log = open(log_path, encoding='utf-8', errors='replace').read()
+    lines = log.replace('\r\n', '\n').split('\n')
+    if answer == 'hang':
+        check(sum(' closed by the client after ' in l and l.endswith('ms of the server\'s clock, unanswered') for l in lines) == 2,
+              'hang: the log says when each client gave up, with the time elapsed')
+    check(any(l.endswith('raw request line: GET /AuthLogin?username=tester&PassWord=(not logged)&Ticket=(not logged)&'
+                         'l%4bey=(not logged)&serviceID=2184 HTTP/1.1') for l in lines),
+          'raw log: the request line as received (key order and case), values redacted after decoding the names')
+    check(any(l.endswith('raw request line: POST /AuthLogin HTTP/1.1') for l in lines), 'raw log: the POST request line')
+    for want in ('raw header: user-AGENT: EnBTestClient/1.0 (x)', 'raw header: X-MiXeD-Case: Yes', 'raw header: Host: t',
+                 'raw header: Content-Type: application/x-www-form-urlencoded', 'raw header: User-Agent: EnBTestClient/1.0 (x)',
+                 'raw body keys: username,PassWord,TICKET,l%4bey,serviceID'):
+        check(any(l.endswith(want) for l in lines), f'raw log: "{want}"')
+    heads = [l.split('raw header: ', 1)[1] for l in lines if 'raw header: ' in l][:3]
+    check(heads == ['user-AGENT: EnBTestClient/1.0 (x)', 'X-MiXeD-Case: Yes', 'Host: t'], 'raw log: headers in arrival order')
+    check(not [v for v in ('get-secret', 'post-secret') if v in log], 'raw log: no password, lkey or ticket value')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ready', required=True)
+    ap.add_argument('--auth', choices=sorted(list(AUTH_ANSWERS) + ['refuse', 'hang']))
     ap.add_argument('--serverinfo', choices=('absent', 'full', 'norenewal'), default='absent')
     a = ap.parse_args()
     cfg = dict(line.strip().split('=', 1) for line in open(a.ready) if '=' in line)
     addr = cfg['address']
+    if a.auth:
+        auth_checks(addr, cfg['auth_port'], cfg, a.auth, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
+        return 0
     if a.serverinfo != 'absent':
         http_checks(addr, cfg['auth_port'], a.serverinfo, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
         return 0
