@@ -205,6 +205,10 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     {
         const auto marks = ini.get_string("Clock", "Marks"); // ms, comma separated, ascending
         std::size_t at = 0;
+        if (!marks.empty() && marks.back() == ',') { // "1000," names a mark that is not there
+            error = "Clock.Marks: \"" + marks + "\" is not milliseconds, ascending, comma separated (a trailing comma)";
+            return std::nullopt;
+        }
         while (at < marks.size()) {
             auto end = marks.find(',', at);
             if (end == std::string::npos) {

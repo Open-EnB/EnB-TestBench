@@ -377,7 +377,9 @@ def bad_renewal_options_check():
            ('Marks', '[Clock]\nMarks=5000,1000\n', 'Clock.Marks'),
            ('Marks', '[Clock]\nMarks=1000,1000\n', 'Clock.Marks'),
            ('Marks', '[Clock]\nMarks=10,x\n', 'Clock.Marks'),
-           ('Marks', '[Clock]\nMarks=10,,20\n', 'Clock.Marks'))
+           ('Marks', '[Clock]\nMarks=10,,20\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=1000,\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=,1000\n', 'Clock.Marks'))
     rc = 0
     for n, (what, text, want) in enumerate(bad):
         path = os.path.join(d, f'renewal_bad{n}.ini')

@@ -9,7 +9,14 @@ name: WB-01 driven: the RNW panel opens from its real trigger (Help tab -> Self 
 # Run by the coordinator, the five scenarios in one session (the server scenario is one for all five):
 #   e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits
 #   e2e.py --retail --panels --testserver panels_mixed --instance RNAME run (the same names)     # retail's rectangles
-#   python tools/harness/panelrect.py check --retail RETAIL_RUN --size 1280x1024 RNW=OPEN.png,CLOSED.png ...   (the shots of ours)
+#   python tools/harness/panelrect.py check --retail RETAIL_RUN --size 1280x1024 --require RNW,SUPPORT,BUG,HELP,CREDITS
+#       --retail-shots RNW=R_OPEN.png,R_CLOSED.png ... --ours RNW=OPEN.png,CLOSED.png ...     (WB-02: where; thresholds provisional)
+#   python tools/harness/panelrect.py content --retail RETAIL_RUN --size 1280x1024 --refs REFDIR --ours BUG=OPEN.png SUPPORT=... HELP=... CREDITS=...
+#       (WB-01: what it says: "This page is not available on this server." for BUG, HELP and the refused SUPPORT route, the
+#       local credits view for CREDITS; NOT COMPARABLE until the stored reference crops exist, REFDIR/not_available_1280x1024.png and
+#       credits_1280x1024.png, which the owner accepts: no client log or state field the harness reads carries the text, and
+#       SUPPORT's refusal has no log line a run keeps (the client writes it to the debugger only): the view and the server's
+#       lack of a request are all the evidence)
 #   python tools/harness/panelrect.py relate --retail RETAIL_RUN --size 1280x1024 --rect BUG --same BUG=BUG_OPEN.png,HELP=HELP_OPEN.png
 #       (no route shows one view: BUG against HELP; SUPPORT, whose route is refused, is the contract's reading of the same view,
 #       C-NET-9 (a); the B2 note's route_blocked view, with a Copy link, would differ: report it) --differ BUG=...,CREDITS=...

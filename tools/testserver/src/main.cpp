@@ -927,7 +927,9 @@ private:
         }
         if (method == "GET" && lower.size() >= 17 && lower.ends_with("/touchsession.jsp")) {
             log_.message(h.name, "<-", "GET " + path);
-            if (++touches_ <= static_cast<std::uint64_t>(scenario_.renewal_fail_first)) { // [Renewal] FailFirst=N
+            // retail's touch carries lkey= in the query; one without it is answered as before and is not counted
+            const bool keyed = !query_values(q == std::string::npos ? "" : std::string_view(target).substr(q + 1), true)["lkey"].empty();
+            if (keyed && ++touches_ <= static_cast<std::uint64_t>(scenario_.renewal_fail_first)) { // [Renewal] FailFirst=N
                 log_.message(h.name, "->", "200 Failed");
                 return "HTTP/1.1 200 \r\nServer: AuthServer/2.5\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n"
                        "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nFailed\r\n0\r\n\r\n";

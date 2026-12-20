@@ -85,10 +85,10 @@ class ServerScenarioTest(unittest.TestCase):
     the default set's."""
 
     ADDED = {
-        'lkey_soft': {'LoginKey=lkey-testbench-synthetic', '[Clock]', 'Marks=5460000'},
+        'lkey_soft': {'LoginKey=lkey-testbench-synthetic', '[Clock]', 'Marks=5310000,5460000,7020000'},
         'lkey_hard': {'LoginKey=lkey-testbench-synthetic', '[Clock]', 'Marks=6960000'},
         'lkey_retry': {'LoginKey=lkey-testbench-synthetic', '[Renewal]', 'FailFirst=1', '[Clock]',
-                       'Marks=5460000,5880000,6420000'},
+                       'Marks=5460000,6270000,6420000'},
         'lkey_hard_retry': {'LoginKey=lkey-testbench-synthetic', '[Renewal]', 'FailFirst=1', '[Clock]',
                             'Marks=6960000,7080000'},
         'panels_mixed': {'[ServerInfo]', 'Answer=1', 'Panel.RNW=http://@SERVER@/panel/rnw',
@@ -195,52 +195,63 @@ M = 60000
 
 class TouchcheckTest(unittest.TestCase):
     GOOD = {
-        'soft': [('mark', 91 * M, 91 * M), ('touch', 91 * M + 4000, 'POST', 'Success')],
-        'hard': [('touch', 115 * M + 2000, 'POST', 'Success'), ('mark', 116 * M, 116 * M)],
-        'retry': [('mark', 91 * M, 91 * M), ('touch', 91 * M + 4000, 'POST', 'Failed'), ('mark', 98 * M, 98 * M),
-                  ('mark', 107 * M, 107 * M), ('touch', 107 * M + 5000, 'POST', 'Success')],
-        'hard_retry': [('touch', 115 * M + 2000, 'GET', 'Failed'), ('mark', 116 * M, 116 * M), ('mark', 118 * M, 118 * M),
+        'soft': [('mark', 88.5 * M, 5310000), ('mark', 91 * M, 5460000), ('touch', 91 * M + 4000, 'POST', 'Success'),
+                 ('mark', 117 * M, 7020000)],
+        'hard': [('touch', 115 * M + 2000, 'POST', 'Success'), ('mark', 116 * M, 6960000)],
+        'retry': [('mark', 91 * M, 5460000), ('touch', 91 * M + 4000, 'POST', 'Failed'), ('mark', 104.5 * M, 6270000),
+                  ('mark', 107 * M, 6420000), ('touch', 107 * M + 5000, 'POST', 'Success')],
+        'hard_retry': [('touch', 115 * M + 2000, 'GET', 'Failed'), ('mark', 116 * M, 6960000), ('mark', 118 * M, 7080000),
                        ('touch', 130 * M + 2500, 'GET', 'Success')],
     }
+
+    def test_marks_are_the_server_scenarios(self):
+        for case, events in self.GOOD.items():
+            self.assertEqual([e[2] for e in events if e[0] == 'mark'], touchcheck.CASES[case]['marks'], case)
 
     def test_good_runs_pass_in_both_formats(self):
         for case, events in self.GOOD.items():
             for antreplay in (True, False):
-                lines, code = judge(events, case, antreplay)
+                lines, code = judge([(e[0], int(e[1])) + tuple(e[2:]) for e in events], case, antreplay)
                 self.assertEqual(code, 0, (case, antreplay, lines))
-                self.assertTrue(lines[-1].startswith('PASS'), lines)
+                self.assertIn('PASS', lines[-1])
 
     def test_the_failures_each_check_catches(self):
-        def swap(case, i, new):
-            ev = list(self.GOOD[case])
-            ev[i] = new
-            return ev
+        g = self.GOOD
         cases = [
-            # a touch before the soft deadline (a sector change at 80 min that should have sent nothing)
-            ('soft', [('touch', 80 * M, 'POST', 'Success')] + self.GOOD['soft']),
+            # the 88.5 min group sent a touch (its Leave_Sectors ran past 90 min, or the figure is wrong)
+            ('soft', [g['soft'][0], ('touch', 89 * M + 45000, 'POST', 'Success')] + g['soft'][1:]),
+            # the touch came 90 s after its sector change
+            ('soft', [g['soft'][0], g['soft'][1], ('touch', 91 * M + 90000, 'POST', 'Success'), g['soft'][3]]),
+            # no reset: the hard touch fired at 115 min
+            ('soft', g['soft'][:3] + [('touch', 115 * M + 2000, 'POST', 'Success'), g['soft'][3]]),
+            # the soft touch rode no sector change: it fired before the mark
+            ('soft', [g['soft'][0], ('touch', 90 * M + 100, 'POST', 'Success')] + g['soft'][1:2] + g['soft'][3:]),
             # the answer is not the one the server scenario gives
-            ('soft', swap('soft', 1, ('touch', 91 * M + 4000, 'POST', 'Failed'))),
-            # the soft touch sent at the hard deadline: no sector change rode it
-            ('soft', swap('soft', 1, ('touch', 115 * M + 5000, 'POST', 'Success'))),
-            # no sector change, a touch before 115 min
-            ('hard', [('touch', 100 * M, 'POST', 'Success'), ('mark', 116 * M, 116 * M)]),
-            # the hard touch sent late
-            ('hard', [('touch', 116 * M + 30000, 'POST', 'Success'), ('mark', 116 * M, 116 * M)]),
-            # the retry fired at 98 min, 7 min after the failure
-            ('retry', [('mark', 91 * M, 91 * M), ('touch', 91 * M + 4000, 'POST', 'Failed'), ('mark', 98 * M, 98 * M),
-                       ('touch', 98 * M + 1000, 'POST', 'Success'), ('mark', 107 * M, 107 * M)]),
+            ('soft', [g['soft'][0], g['soft'][1], ('touch', 91 * M + 4000, 'POST', 'Failed'), g['soft'][3]]),
+            # a touch before 115 min with no sector change
+            ('hard', [('touch', 100 * M, 'POST', 'Success'), ('mark', 116 * M, 6960000)]),
+            # the hard touch 30 s after its deadline: past the start-up offset and the poll
+            ('hard', [('touch', 115 * M + 30000, 'POST', 'Success'), ('mark', 116 * M, 6960000)]),
+            # the hard touch after the 116 min mark
+            ('hard', [('touch', 116 * M + 5000, 'POST', 'Success'), ('mark', 116 * M, 6960000)]),
+            # the 'nothing' group too late: 15 min after the failure the retry is due
+            ('retry', [g['retry'][0], g['retry'][1], ('mark', 106.5 * M, 6270000), g['retry'][3], g['retry'][4]]),
+            # the 'nothing' group too early: it brackets nothing
+            ('retry', [g['retry'][0], g['retry'][1], ('mark', 95 * M, 6270000), g['retry'][3], g['retry'][4]]),
+            # the retry fired within the 'nothing' group
+            ('retry', [g['retry'][0], g['retry'][1], g['retry'][2], ('touch', 105 * M, 'POST', 'Success'), g['retry'][3]]),
             # a third touch
-            ('retry', self.GOOD['retry'] + [('touch', 108 * M, 'POST', 'Success')]),
-            # a sector change at 118 min sent a touch: the failed hard touch should have moved the soft deadline on
-            ('hard_retry', [('touch', 115 * M + 2000, 'POST', 'Failed'), ('mark', 116 * M, 116 * M),
-                            ('mark', 118 * M, 118 * M), ('touch', 118 * M + 3000, 'POST', 'Success')]),
+            ('retry', g['retry'] + [('touch', 108 * M, 'POST', 'Success')]),
+            # a sector change at 118 min sent a touch
+            ('hard_retry', g['hard_retry'][:3] + [('touch', 118 * M + 3000, 'POST', 'Success')]),
             # the retry less than 15 min after the failure
-            ('hard_retry', [('touch', 115 * M + 2000, 'POST', 'Failed'), ('mark', 116 * M, 116 * M),
-                            ('mark', 118 * M, 118 * M), ('touch', 125 * M, 'POST', 'Success')]),
+            ('hard_retry', g['hard_retry'][:3] + [('touch', 125 * M, 'POST', 'Success')]),
+            # the retry 5 s late: a poll away
+            ('hard_retry', g['hard_retry'][:3] + [('touch', 130 * M + 7000, 'POST', 'Success')]),
         ]
         for case, events in cases:
-            lines, code = judge(events, case)
-            self.assertEqual(code, 1, (case, lines))
+            lines, code = judge([(e[0], int(e[1])) + tuple(e[2:]) for e in events], case)
+            self.assertEqual(code, 1, (case, events, lines))
 
     def test_a_missing_mark_is_not_comparable_never_a_pass(self):
         lines, code = judge([('touch', 91 * M, 'POST', 'Success')], 'soft')
@@ -248,18 +259,19 @@ class TouchcheckTest(unittest.TestCase):
         self.assertIn('NOT COMPARABLE', lines[0])
 
     def test_no_touch_at_all_fails(self):
-        lines, code = judge([('mark', 91 * M, 91 * M)], 'soft')
+        lines, code = judge([(e[0], int(e[1])) + tuple(e[2:]) for e in self.GOOD['soft'] if e[0] == 'mark'], 'soft')
         self.assertEqual(code, 1, lines)
 
     def test_another_path_is_not_a_touch(self):
-        rows = [r for r in (touchcheck.parse_line(l) for l in make_log(self.GOOD['soft'], True)) if r]
+        events = [(e[0], int(e[1])) + tuple(e[2:]) for e in self.GOOD['soft']]
+        rows = [r for r in (touchcheck.parse_line(l) for l in make_log(events, True)) if r]
         lines, code = touchcheck.check(rows, 'soft', re.compile('renew/touch'))
         self.assertEqual(code, 1, lines)
 
     def test_reading_a_run_folder_and_a_missing_one(self):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, 'testserver.log'), 'w', encoding='utf-8') as f:
-                f.write('\n'.join(make_log(self.GOOD['soft'], True)) + '\n')
+                f.write('\n'.join(make_log([(e[0], int(e[1])) + tuple(e[2:]) for e in self.GOOD['soft']], True)) + '\n')
             self.assertEqual(touchcheck.main([d, '--case', 'soft']), 0)
             self.assertEqual(touchcheck.main([os.path.join(d, 'none'), '--case', 'soft']), 2)
 
@@ -279,9 +291,22 @@ def put(rows, x, y, w, h, colour):
 
 class PanelrectTest(unittest.TestCase):
     W, H = 64, 48
+    RECT = (10, 10, 30, 20)
+    G3 = 'RNW,SUPPORT,BUG,HELP,CREDITS'
 
     def image(self, rows):
         return (self.W, self.H, 3, rows)
+
+    def png(self, d, name, rows):
+        path = os.path.join(d, name)
+        bmp2png.write_png(path, self.W, self.H, rows)
+        return path
+
+    def panels(self, d, names=('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')):
+        with open(os.path.join(d, 'panels.jsonl'), 'w') as f:
+            for name in names:
+                r = self.RECT
+                f.write(json.dumps({'ev': 'CreateBrowser', 'name': name, 'x': r[0], 'y': r[1], 'w': r[2], 'h': r[3]}) + '\n')
 
     def test_rects_from_the_proxy_log(self):
         with tempfile.TemporaryDirectory() as d:
@@ -301,74 +326,125 @@ class PanelrectTest(unittest.TestCase):
             self.assertEqual(panelrect.main(['rects', d]), 1)
             self.assertEqual(panelrect.main(['rects', os.path.join(d, 'empty')]), 2)
 
-    def test_coverage_and_boxes(self):
+    def test_pixels_boxes_and_edges(self):
         closed = solid(self.W, self.H, (10, 10, 10))
-        opened = put(put(closed, 5, 5, 40, 30, (200, 200, 200)), 8, 8, 20, 10, (30, 30, 30))   # the window, then the page
+        opened = put(put(closed, 5, 5, 40, 30, (200, 200, 200)), 8, 8, 20, 10, (30, 30, 30))
         a, b = self.image(closed), self.image(opened)
-        self.assertEqual(panelrect.changed_box(a, b), (5, 5, 44, 34))
-        self.assertEqual(panelrect.changed_box(a, a), None)
+        self.assertEqual(panelrect.box_of(panelrect.changed_pixels(a, b)), (5, 5, 44, 34))
+        self.assertEqual(panelrect.changed_pixels(a, a), {})
         self.assertEqual(panelrect.coverage(a, b, (5, 5, 40, 30)), 1.0)
-        self.assertEqual(panelrect.coverage(a, b, (0, 0, 10, 10)), 0.25)        # 5..9 of 10 in each direction
-        self.assertEqual(panelrect.coverage(a, b, (60, 40, 20, 20)), 0.0)       # clipped to the image, nothing there
-        self.assertTrue(panelrect.inside((5, 5, 44, 34), (5, 5, 44, 34), 0))
-        self.assertFalse(panelrect.inside((5, 5, 50, 34), (5, 5, 44, 34), 4))
-        self.assertTrue(panelrect.inside((4, 3, 46, 36), (5, 5, 44, 34), 2))
+        self.assertEqual(panelrect.coverage(a, b, (0, 0, 10, 10)), 0.25)
+        self.assertEqual(panelrect.coverage(a, b, (60, 40, 20, 20)), 0.0)
+        self.assertTrue(panelrect.edges_within((10, 10, 39, 29), (10, 10, 30, 20), 0)[0])
+        self.assertTrue(panelrect.edges_within((8, 12, 41, 27), (10, 10, 30, 20), 2)[0])
+        self.assertFalse(panelrect.edges_within((8, 12, 41, 27), (10, 10, 30, 20), 1)[0])
 
-    def files(self, d, rects):
-        """The retail run's panels.jsonl and two shot pairs: an exact panel, a short one, one drawn too wide."""
-        with open(os.path.join(d, 'panels.jsonl'), 'w') as f:
-            for name, r in rects.items():
-                f.write(json.dumps({'ev': 'CreateBrowser', 'name': name, 'x': r[0], 'y': r[1], 'w': r[2], 'h': r[3]}) + '\n')
+    def scene(self):
         closed = solid(self.W, self.H, (10, 10, 10))
+        frame = put(closed, 6, 6, 38, 28, (90, 90, 90))                 # the game's window, the same in both clients
+        return closed, frame
 
-        def png(name, rows):
-            path = os.path.join(d, name)
-            bmp2png.write_png(path, self.W, self.H, rows)
-            return path
-        return closed, png
-
-    def test_check_passes_fails_and_refuses(self):
+    def test_check_passes_and_each_failure_is_caught(self):
         with tempfile.TemporaryDirectory() as d:
-            closed, png = self.files(d, {'RNW': (10, 10, 30, 20), 'BUG': (10, 10, 30, 20), 'HELP': (10, 10, 30, 20)})
-            scene = put(closed, 6, 6, 38, 28, (90, 90, 90))                       # the window, the game's own, in both clients
-            rnw = put(scene, 10, 10, 30, 20, (200, 200, 200))                     # the panel fills its rectangle exactly
-            bug = put(scene, 10, 10, 30, 10, (200, 200, 200))                     # fills only half of it
-            wide = put(rnw, 0, 0, 64, 4, (200, 200, 200))                         # and draws outside the window too
-            scene_p = png('scene.png', scene)
-            retail = [f'RNW={png("r_open.png", rnw)},{scene_p}']
-            ok = panelrect.check(d, (self.W, self.H), [f'RNW={png("rnw.png", rnw)},{scene_p}'], retail)
+            self.panels(d)
+            closed, frame = self.scene()
+            closed_p, frame_p = self.png(d, 'closed.png', closed), self.png(d, 'frame.png', frame)
+            retail_open = self.png(d, 'r_open.png', put(frame, 10, 10, 30, 20, (20, 40, 60)))
+            theirs = [f'{n}={retail_open},{closed_p}' for n in ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')]
+            # our open shot is the frame and the view; our closed shot is the frame's scene without the view
+            # (the window is open in both of ours: the pair differs only by the view), retail's pair includes the frame
+            ours_open = self.png(d, 'o_open.png', put(frame, 10, 10, 30, 20, (200, 200, 200)))
+            ours = [f'{n}={ours_open},{frame_p}' for n in ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')]
+            size = (self.W, self.H)
+            ok = panelrect.check(d, size, ours, theirs, self.G3.split(','))
             self.assertEqual(ok[1], 0, ok[0])
-            self.assertTrue(any('containment' in l and l.startswith('ok') for l in ok[0]), ok[0])
-            half = panelrect.check(d, (self.W, self.H), [f'BUG={png("bug.png", bug)},{scene_p}'])
-            self.assertEqual(half[1], 1, half[0])
-            self.assertTrue(any('coverage 0.5' in l for l in half[0]), half[0])
-            out = panelrect.check(d, (self.W, self.H), [f'RNW={png("wide.png", wide)},{scene_p}'], retail)
-            self.assertEqual(out[1], 1, out[0])
-            self.assertTrue(any('containment' in l and 'FAIL' in l for l in out[0]), out[0])
-            self.assertEqual(panelrect.check(d, (32, 32), [f'RNW={png("rnw.png", rnw)},{scene_p}'])[1], 2)   # another size
-            self.assertEqual(panelrect.check(d, (self.W, self.H), [f'PIT={png("rnw.png", rnw)},{scene_p}'])[1], 2)  # no rectangle
-            self.assertEqual(panelrect.check(os.path.join(d, 'none'), (self.W, self.H), ['RNW=x,y'])[1], 2)
+            self.assertIn('provisional', ok[0][-1])
+            half = self.png(d, 'half.png', put(frame, 10, 10, 30, 10, (200, 200, 200)))
+            res = panelrect.check(d, size, [f'BUG={half},{frame_p}'], theirs)
+            self.assertEqual(res[1], 1, res[0])
+            self.assertTrue(any('coverage 0.5' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            wide = self.png(d, 'wide.png', put(put(frame, 10, 10, 30, 20, (200, 200, 200)), 0, 0, 64, 4, (200, 200, 200)))
+            res = panelrect.check(d, size, [f'RNW={wide},{frame_p}'], theirs)
+            self.assertEqual(res[1], 1, res[0])
+            self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            shifted = self.png(d, 'shift.png', put(frame, 16, 10, 30, 20, (200, 200, 200)))     # six pixels to the right
+            res = panelrect.check(d, size, [f'RNW={shifted},{frame_p}'], theirs)
+            self.assertEqual(res[1], 1, res[0])
 
-    def test_relate_same_and_differ(self):
+    def test_check_is_not_comparable_without_its_evidence(self):
         with tempfile.TemporaryDirectory() as d:
-            closed, png = self.files(d, {'BUG': (10, 10, 30, 20)})
-            a = png('a.png', put(closed, 10, 10, 30, 20, (200, 200, 200)))
-            b = png('b.png', put(closed, 10, 10, 30, 20, (200, 200, 200)))
-            c = png('c.png', put(closed, 10, 10, 30, 20, (50, 120, 50)))
-            lines, code = panelrect.relate(d, (self.W, self.H), 'BUG', [f'BUG={a},HELP={b}'], [f'BUG={a},CREDITS={c}'])
-            self.assertEqual(code, 0, lines)
-            lines, code = panelrect.relate(d, (self.W, self.H), 'BUG', [f'BUG={a},CREDITS={c}'], [])
-            self.assertEqual(code, 1, lines)
-            lines, code = panelrect.relate(d, (self.W, self.H), 'BUG', [], [f'BUG={a},HELP={b}'])
-            self.assertEqual(code, 1, lines)
-            self.assertEqual(panelrect.relate(d, (self.W, self.H), 'RNW', [], [])[1], 2)
+            self.panels(d, names=('RNW', 'BUG'))
+            closed, frame = self.scene()
+            closed_p, frame_p = self.png(d, 'closed.png', closed), self.png(d, 'frame.png', frame)
+            r_open = self.png(d, 'r_open.png', put(frame, 10, 10, 30, 20, (20, 40, 60)))
+            o_open = self.png(d, 'o_open.png', put(frame, 10, 10, 30, 20, (200, 200, 200)))
+            size = (self.W, self.H)
+            good = [f'RNW={o_open},{frame_p}']
+            self.assertEqual(panelrect.check(d, size, good, [f'RNW={r_open},{closed_p}'])[1], 0)
+            self.assertEqual(panelrect.check(d, size, good, [])[1], 2)                       # no retail shots: no judgment
+            self.assertEqual(panelrect.check(d, size, good, [f'RNW={r_open},{closed_p}'], ['RNW', 'BUG'])[1], 2)   # a panel missing
+            self.assertEqual(panelrect.check(d, size, [f'PIT={o_open},{frame_p}'], [f'PIT={r_open},{closed_p}'])[1], 2)  # no rectangle
+            self.assertEqual(panelrect.check(d, (32, 32), good, [f'RNW={r_open},{closed_p}'])[1], 2)                    # another size
+            self.assertEqual(panelrect.check(d, size, [], [])[1], 2)
+            self.assertEqual(panelrect.check(os.path.join(d, 'none'), size, good, [f'RNW={r_open},{closed_p}'])[1], 2)
+            self.assertEqual(panelrect.check(d, size, ['NOPE=a,b'], [])[1], 2)
 
-    def test_size_argument(self):
+    def test_content_needs_its_stored_reference(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.panels(d)
+            closed, frame = self.scene()
+            shot = put(frame, 10, 10, 30, 20, (200, 200, 200))
+            shot_p = self.png(d, 'shot.png', shot)
+            size = (self.W, self.H)
+            refs = os.path.join(d, 'refs')
+            os.makedirs(refs)
+            res = panelrect.content(d, size, refs, [f'BUG={shot_p}'])
+            self.assertEqual(res[1], 2, res[0])
+            self.assertIn('not_available_64x48.png', res[0][-1])
+            self.assertEqual(panelrect.main(['crop', shot_p, '--rect', '10,10,30,20', '--out', os.path.join(refs, 'not_available_64x48.png')]), 0)
+            res = panelrect.content(d, size, refs, [f'BUG={shot_p}', f'HELP={shot_p}', f'SUPPORT={shot_p}'])
+            self.assertEqual(res[1], 0, res[0])
+            other = self.png(d, 'other.png', put(frame, 10, 10, 30, 20, (30, 90, 30)))
+            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={other}'])[1], 1)
+            self.assertEqual(panelrect.content(d, size, refs, [f'CREDITS={shot_p}'])[1], 2)       # credits_64x48.png not stored
+            self.assertEqual(panelrect.content(d, size, refs, [f'RNW={shot_p}'])[1], 2)           # no kind: a page, not a view
+            self.assertEqual(panelrect.content(d, size, refs, [])[1], 2)
+            self.assertEqual(panelrect.main(['crop', shot_p, '--rect', '60,10,30,20', '--out', os.path.join(d, 'x.png')]), 2)
+
+    def test_relate_same_differ_and_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.panels(d, names=('BUG',))
+            closed = solid(self.W, self.H, (10, 10, 10))
+            a = self.png(d, 'a.png', put(closed, 10, 10, 30, 20, (200, 200, 200)))
+            b = self.png(d, 'b.png', put(closed, 10, 10, 30, 20, (200, 200, 200)))
+            c = self.png(d, 'c.png', put(closed, 10, 10, 30, 20, (50, 120, 50)))
+            size = (self.W, self.H)
+            self.assertEqual(panelrect.relate(d, size, 'BUG', [f'BUG={a},HELP={b}'], [f'BUG={a},CREDITS={c}'])[1], 0)
+            self.assertEqual(panelrect.relate(d, size, 'BUG', [f'BUG={a},CREDITS={c}'], [])[1], 1)
+            self.assertEqual(panelrect.relate(d, size, 'BUG', [], [f'BUG={a},HELP={b}'])[1], 1)
+            res = panelrect.relate(d, size, 'BUG', [], [])
+            self.assertEqual(res[1], 2)
+            self.assertIn('NOTHING COMPARED', res[0][0])
+            self.assertEqual(panelrect.relate(d, size, 'RNW', [], [])[1], 2)
+
+    def test_bmp_shots_are_read_as_rgb(self):
+        import struct
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'x.bmp')
+            w, h = 2, 1
+            row = bytes([30, 20, 10, 60, 50, 40])                # B G R, B G R
+            with open(path, 'wb') as f:
+                f.write(b'BM' + struct.pack('<IHHI', 54 + 8, 0, 0, 54) + struct.pack('<IiiHHIIiiII', 40, w, h, 1, 24, 0, 8, 0, 0, 0, 0)
+                        + row + b'\0\0')
+            self.assertEqual(panelrect.read_image(path)[3][0], bytes([10, 20, 30, 40, 50, 60]))
+
+    def test_size_and_spec_arguments(self):
         self.assertEqual(panelrect.parse_size('1280x1024'), (1280, 1024))
         with self.assertRaises(ValueError):
             panelrect.parse_size('1280')
         with self.assertRaises(ValueError):
-            panelrect.pair_spec('NOPE=a:b')
+            panelrect.pair_spec('NOPE=a,b')
 
 
 if __name__ == '__main__':

@@ -376,9 +376,15 @@ def renewal_checks(addr, port, cfg, log_path):
     check(pairs.get('Panel.CREDITS') == 'https://example.invalid/panel/credits', 'a value without the placeholder is as written')
     status, body = http(addr, port, '/panel/help?characterid=1&lkey=never-logged-value')
     check(status == 200 and 'panel help' in body, 'GET /panel/help: a page that names the panel')
-    answers = [http(addr, port, '/renew/touch', {'lkey': 'session-key-value'})[1] for _ in range(4)]
+    # retail's GET touch without lkey= is answered as before and is not counted; with it, it shares the count with the POST
+    status, body = http(addr, port, '/misc/touchsession.jsp')
+    check(status == 200 and body.startswith('Success'), 'GET touchsession.jsp without lkey=: answered Success, not counted')
+    answers = [http(addr, port, '/misc/touchsession.jsp?lkey=session-key-value')[1],
+               http(addr, port, '/renew/touch', {'lkey': 'session-key-value'})[1],
+               http(addr, port, '/renew/touch', {'lkey': 'session-key-value'})[1],
+               http(addr, port, '/misc/touchsession.jsp?lkey=session-key-value')[1]]
     check([a.startswith('Success') for a in answers] == [False, False, True, True],
-          'FailFirst=2: the first two touches answer Failed, the later ones Success')
+          'FailFirst=2: the first two keyed touches (GET and POST share the count) answer Failed, the later ones Success')
     status, body = http(addr, port, '/renew/touch', {'lkey': ''})
     check(status == 200 and not body.startswith('Success'), 'an empty lkey is still Failed, and is not counted')
     check(control(cfg, 'sync 999') == 't=999', 'sync 999: the clock is at 999')
