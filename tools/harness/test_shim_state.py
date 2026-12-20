@@ -77,7 +77,7 @@ class ShimState(unittest.TestCase):
         self.assertLess(present.index('State_Frame_Begin();'), present.index('*FrameMap = Presented;'))
         # StateFrame and StateMs are written nowhere else but Init (before StateReady) and detach (under the lock)
         writes = re.findall(r'^\t+State(?:Frame|Ms) = ', self.src, re.M)
-        self.assertEqual(len(writes), 6)        # Begin 1, Frame_Point 2, Init 2, Close 1
+        self.assertEqual(len(writes), 7)        # Begin 1, Frame_Point 3 (the real clock's, the clock layer's, the frame), Init 2, Close 1
 
     def test_env_bounded(self):
         init = body(self.src, 'static void State_Init(void)\n{')
@@ -242,6 +242,7 @@ static int FrameCount = 0;
 static int Presented = 0;
 static unsigned long Clock = 0;
 static unsigned long Detclock_Step_Ms(void) { return Clock; }
+static int Detclock_Mode(void) { return 2; }
 static void Sh_Close_Note(void) {}
 static volatile DWORD ShCalling = 0;
 static volatile int ShExternal = 0;
@@ -807,6 +808,57 @@ class ShimStateAudioCompiled(unittest.TestCase):
     def test_compiles_clean(self):
         self.assertTrue(os.path.exists(self.exe), self.build)
         self.assertNotIn('warning', self.build.lower(), self.build)
+
+
+class RealClockSource(unittest.TestCase):
+    """The real-clock state log (TB3; harness-only, not a contract claim until 1.6), at the source: with the clock layer
+    off "ms" is timeGetTime() since activation and state_clock.json holds both clocks; with it on, nothing changes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = read('d3d8shot.c')
+        cls.init = body(cls.src, 'static void State_Init(void)\n{')
+        cls.point = body(cls.src, 'static void State_Frame_Point(void)\n{')
+        cls.side = body(cls.src, 'static void State_Clock_File(DWORD tgt)\n{')
+
+    def test_only_with_the_clock_layer_off(self):
+        self.assertIn('if (Detclock_Mode() == 0) {', self.init)
+        self.assertLess(self.init.index('Detclock_Mode() == 0'), self.init.index('StateReal = 1;'))
+        self.assertLess(self.init.index('StateReal = 1;'), self.init.index('State_Clock_File(StateBase)'))
+        self.assertLess(self.init.index('State_Clock_File(StateBase)'), self.init.index('StateReady = 1;'))
+        self.assertEqual(self.src.count('StateReal = 1;'), 1)
+
+    def test_clock_layer_path_unchanged(self):
+        self.assertIn('} else {\n\t\t\tStateMs = Detclock_Step_Ms();\n\t\t}', self.point)
+        self.assertIn('if (StateReal) {\n\t\t\tStateMs = State_Real_Ms();', self.point)
+        self.assertIn('StateMs = 0;\n\tif (Detclock_Mode() == 0)', self.init)
+
+    def test_ms_is_timegettime_since_activation(self):
+        real = body(self.src, 'static unsigned long State_Real_Ms(void)\n{')
+        self.assertIn('StateTime() - StateBase', real)
+        self.assertIn('GetProcAddress(mm, "timeGetTime")', self.init)
+        self.assertIn('StateBase = StateTime();', self.init)
+        # frame 1's ms stays 0 (StateMs = 0 before the clock is read), set at the frame point for the next frame only
+        self.assertLess(self.init.index('StateMs = 0;'), self.init.index('StateBase = StateTime();'))
+
+    def test_side_file(self):
+        self.assertIn('"%s\\\\state_clock.json"', self.side)
+        self.assertIn('GetProcAddress(k32, "GetSystemTimePreciseAsFileTime")', self.side)
+        self.assertIn('if (!fn) fn = GetSystemTimeAsFileTime;', self.side)
+        self.assertIn('FileTimeToLocalFileTime', self.side)
+        self.assertIn('%04u-%02u-%02u %02u:%02u:%02u.%03u', self.side)
+        self.assertIn('"{\\"timeGetTime\\":%lu,\\"wall\\":', self.side)
+        self.assertIn('if (StateFirst) State_Clock_File(StateBase);', self.init)
+
+    def test_both_writers_share_the_stamp(self):
+        hook = read('d3d8shot_state.c')
+        self.assertNotIn('timeGetTime', hook)       # the hook goes through D3D8Shot_State: one path, one ms
+        self.assertIn('ms = StateMs;', body(self.src, SIG))
+
+    def test_documented_as_harness_only(self):
+        header = self.src[:self.src.index('*/')]
+        self.assertIn('state_clock.json', header)
+        self.assertIn('harness-only', header)
 
 
 if __name__ == '__main__':
