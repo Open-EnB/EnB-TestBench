@@ -4114,8 +4114,8 @@ def file_layers(a, b):
         return [f'file layers: NOTHING COMPARED ({text})' if state == 'nothing' else f'file layers: {text}'], []
     ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
     src = ka is not None and ka == kb
-    cut = (a.get('split_frame'), b.get('split_frame'))      # --split-at: the frames after each side's split frame
-    res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src, cut if cut != (None, None) else None)
+    exempt = a.get('split_frame') is not None or b.get('split_frame') is not None     # --split-at: network.ini, auth.ini
+    res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src, exempt)
     return loadevents.files_text(res)
 
 
@@ -4212,8 +4212,9 @@ def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
 
 
 def split_pre_text(sp, info, ma, mb, src):
-    """[line] of the differences before the split of the two sessions in INFO (split_scenarios): the network layer's
-    (splitgc.network_pre), then the events layer's (loadevents.pre_differences). Read once per pair of sessions."""
+    """[line] the split lists, not judges, for the two sessions in INFO (split_scenarios): the network layer's lines
+    before the GLOBAL_CONNECT (splitgc.network_pre), then the exempt events' differences over the whole run
+    (loadevents.exempt_differences: the `load:` events of network.ini and auth.ini). Read once per pair of sessions."""
     (fa, pa), (fb, pb) = info
     key = (fa, fb, src)
     if key not in sp.pre:
@@ -4222,8 +4223,7 @@ def split_pre_text(sp, info, ma, mb, src):
         if problem:
             out.append(f'events {problem[1]}')
         else:
-            out += ['events ' + x for x in loadevents.pre_differences(runs[0], runs[1], (pa.frame, pb.frame), src,
-                                                                      ('run', 'reference'))]
+            out += ['events ' + x for x in loadevents.exempt_differences(runs[0], runs[1], src, ('run', 'reference'))]
         sp.pre[key] = out
     return sp.pre[key]
 
@@ -4251,7 +4251,7 @@ def write_split_pre(folder, label, info, lines, stores):
         return None
     (fa, pa), (fb, pb) = info
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(f'# {SPLIT_WORD}: the differences BEFORE the split, listed, not judged (baseline.py verify --exact --split-at)\n'
+        f.write(f'# {SPLIT_WORD}: the network lines before the split and the network.ini / auth.ini load events, listed, not judged (baseline.py verify --exact --split-at)\n'
                 f'# run: {fa}: GLOBAL_CONNECT line #{pa.number} t={pa.t} frame {pa.frame}\n'
                 f'# reference: {fb}: GLOBAL_CONNECT line #{pb.number} t={pb.t} frame {pb.frame}\n'
                 f'# {len(lines)} difference(s)\n')
@@ -4261,8 +4261,8 @@ def write_split_pre(folder, label, info, lines, stores):
 
 def verify_exact_run(args):
     """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs. With --split-at
-    GLOBAL_CONNECT (splitgc.py) the network and events layers are compared from each run's GLOBAL_CONNECT on, and
-    what comes before it is listed (a file in the run folder), not judged; a run without a GLOBAL_CONNECT is NOT
+    GLOBAL_CONNECT (splitgc.py) the network layer is compared from each run's GLOBAL_CONNECT on, the events layer
+    whole but for the network.ini and auth.ini `load:` events; what is left out is listed (a file in the run folder), not judged; a run without a GLOBAL_CONNECT is NOT
     COMPARABLE, and the RES line says the split was used."""
     import e2e
     store = store_root(args)
@@ -4371,11 +4371,11 @@ def verify_exact_run(args):
                     listed.add((info[0][0], info[1][0], en['run']))
                     path = write_split_pre(info[0][0], en['run'], info, lines, stores)
                     split_pre = max(split_pre, len(lines))
-                    print(f'baseline verify --exact --run: {SPLIT_WORD}: {len(lines)} difference(s) before the split '
+                    print(f'baseline verify --exact --run: {SPLIT_WORD}: {len(lines)} listed difference(s) '
                           f'against {c}/{en["run"]}, listed in {path or "NOWHERE (every place resolves into the store)"}, '
                           'not judged')
                 split_note = (f'; {SPLIT_WORD} at frame {info[0][1].frame} (the reference {info[1][1].frame}), '
-                              f'{len(lines)} pre-split difference(s) listed')
+                              f'{len(lines)} listed difference(s)')
             same, diffs, summary = exact_compare_scenario(this, other, mask=mask,
                                                           audio_cut=cut, deviated=declared,
                                                           sides=("the run's", 'reference'))
@@ -4420,8 +4420,8 @@ def verify_exact_run(args):
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
           + (f'; DLLS DIFFER from stored client(s) {", ".join(c for c, v in dll_told.items() if v)} (above)'
              if any(dll_told.values()) else '')
-          + (f'; {SPLIT_WORD}: the network and events layers are judged from the GLOBAL_CONNECT on, {split_pre} '
-             'difference(s) before it listed, not judged (not a full comparison)' if split else ''))
+          + (f'; {SPLIT_WORD}: the network layer is judged from the GLOBAL_CONNECT on, the events whole but for the '
+             f'network.ini / auth.ini loads; {split_pre} difference(s) listed, not judged (not a full comparison)' if split else ''))
     rc = 2 if noncomp else 1 if bad or (missed and args.set) else 0
     import resline
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,

@@ -13,14 +13,16 @@ other) comes from its test server log, which every run of the deterministic meth
     TestClock's virtual ms, the same in every run of a deterministic session, test-server.md section 4); events.log
     must hold that message too;
   - the frame F: the first frame whose virtual ms (C-STA-2: frame f runs at the clock after frame point f - 1's step,
-    floor; frame 1 at 0, detclock_frames.txt, one record per frame from 1 through F, no gap) has reached that `t`. F is the frame the message was read in. The
-    frame's events cannot be ordered against the read, so F counts with what comes before.
+    floor; frame 1 at 0, detclock_frames.txt, one record per frame from 1 through F, no gap) has reached that `t`. F is the frame the message was read in;
+    it is reported, nothing is cut by it.
 
-Network layer: the messages before the line are the pre-split ones, the line and everything after it are compared as
-before (the per-scenario message lists, the lines' numbers decide). Events layer: the frames up to and including F are
-pre-split, the frames after F are compared as before (loadevents.compare_files cut=). The pre-split differences are
-listed (network: the server log's lines before the line, masked as logcmp.py masks them, the `t=` and `#N` columns
-left out, a line diff; events: loadevents.pre_differences) and are not a DIFF.
+Network layer: the messages before the line are the pre-split ones, listed (the server log's lines before it, masked as
+logcmp.py masks them, the `t=` and `#N` columns left out, a line diff); the line and everything after it are compared as
+before (the per-scenario message lists, the lines' numbers decide). Events layer (load events, probe lines, anomalies):
+no cut; the whole run is judged as before, but for exactly two kinds of event, listed instead of judged wherever they
+fall: the `load:` events of network.ini and auth.ini (loadevents.SPLIT_EXEMPT, matched by base name, case-insensitive,
+only as `load:` events, on either side; a pre-A2 build re-reads auth.ini on every ticket fetch, so a second login puts
+one after the GLOBAL_CONNECT). The frame F is only reported. Every other layer is compared whole.
 
 A run without a GLOBAL_CONNECT message, a server log, an events.log holding it, a complete clock record, or a clock that
 never reached its `t`, has no split point: the comparison is NOT COMPARABLE, never SAME.

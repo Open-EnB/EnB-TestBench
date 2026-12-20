@@ -3172,6 +3172,11 @@ class FileLayersCli(unittest.TestCase):
                            '--env', 'box-64x64')
         self.assertEqual(rc, 0, out)
 
+def lg(frame, name):
+    """A client's own load line (binding (b))."""
+    return f'@{frame} load: {name} = ok data:client\\ini\\{name} 5 00000000000000ab'
+
+
 class SplitAtGlobalConnect(unittest.TestCase):
     """verify --exact --split-at GLOBAL_CONNECT: the network and events layers judged from each run's GLOBAL_CONNECT on,
     what comes before listed in a file and not a DIFF; a run without a GLOBAL_CONNECT NOT COMPARABLE; without the
@@ -3215,7 +3220,7 @@ class SplitAtGlobalConnect(unittest.TestCase):
             with open(os.path.join(d, 'detclock_frames.txt'), 'w') as f:
                 f.write(clock_text if clock_text is not None
                         else '# frame virtual_ms\n' + ''.join(f'{n} {100.0 * n}\n' for n in range(1, 60)))
-        stamps(d, [x for frame, name_ in loads for x in walk(name_, frame)] + list(stamp_lines))
+        stamps(d, [y for l in loads for y in ([l] if isinstance(l, str) else walk(l[1], l[0]))] + list(stamp_lines))
         return d
 
     def stored(self, name, pre, loads, **kw):
@@ -3245,10 +3250,13 @@ class SplitAtGlobalConnect(unittest.TestCase):
     # the reference reads network.ini and auth.ini before the GLOBAL_CONNECT (frames 3, 11), the run does not
     REF_LOADS = [(3, 'network.ini'), (11, 'auth.ini'), (20, 'a.ini'), (30, 'b.ini')]
     RUN_LOADS = [(20, 'a.ini'), (30, 'b.ini')]
+    # the same as the client's own `load:` lines (binding (b): the probe layer is not compared)
+    LREF = [lg(3, 'network.ini'), lg(11, 'auth.ini'), lg(20, 'a.ini'), lg(30, 'b.ini')]
+    LRUN = [lg(20, 'a.ini'), lg(30, 'b.ini')]
 
     def test_identical_after_the_split_with_differences_before(self):
-        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
-        mine = self.session(self.tmp.name, 'mine', self.NEW, self.RUN_LOADS)
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        mine = self.session(self.tmp.name, 'mine', self.NEW, self.LRUN)
         rc, out = self.verify(mine)                                  # without the option: the whole comparison
         self.assertEqual(rc, 1, out)
         self.assertIn('scn: DIFF', out)
@@ -3263,25 +3271,49 @@ class SplitAtGlobalConnect(unittest.TestCase):
         with open(os.path.join(mine, 'split-pre-20261219-000001.txt'), encoding='utf-8') as fh:
             listed = fh.read()
         self.assertIn(f'# {n} difference(s)', listed)
-        self.assertGreater(n, 4)
+        self.assertEqual(n, 6)                                       # 4 network lines, the two INI loads
         self.assertIn('network only in the run run: auth#1 <- POST /AuthLogin user=a', listed)
         self.assertIn('network only in the reference run: auth#1 <- GET /AuthLogin user=a', listed)
         self.assertRegex(listed, r'events load frame 3: only in the reference run: load network\.ini ok')
         self.assertRegex(listed, r'events load frame 11: only in the reference run: load auth\.ini ok')
-        self.assertIn(f', {n} pre-split difference(s) listed', out)
-        self.assertIn(f'{n} difference(s) before it listed, not judged (not a full comparison)', out)
+        self.assertIn(f', {n} listed difference(s)', out)
+        self.assertIn(f'{n} difference(s) listed, not judged (not a full comparison)', out)
 
-    def test_frame_of_the_split_belongs_to_what_comes_before(self):
-        self.stored('20261219-000001', self.OLD, [(11, 'x.ini'), (30, 'b.ini')])
-        mine = self.session(self.tmp.name, 'mine', self.OLD, [(30, 'b.ini')])
+    def test_the_two_ini_loads_are_listed_wherever_they_fall(self):
+        # auth.ini read again after the GLOBAL_CONNECT (a second login of a pre-A2 build), in either run, any case
+        self.stored('20261219-000001', self.OLD, self.LREF + [lg(40, 'AUTH.INI')])
+        mine = self.session(self.tmp.name, 'mine', self.OLD, self.LREF)
+        rc, out = self.verify(mine)
+        self.assertEqual(rc, 1, out)
         rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 0, out)                                 # frame 11 is the GLOBAL_CONNECT's own
-        other = self.session(self.tmp.name, 'other', self.OLD, [(30, 'b.ini')])
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(mine, 'split-pre-20261219-000001.txt'), encoding='utf-8') as fh:
+            self.assertRegex(fh.read(), r'events load frame 40: only in the reference run: load auth\.ini ok')
+        # on the run's side too, and only as a load: event
         shutil.rmtree(self.scen_dir)
-        self.stored('20261219-000001', self.OLD, [(12, 'x.ini'), (30, 'b.ini')])
-        rc, out = self.verify(other, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 1, out)                                 # frame 12 is after it
-        self.assertIn('scn: DIFF load events', out)
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        more = self.session(self.tmp.name, 'more', self.OLD, self.LREF + [lg(41, 'network.ini')])
+        rc, out = self.verify(more, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 0, out)
+        # any other load event differing before the GLOBAL_CONNECT is a DIFF
+        for frame in (5, 30):
+            other = self.session(self.tmp.name, f'other{frame}', self.OLD, self.LREF + [lg(frame, 'x.ini')])
+            rc, out = self.verify(other, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 1, out)
+            self.assertIn('scn: DIFF load events', out)
+        # a base name only: another file called like it is judged
+        near = self.session(self.tmp.name, 'near', self.OLD, self.LREF + [lg(5, 'xauth.ini')])
+        rc, out = self.verify(near, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 1, out)
+
+    def test_the_ini_files_probe_lines_are_still_judged(self):
+        """only the `load:` events are exempt: the probe lines of the same reads (two binding (a) runs) are compared"""
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        mine = self.session(self.tmp.name, 'mine', self.NEW, self.RUN_LOADS)
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('probe lines: ', out)
+        self.assertNotIn('load events: ', out)
 
     def test_a_difference_after_the_split_is_a_diff(self):
         self.stored('20261219-000001', self.OLD, self.REF_LOADS)
@@ -3421,60 +3453,54 @@ class SplitAtGlobalConnect(unittest.TestCase):
 
     def test_the_first_global_connect_counts(self):
         again = ('global#2 <- GLOBAL_CONNECT (0x006d) 3 bytes | 010203', 'global#2 -> LOGIN_OK (0x0001) 4 bytes | 00')
-        self.stored('20261219-000001', self.OLD, self.REF_LOADS, raw=again)
-        mine = self.session(self.tmp.name, 'mine', self.NEW, self.RUN_LOADS, raw=again)       # sign-in differs only
+        self.stored('20261219-000001', self.OLD, self.LREF, raw=again)
+        mine = self.session(self.tmp.name, 'mine', self.NEW, self.LRUN, raw=again)       # sign-in differs only
         rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
         self.assertEqual(rc, 0, out)
         # a difference after the second GLOBAL_CONNECT is judged
-        late = self.session(self.tmp.name, 'late', self.NEW, self.RUN_LOADS,
+        late = self.session(self.tmp.name, 'late', self.NEW, self.LRUN,
                             raw=('global#2 <- GLOBAL_CONNECT (0x006d) 3 bytes | 010203', 'global#2 -> LOGIN_BAD (0x0001) 4 bytes | 00'))
         rc, out = self.verify(late, '--split-at', 'GLOBAL_CONNECT')
         self.assertEqual(rc, 1, out)
         self.assertIn('scn: DIFF packets', out)
         # and one between the first and the second (the first counts: what lies between is judged, not pre-split)
-        between = self.session(self.tmp.name, 'between', self.NEW, self.RUN_LOADS, post=('LOGIN_BAD',), raw=again)
+        between = self.session(self.tmp.name, 'between', self.NEW, self.LRUN, post=('LOGIN_BAD',), raw=again)
         rc, out = self.verify(between, '--split-at', 'GLOBAL_CONNECT')
         self.assertEqual(rc, 1, out)
         self.assertIn('scn: DIFF packets', out)
 
-    def test_unequal_split_frames_leave_the_events_between_one_sided(self):
-        self.stored('20261219-000001', self.OLD, [(12, 'x.ini'), (30, 'b.ini')])             # F = 11: frame 12 judged
-        mine = self.session(self.tmp.name, 'mine', self.OLD, [(12, 'x.ini'), (30, 'b.ini')], gc_t=1200)   # F = 13
+    def test_unequal_split_frames_are_reported_not_cut(self):
+        self.stored('20261219-000001', self.OLD, [lg(12, 'x.ini'), lg(30, 'b.ini')])         # F = 11
+        mine = self.session(self.tmp.name, 'mine', self.OLD, [lg(12, 'x.ini'), lg(30, 'b.ini')], gc_t=1200)   # F = 13
         rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 1, out)
-        self.assertIn('scn: DIFF load events', out)
+        self.assertEqual(rc, 0, out)                                 # the events are whole: frame 12 is in both
         self.assertIn('split=GLOBAL_CONNECT at frame 13 (the reference 11)', out)
-
-    def test_real_time_events_after_the_split_are_judged(self):
-        rt = [f'@5/t {x.split(" ", 1)[1]}' for x in walk('rt.ini', 5)]       # a real-time thread's, before the frame
-        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
-        mine = self.session(self.tmp.name, 'mine', self.NEW, self.RUN_LOADS, stamp_lines=rt)
-        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 1, out)                                         # no frame: never cut away
+        shifted = self.session(self.tmp.name, 'shifted', self.OLD, [lg(13, 'x.ini'), lg(30, 'b.ini')], gc_t=1200)
+        rc, out = self.verify(shifted, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 1, out)                                 # a frame shift of an event is a DIFF
         self.assertIn('scn: DIFF load events', out)
 
-    def test_post_split_probe_and_anomaly_differences(self):
-        extra = ['@30 ' + walk('b.ini', 30)[-1].split(' ', 1)[1]]            # b.ini's last open once more: a probe only
-        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
-        mine = self.session(self.tmp.name, 'probe', self.NEW, self.RUN_LOADS, stamp_lines=extra)
+    def test_real_time_events_are_judged(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        mine = self.session(self.tmp.name, 'mine', self.NEW, self.LRUN, stamp_lines=[lg(5, 'rt.ini').replace('@5', '@5/t')])
         rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 1, out)
-        self.assertIn('probe lines: ', out)
-        odd = ['@40 CreateFileA("..\\data\\client\\mixfiles\\mixfile_art_01.mix", R, disposition 3) = ok']
-        mine = self.session(self.tmp.name, 'anomaly', self.NEW, self.RUN_LOADS, stamp_lines=odd)
-        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 1, out)
-        self.assertIn('anomalies', out)
-        # the same before the split is listed only
-        early = ['@5 ' + odd[0].split(' ', 1)[1]]
-        mine = self.session(self.tmp.name, 'early', self.NEW, self.RUN_LOADS, stamp_lines=early)
-        self.stored_replace(self.OLD, self.REF_LOADS, stamp_lines=early)
-        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 1, out)                                 # no frame: never left out
+        self.assertIn('scn: DIFF load events', out)
 
-    def stored_replace(self, pre, loads, **kw):
-        shutil.rmtree(self.scen_dir)
-        return self.stored('20261219-000001', pre, loads, **kw)
+    def test_probe_lines_and_anomalies_are_judged_before_and_after_the_split(self):
+        base = [(20, 'a.ini'), (30, 'b.ini')]
+        self.stored('20261219-000001', self.OLD, base)
+        for frame in (5, 30):                                        # before the GLOBAL_CONNECT's frame 11, and after
+            extra = ['@%d ' % frame + walk('b.ini', 30)[-1].split(' ', 1)[1]]      # one more open: a probe only
+            mine = self.session(self.tmp.name, f'probe{frame}', self.NEW, base, stamp_lines=extra)
+            rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 1, out)
+            self.assertIn('probe lines: ', out)
+            odd = ['@%d CreateFileA("..\\data\\client\\mixfiles\\mixfile_art_01.mix", R, disposition 3) = ok' % frame]
+            mine = self.session(self.tmp.name, f'anomaly{frame}', self.NEW, base, stamp_lines=odd)
+            rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 1, out)
+            self.assertIn('anomalies', out)
 
     def test_the_list_is_never_written_into_the_store(self):
         info = ((self.tmp.name, splitgc.Point(4, 3, 1000, 11)), (self.tmp.name, splitgc.Point(4, 3, 1000, 11)))
@@ -3502,8 +3528,8 @@ class SplitAtGlobalConnect(unittest.TestCase):
                 self.assertTrue(path.startswith(os.path.join(work, '.work', 'split-at')), path)
                 self.assertEqual(os.listdir(inside), [])
         # through the command: a run folder inside the store
-        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
-        mine = self.session(os.path.join(self.store, 'other'), 'mine', self.NEW, self.RUN_LOADS)
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        mine = self.session(os.path.join(self.store, 'other'), 'mine', self.NEW, self.LRUN)
         with mock.patch.object(baseline, 'ROOT', work):
             rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
         self.assertEqual(rc, 0, out)

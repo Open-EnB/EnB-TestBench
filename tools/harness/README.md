@@ -29,7 +29,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `machine.py`, `machine.example.json` | the per-machine config: every path outside the tree (below, "Machine config and the baseline store") | nothing |
 | `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines-det`: capture runs under `--det` with manifests (retail, or with `--exe` another build), verify them (no game needed), compare a run (below) | the store's checkout; capture: retail or `--exe`'s build, the builds below |
 | `builds.py`, `test_builds.py`, `test_builds_held.py` | the d3d8 proxy's, mss32log's and the test server's SHA-256 and whether each is current with its sources (issue #21); a stale build is listed with the held folder that has its exact binary. `hold NAME [KEYS]` holds the named builds, stale or not (builds.json: sha256, the sources_sha256 and EnB-Next it was really built from - null when unknown, never the tree's for a stale build - and sources_current); `install-held DIR [KEYS] [--reference REF]` refuses a build of other sources (or held stale) unless the install is for the reference REF and the stale builds taken are, key for key, those of one run of REF (sha256 alone; it installs as reference-exact, never current). A stored reference records each build's full sha256 in its runs' manifest.json (`builds`): `detrun.py --reference REF` accepts a stale-sources build when the stale builds taken are, key for key among themselves, those of one run's manifest of REF (current builds are judged by their sources), and reports it `reference-exact` naming the run; captures and runs not compared against a reference need current sources | the builds, the store (read) |
-| `splitgc.py` | `baseline.py verify --exact --run RUN --split-at GLOBAL_CONNECT` (test `SplitAtGlobalConnect`, tools/test_baseline.py): a run's split point (its test server log's first client GLOBAL_CONNECT and the clock's frame for it) and the network layer's pre-split line diff; with `loadevents.compare_files(cut=)` and `pre_differences` (below, "The split comparison") | nothing |
+| `splitgc.py` | `baseline.py verify --exact --run RUN --split-at GLOBAL_CONNECT` (test `SplitAtGlobalConnect`, tools/test_baseline.py): a run's split point (its test server log's first client GLOBAL_CONNECT and the clock's frame for it) and the network layer's pre-split line diff; with `loadevents.compare_files(exempt=)` and `exempt_differences` (below, "The split comparison") | nothing |
 | `deviations.py`, `deviations.json` | declared deviations in the exact comparison: a build's `contract.json`, or its entry in the table, says where it differs from retail on purpose; `SAME (N declared deviation(s))`, only between that build and retail or client-exact (docs/test-server.md §10). A table entry is reviewed like a `pktmask.MASKS` row | none |
 | `msglisten.py` | listens to a running client's debug-message server (the client's `-ENABLE_MESSAGES`: app/shared/message/msgserv.cpp's MsgServer on the first free TCP port of 9999-10009, bound to every interface by the client's own code, so run it on this host only). `msglisten.py [--pid PID | --port P] [--port-file F] [--out FILE] [--seconds N] [--levels MASK] [--modules A,B] [--files F,G] [--prefix TEXT] [--raw]`: `--pid` finds that client's port with netstat (several clients each get their own) and waits for it; it sends one filter record (`S` name `` ` `` levels `` ` `` modules `` ` `` files `` ` `` prefix, `\0`-ended, empty fields as ' ') and prints each `M` record (level `` ` `` [sender,]category `` ` `` file `` ` `` line `` ` `` x `` ` `` y `` ` `` sec.usec `` ` `` text, `\0`-ended) as `HH:MM:SS.uuuuuu LEVEL category: text  file(line)`. The client drops messages while no listener is connected and accepts one at most once a second in the server's run (the kernel task, every 200 ms, and after each error report), so start-up asserts before WinMain's 'adding message server to kernel' never arrive. `clientrun.py run|replay --messages` starts the client with `-ENABLE_MESSAGES` (replay: antprox `/CLIENTOP:`) and msglisten beside it into `<shots dir>\messages.log`. The harness gives each launch a port of its own (`clientrun.message_port`, the d3d8shot proxy's `detnet.c` section 5) and `--port-file` names the run's `msgport.txt`; the client's splash waits for the listener, so no start-up report is lost on a loaded host. | a client started with `-ENABLE_MESSAGES` |
 | `ssim.py`, `test_ssim.py` | RD-02: every shot of a run against the store's runs of its scenario by SSIM (luma at every 2nd pixel, 8 x 8 windows), the thresholds per window from retail's own runs by leave-one-out: `compare RUN [--json OUT]` (SAME / DIFF per shot, the low windows' box), `pair A B`. Its noise needs 3 stored runs; with 3 it is thin (a stored run's own leave-one-out against 4 others: station 28 / 33 SAME, the job board's server content and 3 more; space 13 / 14; sp_combat 15 / 15) | the store |
@@ -1109,7 +1109,7 @@ python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--re
 python tools/harness/baseline.py capture --exe PATH NAME... | --set SET      # another build, in ours-mode
 python tools/harness/baseline.py verify [NAME...]            # every stored file against its SHA-256; exact.json
 python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E]    # a run against the store
-python tools/harness/baseline.py verify --exact --run RUN --set SET --client C --split-at GLOBAL_CONNECT   # the sign-in listed, the rest judged (below)
+python tools/harness/baseline.py verify --exact --run RUN --set SET --client C --split-at GLOBAL_CONNECT   # the network layer split, network.ini / auth.ini loads listed (below)
 python tools/harness/baseline.py list
 python tools/harness/baseline.py inputs [SET...] [--write] [--save-db] [--apply-db]   # the run inputs
 ```
@@ -1186,29 +1186,30 @@ that was not taken under `--det` reads NOT COMPARABLE.
 **The split comparison (`verify --exact --run RUN --split-at GLOBAL_CONNECT`).** An opt-in for a change that only touches what
 comes before the client's GLOBAL_CONNECT (EnB-Next phase 3 A2: the sign-in is a POST and a ServerInfo request, two `load:`
 events go). It is not a full comparison, and its RES line says so: `... run=<folder> split=GLOBAL_CONNECT pre=<n>`, `n` the most
-differences listed before the split against any one stored run. Without the option every output is as it was. Only
-`verify --exact --run` takes it (not `compare-runs`, not `verify` without `--exact`).
-- **The split point of a run** (`splitgc.py`; one session folder): the first message in its `testserver.log` that the client
-  sent as GLOBAL_CONNECT (`received GLOBAL_CONNECT` or `<- GLOBAL_CONNECT`), its line number `#N` and its virtual ms `t=` (the
-  TestClock's, so the same in every run of a deterministic session). The split frame F is the first frame whose clock has
-  reached that `t`: frame f runs at the clock after frame point f - 1's step (C-STA-2, `detclock_frames.txt`; floor ms). F is
-  the frame the server read the message in; its events cannot be ordered against the read, so F counts with what comes before.
-- **After the split, as today:** the scenarios' messages from line `#N` on (the line numbers of each run decide, so lines the
-  sign-in added or removed do not move the cut), compared with the same masks and declared deviations; the load events and probe
-  lines (and their anomalies) of the frames after F per run, by absolute frame, in each scenario's frame range, the real-time
-  bucket (no frame) as before. Every other layer (shots, draw logs, audio, database, verdict, crash) is compared over the whole
-  scenario with no cut and no change: a frame shift shows there as the DIFF it is. Nothing is made more lenient, but the
-  messages before `#N` and the events up to F.
-- **Before the split, listed, not a DIFF:** the network layer's pre-split lines (the server log up to the GLOBAL_CONNECT, address
-  masked as `logcmp.py` masks it, `t=` and `#N` left out, a line diff) and the events layer's (per frame up to F: the load
-  events, the probe lines of two binding (a) runs, the anomalies, one line for each element only on one side). Both go in
-  `<run folder>/split-pre-<reference run>.txt` (a stored run given as RUN: `.work/split-at/`, never the store) with the two split
-  points and the count, and a line in the output.
-- **NOT COMPARABLE, never SAME:** a run (or the reference) without a `testserver.log`, a client GLOBAL_CONNECT in it, a
-  `detclock_frames.txt` that reaches its `t`, or an `events.log`. The scenario line reads `NOT COMPARABLE split=GLOBAL_CONNECT:
-  <why>`, the RES line `exit=2` and `fail=[<scenario>:NOT-COMPARABLE]`.
-- A split frame that differs between the run and the reference is said on each line (`at frame F (the reference G)`); the
-  events of the frames between them are one-sided after the split and so a DIFF.
+differences listed against any one stored run. Without the option every output is as it was. Only `verify --exact --run` takes it
+(not `compare-runs`, not `verify` without `--exact`).
+- **The network layer is split.** The split point of a run (`splitgc.py`; one session folder) is the first message in its
+  `testserver.log` that the client received as GLOBAL_CONNECT, found with the network comparison's own parser (anchored on the
+  message, never a substring of a diagnostic line), its line number `#N` and its virtual ms `t=` (the TestClock's, the same in
+  every run of a deterministic session). Messages before line `#N` are listed, not judged: the server log's lines up to it, address
+  masked as `logcmp.py` masks it, `t=` and `#N` left out, a line diff. The line and everything after it are judged as always (the
+  scenarios' messages from `#N` on, by each run's own line numbers; same masks and declared deviations).
+- **The events layer is judged whole** (load events, probe lines, anomalies, by absolute frame, no cut), but for exactly two kinds
+  of event, listed instead of judged wherever they fall: the `load:` events of `network.ini` and `auth.ini` (the INI reads A2
+  removes; a pre-A2 build re-reads `auth.ini` on every ticket fetch, so a scenario with a second login has one after the
+  GLOBAL_CONNECT). They are matched by the file's base name, case-insensitive, only as `load:` events, on either side
+  (`loadevents.SPLIT_EXEMPT`); a probe line of those files, or any other event, is judged, and a differing frame of any other
+  event is a DIFF.
+- **Every other layer** (shots, draw logs, audio, database, verdict, crash) is compared over the whole scenario as always.
+- **The split frame F** is the first frame whose clock has reached `t` (C-STA-2: frame f runs at the clock after frame point f - 1's
+  step, `detclock_frames.txt`, floor ms; one record per frame from 1 through F, no gap). It is only reported on each line (`at frame
+  F (the reference G)`); nothing is cut by it.
+- **Listed, not a DIFF:** the lists go in `<run folder>/split-pre-<reference run>.txt` with the two split points and the count, and
+  a line in the output. The file is never written into the store (a destination that resolves into the store's checkout or
+  `machine.py` baselines, through `..`, a manifest or a junction, goes to `.work/split-at/` instead).
+- **NOT COMPARABLE, never SAME:** a run (or the reference) without a `testserver.log`, a client GLOBAL_CONNECT message in it, an
+  `events.log` that holds that message, or a `detclock_frames.txt` that is whole up to F. The scenario line reads `NOT COMPARABLE
+  split=GLOBAL_CONNECT: <why>`, the RES line `exit=2` and `fail=[<scenario>:NOT-COMPARABLE]`.
 
 **The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
 events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from its result line's

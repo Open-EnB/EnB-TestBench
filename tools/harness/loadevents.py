@@ -962,16 +962,25 @@ def _diff(x, y):
     return out
 
 
-def _after(per, cut):
-    """The frames of a per-frame dict after CUT (None: all); the frame-less (real-time) bucket always stays."""
-    return per if cut is None else {f: c for f, c in per.items() if f is None or f > cut}
+# verify --exact --split-at: the only events listed instead of judged, wherever they fall: the `load:` events of these two
+# INI files (A2 removes the reads; a pre-A2 build re-reads auth.ini on every ticket fetch), matched by base name,
+# case-insensitive, on either side. Any other event, and a probe line of these files, is judged.
+SPLIT_EXEMPT = ('network.ini', 'auth.ini')
 
 
-def _after_anomalies(an, cut):
-    return an if cut is None else [x for x in an if x[0] is None or x[0] > cut]
+def split_exempt(key):
+    """Is an event_key one of SPLIT_EXEMPT's `load:` events (by the base name of its NAME)?"""
+    return key[0] == 'load' and ntpath.basename(key[1].replace('/', '\\')).casefold() in SPLIT_EXEMPT
 
 
-def compare_files(a, b, scenario=None, src=False, cut=None):
+def _judged(per, exempt):
+    """PER (frame -> Counter of event_key) without the exempt events when EXEMPT."""
+    if not exempt:
+        return per
+    return {f: collections.Counter({k: n for k, n in c.items() if not split_exempt(k)}) for f, c in per.items()}
+
+
+def compare_files(a, b, scenario=None, src=False, exempt=False):
     """The file layers of two sessions (RunFiles) over SCENARIO's frames (None: the whole session), contract 1.2
     section 13.5. 'load': the load events per frame (O-EVT-1; src: SRC too, O-EVT-2, within one client): {'diffs':
     [(frame, only a, only b)], 'events': (n a, n b), 'src', 'origins', 'anomalies': ([(frame, class, example)] of a,
@@ -980,22 +989,20 @@ def compare_files(a, b, scenario=None, src=False, cut=None):
     sessions, their CreateFileA lines per frame (stricter: retail's search order), {'diffs', 'lines': (n a, n b),
     'realtime'}; otherwise {'not_compared': why} (O-EVT-3: a binding (b) client's probe lines are neither compared nor
     derived).
-    CUT: (a's frame, b's frame), or None (the default: nothing is left out). With it only the frames after each
-    side's cut are compared, load events, probe lines and anomalies alike (verify --exact --split-at); the real-time
-    bucket, which has no frame, stays compared. What lies before the cut is pre_differences' list, not judged."""
+    EXEMPT (verify --exact --split-at): the `load:` events of network.ini and auth.ini (SPLIT_EXEMPT) are left out of
+    the comparison, whatever their frame; exempt_differences lists them. Everything else is compared as without it."""
     wc = src and (a.origin, b.origin) == ('logged', 'logged')
-    ca, cb = cut if cut else (None, None)
-    la = _after(_in_range(a.per_frame(src, wc), a.frames_of(scenario)), ca)
-    lb = _after(_in_range(b.per_frame(src, wc), b.frames_of(scenario)), cb)
-    an = (_after_anomalies(a.anomalies(scenario), ca), _after_anomalies(b.anomalies(scenario), cb))
+    la = _judged(_in_range(a.per_frame(src, wc), a.frames_of(scenario)), exempt)
+    lb = _judged(_in_range(b.per_frame(src, wc), b.frames_of(scenario)), exempt)
+    an = (a.anomalies(scenario), b.anomalies(scenario))
     out = {'load': {'diffs': _diff(la, lb), 'events': (sum(sum(c.values()) for c in la.values()),
                                                          sum(sum(c.values()) for c in lb.values())),
                     'src': src, 'origins': (a.origin, b.origin), 'anomalies': an,
                     'failing': tuple([x for x in s if x[1] not in INFO_ANOMALIES] for s in an),
                     'abs': tuple([x for x in s if x[1] == '!abs'] for s in an)}}
     if (a.binding, b.binding) == ('derived', 'derived'):
-        pa = _after(_in_range({f: c for f, c in a.probes.items()}, a.frames_of(scenario)), ca)
-        pb = _after(_in_range({f: c for f, c in b.probes.items()}, b.frames_of(scenario)), cb)
+        pa = _in_range({f: c for f, c in a.probes.items()}, a.frames_of(scenario))
+        pb = _in_range({f: c for f, c in b.probes.items()}, b.frames_of(scenario))
         out['probes'] = {'diffs': _diff(pa, pb), 'lines': (sum(sum(c.values()) for c in pa.values()),
                                                             sum(sum(c.values()) for c in pb.values())),
                          'realtime': (sum(a.probes_realtime.values()), sum(b.probes_realtime.values()))}
@@ -1006,32 +1013,20 @@ def compare_files(a, b, scenario=None, src=False, cut=None):
     return out
 
 
-def pre_differences(a, b, cut, src=False, names=('first', 'second')):
-    """[line] of the file layers' differences BEFORE the cut (verify --exact --split-at): the frames up to and including
-    each side's CUT frame (a's, b's) of the whole session, the load events per frame, the probe lines per frame (two
-    binding (a) sessions) and the failing anomalies, one line for each element only on one side. Listed, never
-    judged. The real-time bucket has no frame: it is compared after the cut (compare_files), not here."""
-    ca, cb = cut
+def exempt_differences(a, b, src=False, names=('first', 'second')):
+    """[line] of the exempt events' differences over the whole session (verify --exact --split-at): the `load:` events of
+    network.ini and auth.ini (SPLIT_EXEMPT), per frame, one line for each element only on one side. Listed, never
+    judged (compare_files exempt=True leaves them out)."""
     wc = src and (a.origin, b.origin) == ('logged', 'logged')
 
-    def upto(per, c):
-        return {f: v for f, v in per.items() if f is not None and f <= c}
-
-    def lines(kind, pa, pb):
-        out = []
-        for f, x, y in _diff(pa, pb):
-            for side, only in ((names[0], x), (names[1], y)):
-                for k, n in sorted(only.items(), key=lambda kv: str(kv[0])):
-                    out.append(f'{kind} frame {f}: only in the {side} run: {k if isinstance(k, str) else " ".join(map(str, k))}'
-                               + (f' (x{n})' if n > 1 else ''))
-        return out
-    out = lines('load', upto(a.per_frame(src, wc), ca), upto(b.per_frame(src, wc), cb))
-    if (a.binding, b.binding) == ('derived', 'derived'):
-        out += lines('probe', upto(a.probes, ca), upto(b.probes, cb))
-    for name, run, c in ((names[0], a, ca), (names[1], b, cb)):
-        for f, k, cls, ex in run.report.anomaly_list:
-            if cls not in INFO_ANOMALIES and f is not None and f <= c:
-                out.append(f'anomaly frame {f}: in the {name} run: {cls} {ex}')
+    def only(per):
+        return {f: collections.Counter({k: n for k, n in c.items() if split_exempt(k)}) for f, c in per.items()}
+    out = []
+    for f, x, y in _diff(only(a.per_frame(src, wc)), only(b.per_frame(src, wc))):
+        for side, ev in ((names[0], x), (names[1], y)):
+            for k, n in sorted(ev.items(), key=lambda kv: str(kv[0])):
+                out.append(f'load frame {"(real time)" if f is None else f}: only in the {side} run: '
+                           + " ".join(map(str, k)) + (f' (x{n})' if n > 1 else ''))
     return out
 
 
