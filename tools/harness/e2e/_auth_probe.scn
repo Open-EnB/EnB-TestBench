@@ -1,8 +1,7 @@
 # AUTH-01 probe: what retail shows when the sign-in's answer fails (the test server's failure answers,
 # tools/testserver/scenarios/auth_*.ini, docs/test-server.md section 4). Types the test account's name and password
-# on the login screen, presses login, waits for the client's reaction and takes three shots,
-# at about 3, 10 and 60 s after the click. One run per answer:
-#   python tools/harness/e2e.py --retail --testserver auth_<answer> --instance auth run auth_probe_timed
+# on the login screen, presses login, waits for the client's reaction and takes one shot. One run per answer:
+#   python tools/harness/e2e.py --retail --testserver auth_<answer> --instance auth run _auth_probe
 # with <answer> one of valid_false, valid_false_code, valid_false_reason, http500, no_valid, refuse, hang, redirect302.
 # No pass condition and no expected-fail: each answer fails differently, so the run only records (expected-fail
 # would be XPASS, a failed run, for an answer that ends cleanly). The text retail shows is in the run folder:
@@ -11,7 +10,7 @@
 # testserver.log's request and answer lines, and the shot (the login screen's own text, if any). A box raised by
 # authlogin.dll loaded after the proxy's Init is not caught: the log's 'safety: authlogin.dll' line says whether
 # it was found.
-name: AUTH-01 probe, timed: the sign-in's failure answer 3, 10 and 60 s after the login click
+name: AUTH-01 probe: the sign-in's failure answer, as retail shows it
 timeout: 300
 messages: on
 wait-event msg 'Server initialized & ready to go' within 60
@@ -34,10 +33,6 @@ text tester
 click gadget login.password
 text secret
 click gadget login.ok
-# the client's reaction over time (a box, a message, a retry, nothing): shots at about 3, 10 and 60 s after the click
-alive 3
-shot auth_3s
-alive 7
-shot auth_10s
-alive 50
-shot auth_60s
+# the client's reaction (a box, a message on the screen, a retry, nothing: the hang answer) takes up to 60 s
+alive 60
+shot auth_probe

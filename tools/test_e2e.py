@@ -1052,5 +1052,30 @@ class GateRowsTest(unittest.TestCase):
             gate.close()
 
 
+class DefaultSetTest(unittest.TestCase):
+    """The default set of docs/runner.md: `e2e.py list` without the ts_* scenarios, the ones the stored reference
+    next-transitional-c70ae740 holds. A scenario added to the list fails this until someone decides it joins the
+    set (a record-only probe is named with a leading underscore, which the list leaves out)."""
+
+    REFERENCE = [
+        'browser_credits', 'browser_manual', 'browser_petition_billing', 'browser_petition_bug',
+        'browser_petition_faq', 'browser_selfhelp', 'cargo', 'chat', 'chat_windows', 'group_looking',
+        'group_windows', 'help_windows', 'hot_keys', 'option_control', 'option_pages', 'options',
+        'options_combo', 'pda_faction', 'pda_pages', 'petition', 'play1', 'play1_windows', 'play6',
+        'quit_menu', 'starmap', 'world_entry',
+    ]
+
+    def test_default_set_is_the_reference_set(self):
+        listed = [n for n in e2e.scenario_names(False) if not n.startswith('ts_')]
+        self.assertEqual(sorted(listed), self.REFERENCE)
+        self.assertEqual(len(self.REFERENCE), 26)
+
+    def test_probes_are_out_of_the_list(self):
+        names = e2e.scenario_names(False)
+        self.assertNotIn('_auth_probe', names)
+        self.assertNotIn('_auth_probe_timed', names)
+        self.assertTrue(os.path.exists(os.path.join(e2e.SCN, '_auth_probe.scn')))
+
+
 if __name__ == '__main__':
     unittest.main()
