@@ -25,6 +25,7 @@
 #include "client_guard.h"
 #include "clock.h"
 #include "conv_controller.h"
+#include "conv_secrets.h"
 #include "galaxy_patch.h"
 #include "cord_service.h"
 #include "msglog.h"
@@ -290,6 +291,7 @@ public:
     std::string name_;
     std::optional<enb::TcpStreamConnection> tcp;
     bool dead_ = false;
+    bool silent_ = false; // [Drop] How=silent: what the client sends is read and dropped, nothing is answered
     bool opened_ = false;
     std::vector<std::uint8_t> key_bytes_; // what the client sent up to the end of the key exchange, for the log
     std::uint64_t *sent_to_port = nullptr; // the gate's count for the client's port (Server::tcp_sent_)
@@ -322,10 +324,22 @@ public:
             sector_.set_prefix("Sector connection #");
         }
         master_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
-            handle_master(peer, op, payload);
+            const bool due = drop_due("master", op);
+            if (!(due && scenario_.drop.before)) {
+                handle_master(peer, op, payload);
+            }
+            if (due) {
+                master_.drop(peer, scenario_.drop.silent, scenario_.drop.reconnect, drop_what(op));
+            }
         };
         sector_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
-            handle_sector(peer, op, payload);
+            const bool due = drop_due("sector", op);
+            if (!(due && scenario_.drop.before)) {
+                handle_sector(peer, op, payload);
+            }
+            if (due) {
+                sector_.drop(peer, scenario_.drop.silent, scenario_.drop.reconnect, drop_what(op));
+            }
         };
         master_.set_guard(&guard_);
         sector_.set_guard(&guard_);
@@ -957,6 +971,13 @@ private:
             g->sent_to_port = &tcp_sent_[ntohs(peer.sin_port)];
         }
         log_.event(g->name_, "connected");
+        if (drop_done_ && scenario_.drop.connection == "global") { // [Drop]: this is the reconnect
+            if (!scenario_.drop.reconnect) {
+                log_.event(g->name_, "reconnect after the drop: refused (closed before the key exchange)");
+                return;    // g's destructor closes the socket
+            }
+            log_.event(g->name_, "reconnect after the drop: accepted");
+        }
         const auto key = enb::encode_tcp_public_key(key_.public_key());
         log_.message(g->name_, "->", "RSA public key, " + std::to_string(key.size()) + " bytes", key);
         g->tcp.emplace(enb::TcpStreamConnection::server(&key_, *g));
@@ -968,6 +989,9 @@ private:
         const int got = recv(g.socket_, buffer, sizeof(buffer), 0);
         if (got > 0) {
             global_received_ += static_cast<std::uint64_t>(got);
+            if (g.silent_) { // [Drop] How=silent: the bytes are counted (the network gate's), nothing is read or answered
+                return;
+            }
         }
         if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
             log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(WSAGetLastError()));
@@ -997,12 +1021,61 @@ private:
         }
         while (auto frame = g.tcp->read_frame()) {
             log_.message(g.name_, "<-", log_.label(frame->opcode, frame->payload.size()), frame->payload);
-            if (global_recorded_) {
-                handle_global_recorded(g, *frame);
-            } else {
-                handle_global(g, *frame);
+            const bool due = drop_due("global", frame->opcode);
+            if (!(due && scenario_.drop.before)) {
+                if (global_recorded_) {
+                    handle_global_recorded(g, *frame);
+                } else {
+                    handle_global(g, *frame);
+                }
+            }
+            if (due) {
+                drop_global(g, drop_what(frame->opcode));
+                return;
             }
         }
+    }
+
+    // ---- [Drop] (AUTH-02): one connection ends at a scripted point ----
+    // True once, on the Nth client message of the scenario's opcode on the scenario's kind of connection.
+    bool drop_due(const char *kind, std::uint16_t opcode) {
+        const auto &d = scenario_.drop;
+        if (!d.set || drop_done_ || d.connection != kind || d.opcode != opcode) {
+            return false;
+        }
+        if (++drop_seen_ < d.count) {
+            return false;
+        }
+        drop_done_ = true;
+        return true;
+    }
+
+    [[nodiscard]] std::string drop_what(std::uint16_t opcode) const {
+        const int n = scenario_.drop.count;
+        return std::string(scenario_.drop.before ? "at" : "after") + " client message " + std::to_string(n) + (n % 100 >= 11 && n % 100 <= 13 ? "th"
+                                                       : n % 10 == 1 ? "st" : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th") +
+               " " + opcode_name(opcode) + " (0x" + hex_opcode(opcode) + ")" +
+               (scenario_.drop.before ? ", not answered" : "");
+    }
+
+    static std::string hex_opcode(std::uint16_t opcode) {
+        char text[8];
+        std::snprintf(text, sizeof(text), "%04x", opcode);
+        return text;
+    }
+
+    void drop_global(GlobalConnection &g, const std::string &why) {
+        log_.event(g.name_, std::string("drop: ") + (scenario_.drop.silent ? "silent from now on" : "closed by the server") +
+                                " " + why);
+        if (scenario_.drop.silent) {
+            g.silent_ = true;
+            return;
+        }
+        if (g.tcp) {
+            g.tcp->flush(); // the reply to the message that triggered it goes out first
+        }
+        shutdown(g.socket_, SD_SEND); // a FIN, not a reset, so the client reads what was sent before it
+        g.dead_ = true;
     }
 
     template <typename P> void send_global(GlobalConnection &g, const P &packet, const std::string &what) {
@@ -1075,6 +1148,9 @@ private:
                 }
                 what = "(recorded, global trigger " + std::to_string(out.trigger) + "; galaxy at " + dotted(address_) +
                        ")";
+            }
+            for (const auto &n : unmask_secrets(r.message->opcode, payload, scenario_.ticket)) {
+                log_.event(g.name_, "conversation: " + n);
             }
             const bool queued = g.tcp->send_frame(r.message->opcode, payload);
             log_.message(g.name_, "->", log_.label(r.message->opcode, payload.size()) + " " + what +
@@ -1409,6 +1485,8 @@ public:
 private:
     int auth_count_ = 0;
     int global_count_ = 0;
+    int drop_seen_ = 0;        // [Drop]: client messages of its opcode so far on its kind of connection
+    bool drop_done_ = false;   // [Drop]: it happened (once per run)
     bool quit_ = false;
     std::FILE *dgram_file_ = nullptr;
 };

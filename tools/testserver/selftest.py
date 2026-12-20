@@ -5,11 +5,15 @@ slot 0. Prints one line per step and the names in the avatar list; exit code 0 w
 
     python tools/testserver/selftest.py --ready READY_FILE [--serverinfo absent|full|norenewal]
     python tools/testserver/selftest.py --ready READY_FILE --auth ANSWER
+    python tools/testserver/selftest.py --ready READY_FILE --drop global|global_refuse|global_silent|global_connect
 
 --serverinfo says what the scenario's [ServerInfo] is: absent (no section: GET /ServerInfo is a 404), full
 (`serverinfo.ini`: answered, LKeyUrl at /renew/touch) or norenewal (`serverinfo_norenewal.ini`: LKeyUrl empty).
 --auth ANSWER (`auth_ANSWER.ini`: [AuthLogin] Answer=, [Log] RawAuthRequest=1) checks that one failure answer on GET and
 POST /AuthLogin and the raw request's log lines.
+--drop MODE (`drop_MODE.ini`: [Drop], AUTH-02) logs in on the global server, makes the scripted drop happen (the first
+GLOBAL_TICKET_REQUEST is answered, then the server closes the connection, or goes silent) and checks the reconnect and
+the log's drop and reconnect lines. The master's and sector's drops are checked by the C++ self-test (`--drop`).
 The serverinfo modes check only the HTTP side (ServerInfo, POST /AuthLogin, POST renewal and the log's lines).
 """
 import argparse
@@ -405,10 +409,104 @@ def renewal_checks(addr, port, cfg, log_path):
           'the panel page is logged by its path only, with no query')
 
 
+def global_login(addr, cfg, ticket):
+    """A global connection as the client opens it, to the avatar list; the Global."""
+    g = Global(addr, int(cfg['global_port']))
+    g.send(0, struct.pack('>ii', 42, 0))
+    op, p = g.receive()
+    check(op == 1 and struct.unpack('<i', p)[0] == 0, 'VERSION_RESPONSE status 0')
+    g.send(109, prefixed(ticket) + prefixed('123456'))
+    ops = [g.receive()[0], g.receive()[0]]
+    check(ops == [118, 112], 'GLOBAL_LOGIN, then GLOBAL_AVATAR_LIST')
+    return g
+
+
+def closed_by_server(sock, wait=5):
+    """True when the server ended the connection (EOF or a reset) within wait seconds; False if it stayed silent."""
+    sock.settimeout(wait)
+    try:
+        return sock.recv(1) == b''
+    except socket.timeout:
+        return False
+    except OSError:
+        return True
+
+
+def ticket_request(g):
+    g.send(110, struct.pack('>i', 0))
+    op, p = g.receive()
+    check(op == 111 and struct.unpack_from('>i', p)[0] == 0, 'GLOBAL_TICKET status 0')
+
+
+def drop_checks(addr, cfg, mode, log_path):
+    """AUTH-02, the global connection (scenarios drop_global, drop_global_refuse, drop_global_silent): the Nth
+    (first) GLOBAL_TICKET_REQUEST is answered, then the server drops the connection."""
+    import time
+    ticket = http(addr, int(cfg['auth_port']), '/AuthLogin?username=tester&password=x&serviceID=2184&version=2.5')[1]
+    ticket = dict(reply_lines(ticket))['Ticket']
+    if mode == 'global_connect':             # When=before: GLOBAL_CONNECT is dropped unanswered (drop_global_connect.ini)
+        g = Global(addr, int(cfg['global_port']))
+        g.send(0, struct.pack('>ii', 42, 0))
+        check(g.receive()[0] == 1, 'VERSION_RESPONSE before the drop')
+        g.send(109, prefixed(ticket) + prefixed('123456'))
+        check(closed_by_server(g.sock), 'drop (before): GLOBAL_CONNECT unanswered, the connection closed with no GLOBAL_LOGIN')
+        g.sock.close()
+        time.sleep(0.3)
+        g2 = global_login(addr, cfg, ticket)
+        ticket_request(g2)
+        g2.sock.close()
+        time.sleep(0.3)
+        lines = open(log_path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n').split('\n')
+        drops = [l for l in lines if ' -- drop: ' in l]
+        check(len(drops) == 1 and ' global#1 ' in drops[0] and drops[0].endswith(
+            'drop: closed by the server at client message 1st GLOBAL_CONNECT (0x006d), not answered'),
+            'log: one drop line, on global#1, "at client message 1st GLOBAL_CONNECT (0x006d), not answered"')
+        check(sum('GLOBAL_LOGIN' in l and ' -> ' in l for l in lines) == 1 and
+              sum('reconnect after the drop: accepted' in l and ' global#2 ' in l for l in lines) == 1,
+              'log: GLOBAL_LOGIN sent once (to the reconnect), one reconnect line on global#2')
+        return
+    g = global_login(addr, cfg, ticket)
+    ticket_request(g)                        # answered before the drop
+    if mode == 'global_silent':
+        check(not closed_by_server(g.sock, 1.5), 'drop (silent): the connection stays open, no EOF')
+        g.send(110, struct.pack('>i', 0))
+        g.sock.settimeout(1.5)
+        try:
+            got = g.sock.recv(1)
+        except socket.timeout:
+            got = None
+        check(got is None, 'drop (silent): a second GLOBAL_TICKET_REQUEST is never answered')
+    else:
+        check(closed_by_server(g.sock), 'drop (close): the server closed the connection after the answer')
+    g.sock.close()
+    time.sleep(0.3)
+    if mode == 'global_refuse':
+        sock = socket.create_connection((addr, int(cfg['global_port'])), timeout=5)
+        check(closed_by_server(sock), 'reconnect refused: closed with no RSA key sent')
+        sock.close()
+    else:
+        g2 = global_login(addr, cfg, ticket)
+        ticket_request(g2)                   # the second one is not the Nth: answered
+        ticket_request(g2)                   # and the connection is not dropped again
+        check(not closed_by_server(g2.sock, 0.5), 'reconnect: served, the connection is not dropped again')
+        g2.sock.close()
+    time.sleep(0.3)
+    lines = open(log_path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n').split('\n')
+    drops = [l for l in lines if ' -- drop: ' in l]
+    want = 'drop: silent from now on after ' if mode == 'global_silent' else 'drop: closed by the server after '
+    check(len(drops) == 1 and want + 'client message 1st GLOBAL_TICKET_REQUEST (0x006e)' in drops[0] and ' global#1 ' in drops[0],
+          'log: one drop line, on global#1, naming the message')
+    re_ = [l for l in lines if 'reconnect after the drop' in l]
+    check(len(re_) == 1 and ' global#2 ' in re_[0] and
+          ('refused' in re_[0]) == (mode == 'global_refuse') and ('accepted' in re_[0]) == (mode != 'global_refuse'),
+          f'log: one reconnect line, on global#2 ({"refused" if mode == "global_refuse" else "accepted"})')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ready', required=True)
     ap.add_argument('--auth', choices=sorted(list(AUTH_ANSWERS) + ['refuse', 'hang']))
+    ap.add_argument('--drop', choices=('global', 'global_refuse', 'global_silent', 'global_connect'))
     ap.add_argument('--serverinfo', choices=('absent', 'full', 'norenewal'), default='absent')
     ap.add_argument('--renewal', action='store_true', help='renewal.ini: FailFirst, clock marks, @SERVER@, panel pages')
     a = ap.parse_args()
@@ -416,6 +514,9 @@ def main():
     addr = cfg['address']
     if a.renewal:
         renewal_checks(addr, cfg['auth_port'], cfg, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
+        return 0
+    if a.drop:
+        drop_checks(addr, cfg, a.drop, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
         return 0
     if a.auth:
         auth_checks(addr, cfg['auth_port'], cfg, a.auth, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
