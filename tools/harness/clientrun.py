@@ -1074,7 +1074,7 @@ def exit_report(antprox_out, last_input, killed):
     """D191: did the client exit by itself, and when? antprox.out's "Client exited" line (local wall clock,
     'dd/mm/yy HH:MM:SS.mmm') against the time of the last posted input step and of this run's own kill."""
     text = open(antprox_out, errors='replace').read()
-    m = re.search(r'^(\d\d/\d\d/\d\d \d\d:\d\d:\d\d\.\d+) \[\s*\d+\] Client exited', text, re.M)
+    m = re.search(r'^(\d\d/\d\d/\d\d \d\d:\d\d:\d\d\.\d+)(?: \[\s*\d+\])? Client exited', text, re.M)
     if not m:
         print('client exit: no "Client exited" line in antprox.out: still running when this run killed it' if killed
               else 'client exit: no "Client exited" line in antprox.out')

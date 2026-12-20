@@ -24,10 +24,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'harness'))
 
-_LINE = re.compile(r'^(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3}) \[\s*\d+\] '
+_LINE = re.compile(r'^(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})(?: \[\s*\d+\])? '
                    r'(?:(Sending) \[0x([0-9a-fA-F]{4})\] via UDP|(Received) \[0x([0-9a-fA-F]{4})\] for the client), '
                    r'(\d+) bytes: ?([0-9a-fA-F]*)\s*$')
-_GLOBAL = re.compile(r'^(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3}) \[\s*\d+\] '
+_GLOBAL = re.compile(r'^(\d\d)/(\d\d)/(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})(?: \[\s*\d+\])? '
                      r'Global #(\d+) \[0x([0-9a-fA-F]{4})\] (from|for) the client, (\d+) bytes: ?([0-9a-fA-F]*)\s*$')
 _SECTOR = re.compile(r'sector (\d{3,6})\b')
 LOGIN = 0x0002
