@@ -42,7 +42,7 @@ DLL_DIR = os.path.join(REPO, 'build', 'd3d8shot')
 # builds.py): modprobe.exe, a D3D8 program, and modprobe_dll.dll, the second module beside it
 PROBE_SOURCES = ('modprobe.c', 'modprobe_dll.c')
 PROBE_DIR = os.path.join(DLL_DIR, 'probe')
-SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'd3d8shot_state.c', 'd3d8shot_panel.c', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
+SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'd3d8shot_state.c', 'd3d8shot_panel.c', 'd3d8shot_panel_guard.h', 'detclock.c', 'detclock.h', 'detnet.c', 'fpuwatch.c', 'fpuwatch.h',
            'creator_path.h')
 # the exports by name: the __stdcall ones mapped to their decorated names, the __cdecl D3D8Shot_Event and D3D8Shot_State
 # by their plain names (LINK adds the underscore; '=_D3D8Shot_Event' fails, LNK2001)

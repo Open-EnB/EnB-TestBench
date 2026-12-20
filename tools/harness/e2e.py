@@ -1447,13 +1447,9 @@ class Session:
         # --panels (test-plan C17, minimal: WB-03): the panels' requests answered by a local host of ours on loopback
         # (panelhost.py, panelhost.jsonl), the engine's calls logged by the proxy (d3d8shot_panel.c, panels.jsonl);
         # the proxy refuses the browser engine if it cannot point it there, so no request leaves loopback
-        self.panelhost = None
-        if getattr(args, 'panels', False):
-            import panelhost
-            self.panelhost = panelhost.Host(self.out, [panelhost.Rule(*r) for r in args.panel_redirect or []])
-            port = self.panelhost.start()
-            env.update(D3D8SHOT_PANELLOG='1', D3D8SHOT_PANELPROXY=f'127.0.0.1:{port}')
-            self.note(f'panels: D3D8SHOT_PANELPROXY=127.0.0.1:{port} (panelhost.jsonl, panels.jsonl)')
+        self.panelhost = panel_setup(env, args, self.out)
+        if self.panelhost:
+            self.note(f'panels: D3D8SHOT_PANELPROXY={env["D3D8SHOT_PANELPROXY"]} (panelhost.jsonl, panels.jsonl)')
         env.update(D3D8SHOT_DRAWLOG='1')    # every shot also writes shot_NAME_<frame>.json, its draw log (test-plan C3)
         # the scenarios' frames: headers (fixed-frame shots), the session's
         frames = sorted({f for sc in scs for f in sc.get('frames') or []})
@@ -2661,6 +2657,21 @@ class Session:
         self.elog.close()
 
 
+def panel_setup(env, args, out):
+    """--panels (test-plan C17, minimal): panelhost.py's listener started in OUT and the proxy's two variables set in
+    ENV; the Host, or None. Without --panels both variables are taken out of ENV (one inherited from the shell would
+    turn the proxy's capture on, and with it its refusal of the browser engine)."""
+    if not getattr(args, 'panels', False):
+        env.pop('D3D8SHOT_PANELLOG', None)
+        env.pop('D3D8SHOT_PANELPROXY', None)
+        return None
+    import panelhost
+    host = panelhost.Host(out, [panelhost.Rule(*r) for r in getattr(args, 'panel_redirect', None) or []])
+    port = host.start()
+    env.update(D3D8SHOT_PANELLOG='1', D3D8SHOT_PANELPROXY=f'127.0.0.1:{port}')
+    return host
+
+
 def live_mode(args):
     """antprox's arguments for --live (a live server in place of /REPLAY), else None."""
     if not getattr(args, 'live', None):
@@ -3832,6 +3843,9 @@ def main(argv=None):
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
     args.record = args.command == 'record'
+    if getattr(args, 'panel_redirect', None) and not getattr(args, 'panels', False):
+        print('e2e: --panel-redirect needs --panels')
+        return 2
     global OUT
     if args.out:
         OUT = os.path.abspath(args.out)

@@ -14,6 +14,10 @@ Each request is one line of DIR/panelhost.jsonl, in arrival order: the request l
 order, the body (bytes as latin-1 code points, so nothing is lost), its length, and the form fields of an
 application/x-www-form-urlencoded body and of the URL's query, in order, each raw and decoded. The answer:
   - CONNECT (an https URL through the proxy): logged, answered 502, closed (the tunnel's content is never seen).
+  - a request the host cannot frame (a bad request line, header line, Content-Length or chunk size): logged 'bad',
+    answered 400, closed; a body over MAX_BODY: logged (body_too_large), 413, closed; an incomplete one: logged
+    (body_incomplete), closed. A 'Connection: close' (or an HTTP/1.0 request without keep-alive) closes after any
+    answer.
   - a request whose absolute URL contains MATCH of a --redirect-once rule, the first time only: STATUS with
     Location: LOCATION (to see what a redirect makes the panel send next, e.g. 302 to https, 307 to http).
   - a request to a path under /__panelhost/: 204 (the probe page's report, below).
@@ -25,6 +29,7 @@ Synthetic data only: the server listens on 127.0.0.1 and opens no connection of 
 import argparse
 import json
 import os
+import re
 import socket
 import socketserver
 import sys
@@ -77,21 +82,27 @@ def form_fields(text):
     return out
 
 
+class BadRequest(ValueError):
+    """A request the host cannot frame: logged 'bad', answered 400, the connection closed."""
+
+
 def parse_head(head):
-    """(method, target, version, [[name, value], ...]) of a request head (bytes up to the blank line)."""
+    """(method, target, version, [[name, value], ...]) of a request head (bytes up to the blank line). The request
+    line splits at its first and last space, so a target with unescaped spaces is kept whole."""
     lines = head.decode('latin-1').split('\r\n')
-    parts = lines[0].split(' ')
-    if len(parts) != 3:
-        raise ValueError(f'bad request line {lines[0]!r}')
+    method, sp, rest = lines[0].partition(' ')
+    target, sp2, version = rest.rpartition(' ')
+    if not sp or not sp2 or not method or not target or not version.startswith('HTTP/'):
+        raise BadRequest(f'bad request line {lines[0]!r}')
     headers = []
     for line in lines[1:]:
         if not line:
             continue
         name, colon, value = line.partition(':')
-        if not colon:
-            raise ValueError(f'bad header line {line!r}')
+        if not colon or not name.strip():
+            raise BadRequest(f'bad header line {line!r}')
         headers.append([name, value.strip(' \t')])
-    return parts[0], parts[1], parts[2], headers
+    return method, target, version, headers
 
 
 def header(headers, name):
@@ -118,7 +129,8 @@ class Rule:
 
 
 REASONS = {200: 'OK', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 303: 'See Other',
-           307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 502: 'Bad Gateway'}
+           307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 413: 'Payload Too Large',
+           502: 'Bad Gateway'}
 
 
 class Host:
@@ -174,15 +186,17 @@ class Host:
     def _connection(self, sock):
         sock.settimeout(30)
         buf = b''
-        conn = f'{sock.getpeername()[1]}'
+        try:
+            conn = f'{sock.getpeername()[1]}'
+        except OSError:
+            return
         while True:
             while b'\r\n\r\n' not in buf:
                 if len(buf) > MAX_HEAD:
+                    self._write({'ev': 'bad', 'seq': self._next(), 'conn': conn, 'error': 'request head too long'})
+                    self._send(sock, 400, close=True)
                     return
-                try:
-                    chunk = sock.recv(65536)
-                except OSError:
-                    return
+                chunk = self._recv(sock)
                 if not chunk:
                     return
                 buf += chunk
@@ -190,19 +204,27 @@ class Host:
             seq = self._next()
             try:
                 method, target, version, headers = parse_head(head)
-            except ValueError as e:
+                body, buf, state = self._body(sock, headers, buf)
+            except BadRequest as e:
                 self._write({'ev': 'bad', 'seq': seq, 'conn': conn, 'error': str(e)})
                 self._send(sock, 400, close=True)
                 return
-            body, buf, ok = self._body(sock, headers, buf)
             rec = {'ev': 'request', 'seq': seq, 'conn': conn, 't': round(time.time(), 3), 'method': method,
                    'target': target, 'version': version, 'request_line': f'{method} {target} {version}',
                    'headers': headers, 'body': body.decode('latin-1'), 'body_len': len(body)}
-            if not ok:
-                rec['body_incomplete'] = True
             ctype = header(headers, 'Content-Type') or ''
             if ctype.split(';')[0].strip().lower() == 'application/x-www-form-urlencoded':
                 rec['body_fields'] = form_fields(body.decode('latin-1'))
+            if state != 'ok':
+                # framing lost: nothing after it on this connection can be read as a request
+                rec['body_incomplete' if state == 'incomplete' else 'body_too_large'] = True
+                rec['answer'] = None if state == 'incomplete' else 413
+                self._write(rec)
+                if state != 'incomplete':
+                    self._send(sock, 413, close=True)
+                return
+            conn_hdr = (header(headers, 'Proxy-Connection') or header(headers, 'Connection') or '').lower()
+            close = conn_hdr == 'close' or (version == 'HTTP/1.0' and conn_hdr != 'keep-alive')
             if method == 'CONNECT':
                 rec['answer'] = 502
                 self._write(rec)
@@ -215,53 +237,88 @@ class Host:
                 rec['ev'] = 'probe'
                 rec['answer'] = 204
                 self._write(rec)
-                self._send(sock, 204)
-                continue
-            rule = next((r for r in self.rules if r.take(target)), None)
-            if rule:
-                rec['answer'] = rule.status
-                rec['location'] = rule.location
-                self._write(rec)
-                self._send(sock, rule.status, extra=[('Location', rule.location)])
-                continue
-            page = PAGE.format(seq=seq, method=method, target=_html(target), body_len=len(body),
-                               props=', '.join(f"'{p}'" for p in EXTERNAL_PROPS), probe=PROBE_PREFIX)
-            rec['answer'] = 200
-            self._write(rec)
-            self._send(sock, 200, page.encode('ascii', 'replace'), [('Content-Type', 'text/html'),
-                                                                     ('Cache-Control', 'no-store')])
-            if (header(headers, 'Proxy-Connection') or header(headers, 'Connection') or '').lower() == 'close':
+                self._send(sock, 204, close=close)
+            else:
+                with self.lock:
+                    rule = next((r for r in self.rules if r.take(target)), None)
+                if rule:
+                    rec['answer'] = rule.status
+                    rec['location'] = rule.location
+                    self._write(rec)
+                    self._send(sock, rule.status, extra=[('Location', rule.location)], close=close)
+                else:
+                    page = PAGE.format(seq=seq, method=method, target=_html(target), body_len=len(body),
+                                       props=', '.join(f"'{p}'" for p in EXTERNAL_PROPS), probe=PROBE_PREFIX)
+                    rec['answer'] = 200
+                    self._write(rec)
+                    self._send(sock, 200, page.encode('ascii', 'replace'), [('Content-Type', 'text/html'),
+                                                                             ('Cache-Control', 'no-store')], close=close)
+            if close:
                 return
 
+    def _fill(self, sock, buf, n):
+        """buf grown to at least n bytes from sock: (buf, complete?)."""
+        while len(buf) < n:
+            more = self._recv(sock)
+            if not more:
+                return buf, False
+            buf += more
+        return buf, True
+
+    def _line(self, sock, buf):
+        """(the line before the next CRLF, the bytes after it, complete?); a line longer than MAX_HEAD is a BadRequest."""
+        while b'\r\n' not in buf:
+            if len(buf) > MAX_HEAD:
+                raise BadRequest('chunk line too long')
+            more = self._recv(sock)
+            if not more:
+                return b'', b'', False
+            buf += more
+        line, buf = buf.split(b'\r\n', 1)
+        return line, buf, True
+
     def _body(self, sock, headers, buf):
-        """(body, the bytes after it, complete?) by Content-Length or chunked transfer coding."""
+        """(body, the bytes after it, 'ok' | 'incomplete' | 'too_large') by Content-Length or chunked transfer coding
+        (its trailers read and dropped); a length that is not a non-negative number is a BadRequest. Over MAX_BODY,
+        or incomplete, the connection's framing is lost and the caller closes it."""
         te = (header(headers, 'Transfer-Encoding') or '').lower()
         if 'chunked' in te:
             body = b''
             while True:
-                while b'\r\n' not in buf:
-                    more = self._recv(sock)
-                    if not more:
-                        return body, b'', False
-                    buf += more
-                size_line, buf = buf.split(b'\r\n', 1)
-                size = int(size_line.split(b';')[0], 16)
-                while len(buf) < size + 2:
-                    more = self._recv(sock)
-                    if not more:
-                        return body + buf, b'', False
-                    buf += more
-                body, buf = body + buf[:size], buf[size + 2:]
+                line, buf, ok = self._line(sock, buf)
+                if not ok:
+                    return body, b'', 'incomplete'
+                size_txt = line.split(b';')[0].strip()
+                if not re.fullmatch(rb'[0-9A-Fa-f]{1,8}', size_txt):
+                    raise BadRequest(f'bad chunk size {line[:40]!r}')
+                size = int(size_txt, 16)
                 if size == 0:
-                    return body, buf, True
-        n = int(header(headers, 'Content-Length') or 0)
-        n = min(n, MAX_BODY)
-        while len(buf) < n:
-            more = self._recv(sock)
-            if not more:
-                return buf, b'', False
-            buf += more
-        return buf[:n], buf[n:], True
+                    while True:         # the trailers, up to the empty line
+                        line, buf, ok = self._line(sock, buf)
+                        if not ok:
+                            return body, b'', 'incomplete'
+                        if not line:
+                            return body, buf, 'ok'
+                if len(body) + size > MAX_BODY:
+                    return body, b'', 'too_large'
+                buf, ok = self._fill(sock, buf, size + 2)
+                if not ok:
+                    return body + buf[:size], b'', 'incomplete'
+                if buf[size:size + 2] != b'\r\n':
+                    raise BadRequest('chunk data not followed by CRLF')
+                body, buf = body + buf[:size], buf[size + 2:]
+        length = header(headers, 'Content-Length')
+        if length is None:
+            return b'', buf, 'ok'
+        if not re.fullmatch(r'[0-9]{1,12}', length.strip()):
+            raise BadRequest(f'bad Content-Length {length[:40]!r}')
+        n = int(length)
+        if n > MAX_BODY:
+            return buf[:MAX_BODY], b'', 'too_large'
+        buf, ok = self._fill(sock, buf, n)
+        if not ok:
+            return buf, b'', 'incomplete'
+        return buf[:n], buf[n:], 'ok'
 
     @staticmethod
     def _recv(sock):
