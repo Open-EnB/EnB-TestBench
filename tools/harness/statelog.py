@@ -27,7 +27,9 @@ timeGetTime() (frame 1 is 0), and writes state_clock.json beside state.jsonl at 
 both clocks at that moment (the wall clock local time, from GetSystemTimePreciseAsFileTime, else
 GetSystemTimeAsFileTime). A side file keeps state.jsonl's lines exactly as C-STA-1 defines them. check --live takes no
 --clock (there are no per-frame records to check "ms" against): "ms" never decreases, frame 1's is 0, and
-state_clock.json is there and well formed; the rest checks as without it. The run needs ENB_STATE_LOG=A-B (the side
+state_clock.json is there and well formed; the rest checks as without it. --live refuses a folder that holds
+detclock_frames.txt (a stale state_clock.json must not stand in for the per-frame check), and a check without --live
+or --clock refuses a folder that holds state_clock.json, saying which mode to use. The run needs ENB_STATE_LOG=A-B (the side
 file is written for that range only), which e2e.py --live passes through; the run folder keeps both files.
 
 compare: two runs' state logs field by field, frame by frame (O-STA-1: names and integers equal, floats bit-equal,
@@ -522,11 +524,19 @@ def main(argv=None):
     probs = check(lines, steps, allowed)
     for i, p in probs:
         print(f'{a.file}:{i}: {p}')
+    folder = os.path.dirname(os.path.abspath(a.file))
+    side_path = os.path.join(folder, 'state_clock.json')
+    misuse = []
     if a.live:
-        side = check_clock_file(os.path.join(os.path.dirname(os.path.abspath(a.file)), 'state_clock.json'))
-        for p in side:
-            print(p)
-        probs = probs + [(0, p) for p in side]
+        if os.path.exists(os.path.join(folder, 'detclock_frames.txt')):
+            misuse.append(f'{folder}: detclock_frames.txt is there: a deterministic run, not a live one; '
+                          'use --clock detclock_frames.txt, not --live')
+        misuse += check_clock_file(side_path)
+    elif not a.clock and os.path.exists(side_path):
+        misuse.append(f'{side_path} is there: a live run; use --live (a deterministic run: --clock detclock_frames.txt)')
+    for p in misuse:
+        print(p)
+    probs = probs + [(0, p) for p in misuse]
     frames = [o['f'] for _, o, e in lines if not e and _int(o.get('f'))]
     span = f', frames {frames[0]}..{frames[-1]}' if frames else ''
     print(f'{len(lines)} lines{span}: {"OK" if not probs else f"{len(probs)} problems"}')

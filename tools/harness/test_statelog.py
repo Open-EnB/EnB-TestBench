@@ -229,7 +229,22 @@ class Live(Files):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             statelog.main(['check', good, '--live', '--clock', self.clock(2)])
 
-    def test_without_live_the_side_file_is_not_read(self):
+    def test_live_refuses_a_deterministic_run_folder(self):
+        self.clock(3)
+        code, out = self.run_live([obj(1, 0), obj(2, 17)])
+        self.assertEqual(code, 1)
+        self.assertIn('detclock_frames.txt', out)
+        self.assertIn('--clock', out)
+
+    def test_side_file_without_a_mode_says_which(self):
+        good = self.jsonl([obj(1, 0), obj(2, 17)])
+        self.write('state_clock.json', self.GOOD)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(statelog.main(['check', good]), 1)
+        self.assertIn('use --live', out.getvalue())
+
+    def test_no_side_file_no_mode_still_passes(self):
         good = self.jsonl([obj(1, 0), obj(2, 17)])
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(statelog.main(['check', good]), 0)
