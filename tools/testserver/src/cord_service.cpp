@@ -131,13 +131,22 @@ void CordService::receive(SOCKET s, bool handshake) {
         const std::uint64_t key =
             (static_cast<std::uint64_t>(sender) << 32) | (static_cast<std::uint64_t>(port) << 16) | session.value_or(0);
         auto it = session ? peers_.find(key) : peers_.end();
-        const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed();
+        // a silent peer (a [Drop]) takes no more datagrams on its data port; a handshake from its key starts over
+        const bool silent_peer = it != peers_.end() && it->second->silent;
+        const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed() ||
+                             (silent_peer && handshake);
         // a datagram no connection of the client's takes: from another process, it is not ours (nor the gate's count)
         if (unknown && guard_ && !guard_->allows_udp(name_, sender, port)) {
             continue;
         }
         received_bytes += static_cast<std::uint64_t>(got);
         read_ops_.clear();
+        if (silent_peer && !handshake) {
+            if (on_datagram) {
+                on_datagram(name_, datagram.size(), true, read_ops_);
+            }
+            continue;
+        }
         if (!session) {
             if (on_datagram) {
                 on_datagram(name_, datagram.size(), false, read_ops_);
@@ -159,6 +168,15 @@ void CordService::receive(SOCKET s, bool handshake) {
                 }
                 continue;
             }
+            if (refuse_new_) { // [Drop] Reconnect=0: a new client is not served
+                if (refused_logged_.insert(key).second) {
+                    log_.event(name_, "reconnect after the drop: refused (the handshake is not answered)");
+                }
+                if (on_datagram) {
+                    on_datagram(name_, datagram.size(), false, read_ops_);
+                }
+                continue;
+            }
             // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
             const std::string prefix = prefix_.empty() ? (name_ + "#") : prefix_;
             auto peer = std::make_unique<CordPeer>(*this, prefix + std::to_string(++count_), sender, port, *session);
@@ -175,6 +193,10 @@ void CordService::receive(SOCKET s, bool handshake) {
                 continue;
             }
             log_.event(peer->name_, "a client: waiting for its handshake");
+            if (dropped_ && !reconnect_logged_) {
+                reconnect_logged_ = true;
+                log_.event(peer->name_, "reconnect after the drop: accepted");
+            }
             it = peers_.insert_or_assign(key, std::move(peer)).first;
         }
         CordPeer &peer = *it->second;
@@ -232,10 +254,22 @@ void CordService::pump() {
     }
     last_pump_ = clock_.now_ms();
     for (auto &[key, peer] : peers_) {
-        if (peer->conn && !peer->conn->is_closed()) {
+        if (peer->conn && !peer->conn->is_closed() && !peer->silent) {
             peer->conn->pump();
             read_messages(*peer);
         }
+    }
+}
+
+void CordService::drop(CordPeer &peer, bool silent, bool reconnect, const std::string &why) {
+    dropped_ = true;
+    refuse_new_ = !reconnect;
+    log_.event(peer.name_, std::string("drop: ") + (silent ? "silent from now on" : "closed by the server") + " after " + why);
+    if (silent) {
+        peer.silent = true;
+    } else {
+        peer.conn->close();
+        peer.conn->pump();
     }
 }
 

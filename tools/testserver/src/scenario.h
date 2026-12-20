@@ -17,8 +17,19 @@ struct RecordingSpec {
     std::string file;
 };
 
+// [Drop]: the server drops one connection once, at a scripted point (docs/test-server.md, AUTH-02)
+struct DropSpec {
+    bool set = false;
+    std::string connection;    // "global", "master" or "sector"
+    std::uint16_t opcode = 0;  // the client's message that counts
+    int count = 1;             // the Nth such message, counted over the run on that kind of connection
+    bool reconnect = true;     // whether a new connection of that kind is served afterwards (else refused)
+    bool silent = false;       // How=silent: the server stops answering and keeps the connection; else it closes it
+};
+
 struct Scenario {
     std::string name;
+    DropSpec drop;
     std::string account;  // empty: any account name is accepted
     std::string password; // empty: any password is accepted
     std::string ticket = "testbench-1";

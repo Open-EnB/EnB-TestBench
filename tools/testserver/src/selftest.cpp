@@ -239,9 +239,117 @@ struct CordClient {
     }
 };
 
+// AUTH-02: the master's or the sector's drop (scenarios drop_master, drop_sector, drop_sector_refuse,
+// drop_sector_silent: docs/test-server.md section 4, [Drop]). mode: master, sector, sector_refuse or sector_silent.
+void idle(const std::function<void()> &step, int steps) {
+    for (int i = 0; i < steps; ++i) {
+        step();
+        tick();
+    }
+}
+
+int count_lines(const std::string &path, const std::string &needle) {
+    std::ifstream in(path);
+    std::string line;
+    int n = 0;
+    while (std::getline(in, line)) {
+        if (line.find(needle) != std::string::npos) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+void drop_checks(const std::string &mode, const std::string &log_path, const enb::CharacterTicket &character) {
+    const auto master_port = static_cast<std::uint16_t>(std::stoi(g_ready["master_port"]));
+    const bool silent = mode == "sector_silent";
+    const bool refuse = mode == "sector_refuse";
+    CordClient master(master_port, 0x1234, 0x1111222233334444ull);
+    run_until([&] { master.step(); }, [&] { return master.conn->state() == enb::CordState::open; }, "the master's handshake");
+    master.send(enb::MasterJoinPacket{character});
+    run_until([&] { master.step(); }, [&] { return master.has(enb::PacketOpcode::client_redirect); }, "CLIENT_REDIRECT");
+    if (mode == "master") {
+        ok("master: CLIENT_REDIRECT answered before the drop");
+        run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close by the server");
+        ok("master: closed by the server after the first MASTER_JOIN");
+        CordClient again(master_port, 0x1235, 0x1111222233334445ull);
+        run_until([&] { again.step(); }, [&] { return again.conn->state() == enb::CordState::open; }, "the master's reconnect handshake");
+        again.send(enb::MasterJoinPacket{character});
+        run_until([&] { again.step(); }, [&] { return again.has(enb::PacketOpcode::client_redirect); }, "CLIENT_REDIRECT after the reconnect");
+        idle([&] { again.step(); }, 100);
+        if (again.conn->is_closed()) {
+            fail("the master dropped the reconnect too");
+        }
+        ok("master: reconnect served (handshake, MASTER_JOIN, CLIENT_REDIRECT), not dropped again");
+        again.conn->close();
+        run_until([&] { again.step(); }, [&] { return again.conn->is_closed(); }, "the reconnect's close");
+    } else {
+        const auto redirect = enb::decode_payload<enb::ClientRedirectPacket>(master.payload_of(enb::PacketOpcode::client_redirect));
+        if (!redirect.value) {
+            fail("CLIENT_REDIRECT not decoded");
+        }
+        master.conn->close();
+        run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close");
+        CordClient sector(redirect.value->port, 0x5678, 0x5555666677778888ull);
+        run_until([&] { sector.step(); }, [&] { return sector.conn->state() == enb::CordState::open; }, "the sector's handshake");
+        enb::LoginPacket login;
+        login.ticket = character;
+        login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+        sector.send(login);
+        if (silent) {
+            idle([&] { sector.step(); }, 100);
+            if (sector.conn->is_closed()) {
+                fail("drop (silent): the sector closed the connection");
+            }
+            sector.send(enb::LogoffRequestPacket{});
+            idle([&] { sector.step(); }, 100);
+            if (sector.has(enb::PacketOpcode::logoff_confirmation)) {
+                fail("drop (silent): LOGOFF_REQUEST was answered");
+            }
+            ok("sector: silent after the first LOGIN (LOGOFF_REQUEST unanswered, connection kept)");
+        } else {
+            run_until([&] { sector.step(); }, [&] { return sector.conn->is_closed(); }, "the sector's close by the server");
+            ok("sector: closed by the server after the first LOGIN");
+        }
+        CordClient again(redirect.value->port, 0x5679, 0x5555666677778889ull);
+        if (refuse) {
+            idle([&] { again.step(); }, 300);
+            if (again.conn->state() == enb::CordState::open) {
+                fail("reconnect refused: the handshake completed");
+            }
+            ok("sector: reconnect refused (the handshake gets no answer in 3 s)");
+        } else {
+            run_until([&] { again.step(); }, [&] { return again.conn->state() == enb::CordState::open; }, "the sector's reconnect handshake");
+            login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+            again.send(login);
+            again.send(enb::LogoffRequestPacket{});
+            run_until([&] { again.step(); }, [&] { return again.has(enb::PacketOpcode::logoff_confirmation); }, "LOGOFF_CONFIRMATION after the reconnect");
+            if (again.conn->is_closed()) {
+                fail("the sector dropped the reconnect too");
+            }
+            ok("sector: reconnect served (handshake, LOGIN, LOGOFF_CONFIRMATION), not dropped again");
+            again.conn->close();
+            run_until([&] { again.step(); }, [&] { return again.conn->is_closed(); }, "the reconnect's close");
+        }
+        if (silent) {
+            sector.conn->close();
+        }
+    }
+    const std::string kind = mode == "master" ? "master#1" : "sector#1";
+    if (count_lines(log_path, " " + kind + " ") == 0 || count_lines(log_path, " -- drop: ") != 1) {
+        fail("the log has not exactly one drop line");
+    }
+    const int reconnects = count_lines(log_path, "reconnect after the drop");
+    if (reconnects != 1 || count_lines(log_path, refuse ? "reconnect after the drop: refused" : "reconnect after the drop: accepted") != 1) {
+        fail("the log has not exactly one reconnect line (" + std::to_string(reconnects) + ")");
+    }
+    ok("log: one drop line and one reconnect line");
+}
+
 int run(int argc, char **argv) {
     std::string ready_path;
     bool playback = false;
+    std::string drop;     // --drop master|sector|sector_refuse|sector_silent: AUTH-02, the drop scenarios
     std::string conv_adv; // --conv-adv on|off: the live conversation fixture (scenarios/conv_adv.conv), its ADVs checked
     long adv_expect = -1; // --adv-expect N: the TimeStamp session 2 of the synthetic recording's ADVANCED_POSITIONAL_UPDATE must carry
     for (int i = 1; i < argc; ++i) {
@@ -249,6 +357,7 @@ int run(int argc, char **argv) {
         if (a == "--ready" && i + 1 < argc) ready_path = argv[++i];
         else if (a == "--step" && i + 1 < argc) g_step = std::stoi(argv[++i]);
         else if (a == "--playback") playback = true;
+        else if (a == "--drop" && i + 1 < argc) drop = argv[++i];
         else if (a == "--conv-adv" && i + 1 < argc) conv_adv = argv[++i];
         else if (a == "--adv-expect" && i + 1 < argc) adv_expect = std::stol(argv[++i]);
     }
@@ -347,6 +456,15 @@ int run(int argc, char **argv) {
     }
     ok("global: GLOBAL_TICKET for character " + std::to_string(character.character_id));
     closesocket(global_sink.s);
+    if (!drop.empty()) {
+        const auto cut = ready_path.find_last_of("/\\");
+        drop_checks(drop, (cut == std::string::npos ? std::string() : ready_path.substr(0, cut + 1)) + "testserver.log", character);
+        const std::string quit = "quit\n";
+        send(g_control, quit.data(), static_cast<int>(quit.size()), 0);
+        closesocket(g_control);
+        WSACleanup();
+        return 0;
+    }
 
     // the master
     CordClient master(static_cast<std::uint16_t>(std::stoi(g_ready["master_port"])), 0x1234, 0x1111222233334444ull);

@@ -1,0 +1,33 @@
+name: AUTH-03 EnB-Next's client reaches the login screen with no registration screen first and asks the test server for no registration
+# test-plan section 4.4 AUTH-03 (G3), for EnB-Next's transitional client at its Phase 3 step A3 and later (registration
+# removed). A probe, run only when named, against the test server's charselect_two, with the client the checks are for
+# (ENB_STATE_LOG=1-100000 in the environment; the usual --testserver, --exe and --instance arguments of e2e.py),
+# then the state log's half:
+#   python tools/harness/noregistration.py check RUN_DIR
+# The leading underscore keeps it out of e2e's default set and of baseline.py's det default set (neither lists a
+# `_` scenario; DefaultSetTest pins the 26). A `ts_` name would join both unless baseline.DET_SERVERS named it.
+#
+# Not for retail or client-exact: retail's registration is fixed as registered (C-NET-3) and not scripted, so nothing of it
+# shows in either log; a retail run passes these lines without proving anything.
+#
+# What would show if registration were still there, and where:
+#  - the test server's log: any request to the account server that is not the sign-in (/AuthLogin), /ServerInfo or the
+#    renewal (touchsession.jsp) (a 404 is not matched: the transitional client's GET /ServerInfo gets one from a scenario
+#    that does not answer it), and any line naming the registration server (rg_regdata.ini's regserverurl), checked
+#    continuously from here to the end;
+#  - the proxy's log: the file opens of rg_regdata.ini and the registration interface's own names (retail's
+#    RegistrationInterface, ui_registration, gadgets.txt's reg.*);
+#  - the screen: with a registration screen first the client never opens the global connection, so
+#    VERSION_RESPONSE below is not seen and the step times out (the login screen opens it, _login_ts).
+timeout: 300
+messages: on
+expect-no antprox 'auth#\d+ <- (?:GET|POST) (?!\S*(?:AuthLogin|ServerInfo|touchsession\.jsp)(?:\s|$))'
+expect-no antprox '(?i)regdata|regserver|registrat'
+expect-no proxy '(?i)rg_regdata|RegistrationInterface'
+wait-event msg 'Server initialized & ready to go' within 60
+# the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)
+click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+shot login_first
+# the screen is left alone for a while: a registration request or screen that follows the login screen shows too
+alive 10
