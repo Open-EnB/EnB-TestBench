@@ -130,6 +130,59 @@ void secrets_checks() {
               "GLOBAL_LOGIN: only the masked fields change");
     }
     {
+        // truncated and malformed GLOBAL_LOGIN: unchanged, no out-of-bounds read (a bad decode stops the walk)
+        const auto full = enb::encode_payload(login_packet(true)).value.value();
+        const auto opl = op(enb::PacketOpcode::global_login);
+        // every cut: inside each counted string's length prefix (and body), and right after the e-mail
+        bool all_same = true;
+        for (std::size_t n = 0; n < full.size(); ++n) {
+            std::vector<std::uint8_t> cut(full.begin(), full.begin() + static_cast<std::ptrdiff_t>(n));
+            const auto cb = cut;
+            if (!unmask_secrets(opl, cut, "testbench-1").empty() || cut != cb) {
+                all_same = false;
+                check(false, "GLOBAL_LOGIN cut at " + std::to_string(n) + " bytes: changed");
+            }
+        }
+        check(all_same, "GLOBAL_LOGIN: every truncation (inside each length prefix, each body) is untouched");
+        // a payload ending right after the e-mail (alias and the rest missing), the e-mail masked
+        const std::size_t email_end = 2 + 8 + 2 + 24 + 8 + 2 + 7 + 2 + 20 + 2 + 30;
+        std::vector<std::uint8_t> after_email(full.begin(), full.begin() + static_cast<std::ptrdiff_t>(email_end));
+        check(after_email.size() == email_end && text_at(after_email, email_end - 30, 30) == std::string(30, '*'),
+              "GLOBAL_LOGIN: the fixture's e-mail ends at " + std::to_string(email_end));
+        const auto ab = after_email;
+        check(unmask_secrets(opl, after_email, "testbench-1").empty() && after_email == ab,
+              "GLOBAL_LOGIN ending right after the e-mail: untouched");
+        // a length running past the end: each counted string in turn
+        const std::size_t prefixes[] = {0, 2 + 8, 2 + 8 + 2 + 24 + 8, 2 + 8 + 2 + 24 + 8 + 2 + 7,
+                                        2 + 8 + 2 + 24 + 8 + 2 + 7 + 2 + 20};
+        for (const std::size_t at : prefixes) {
+            auto bad = full;
+            bad[at] = 0xFF;
+            bad[at + 1] = 0xFF;
+            const auto bb = bad;
+            check(unmask_secrets(opl, bad, "testbench-1").empty() && bad == bb,
+                  "GLOBAL_LOGIN: length past the end at " + std::to_string(at) + ": untouched");
+        }
+        // a zero-length field is never a masked one
+        auto z = login_packet(false);
+        z.ea_ticket.clear();
+        z.login_key.clear();
+        z.email.clear();
+        auto zp = enb::encode_payload(z).value.value();
+        const auto zb = zp;
+        check(unmask_secrets(opl, zp, "testbench-1").empty() && zp == zb, "GLOBAL_LOGIN: zero-length fields untouched");
+        auto zm = login_packet(true);
+        zm.ea_ticket.clear(); // only the empty one is skipped; the others are still masked
+        auto zmp = enb::encode_payload(zm).value.value();
+        const auto zn = unmask_secrets(opl, zmp, "testbench-1");
+        check(zn.size() == 2 && zn[0] == "masked lkey in GLOBAL_LOGIN replaced (20 bytes)", "GLOBAL_LOGIN: an empty ticket is skipped alone");
+        // the empty payload and a payload of one byte
+        std::vector<std::uint8_t> none, one{0x2A};
+        check(unmask_secrets(opl, none, "t").empty() && none.empty() && unmask_secrets(opl, one, "t").empty() &&
+                  one.size() == 1 && one[0] == 0x2A,
+              "GLOBAL_LOGIN: empty and one-byte payloads untouched");
+    }
+    {
         enb::GlobalTicketPacket t;
         t.ticket.character_id = 0x40000001;
         t.ticket.digest.fill('*');

@@ -75,8 +75,16 @@ std::vector<std::string> unmask_secrets(std::uint16_t opcode, std::vector<std::u
         counted(nullptr);       // metrics_id
         counted(&fields[1]);    // login_key
         counted(&fields[2]);    // email
+        counted(nullptr);       // alias
+        counted(nullptr);       // entitlement_expiry
+        counted(nullptr);       // approval_code
+        counted(nullptr);       // approval_message
+        (void)in.i32();         // create_time
+        (void)in.i16();         // referral_available
+        (void)in.i32();         // total_referral_points
+        (void)in.i32();         // spent_referral_points
         if (!in.ok()) {
-            return out;
+            return out; // truncated or malformed: nothing is touched
         }
         const std::string values[3] = {ticket, kMaskedLoginKey, kMaskedEmail};
         for (int i = 0; i < 3; ++i) {

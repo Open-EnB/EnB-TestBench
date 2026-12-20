@@ -8,6 +8,7 @@ import glob
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -287,7 +288,12 @@ class ConversationScriptTest(unittest.TestCase):
             self.skipTest('no stored conversations (' + folder + ')')
         r = subprocess.run([exe] + files, capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('secret-bearing messages unchanged', r.stdout)
+        m = re.search(r'(\d+) secret-bearing messages unchanged', r.stdout)
+        self.assertIsNotNone(m, 'the check printed no count: ' + r.stdout)
+        count = int(m.group(1))
+        self.assertGreaterEqual(count, 1, 'the check exercised no GLOBAL_LOGIN/GLOBAL_TICKET/SERVER_HANDOFF message')
+        self.assertEqual(count, 36, f'the store now holds {count} secret-bearing messages, not the 36 this test knew: '
+                         'a store change; check the new ones replay unchanged, then update the number')
 
 
 class CreatorPathTest(unittest.TestCase):
