@@ -25,6 +25,31 @@
 # (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
 # authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
 # Recorded and captured 2026-12-19 with antprox-rs 1.2.1.0 (the store's, f123b25c).
+# De-phased input (EnB-TestBench TE2): under the frame scheduler every step lands on a fixed frame grid, so
+# the presses and releases below would all meet the client's 6-frame (100 ms) input pump at one phase. Each input
+# step has an `alive` step of k frames (k/60 s, no step for k=0) directly before it; k is drawn in step order from
+# random.Random(20261220).randrange(6), once, one per input step (every keydown, keyup, key 0x51 and thrust-gadget click, except the keyup 0x41 that follows Q at once in cases 1 and 5). Table: line of the step -> k.
+# A hold is kept whole (expect-pose samples only during hold and rdrag): only its press is offset.
+# Do not redraw: change the seed only with the table.
+#   65: keydown 0x41 -> k=4
+#   67: key 0x51 -> k=0
+#   70: keyup 0x41 -> no offset (follows Q at once)
+#   86: click 640,878 -> k=4
+#   89: key 0x51 -> k=0
+#   105: click 640,878 -> k=2
+#   108: key 0x51 -> k=3
+#   124: click 640,878 -> k=4
+#   128: click 640,878 -> k=2
+#   131: key 0x51 -> k=1
+#   147: keydown 0x41 -> k=4
+#   150: key 0x51 -> k=2
+#   153: keyup 0x41 -> no offset (follows Q at once)
+#   168: keydown 0x41 -> k=4
+#   170: keydown 0x25 -> k=0
+#   173: key 0x51 -> k=4
+#   177: keyup 0x25 -> k=1
+#   179: keyup 0x41 -> k=4
+#
 name: space warps from motion: cruise, full thrust, Q at a thrust start and stop
 timeout: 1100
 include _login_space
@@ -36,6 +61,7 @@ wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
+alive 0.06666
 keydown 0x41
 alive 2
 key 0x51
@@ -56,6 +82,7 @@ wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
+alive 0.06666
 click 640,878
 expect-event antprox 'received MOVE\b' within 10
 alive 8   # calibrated on retail 2026-12-19 (run 183943)
@@ -74,8 +101,10 @@ wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
+alive 0.03333
 click 640,878
 alive 0.3   # calibrated on retail 2026-12-19 (run 183943)
+alive 0.05
 key 0x51
 expect-event antprox 'received WARP\b' within 10
 wait-event antprox 'sent WARP_INDEX\b' within 90
@@ -91,11 +120,14 @@ wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
+alive 0.06666
 click 640,878
 expect-event antprox 'received MOVE\b' within 10
 alive 3
+alive 0.03333
 click 640,878
 alive 0.3
+alive 0.01666
 key 0x51
 expect-event antprox 'received WARP\b' within 10
 wait-event antprox 'sent WARP_INDEX\b' within 90
@@ -111,8 +143,10 @@ wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
+alive 0.06666
 keydown 0x41
 alive 2
+alive 0.03333
 key 0x51
 # A released at once, as in the live recording (its MOVE came 0.1 s after WARP): a second later the warp's charge
 # has the controls and no MOVE is sent, which the replayed conversation waits for (td2cap run 2026-12-19)
@@ -130,14 +164,18 @@ wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
+alive 0.06666
 keydown 0x41
 alive 1
 keydown 0x25
 alive 1
+alive 0.06666
 key 0x51
 expect-event antprox 'received WARP\b' within 10
 alive 1
+alive 0.01666
 keyup 0x25
+alive 0.06666
 keyup 0x41
 wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
