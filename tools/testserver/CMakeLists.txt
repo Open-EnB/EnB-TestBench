@@ -8,7 +8,7 @@ project(EnBTestServer LANGUAGES CXX)
 add_subdirectory(external/EnB-Next EXCLUDE_FROM_ALL)
 
 add_executable(testserver src/main.cpp src/msglog.cpp src/scenario.cpp src/cord_service.cpp src/home_entry.cpp
-               src/home_aux.cpp src/playback.cpp src/conversation.cpp src/conv_controller.cpp src/galaxy_patch.cpp
+               src/home_aux.cpp src/playback.cpp src/conversation.cpp src/conv_controller.cpp src/conv_secrets.cpp src/galaxy_patch.cpp
                src/client_guard.cpp)
 target_compile_features(testserver PRIVATE cxx_std_20)
 target_link_libraries(testserver PRIVATE enb_net enb_packets enb_auxdata enb_ini ws2_32 iphlpapi)
@@ -20,7 +20,7 @@ add_executable(testserver_home_test src/home_entry_test.cpp src/home_entry.cpp s
 target_compile_features(testserver_home_test PRIVATE cxx_std_20)
 target_link_libraries(testserver_home_test PRIVATE enb_net enb_packets enb_auxdata enb_ini ws2_32)
 # the recorded conversation's script (conversation.cpp) without sockets
-add_executable(testserver_conv_test src/conversation_test.cpp src/conversation.cpp src/galaxy_patch.cpp)
+add_executable(testserver_conv_test src/conversation_test.cpp src/conversation.cpp src/conv_secrets.cpp src/galaxy_patch.cpp)
 target_compile_features(testserver_conv_test PRIVATE cxx_std_20)
 target_link_libraries(testserver_conv_test PRIVATE enb_packets)
 # the d3d8shot proxy's Creator path mapping (tools/harness/creator_path.h)

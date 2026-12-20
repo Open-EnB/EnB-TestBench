@@ -4,6 +4,7 @@ binary, no client, no game data; the tests of the built server (skipped without 
 python -m unittest discover -s tools -p "test_*.py" (or run this file).
 """
 import contextlib
+import glob
 import io
 import json
 import os
@@ -271,6 +272,22 @@ class ConversationScriptTest(unittest.TestCase):
             self.skipTest('not built (python tools/testserver/run.py build)')
         r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_stored_conversations_replay_as_recorded(self):
+        """The masked-secret substitution leaves every stored conversation's GLOBAL_LOGIN, GLOBAL_TICKET and
+        SERVER_HANDOFF byte for byte (the store's files, read-only)."""
+        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_conv_test.exe')
+        if not os.path.isfile(exe):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        sys.path.insert(0, os.path.join(HERE, 'harness'))
+        import machine
+        folder = os.path.join(machine.get('baselines') or '', 'inputs', 'conversations')
+        files = sorted(glob.glob(os.path.join(folder, '*.conv')))
+        if not files:
+            self.skipTest('no stored conversations (' + folder + ')')
+        r = subprocess.run([exe] + files, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('secret-bearing messages unchanged', r.stdout)
 
 
 class CreatorPathTest(unittest.TestCase):

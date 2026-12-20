@@ -1,11 +1,13 @@
 // The recorded conversation's script (conversation.cpp) without sockets: the trigger groups, the matching, the
 // passes and repeats, the scripted opcodes and the first CLIENT_SET_TIME. Exit 0 when every check holds
 // (tools/test_testserver.py runs it when it is built).
+#include "conv_secrets.h"
 #include "conversation.h"
 #include "galaxy_patch.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -56,7 +58,160 @@ session proxy#1 10701
 )";
 } // namespace
 
-int main() {
+std::string text_at(const std::vector<std::uint8_t> &p, std::size_t at, std::size_t n) {
+    return std::string(p.begin() + static_cast<std::ptrdiff_t>(at), p.begin() + static_cast<std::ptrdiff_t>(at + n));
+}
+
+enb::GlobalLoginPacket login_packet(bool star) {
+    enb::GlobalLoginPacket l;
+    l.ea_customer = "customer";
+    l.ea_ticket = star ? std::string(24, '*') : "real-ticket-value";
+    l.metrics_id = "metrics";
+    l.login_key = star ? std::string(20, '*') : "real-login-key";
+    l.email = star ? std::string(30, '*') : "someone@real.example";
+    l.alias = "alias";
+    l.create_time = 5;
+    return l;
+}
+
+// the three messages' masked fields are replaced, the others (and unmasked ones) never touched
+void secrets_checks() {
+    using testserver::unmask_secrets;
+    const auto op = [](enb::PacketOpcode o) { return static_cast<std::uint16_t>(o); };
+    {
+        auto p = enb::encode_payload(login_packet(true)).value.value();
+        const auto before = p;
+        const auto notes = unmask_secrets(op(enb::PacketOpcode::global_login), p, "testbench-1");
+        check(p.size() == before.size(), "GLOBAL_LOGIN: same length");
+        check(notes.size() == 3 && notes[0] == "masked ticket in GLOBAL_LOGIN replaced (24 bytes)" &&
+                  notes[1] == "masked lkey in GLOBAL_LOGIN replaced (20 bytes)" &&
+                  notes[2] == "masked e-mail in GLOBAL_LOGIN replaced (30 bytes)",
+              "GLOBAL_LOGIN: one note per field");
+        const auto d = enb::decode_payload<enb::GlobalLoginPacket>(p);
+        check(d.value.has_value(), "GLOBAL_LOGIN: still decodes");
+        if (d.value) {
+            check(d.value->ea_ticket == "testbench-1", "GLOBAL_LOGIN: the scenario's ticket, NUL-padded to the field: " + d.value->ea_ticket);
+            check(d.value->login_key == testserver::kMaskedLoginKey, "GLOBAL_LOGIN: the test lkey");
+            check(d.value->email == testserver::kMaskedEmail, "GLOBAL_LOGIN: the test e-mail");
+            check(d.value->ea_customer == "customer" && d.value->metrics_id == "metrics" && d.value->alias == "alias" &&
+                      d.value->create_time == 5,
+                  "GLOBAL_LOGIN: the other fields kept");
+        }
+        check(std::count(p.begin(), p.end(), '*') == 0, "GLOBAL_LOGIN: no '*' left");
+        const auto again = p;
+        check(unmask_secrets(op(enb::PacketOpcode::global_login), p, "testbench-1").empty() && p == again,
+              "GLOBAL_LOGIN: substituted twice changes nothing");
+        // a short ticket field is truncated
+        auto l = login_packet(true);
+        l.ea_ticket = "****";
+        auto q = enb::encode_payload(l).value.value();
+        (void)unmask_secrets(op(enb::PacketOpcode::global_login), q, "testbench-1");
+        const auto dq = enb::decode_payload<enb::GlobalLoginPacket>(q);
+        check(dq.value && dq.value->ea_ticket == "test", "GLOBAL_LOGIN: a 4-byte ticket is truncated");
+    }
+    {
+        auto p = enb::encode_payload(login_packet(false)).value.value();
+        const auto before = p;
+        check(unmask_secrets(op(enb::PacketOpcode::global_login), p, "testbench-1").empty() && p == before,
+              "GLOBAL_LOGIN unmasked: untouched");
+        auto l = login_packet(false);
+        l.email = "a*b**c"; // a '*' among real bytes is not a masked field
+        l.login_key = "*****real"; 
+        auto q = enb::encode_payload(l).value.value();
+        const auto qb = q;
+        check(unmask_secrets(op(enb::PacketOpcode::global_login), q, "testbench-1").empty() && q == qb,
+              "GLOBAL_LOGIN: '*' mixed with other bytes: untouched");
+        auto m = login_packet(true);
+        m.login_key = "real-key"; // only the other two masked
+        auto r = enb::encode_payload(m).value.value();
+        const auto notes = unmask_secrets(op(enb::PacketOpcode::global_login), r, "tb");
+        const auto d = enb::decode_payload<enb::GlobalLoginPacket>(r);
+        check(notes.size() == 2 && d.value && d.value->login_key == "real-key" && d.value->ea_ticket == "tb",
+              "GLOBAL_LOGIN: only the masked fields change");
+    }
+    {
+        enb::GlobalTicketPacket t;
+        t.ticket.character_id = 0x40000001;
+        t.ticket.digest.fill('*');
+        auto p = enb::encode_payload(t).value.value();
+        check(p.size() == 68, "GLOBAL_TICKET: 68 bytes: " + std::to_string(p.size()));
+        const auto notes = unmask_secrets(op(enb::PacketOpcode::global_ticket), p, "testbench-1");
+        check(notes.size() == 1 && notes[0] == "masked ticket in GLOBAL_TICKET replaced (20 bytes)", "GLOBAL_TICKET: the note");
+        check(text_at(p, 48, 20) == testserver::kMaskedJoinTicket, "GLOBAL_TICKET: the join ticket at 4 + 44");
+        const auto d = enb::decode_payload<enb::GlobalTicketPacket>(p);
+        check(d.value && d.value->ticket.character_id == 0x40000001 && d.value->status == 0, "GLOBAL_TICKET: the rest kept");
+        enb::GlobalTicketPacket u = t;
+        for (std::size_t i = 0; i < u.ticket.digest.size(); ++i) u.ticket.digest[i] = static_cast<std::uint8_t>(i + 1);
+        auto q = enb::encode_payload(u).value.value();
+        const auto qb = q;
+        check(unmask_secrets(op(enb::PacketOpcode::global_ticket), q, "x").empty() && q == qb, "GLOBAL_TICKET unmasked: untouched");
+        u.ticket.digest.fill('*');
+        u.ticket.digest[19] = 7; // one real byte
+        q = enb::encode_payload(u).value.value();
+        const auto q2 = q;
+        check(unmask_secrets(op(enb::PacketOpcode::global_ticket), q, "x").empty() && q == q2,
+              "GLOBAL_TICKET: 19 of 20 masked: untouched");
+        std::vector<std::uint8_t> zero(68, 0);
+        const auto z = zero;
+        check(unmask_secrets(op(enb::PacketOpcode::global_ticket), zero, "x").empty() && zero == z,
+              "GLOBAL_TICKET: a zero digest (an error status) is untouched");
+    }
+    {
+        enb::ServerHandoffPacket h;
+        h.ticket.character_id = 0x40000001;
+        h.ticket.digest.fill('*');
+        h.source_sector = "Sol";
+        h.name = "Earth";
+        auto p = enb::encode_payload(h).value.value();
+        const auto notes = unmask_secrets(op(enb::PacketOpcode::server_handoff), p, "testbench-1");
+        check(notes.size() == 1 && notes[0] == "masked ticket in SERVER_HANDOFF replaced (20 bytes)", "SERVER_HANDOFF: the note");
+        check(text_at(p, 44, 20) == testserver::kMaskedJoinTicket, "SERVER_HANDOFF: the join ticket at 44");
+        const auto d = enb::decode_payload<enb::ServerHandoffPacket>(p);
+        check(d.value && d.value->source_sector == "Sol" && d.value->name == "Earth", "SERVER_HANDOFF: the names kept");
+        h.ticket.digest.fill(0x41);
+        auto q = enb::encode_payload(h).value.value();
+        const auto qb = q;
+        check(unmask_secrets(op(enb::PacketOpcode::server_handoff), q, "x").empty() && q == qb, "SERVER_HANDOFF unmasked: untouched");
+    }
+    {
+        std::vector<std::uint8_t> other(80, '*');
+        const auto o = other;
+        check(unmask_secrets(0x0054, other, "x").empty() && other == o, "another opcode: untouched");
+    }
+}
+
+// every server message of 0x76, 0x6F, 0x3A in the given conversation files stays byte for byte (the store's, read-only)
+void stored_checks(int argc, char **argv) {
+    std::size_t files = 0, checked = 0;
+    for (int i = 1; i < argc; ++i) {
+        ConversationScript s;
+        std::string error;
+        if (!s.load(argv[i], error)) {
+            check(false, std::string(argv[i]) + ": " + error);
+            continue;
+        }
+        ++files;
+        ConversationScript g;
+        s.make_global_script(g);
+        for (const ConversationScript *c : {&s, &g}) {
+            for (const auto &session : c->sessions()) {
+                for (const auto &m : session.messages) {
+                    if (!m.to_client) continue;
+                    if (m.opcode != 0x76 && m.opcode != 0x6F && m.opcode != 0x3A) continue;
+                    auto p = m.payload;
+                    const auto notes = testserver::unmask_secrets(m.opcode, p, "testbench-1");
+                    check(notes.empty() && p == m.payload, std::string(argv[i]) + ": " + m.name + " replays as recorded");
+                    ++checked;
+                }
+            }
+        }
+    }
+    if (argc > 1) std::printf("stored conversations: %zu files, %zu secret-bearing messages unchanged\n", files, checked);
+}
+
+int main(int argc, char **argv) {
+    secrets_checks();
+    stored_checks(argc, argv);
     std::string error;
     {
         ConversationScript s;

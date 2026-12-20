@@ -1080,6 +1080,29 @@ Retired from the old store (`Open-EnB/baselines`, real clock): sp_combat, sp_lan
 ui_charname now have `--det` runs. What still needs it: sb_buysell, sb_jobs_accept and sb_vendor (the station's two
 avatars' skin order, item 1, builder leaks' #37); the old store's `station` set holds them.
 
+### Masked secrets in a recorded conversation (`src/conv_secrets.cpp`)
+
+antprox-rs (from its RS29 step) masks the secrets of its `/DUMP` lines in place, with `*` (0x2A) bytes of the same
+length, so a conversation recorded from it holds `*` runs in three server-to-client messages. When the server replays
+one (the global side in `handle_global_recorded`, the sector's in `ConversationController::tick`) and a field the packet
+layout names as a secret consists **entirely** of `*` bytes, it sends a fixed test value of the same length instead:
+
+| Message | Field | Where (EnB-Next `src/packets/session_packets.*`) | Value |
+|---|---|---|---|
+| GLOBAL_LOGIN 0x76 | the ticket (`ea_ticket`) | the 2nd counted string (u16 LE length, then the bytes), after `ea_customer` | the scenario's ticket (`testbench-1`), truncated, or padded with NULs to the field length |
+| GLOBAL_LOGIN | the lkey (`login_key`) | the 5th field: after the i64 and `metrics_id` | `TESTBENCH-LKEY-00001`, fitted the same way |
+| GLOBAL_LOGIN | the e-mail (`email`) | the next counted string | `tester@example.invalid`, fitted the same way |
+| GLOBAL_TICKET 0x6F | the join-record ticket (the character ticket's 20-byte digest) | byte 4 (after the status) + 44 = 48 | `TESTBENCH-JOIN-00001` |
+| SERVER_HANDOFF 0x3A | the join-record ticket | byte 44 | `TESTBENCH-JOIN-00001` |
+
+The client echoes the GLOBAL_TICKET ticket in MASTER_JOIN and the SERVER_HANDOFF one in the next sector LOGIN; the value
+is the same on every run and never a secret. A counted string counts as masked when its bytes, trailing NULs aside, are
+all `*` and there is at least one; the digest, when all 20 bytes are `*`. Any other field is never touched: a
+conversation recorded without masking replays byte for byte as before (`conversation_test` runs the three opcodes of
+every stored conversation, `tools/test_testserver.py` hands it the store's `inputs/conversations`, read-only). One line
+per substitution goes to `testserver.log`, for example `conversation: masked ticket in GLOBAL_TICKET replaced (20
+bytes)`, `masked lkey in GLOBAL_LOGIN replaced (20 bytes)`, `masked e-mail in GLOBAL_LOGIN replaced (30 bytes)`.
+
 ## 13. Two opt-in options for motion measurements (2026-12-19)
 
 Both are off by default. With them off the server's every output is what it was (the self-test compares the server
