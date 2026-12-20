@@ -12,7 +12,7 @@ exclusive run waits for all of them. --no-lock: the caller holds the lock alread
 The batch's folder holds builds.json: the SHA-256 and sources of the d3d8 proxy, mss32log and the test server
 (builds.py). A stale or missing build stops the batch (--allow-stale: run on it, and say so). --reference REF (a stored
 reference, the store's client folder): the batch is compared against it, so a build whose sources are stale is accepted
-when its sha256 is one REF recorded (`reference-exact`, in builds.json too).
+when its sha256 is one REF recorded (`reference-exact`, in builds.json too); every build checked must be, key for key, the builds of ONE run of REF.
 Every run has:
     D3D8SHOT_CLOCK=virtual
     D3D8SHOT_BARRIER_LOADER, _EXIT, D3D8SHOT_CLOCK_NOADVANCE, _REBASE (the exe's own: detswitches.py, cached by hash;
@@ -389,7 +389,7 @@ def parse_args(argv=None):
     ap.add_argument('--reference', metavar='REF',
                     help='the stored reference (the store\'s client folder, e.g. next-transitional-c70ae740) this batch '
                          'is compared against: a build with stale sources is accepted when its sha256 is one REF recorded '
-                         '(reported as reference-exact)')
+                         '(reported as reference-exact, naming the run)')
     ap.add_argument('--read-only', action='store_true',
                     help='e2e.py --read-only for every run (readonly.py, T4: the instance and its data copy denied to '
                          'writers; a client that honours the user roots, --testserver)')
@@ -421,14 +421,14 @@ def main(argv=None):
     lock_path = default_clientlock()
 
     builds = buildinfo.all_builds()
-    problems, exact = buildinfo.gate(builds, args.reference,
-                                     buildinfo.reference_hashes(args.reference) if args.reference else None)
+    problems, exact, manifest = buildinfo.gate(
+        builds, args.reference, buildinfo.reference_manifests(args.reference) if args.reference else None)
     for key, ref in exact.items():
         builds[key]['reference_exact'] = ref
     with open(os.path.join(out_dir, 'builds.json'), 'w', encoding='utf-8', newline='\n') as f:
         json.dump(dict(builds, contract=buildinfo.contract()), f, indent=1)
     for key, ref in exact.items():
-        print(f'detrun: {key} {builds[key]["sha256"][:16]} reference-exact ({ref}); its sources are not the tree\'s', flush=True)
+        print(f'detrun: {key} {builds[key]["sha256"][:16]} reference-exact ({ref}, run {manifest}); its sources are not the tree\'s', flush=True)
     for why in problems:
         print(f'detrun: STALE BUILD: {why}', flush=True)
     if problems and not args.allow_stale:

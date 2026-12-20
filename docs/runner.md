@@ -93,8 +93,8 @@ skill.
   (`tools/held/replaced-<time>`) and logs what is in place (`tools/held/installed.log`). The plain `builds.py` listing
   says which held folder has a stale build's exact binary. For a run compared against a stored reference, the
   reference's own binary is right even when the sources moved on: `install-held tools/held/<name> --reference <client>`
-  installs it, and `detrun.py --reference <client>` accepts it as `reference-exact` (its sha256 is one the reference
-  recorded); captures always need current sources. Rebuild (`run_reference.py build`, `audiolog.py build`,
+  installs it, and `detrun.py --reference <client>` accepts it as `reference-exact` (the builds are, key for key, those of one run of the
+  reference); captures always need current sources. Rebuild (`run_reference.py build`, `audiolog.py build`,
   `tools/testserver/run.py build`) only when no held folder matches, and never in a checkout whose builds back a stored
   reference: hold them first (`builds.py hold <name> [d3d8,mss32log,testserver]`, which holds stale builds too).
 - **Check a PASS before passing it on:** two runs of one client that differ in size, frame count or line count are
