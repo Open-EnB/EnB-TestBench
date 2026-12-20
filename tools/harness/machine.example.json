@@ -6,8 +6,6 @@
   "retail_install": "C:\\Program Files (x86)\\EA GAMES\\Earth & Beyond",
   "antprox_dir": "D:\\EnB\\baselines-det\\tools\\antprox",
   "antprox": "D:\\EnB\\baselines-det\\tools\\antprox\\antprox-rs.exe",
-  "antprox_replay": "D:\\EnB\\baselines-det\\tools\\antprox\\antprox.exe",
-  "antreplay": "D:\\EnB\\baselines-det\\tools\\antprox\\antreplay.exe",
   "net7_bin": "D:\\EnB\\Net7\\bin_local",
   "baselines": "D:\\EnB\\baselines-det",
   "n7trace": "D:\\EnB\\baselines-det\\tools\\n7trace\\n7trace.exe",

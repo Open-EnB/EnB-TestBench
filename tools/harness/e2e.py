@@ -7,13 +7,16 @@ r"""End-to-end scenarios for client builds (D237): an input script plus log-even
                                                        FILE): per scenario verdicts, packets and shots, SAME / DIFF
     python tools/harness/e2e.py retail [NAME...] [--exe PATH] [--instance BASE] [--retail-run MANIFEST] [--detail]
                                                        ours and retail at once, then compare: one line a scenario
+    python tools/harness/e2e.py --testserver SCN --front antprox[:EXE] run NAME...
+                                                       an experiment (RS56, front.py): antprox in front of the test server
     python tools/harness/e2e.py list                       the scenarios, in order, with their expected-fail notes
     python tools/harness/e2e.py check [NAME...]            parse only (no client)
     python tools/harness/e2e.py gadgets RUN_DIR... [--exe PATH | --retail]   gadgets.txt against the lookups a run
                                                        made (its gadgets_*.txt; test-plan C7)
 
-Each scenario is tools/harness/e2e/NAME.scn. A run is ONE client session for all its scenarios: antprox /REPLAY
-starts the client (tools/harness/clientrun.py's instance and antprox code; ours is the tree's one client build,
+Each scenario is tools/harness/e2e/NAME.scn. A run is ONE client session for all its scenarios: the test server
+(--testserver SCENARIO, default `replay`: the recorded playback; antprox for --live) starts the client
+(tools/harness/clientrun.py's instance code, tools/testserver/run.py; ours is the tree's one client build,
 build/programs/client/client.exe, unless --exe), the first scenario's steps run from
 its `include`s (the login), and every later scenario runs only its own steps in the same world; a scenario leaves
 the world as it found it (it closes what it opens). After a scenario that fails, the client is stopped and the
@@ -25,7 +28,7 @@ their first scenario's own steps (the login). --separate gives every
 scenario its own client, as before 2026-11-14. Exit 0 only if every scenario passes (an `expected-fail` scenario
 that fails as expected counts as passed and is printed XFAIL; one that passes is printed XPASS and fails the
 run, so the note gets removed). One line per scenario on stdout; everything else in .work/e2e/<HHMMSS>-<NAME or
-'session'>/ (e2e.log, events.log, antprox.out, d3d8shot.log, a copy of stubs.log, result-NAME.json, shots). The
+'session'>/ (e2e.log, events.log, testserver.log (antprox.out with --live), d3d8shot.log, a copy of stubs.log, result-NAME.json, shots). The
 instance is removed at the end (clientrun.py clean) unless --keep.
 
 The format (one step a line, '#' comments, shell-style quoting):
@@ -201,6 +204,7 @@ import camchan
 import detswitches
 import framepilot
 import framesched
+import front
 import loadevents
 import tail
 import userroots
@@ -211,6 +215,7 @@ SCN = os.path.join(HERE, 'e2e')
 # .staging); every session folder is named STAMP-NAME, STAMP the local time as %Y%m%d-%H%M%S
 OUT = os.environ.get('ENB_E2E_OUT') or os.path.join(ROOT, '.work', 'e2e')
 STAMP = '%Y%m%d-%H%M%S'
+DEFAULT_TESTSERVER = 'replay'   # the scenario a run with no server named gets (antprox 1.3.0 has no /REPLAY: RS55)
 ORDER = ['world_entry', 'starmap', 'options', 'pda_pages', 'cargo', 'chat']
 # Scenarios that must run after everything else (one that leaves the world changed where no following scenario may
 # use it: it then costs no extra client start). None today.
@@ -910,7 +915,7 @@ def load(name, gadgets=None):
 
 
 def scenario_names(live=False):
-    """The default set: under /REPLAY every scenario but the live ones; with --live the station ones (sb_*).
+    """The default set: on the test server every scenario but the live ones; with --live the station ones (sb_*).
     The space ones (sp_*: live, another character in space, avatar 7) and the account screens' (ui_*: live, they
     create and delete characters, --db-snapshot schema) run only when named, and so do the G3 scenarios of the test
     server's own scripts (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*: each needs a server scenario of its own, the
@@ -990,7 +995,7 @@ def opcode_names():
 def name_live(line):
     """A live antprox (/OPCODES) logs opcodes as numbers: 'Sending [0x0055] via UDP' (the client's, passed on to the
     server) and '<SERVER TO CLIENT UDP> ----> 0054 [003c]'. The line gets the replay server's words appended,
-    'received SELECT_TALK_TREE' / 'sent TALK_TREE', so one scenario step matches under /REPLAY and --live."""
+    'received SELECT_TALK_TREE' / 'sent TALK_TREE', so one scenario step matches on the test server and --live."""
     m = _LIVE_OP.search(line)
     if not m:
         return line
@@ -1350,7 +1355,7 @@ def human_lines(text_lines):
 # ---------------------------------------------------------------- the runner
 
 class Session:
-    """One client under antprox /REPLAY, for one scenario or several in a row."""
+    """One client under the test server (or antprox, with --live), for one scenario or several in a row."""
 
     def __init__(self, args, scs):
         import clientrun
@@ -1519,6 +1524,7 @@ class Session:
             self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
         if getattr(args, 'testserver', None):
             import importlib.util
+            front_fn = front_starter(args, self.out)
             spec = importlib.util.spec_from_file_location(
                 'testserver_run', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
             testserver = importlib.util.module_from_spec(spec)
@@ -1526,17 +1532,27 @@ class Session:
             if self.inst.retail:
                 # retail and client-exact: no handle given, as before (their stored baselines' launch)
                 self.stderr_not_ours = 'retail: its launch is left as it was'
-                self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver)
+                self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver,
+                                                       front=front_fn)
             else:
                 # the client's stderr (a GUI exe writes there only when it inherits a handle): an early exit's report
                 # quotes it (U3a's 'enb: user folder setup failed: ...'). Our copy of the handle closes at once.
                 with open(self.stderr_path, 'wb') as stderr:
                     self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver,
-                                                           stderr=stderr)
+                                                           stderr=stderr, front=front_fn)
             self.client_proc = getattr(self.a, 'client', None)
+            self.front_record = None
+            if getattr(self.a, 'front', None):
+                self.front_record = front.record(self.a.front)      # the run is an experiment: result-*.json, manifest
+                lis = self.a.front.listening
+                self.note(f'front antprox pid {self.a.front.pid}: the client\'s DETNET_SERVER {lis["address"]}, global '
+                          f'{lis["global"]}, master {lis["master"]}, sector {lis["sector"]} (the test server\'s auth and '
+                          f'control ports direct); console antprox.out, logs antprox-logs')
         else:
-            self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args),
-                                                          extra=() if live_mode(args) else replay_extra(args))
+            if not live_mode(args):
+                raise SystemExit('e2e: no server: antprox has no replay server any more (antprox 1.3.0): '
+                                 '--testserver SCENARIO (replay is the recorded playback) or --live')
+            self.a, self.pid, _ = clientrun.start_antprox(self.inst, self.out, env, client_args, mode=live_mode(args))
         if self.pid and self.client_proc is None:
             # antprox started it: a handle of our own keeps its exit code readable after it ends
             self.client_handle = _open_process(self.pid)
@@ -2532,6 +2548,8 @@ class Session:
                 import symbolize
                 syms = symbolize.load(self.inst.map)
                 res['crash_at'] = [f'{v:08X} {symbolize.name_of(syms, v)}' for v in symbolize.crash_addrs(crash[0])[:5]]
+            if getattr(self, 'front_record', None):
+                res['front'] = self.front_record
             note(f'result: {json.dumps(res)}')
             with open(os.path.join(self.out, f'result-{sc["name"]}.json'), 'w', encoding='utf-8') as f:
                 json.dump(res, f, indent=1)
@@ -2669,6 +2687,7 @@ class Session:
         if self.pid:
             subprocess.run(['taskkill', '/F', '/PID', str(self.pid)], capture_output=True)
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(self.a.pid)], capture_output=True)
+        front.stop(getattr(self.a, 'front', None))      # --front antprox: by its PID
         # wait for the client to be gone (it can still map d3d8.dll a second after taskkill), at most 15 s
         end = time.time() + 15
         time.sleep(1)
@@ -2745,17 +2764,29 @@ def panel_setup(env, args, out):
 
 
 def live_mode(args):
-    """antprox's arguments for --live (a live server in place of /REPLAY), else None."""
+    """antprox's arguments for --live (a live server in place of the test server), else None."""
     if not getattr(args, 'live', None):
         return None
     return ['/SERVER:' + args.live, '/NET7BIN:' + args.net7bin, '/OPCODES'] + list(getattr(args, 'antprox_arg', None) or [])
 
 
 
-def replay_extra(args):
-    """--antprox-arg under /REPLAY: antprox-rs's switches for the replay run too (e.g. /DUMP:00a3, the named
-    opcodes' payload bytes both ways); --live passes them in live_mode's list."""
-    return list(getattr(args, 'antprox_arg', None) or [])
+def front_starter(args, out):
+    """--front antprox[:EXE]: a function (ready, env) for testserver.start that starts antprox in front of the test
+    server and points the client's detnet environment at it (front.py), its Popen returned; None without --front.
+    --antprox-arg's switches go to this antprox."""
+    value = getattr(args, 'front', None)
+    if not value:
+        return None
+    import clientrun
+    exe = front.parse_spec(value) or clientrun.antprox_exe()
+    extra = list(getattr(args, 'antprox_arg', None) or [])
+
+    def start(ready, env):
+        proc, listening = front.start(exe, ready, out, extra, to_job=clientrun.to_job)
+        front.point_client(env, ready, listening)
+        return proc
+    return start
 
 _REC_INPUT = re.compile(r'input: untagged (?:mouse 0x(20[1-9])|key 0x([0-9A-Fa-f]+))(?: at (-?\d+), (-?\d+))?')
 # every button message d3d8shot logs (In_Take: all but WM_MOUSEMOVE): the downs get a shot, the double-clicks
@@ -3376,7 +3407,8 @@ def retail_check(args):
         man = os.path.join(OUT, f'retail-{stamp}-{side}.json')
         log = os.path.join(OUT, f'retail-{stamp}-{side}.log')
         cmd = [sys.executable, me, 'run'] + list(args.names) + extra + ['--manifest', man, '--out', OUT] + \
-              (['--messages'] if args.messages else []) + ([] if args.tag is None else ['--tag', args.tag])
+              (['--messages'] if args.messages else []) + ([] if args.tag is None else ['--tag', args.tag]) + \
+              ['--testserver', args.testserver]
         jobs[side] = (subprocess.Popen(cmd, stdout=open(log, 'w', encoding='utf-8'), stderr=subprocess.STDOUT,
                                        cwd=ROOT), man, log)
         time.sleep(2)                   # not the same second: the two session folders get distinct names anyway
@@ -3389,6 +3421,20 @@ def retail_check(args):
         if not os.path.exists(m):
             print(f'retail: no manifest {m} (the run stopped early: see its log)')
             return 2
+    # runs of different servers are not comparable (a --retail-run from another server, or from before the
+    # manifests said which: 'server unknown'); the retail run's own manifest too
+    mans = []
+    for m in (ours_man, retail_man):
+        try:
+            with open(m, encoding='utf-8') as f:
+                mans.append(json.load(f))
+        except (OSError, ValueError) as e:
+            print(f'retail: {m}: not a run manifest ({e})')
+            return 2
+    why = server_mismatch(*mans)
+    if why:
+        print(f'retail: not compared: {why}')
+        return 2
     return compare(ours_man, retail_man, shots=not args.no_shots, detail=args.detail)
 
 
@@ -3912,6 +3958,71 @@ def gadgets_command(args):
     return 0
 
 
+def default_server(names):
+    """The test server scenario a run with no server named gets for the scenarios NAMES (baseline.det_server_of:
+    DET_SERVERS' for the ts_* ones, live/NAME for a live scenario's recorded conversation, else the recorded playback
+    `replay`; the same one a capture uses). SystemExit with the names when they need different servers (one session,
+    one server)."""
+    import baseline
+    return baseline.det_server(names) if names else DEFAULT_TESTSERVER
+
+
+def settle_server(args):
+    """The server a run gets, in args: antprox 1.3.0 has no replay server (RS55), so a `run`, `record` or `retail` with
+    neither --live nor --testserver gets the test server scenario its scenarios have on the det method
+    (default_server; the recorded playback `replay` for the default set, which leaves the ts_* ones out). The names
+    of a run that need different servers are refused. --front antprox (front.py, an experiment) and --antprox-arg are
+    checked here. -> the refusal's text, or None."""
+    if args.front is not None:
+        try:
+            front.parse_spec(args.front)
+        except ValueError as e:
+            return str(e)
+        if args.live or not args.testserver or args.command != 'run':
+            return '--front antprox is for `run` with --testserver SCENARIO (an experiment; not --live)'
+    if args.antprox_arg and not (args.live or args.front):
+        return '--antprox-arg needs --live or --front antprox (no other run starts antprox)'
+    # (--read-only keeps asking for the server by name: readonly.refusal's 'needs --testserver', as before)
+    if args.command in ('run', 'record', 'retail') and not args.live and not args.testserver and not args.read_only:
+        try:
+            args.testserver = default_server(getattr(args, 'names', None) or [])
+        except SystemExit as e:
+            return str(e).replace('baseline: ', '', 1) + ' (name --testserver)'
+        args.testserver_defaulted = True
+    return None
+
+
+def run_server(args):
+    """The server of a run, for its --manifest (retail_check refuses to compare runs of different servers):
+    {'mode': 'testserver', 'scenario': S} or {'mode': 'live', 'server': SERVER}; the test server wins, as in Session."""
+    if args.testserver:
+        return {'mode': 'testserver', 'scenario': args.testserver}
+    return {'mode': 'live', 'server': args.live}
+
+
+def run_front(args, results):
+    """The --manifest's `front` (front.record: exe, sha256, listening) of a --front run, else None."""
+    for r in results:
+        if r.get('front'):
+            return r['front']
+    if not args.front:
+        return None
+    import clientrun
+    return front.record(front.parse_spec(args.front) or clientrun.antprox_exe())
+
+
+def server_mismatch(ours, retail):
+    """Why two run manifests (dicts) may not be compared, or None: their servers differ, or one has no `server` (a
+    manifest from before RS55 L4: 'server unknown')."""
+    a, b = ours.get('server'), retail.get('server')
+    if a is None or b is None:
+        return 'server unknown: the ' + ' and the '.join(n for n, s in (('ours', a), ('retail', b)) if s is None) + \
+            ' manifest has no `server` (an older run); the servers cannot be compared'
+    if a != b:
+        return f'the servers differ: ours {json.dumps(a, sort_keys=True)}, retail {json.dumps(b, sort_keys=True)}'
+    return None
+
+
 def main(argv=None):
     del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
     del READONLY_RESULTS[:]
@@ -3938,13 +4049,17 @@ def main(argv=None):
     ap.add_argument('--retail', action='store_true', help='run a copy of the retail client (needs --instance; D190); with --exe PATH, PATH run as retail is '
                     '(the two-stage exact image: the terms dialog, no stubs.log)')
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER',
-                    help='a live server in place of antprox /REPLAY (default localhost: the local Net-7 server)')
+                    help='a live server through antprox in place of the test server (default localhost: the local Net-7 server)')
     ap.add_argument('--testserver', metavar='SCENARIO',
-                    help='the test server (tools/testserver, docs/test-server.md) with this scenario in place of antprox: the client pointed at it in-process (detnet.c); the antprox event source is its message log')
+                    help='the test server (tools/testserver, docs/test-server.md) with this scenario: the client pointed at it in-process (detnet.c); the antprox event source is its message log. The default when neither --testserver nor --live is given (antprox 1.3.0 has no replay server of its own): the one the scenarios have on the det method (`replay`, the recorded playback, for the default set; baseline.det_server)')
+    ap.add_argument('--front', metavar='antprox[:EXE]',
+                    help='an experiment (RS56, no gate uses it; tools/harness/front.py): antprox (its /NOCLIENT; EXE, else '
+                         'machine.py antprox) in front of the test server, the client\'s global and master connections '
+                         'through it, the account login and the network gate\'s control port direct; needs --testserver')
     ap.add_argument('--net7bin', help="--live: antprox's /NET7BIN (default machine.py net7_bin)")
     ap.add_argument('--out', metavar='DIR', help='the session root in place of .work/e2e (env ENB_E2E_OUT)')
     ap.add_argument('--antprox-arg', action='append', metavar='ARG',
-                    help='one more antprox argument, live or /REPLAY (repeatable; an ARG starting with - or / needs --antprox-arg=ARG)')
+                    help='one more antprox argument, with --live or --front (repeatable; an ARG starting with - or / needs --antprox-arg=ARG)')
     ap.add_argument('--db-snapshot', nargs='?', const=6, type=db_snapshot_arg, metavar='AVATAR',
                     help="--live: dump the avatar's rows (default 6) before the run and put them back after it "
                          "(in place through the control port, else Net7.exe restarted); 'schema': the whole "
@@ -3971,6 +4086,13 @@ def main(argv=None):
     if getattr(args, 'panel_redirect', None) and not getattr(args, 'panels', False):
         print('e2e: --panel-redirect needs --panels')
         return 2
+    why = settle_server(args)
+    if why:
+        print(f'e2e: {why}')
+        return 2
+    if getattr(args, 'testserver_defaulted', False) and not args.names and args.command in ('run', 'retail'):
+        import baseline                 # the default set as the recorded playback serves it: the ts_* have scripts of their own
+        args.names = [n for n in scenario_names(False) if n not in baseline.DET_SERVERS]
     global OUT
     if args.out:
         OUT = os.path.abspath(args.out)
@@ -4004,7 +4126,7 @@ def main(argv=None):
         return compare(args.names[0], args.names[1], shots=not args.no_shots)
     if args.command == 'retail':
         if args.live:
-            print('e2e: retail compares /REPLAY runs only')
+            print('e2e: retail compares test-server runs only')
             return 2
         if args.exe:
             args.exe = os.path.abspath(args.exe)
@@ -4085,6 +4207,7 @@ def main(argv=None):
     if args.manifest:
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
+                       'server': run_server(args), 'front': run_front(args, results),
                        'exe_dlls': RUN_EXE_DLLS,
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag')}

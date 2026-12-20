@@ -193,7 +193,7 @@ class ClientKindTest(unittest.TestCase):
     D130 = '{"version": "1.3.0", "options": [{"name": "/CLIENT"}, {"name": "/CLIENTKIND", "values": ["retail"]}]}'
     D121 = '{"version": "1.2.1", "options": [{"name": "/CLIENT"}, {"name": "/LOGDIR"}]}'
 
-    def _argv(self, describe, retail=True, mode=None):
+    def _argv(self, describe, retail=True, mode=('/SERVER:localhost',)):
         """The argv start_antprox hands to Popen, with antprox's /DESCRIBE answering `describe` (an Exception: fails)."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             exe = os.path.join(tmp, 'antprox.exe')
@@ -210,8 +210,6 @@ class ClientKindTest(unittest.TestCase):
             popen = mock.Mock(side_effect=RuntimeError('stop: not launched'))
             clientrun._CLIENTKIND_CACHE.clear()
             with mock.patch.object(clientrun, 'antprox_exe', return_value=exe), \
-                    mock.patch.object(clientrun, 'recordings_folder', return_value=None), \
-                    mock.patch.object(clientrun, 'replay_exe_args', return_value=[]), \
                     mock.patch.dict(os.environ, {'TEMP': tmp}), \
                     mock.patch.object(clientrun.subprocess, 'run', run), \
                     mock.patch.object(clientrun.subprocess, 'Popen', popen):
@@ -292,6 +290,11 @@ class ClientKindTest(unittest.TestCase):
                 with open(exe, 'wb') as f:
                     f.write(b'xy')
                 self.assertTrue(clientrun.antprox_knows_clientkind(exe))
+
+    def test_no_replay_mode_any_more(self):
+        """antprox 1.3.0 has no /REPLAY (RS55): a start with no live mode is refused before anything starts."""
+        with self.assertRaises(ValueError):
+            self._argv(self.D130, mode=None)
 
     def test_live_mode_gets_the_switch_too(self):
         argv = self._argv(self.D130, mode=['/SERVER:localhost'])

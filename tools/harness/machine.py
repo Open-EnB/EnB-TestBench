@@ -9,26 +9,21 @@ Keys (docs/test-plan.md section 1, "usable on any device"):
     client_data      ClientPOC: release\\ (the DLLs) and Data\\ (Net-7's edited data set) that clientrun.py runs over
     ea_data          ClientPOC_EA: the same over EA's final data set (--ea)
     retail_install   the game's install (read only, never a working directory: D69 / D143)
-    antprox_dir      the folder of the proxy pair the harness runs: the store's tools/antprox (<baselines>/tools/
-                     antprox: antprox-rs.exe, antreplay.exe and their manifest.json) by default
-    antprox          the antprox live runs (--live) use: <antprox_dir>/antprox-rs.exe (the Rust port 1.2); without
-                     that folder, AntaresProxy-Rust's target\release\antprox-rs.exe
-    antprox_replay   the antprox replay runs (/REPLAY) use: <antprox_dir>/antprox-rs.exe, the same Rust proxy as
-                     live runs since 2026-12-14 (antprox-rs replays since its P1, 2026-11-25); without that folder,
-                     AntaresProxy-Rust's target\release\antprox-rs.exe. The C# 1.1.0 release stays in the store as
-                     <antprox_dir>/antprox.exe, a control to name here or in ANTPROX_EXE. ANTPROX_EXE overrides
-                     whichever of the two keys a run uses
-    antreplay        the replay server antprox /REPLAY starts: <antprox_dir>/antreplay.exe (C# 1.1.0); antprox looks
-                     for it beside itself, so clientrun.py passes /REPLAYEXE: when it is elsewhere; without the
-                     folder, the same file name under <baselines>/tools/antprox (where the folder would be)
+    antprox_dir      the folder of the proxy the harness runs: the store's tools/antprox (<baselines>/tools/
+                     antprox: antprox-rs.exe and its manifest.json) by default
+    antprox          the antprox a live run (--live) uses, and e2e's `--front antprox` experiment when it names no
+                     exe: <antprox_dir>/antprox-rs.exe (the Rust port); without that folder, AntaresProxy-Rust's
+                     target\release\antprox-rs.exe. No run starts antprox /REPLAY any more (RS55: antprox 1.3.0 has
+                     no replay server; --testserver replay is the replay server of every run)
     net7_bin         the local Net-7 server's bin folder (--live)
     baselines        the checkout of the baseline store, Open-EnB/baselines-det (tools/harness/baseline.py), by default
                      <base>/baselines-det; the older Open-EnB/baselines holds real-clock runs, not comparable with --det
     n7trace          the n7trace build that decodes a capture (tools/testserver/replay_from_trace.py, world_from_trace.py):
                      <baselines>/tools/n7trace/n7trace.exe, the store's copy of the retired C# AntaresProxy's build
                      (net10.0, framework-dependent: it needs the .NET 10 runtime); N7TRACE names another
-    recordings       the folder antprox /REPLAY reads its recordings from (/RECORDINGS:): the store's copy of the
-                     replay set, <baselines>/inputs/captures by default (clientrun.py passes it when it exists)
+    recordings       the folder of the recordings the test server's replay scenarios are built from
+                     (tools/testserver/replay_from_trace.py): the store's copy of the replay set,
+                     <baselines>/inputs/captures by default
     label            this machine's name in the store's <env> folder (default: a slug of the GPU's name)
     net7_control_port  Net7.exe's loopback control port (e2e.py db_restore); unset: `control_port=` in
                      <net7_bin>/Net7Config.cfg, else 3810 (Net7's ControlPort.cpp); 0: off
@@ -55,8 +50,6 @@ ENV = {
     'retail_install': 'ENB_RETAIL_INSTALL',
     'antprox_dir': 'ENB_ANTPROX_DIR',
     'antprox': 'ANTPROX_EXE',
-    'antprox_replay': 'ENB_ANTPROX_REPLAY',
-    'antreplay': 'ENB_ANTREPLAY',
     'net7_bin': 'ENB_NET7_BIN',
     'baselines': 'ENB_BASELINES',
     'n7trace': 'N7TRACE',
@@ -65,10 +58,11 @@ ENV = {
     'net7_control_port': 'ENB_NET7_CONTROL_PORT',
 }
 KEYS = list(ENV)
-DIR_EXES = {'antprox': 'antprox-rs.exe', 'antprox_replay': 'antprox-rs.exe',
-            'antreplay': 'antreplay.exe'}                                   # their defaults inside antprox_dir
-OVERRIDES = {'antprox_replay': 'ANTPROX_EXE'}   # read before the key's own variable: ANTPROX_EXE names the one proxy
-RETIRED = ('captures',)       # keys an older machine.json may still hold: read and ignored
+DIR_EXES = {'antprox': 'antprox-rs.exe'}                                   # its default inside antprox_dir
+OVERRIDES = {}                  # name -> an environment variable read before the key's own
+# keys an older machine.json may still hold: read and ignored ('antprox_replay' and 'antreplay': the replay server
+# antprox /REPLAY started, gone with antprox 1.3.0, RS55)
+RETIRED = ('captures', 'antprox_replay', 'antreplay')
 VALUE_KEYS = ('label', 'net7_control_port')        # not paths
 PATH_KEYS = [k for k in KEYS if k not in VALUE_KEYS]
 
@@ -110,12 +104,9 @@ def defaults(root=ROOT):
         'client_data': os.path.join(b, 'ClientPOC'),
         'ea_data': os.path.join(b, 'ClientPOC_EA'),
         'retail_install': r'C:\Program Files (x86)\EA GAMES\Earth & Beyond',
-        # the Rust antprox with the C# antreplay 1.1.0 (the user, 2026-11-24 / 25), from antprox_dir when that folder
-        # exists (resolve); these are the fallbacks without it
+        # the Rust antprox, from antprox_dir when that folder exists (resolve); this is the fallback without it
         'antprox_dir': None,             # <baselines>/tools/antprox when asked
         'antprox': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
-        'antprox_replay': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
-        'antreplay': os.path.join(b, 'baselines-det', 'tools', 'antprox', 'antreplay.exe'),
         'net7_bin': os.path.join(b, 'Net7', 'bin_local'),
         'baselines': os.path.join(b, 'baselines-det'),
         'n7trace': None,                 # <baselines>/tools/n7trace/n7trace.exe when asked
@@ -174,8 +165,6 @@ def resolve(key, environ=None, root=ROOT):
         d = resolve('antprox_dir', environ, root)[0]
         if os.path.isdir(d):
             return os.path.join(d, DIR_EXES[key]), 'default (antprox_dir)'
-        if key == 'antreplay':          # the store's path, wherever baselines points (not a missing antprox_dir)
-            v = os.path.join(resolve('baselines', environ, root)[0], 'tools', 'antprox', DIR_EXES[key])
         return v, 'default: no antprox_dir folder, the fallback'
     return v, 'default'
 
@@ -239,8 +228,6 @@ def main():
         print(f'{k:15} {state:7} {v}  ({src})')
     print(f'config file: {config_path()} ({"present" if os.path.isfile(config_path()) else "absent"}); '
           f'BASE {base()}')
-    print('antprox serves live runs and antprox_replay replay runs only because antprox-rs 1.2 cannot replay yet ("the '
-          'original profile (P1) is not built yet"); one proxy again when it can')
 
 
 if __name__ == '__main__':
