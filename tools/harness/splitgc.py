@@ -24,6 +24,12 @@ fall: the `load:` events of network.ini and auth.ini (loadevents.SPLIT_EXEMPT, m
 only as `load:` events, on either side; a pre-A2 build re-reads auth.ini on every ticket fetch, so a second login puts
 one after the GLOBAL_CONNECT). The frame F is only reported. Every other layer is compared whole.
 
+The sign-in's HTTP lines are listed too, wherever they fall (contract O-NET-1): every line of the server log on an `auth#N`
+connection (connected, received, sent, closed: AuthLogin GET or POST, ServerInfo, the renewal), matched by the log's anchored
+line form (the connection name `auth#<n>` right after the `#N` column, followed by the direction or `:`), never a substring
+of another connection's text. After the split they are cut out of the judged messages and listed (a line diff of the auth
+connections' lines after the GLOBAL_CONNECT, counted in `pre=`); a message on any other connection is judged as before.
+
 A run without a GLOBAL_CONNECT message, a server log, an events.log holding it, a complete clock record, or a clock that
 never reached its `t`, has no split point: the comparison is NOT COMPARABLE, never SAME.
 """
@@ -132,7 +138,48 @@ def network_pre(folder_a, folder_b, pa, pb, names=('first', 'second')):
     return out
 
 
-def post_items(numbered, point):
-    """The scenario's message items (number, text) from the split line on: the items before the line are cut away; an
-    item without a number cannot be placed, so it stays (never left out)."""
-    return [item for n, item in numbered if n is None or n >= point.number]
+# the server log's line form after its `t=` and `#N` columns, on an auth connection (msglog.cpp: `auth#N <-|->|-- WHAT`,
+# the replay format's `auth#N: received|sent|EVENT`); anchored at the line's start, so `global#1 <- ... auth#1 <- x` is not
+_AUTH_LINE = re.compile(r'auth#\d+(?: (?:<-|->|--)(?: |$)|:(?: |$))')
+
+
+def auth_line(text):
+    """Is TEXT (a server log line after its `#N` column) a line of an `auth#N` connection?"""
+    return _AUTH_LINE.match(text) is not None
+
+
+def auth_numbers(folder):
+    """{#N} of the server log's auth-connection lines of a session folder (empty for no log)."""
+    out = set()
+    for line in server_lines(folder) or []:
+        m = _LINE.match(line)
+        if m and auth_line(m.group(3)):
+            out.add(int(m.group(2)))
+    return out
+
+
+def auth_after(folder, point):
+    """[line] of the auth-connection lines of the server log after the split line (`t=` and `#N` columns left out)."""
+    out = []
+    for line in (server_lines(folder) or [])[point.index + 1:]:
+        m = _LINE.match(line)
+        if m and auth_line(m.group(3)):
+            out.append(m.group(3))
+    return out
+
+
+def http_after(folder_a, folder_b, pa, pb, names=('first', 'second')):
+    """[line] of the line diff of the two runs' auth-connection lines after their GLOBAL_CONNECT: listed, not judged."""
+    out = []
+    for x in difflib.unified_diff(auth_after(folder_a, pa), auth_after(folder_b, pb), n=0, lineterm=''):
+        if x.startswith(('---', '+++', '@@')):
+            continue
+        out.append(f'network (auth connection, after the split) only in the {names[0] if x[0] == "-" else names[1]} run: {x[1:][:240]}')
+    return out
+
+
+def post_items(numbered, point, skip=frozenset()):
+    """The scenario's message items (number, text) from the split line on: the items before the line are cut away, and the
+    items whose line number is in SKIP (the auth connection's lines, listed instead). An item without a number cannot be
+    placed, so it stays (never left out)."""
+    return [item for n, item in numbered if n is None or (n >= point.number and n not in skip)]
