@@ -3456,7 +3456,7 @@ static void Hook_Imports(void)
 	IMAGE_IMPORT_DESCRIPTOR *imp;
 	char v[8];
 	int noregister = GetEnvironmentVariableA("D3D8SHOT_NOREGISTER", v, sizeof(v)) && v[0] == '1';
-	if (!dir->VirtualAddress) return;
+	if (!dir->VirtualAddress) return 0;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "kernel32.dll") != 0) continue;
@@ -3730,7 +3730,7 @@ static void Hook_Input(void)
 	In_Tag_Only = In_Env("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
 	In_On = !guard;
 	if (In_On && In_Env("D3D8SHOT_CURSORLOG", v, sizeof(v))) In_Trace = atoi(v);
-	if (!dir->VirtualAddress) return;
+	if (!dir->VirtualAddress) return 0;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "user32.dll") != 0) continue;
@@ -3873,7 +3873,7 @@ static void Hook_Desktop(void)
 	/* past the right edge of every monitor: SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN, and a margin */
 	Dk_Right = GetSystemMetrics(76) + GetSystemMetrics(78);
 	Dk_X = Dk_Right + 64;
-	if (!dir->VirtualAddress) return;
+	if (!dir->VirtualAddress) return 0;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "user32.dll") != 0) continue;
@@ -3943,7 +3943,7 @@ static void Hook_Com(void)
 	}
 }
 
-static int Safety_On = 0, Safety_Auth = 0;		/* Hook_Safety patched the exe; authlogin.dll found and patched */
+static int Safety_On = 0, Safety_Auth = 0, Safety_Auth_Count = 0;		/* Hook_Safety patched the exe; authlogin.dll found and patched */
 static void Safety_Auth_Patch(void);
 static void Init(void)
 {
@@ -4129,24 +4129,51 @@ static int WINAPI Safe_MessageBoxExA(HWND wnd, LPCSTR text, LPCSTR caption, UINT
 	Safe_Box_Log("MessageBoxExA", *((DWORD *)&wnd - 1), caption, text, type);
 	return IDOK;
 }
+/* A wide string as UTF-8 (the log is UTF-8 text): cut at the buffer ("(truncated)" says so); one that does not
+   convert is named by its length, never logged as an empty string. */
+static const char *Safe_Wide(LPCWSTR w, char *out, int size)
+{
+	int len, wl, n;
+	out[0] = 0;
+	if (!w) return out;
+	len = wl = lstrlenW(w);
+	for (;;) {
+		n = wl ? WideCharToMultiByte(CP_UTF8, 0, w, wl, out, size - 16, NULL, NULL) : 0;
+		if (n > 0 || wl == 0) break;
+		if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) { wl = 0; break; }
+		wl /= 2;
+	}
+	if (len && wl == 0) { _snprintf(out, size, "(text not convertible, %d wide chars)", len); out[size - 1] = 0; return out; }
+	out[n] = 0;
+	if (wl < len) strcat(out, " (truncated)");
+	return out;
+}
 static int WINAPI Safe_MessageBoxW(HWND wnd, LPCWSTR text, LPCWSTR caption, UINT type)
 {
-	char t[512], c[256];
+	char t[1024], c[512];
 	if (!Real) Init();
-	t[0] = c[0] = 0;
-	if (text) WideCharToMultiByte(CP_ACP, 0, text, -1, t, sizeof(t), NULL, NULL);
-	if (caption) WideCharToMultiByte(CP_ACP, 0, caption, -1, c, sizeof(c), NULL, NULL);
-	t[sizeof(t) - 1] = c[sizeof(c) - 1] = 0;
-	Safe_Box_Log("MessageBoxW", *((DWORD *)&wnd - 1), c, t, type);
+	Safe_Box_Log("MessageBoxW", *((DWORD *)&wnd - 1), Safe_Wide(caption, c, sizeof(c)), Safe_Wide(text, t, sizeof(t)), type);
 	return IDOK;
+}
+/* MessageBoxIndirectA's text and caption may be string resource ids of p->hInstance */
+static const char *Safe_Res(HINSTANCE inst, LPCSTR s, char *out, int size)
+{
+	DWORD id = (DWORD)s;
+	if (!s) return "";
+	if ((id >> 16) != 0) return s;
+	if (LoadStringA(inst, id, out, size) > 0) return out;
+	_snprintf(out, size, "(resource %lu)", id);
+	out[size - 1] = 0;
+	return out;
 }
 static int WINAPI Safe_MessageBoxIndirectA(const MSGBOXPARAMSA *p)
 {
+	char t[1024], c[512];
 	if (!Real) Init();
 	if (!p) return IDOK;
 	/* the call's return address is the word below its one argument */
-	Safe_Box_Log("MessageBoxIndirectA", *((DWORD *)&p - 1), p->lpszCaption && ((DWORD)p->lpszCaption >> 16) ? p->lpszCaption : "",
-		p->lpszText && ((DWORD)p->lpszText >> 16) ? p->lpszText : "", p->dwStyle);
+	Safe_Box_Log("MessageBoxIndirectA", *((DWORD *)&p - 1), Safe_Res(p->hInstance, p->lpszCaption, c, sizeof(c)),
+		Safe_Res(p->hInstance, p->lpszText, t, sizeof(t)), p->dwStyle);
 	return IDOK;
 }
 
@@ -4189,12 +4216,14 @@ static LONG CALLBACK Safe_Crash_Log(EXCEPTION_POINTERS *info)
 
 typedef PVOID (WINAPI *AddVectoredHandlerType)(ULONG, LONG (CALLBACK *)(EXCEPTION_POINTERS *));
 /* One module's user32 imports: the dialog and message box entries go to the Safe_ functions above. */
-static void Safety_Patch_Module(unsigned char *base)
+static char Safety_Names[160];
+static int Safety_Patch_Module(unsigned char *base, int extra)
 {
+	int count = 0;
 	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
 	IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
 	IMAGE_IMPORT_DESCRIPTOR *imp;
-	if (!dir->VirtualAddress) return;
+	if (!dir->VirtualAddress) return 0;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "user32.dll") != 0) continue;
@@ -4203,15 +4232,24 @@ static void Safety_Patch_Module(unsigned char *base)
 		funcs = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
 		for (; names->u1.AddressOfData; names++, funcs++) {
 			const char *n;
+			void *to = NULL;
 			if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG) continue;
 			n = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)names->u1.AddressOfData))->Name;
-			if (!strcmp(n, "DialogBoxParamA")) Patch((void **)&funcs->u1.Function, (void *)Safe_DialogBoxParamA);
-			else if (!strcmp(n, "MessageBoxA")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxA);
-			else if (!strcmp(n, "MessageBoxW")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxW);
-			else if (!strcmp(n, "MessageBoxExA")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxExA);
-			else if (!strcmp(n, "MessageBoxIndirectA")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxIndirectA);
+			if (!strcmp(n, "DialogBoxParamA")) to = (void *)Safe_DialogBoxParamA;
+			else if (!strcmp(n, "MessageBoxA")) to = (void *)Safe_MessageBoxA;
+			else if (extra && !strcmp(n, "MessageBoxW")) to = (void *)Safe_MessageBoxW;
+			else if (extra && !strcmp(n, "MessageBoxExA")) to = (void *)Safe_MessageBoxExA;
+			else if (extra && !strcmp(n, "MessageBoxIndirectA")) to = (void *)Safe_MessageBoxIndirectA;
+			if (!to) continue;
+			Patch((void **)&funcs->u1.Function, to);
+			count++;
+			if (extra && strlen(Safety_Names) + strlen(n) + 3 < sizeof(Safety_Names)) {
+				if (Safety_Names[0]) strcat(Safety_Names, ", ");
+				strcat(Safety_Names, n);
+			}
 		}
 	}
+	return count;
 }
 
 static void Hook_Safety(void)
@@ -4225,7 +4263,7 @@ static void Hook_Safety(void)
 	add = (AddVectoredHandlerType)GetProcAddress(GetModuleHandleA("kernel32.dll"), "AddVectoredExceptionHandler");
 	if (add) add(1, Safe_Crash_Log);
 	if (GetEnvironmentVariableA("D3D8SHOT_DIALOGS", v, sizeof(v)) && v[0] == '1') return;
-	Safety_Patch_Module(base);
+	Safety_Patch_Module(base, 0);		/* the exe: its two imports only, as before authlogin.dll (existing runs do not change) */
 	Safety_On = 1;
 	Safety_Auth_Patch();
 }
@@ -4239,10 +4277,13 @@ static void Safety_Auth_Patch(void)
 	HMODULE auth;
 	if (!Safety_On) return;
 	if (!Safety_Auth && (auth = GetModuleHandleA("authlogin.dll")) != NULL) {
-		Safety_Patch_Module((unsigned char *)auth);
+		Safety_Auth_Count = Safety_Patch_Module((unsigned char *)auth, 1);
 		Safety_Auth = 1;
 	}
-	if (LogFile) Log("safety: authlogin.dll %s at init\n", Safety_Auth ? "found, its user32 imports patched" : "not loaded (a later LoadLibrary is not patched)");
+	if (!LogFile) return;
+	if (!Safety_Auth) Log("safety: authlogin.dll not loaded at init (a later LoadLibrary is not patched)\n");
+	else if (!Safety_Auth_Count) Log("safety: authlogin.dll found, none of its imports patched\n");
+	else Log("safety: authlogin.dll found, %d of its user32 imports patched (%s)\n", Safety_Auth_Count, Safety_Names);
 }
 
 void * WINAPI Direct3DCreate8(UINT version)
