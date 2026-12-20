@@ -122,7 +122,8 @@ class ServerScenarioTest(unittest.TestCase):
 
 
 class BoxPatternTest(unittest.TestCase):
-    """The AUTH-01 patterns against what the proxy logs for EnB-Next's boxes (phase-3-design.md section 3.3)."""
+    """The AUTH-01 patterns against the client's own messages.log line for each failure (phase-3-design.md section 3.3;
+    calibrated on b3-83a8804e8, #118): 'EATicket failure: TEXT CODE  tsk_login.cpp(LINE)'."""
 
     B300 = ('The server is temporarily unavailable. This may be due to routine server maintenance or a problem with your '
             'Internet Service Provider. Please check your ISP connection or try again later. (INV-300)')
@@ -131,26 +132,32 @@ class BoxPatternTest(unittest.TestCase):
     TEXT = {'refuse': B300, 'hang': B300, 'http500': B301, 'no_valid': B301, 'redirect302': B301,
             'valid_false': 'The account name or password was not accepted.',
             'valid_false_code': 'Account suspended', 'valid_false_reason': 'The account name or password was not accepted.'}
+    CODE = {'valid_false_code': 3}
 
     def boxes(self, name):
-        return [s['pattern'] for s in scenario(name)['steps'] if s['op'] == 'wait-event' and s['source'] == 'proxy'
-                and 'MessageBox' in s['pattern'].pattern]
+        return [s['pattern'] for s in scenario(name)['steps'] if s['op'] == 'wait-event' and s['source'] == 'msg'
+                and 'EATicket failure' in s['pattern'].pattern]
+
+    @staticmethod
+    def line(text, code):
+        return f'14:22:15.844000 WARN  -: EATicket failure: {text} {code}  tsk_login.cpp(1127)'
 
     def test_each_scenario_waits_for_its_text_and_only_that(self):
         for fault, text in self.TEXT.items():
-            line = f'MessageBoxA("Login", "{text}", type 0x10) from client.exe: not shown (D69), IDOK returned'
-            wide = line.replace('MessageBoxA', 'MessageBoxW')
+            code = self.CODE.get(fault, 0)
             pats = self.boxes(f'ts_auth_{fault}')
             self.assertTrue(pats, fault)
             for p in pats:
-                self.assertTrue(p.search(line) and p.search(wide), fault)
+                self.assertTrue(p.search(self.line(text, code)), fault)
+                self.assertFalse(p.search(self.line(text + ' for 30 days', code)), f'{fault}: a longer text')
+                self.assertFalse(p.search(self.line(text, code + 1)), f'{fault}: another code')
                 for other, other_text in self.TEXT.items():
                     if other_text != text:
-                        self.assertFalse(p.search(line.replace(text, other_text)), f'{fault} matches {other}')
+                        self.assertFalse(p.search(self.line(other_text, code)), f'{fault} matches {other}')
         # retail's wording ("EA.com") is not this client's: a deliberate deviation, so the scenario must not accept it
         retail = self.B300.replace('The server', 'EA.com')
         for p in self.boxes('ts_auth_refuse'):
-            self.assertFalse(p.search(f'MessageBoxA("x", "{retail}", type 0x10) from client.exe: not shown'))
+            self.assertFalse(p.search(self.line(retail, 0)))
 
     def test_a_second_attempt_follows_the_first(self):
         for fault in AUTH:
