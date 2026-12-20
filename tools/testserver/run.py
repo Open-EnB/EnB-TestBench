@@ -206,11 +206,15 @@ def point_client(env, ready):
     env['DETNET_MASTER_PORT'] = ready['master_port']
 
 
-def start(inst, out, env, args, scenario, stderr=None):
+def start(inst, out, env, args, scenario, stderr=None, front=None):
     """The server and inst's client (already prepared, its d3d8shot proxy in place: use_proxy) with env and the
     client arguments args ('-ENABLE_MESSAGES', ...); (server Popen, client PID, start time). stderr: a file the
     client's stderr goes to (e2e's client-stderr.txt; None: the launch as before, launch_client). The client's Popen
-    is server.client (its exit code: e2e's early-exit report)."""
+    is server.client (its exit code: e2e's early-exit report).
+    front: a function (ready, env) that starts antprox in front of this server and points env's detnet variables at
+    it (e2e --front antprox: tools/harness/front.py), its Popen returned; it is server.front. The server then takes
+    every connection (no --expect-client, no client named): antprox's sockets and the client's account login are two
+    processes, and its one-client guard knows one."""
     # the network gate (docs/test-server.md section 9): under the clock layer's virtual clock the server runs on the
     # client's clock (--pace gate) and detnet.c syncs it at the client's first network read after each step;
     # DETNET_GATE=0 keeps the wall pace (the runs before the gate)
@@ -218,12 +222,19 @@ def start(inst, out, env, args, scenario, stderr=None):
     # no antprox renames retail's mutex here: the instance's copy gets one of its own for this launch, so clients
     # run side by side and no earlier client (or a relaunch of one) can hold it
     inst.own_mutex()
-    server, ready = start_server(out, scenario, pace='gate' if gate else 'wall', expect_client=True)
+    server, ready = start_server(out, scenario, pace='gate' if gate else 'wall', expect_client=front is None)
     import clientrun
     clientrun.to_job(server)            # the server and the client die with this process, however it ends
     point_client(env, ready)
+    server.front = None
+    if front:
+        try:
+            server.front = front(ready, env)       # antprox: repoints DETNET_SERVER, _GLOBAL_PORT, _MASTER_PORT
+        except BaseException:
+            server.kill()
+            raise
     if gate:
-        env['DETNET_CONTROL_PORT'] = ready['control_port']
+        env['DETNET_CONTROL_PORT'] = ready['control_port']      # direct to the server, antprox or not
     argv = [inst.exe, '-PROTOCOL', 'UDP'] + ['-' + a.lstrip('-') for a in args]
     # the harness's last write into the instance is done (own_mutex above): e2e --read-only denies the instance to
     # writers here, just before the client starts (readonly.py, T4)
@@ -238,10 +249,12 @@ def start(inst, out, env, args, scenario, stderr=None):
     server.client = client
     clientrun.to_job(client)
     # the server takes the game's datagrams and connections from this process only (#47, client_guard.h); it is named
-    # before the client can have opened a socket
-    control(ready, f'client {client.pid}')
+    # before the client can have opened a socket (not with a front: antprox connects to it as well)
+    if front is None:
+        control(ready, f'client {client.pid}')
     print(f'test server pid {server.pid} at {ready["address"]}; client pid {client.pid}: {" ".join(argv[1:])}'
-          + (f' (mutex {inst.mutex_name})' if inst.mutex_name else ''), flush=True)
+          + (f' (mutex {inst.mutex_name})' if inst.mutex_name else '')
+          + (f'; antprox pid {server.front.pid} in front' if server.front else ''), flush=True)
     return server, client.pid, time.time()
 
 

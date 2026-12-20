@@ -10,8 +10,10 @@ proxy), `tools/testserver/run.py` and `e2e.py --testserver SCENARIO` (the server
 
 ## 1. How the harness starts the client today (antprox)
 
-`clientrun.start_antprox` (tools/harness/clientrun.py) runs antprox (`antprox-rs.exe`, live with Net-7, or
-`/REPLAY` with antreplay) with `/CLIENT:<instance>\release\client.exe` and the client's arguments as
+`clientrun.start_antprox` (tools/harness/clientrun.py) runs antprox (`antprox-rs.exe`, live with Net-7; its `/REPLAY`
+with antreplay was removed with antprox 1.3.0, RS55: this server's `replay` scenario is the replay, and the default of
+a run that names no server, `e2e.py` / `detrun.py`; the paragraphs below describe antprox as it was while it replayed)
+with `/CLIENT:<instance>\release\client.exe` and the client's arguments as
 `/CLIENTOP:X` (antprox adds the `-`). antprox then (AntaresProxy-Rust `crates/antprox/src`):
 
 - **Picks a loopback address of its own**: the first of 127.0.0.2 .. 127.0.0.254 where every one of its listeners
@@ -166,6 +168,13 @@ with `--expect-client 1` (the game's sockets are not read before that). The serv
 connection from that process only, by the owner of the loopback port in the system's socket tables
 (`client_guard.h`); another process's is dropped before the gate counts it or anything answers it, and named in
 `testserver.out` (`rejected: ...`), not in the message log the runs are compared by.
+
+**With antprox in front (`e2e.py --front antprox`, RS56, an experiment; tools/harness/front.py, README "One proxy"):**
+`run.start(..., front=fn)` starts the server without `--expect-client` and names no client (antprox's upstream sockets and
+the client's account login are two processes; the guard knows one), then `fn(ready, env)` starts antprox 1.3.0
+(`/NOCLIENT /BIND:<the server's address>`, OS-picked listeners beside the server's exclusively bound ports) and sets
+`DETNET_SERVER` (the same address), `DETNET_GLOBAL_PORT` and `DETNET_MASTER_PORT` (antprox's); `DETNET_AUTH_PORT` and
+`DETNET_CONTROL_PORT` stay the server's own.
 
 ## 4. The server (`tools/testserver/`)
 

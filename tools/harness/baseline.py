@@ -77,7 +77,8 @@ server's replays are built from it), records/<YYYYMMDD-HHMMSS>/ (e2e record's tr
 its avatars' restore scripts, content/ scripts; README.md there). inputs/manifest.json: every file's SHA-256 and size,
 the captures' replay ids and the scenarios that use them, a hash per set. `inputs` checks it (verify does too), with
 SET names lists their files; --write rewrites it; --save-db dumps the database state; --apply-db restores it.
-tools/antprox/ holds the proxy pair the live runs use (antprox-rs.exe, antreplay.exe; machine.py antprox_dir) with a
+tools/antprox/ holds the proxy the live runs use (antprox-rs.exe; machine.py antprox_dir; the store's older pins of
+antreplay.exe are checked against the manifest as before, no run starts it any more) with a
 manifest.json (version, SHA-256, size, source path and its repo's HEAD); `tools --add EXE` copies and records one;
 verify checks it.
 """
@@ -340,8 +341,8 @@ def scenario_files(name):
     return {os.path.relpath(p, ROOT).replace('\\', '/'): sha256_file(p) for p in paths if os.path.exists(p)}
 
 
-def antprox_used(live):
-    path = machine.get('antprox' if live else 'antprox_replay')     # clientrun.antprox_exe; ANTPROX_EXE overrides both
+def antprox_used():
+    path = machine.get('antprox')       # clientrun.antprox_exe; ANTPROX_EXE overrides it
     version = None
     try:                                # /DESCRIBE prints the options as JSON, with the version
         r = subprocess.run([path, '/DESCRIBE'], capture_output=True, text=True, timeout=20)
@@ -352,11 +353,11 @@ def antprox_used(live):
             'sha256': sha256_file(path) if os.path.exists(path) else None}
 
 
-def antreplay_used(live):
-    """The replay server antprox /REPLAY starts (a live run does not start it; recorded all the same)."""
-    rp = machine.get('antreplay')
-    return {'file': os.path.basename(rp), 'version': exe_version(rp), 'used': not live,
-            'sha256': sha256_file(rp) if os.path.exists(rp) else None}
+def antreplay_used():
+    """What the manifest's 'antreplay' says from antprox 1.3.0 on (RS55): no replay server is started, so 'not used'
+    (the keys of the older records, which named antreplay.exe, its version and SHA-256, are kept: a reader of either
+    sees the same shape; the stored manifests of earlier runs are not touched)."""
+    return {'file': None, 'version': None, 'used': False, 'sha256': None}
 
 
 def exe_version(path):
@@ -584,19 +585,13 @@ def capture_live(args):
         'machine': {'label': label, 'gpu': gpu and gpu['name'], 'driver': gpu and gpu['driver'],
                     'os': machine.os_version()},
         'proxy': {'d3d8_sha256': sha256_file(clientrun.PROXY) if os.path.exists(clientrun.PROXY) else None},
-        'antprox': antprox_used(bool(args.live)),
-        'antreplay': antreplay_used(bool(args.live)),
+        'antprox': antprox_used(),
+        'antreplay': antreplay_used(),
         'enb': git_state(),
         'testbench': git_state(ROOT),
         'server': dict({'mode': 'live', 'server': args.live}, **({'antprox_args': args.antprox_arg}
-                                                                 if args.antprox_arg else {}))
-        if args.live else {'mode': 'replay'},
+                                                                 if args.antprox_arg else {})),
     }
-    if not args.live:                   # the recordings antprox /REPLAY reads (clientrun.start_antprox)
-        recs = clientrun.recordings_folder()
-        common['server']['recordings'] = {'folder': recs, 'sha256': recs and folder_set_hash(recs),
-                                          'store_copy': bool(recs) and os.path.normcase(os.path.abspath(recs)) ==
-                                          os.path.normcase(os.path.join(store, INPUTS, 'captures'))}
     restore = bool(args.live) and not args.no_db_restore
     # a restart before each run: --restart / --no-restart, by default when a space scenario is in the list (their
     # MOBs, asteroids and spawned mobs stay in the server's memory across an in-place restore)
@@ -917,7 +912,10 @@ def det_run_check(job):
         return None, f'e2e exit {job["rc"]}'
     if not os.path.exists(job['manifest']):
         return None, 'no run manifest'
-    rows = read_json(job['manifest'])['scenarios']
+    man = read_json(job['manifest'])
+    if man.get('front'):
+        return None, 'an e2e --front run (antprox in front of the test server) is an experiment: never stored'
+    rows = man['scenarios']
     bad = [r for r in rows if r['verdict'] != 'PASS'
            or not os.path.exists(os.path.join(r['out'] or '', f'result-{r["name"]}.json'))]
     if bad:
@@ -3512,6 +3510,7 @@ def verify_run(args):
         print(f'baseline: NOT COMPARABLE: {args.run} was not run under --det, and the stored runs were')
         return 3
     results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), indexed_shots(dirs)
+    front_notice(results, 'baseline verify --run: ')
     for d in dirs:                      # a stored run's packets.json is the same reading, kept
         if os.path.isfile(os.path.join(d, 'packets.json')):
             packets.update(read_json(os.path.join(d, 'packets.json')))
@@ -4149,6 +4148,24 @@ def same_line(most, outcomes):
     return line
 
 
+def run_front(results):
+    """The `front` record (front.record: exe, sha256, listening) of a run whose results carry one (e2e --front: antprox in
+    front of the test server, an experiment, RS56), else None."""
+    for r in (results or {}).values():
+        if isinstance(r, dict) and r.get('front'):
+            return r['front']
+    return None
+
+
+def front_notice(results, who='', out=print):
+    """Prints `FRONT: antprox <sha8>` for a run with the front record; the record, or None."""
+    rec = run_front(results)
+    if rec:
+        import front
+        out(f'{who}{front.label(rec)} (an experiment: not a gate result)')
+    return rec
+
+
 def _res_refused(rc, run, why):
     """verify --exact stopped before comparing: still end with the runner's RES line (resline.py)."""
     import resline
@@ -4320,6 +4337,7 @@ def verify_exact_run(args):
         return _res_refused(2, args.run, 'audio-only')
     loaded = _load_run_exact(args.run)
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
+    front_rec = front_notice(results, 'baseline verify --exact --run: ')
     run_dlls = run_dlls_of(dirs, man)
     if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
@@ -4476,7 +4494,9 @@ def verify_exact_run(args):
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
                            ([f'missed={missed}'] if missed else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
-                           + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])), flush=True)
+                           + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
+                           + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else []),
+                           experiment=bool(front_rec)), flush=True)
     return rc
 
 
@@ -4486,6 +4506,8 @@ def compare_runs_cmd(args):
     a_arg, b_arg = args.names
     la = _load_run_exact(a_arg)
     lb = _load_run_exact(b_arg)
+    for side, run in (('first run: ', la), ('second run: ', lb)):
+        front_notice(run['results'], f'baseline compare-runs: {side}')
     if not la['results']:
         print(f'baseline: no result-*.json in {a_arg}')
         return 1

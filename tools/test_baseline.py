@@ -57,13 +57,17 @@ class Resolution(unittest.TestCase):
         env = {'ENB_MACHINE': self.cfg, 'ENB_RETAIL_INSTALL': r'Y:\EnB', 'ANTPROX_EXE': r'Y:\a.exe'}
         self.assertEqual(machine.resolve('retail_install', env)[0], r'Y:\EnB')
         self.assertEqual(machine.resolve('antprox', env)[0], r'Y:\a.exe')
-        self.assertEqual(machine.resolve('antprox_replay', env)[0], r'Y:\a.exe')     # it overrides both
 
-    def test_replay_proxy_split(self):
-        env = {'ENB_MACHINE': self.cfg, 'ENB_ANTPROX_REPLAY': r'Y:\cs.exe'}
-        self.assertEqual(machine.resolve('antprox_replay', env), (r'Y:\cs.exe', 'env ENB_ANTPROX_REPLAY'))
-        env['ANTPROX_EXE'] = r'Y:\one.exe'
-        self.assertEqual(machine.resolve('antprox_replay', env), (r'Y:\one.exe', 'env ANTPROX_EXE'))
+    def test_replay_proxy_keys_are_retired(self):
+        # antprox 1.3.0 has no replay server (RS55): the two keys of /REPLAY runs are gone, and an old machine.json
+        # that still names them loads (read and ignored)
+        for k in ('antprox_replay', 'antreplay'):
+            self.assertNotIn(k, machine.KEYS)
+            self.assertNotIn(k, machine.defaults())
+            self.assertIn(k, machine.RETIRED)
+        with open(self.cfg, 'w', encoding='utf-8') as f:
+            json.dump({'antprox_replay': r'Q:\old.exe', 'antreplay': r'Q:\old2.exe', 'label': 'box'}, f)
+        self.assertEqual(machine.resolve('label', {'ENB_MACHINE': self.cfg})[0], 'box')
 
     def test_recordings_follow_baselines(self):
         env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': r'Z:\store'}
@@ -82,10 +86,6 @@ class Resolution(unittest.TestCase):
         self.assertIn('fallback', src)
         os.makedirs(d)
         self.assertEqual(machine.resolve('antprox', env)[0], os.path.join(d, 'antprox-rs.exe'))
-        self.assertEqual(machine.resolve('antreplay', env)[0], os.path.join(d, 'antreplay.exe'))
-        self.assertEqual(machine.resolve('antprox_replay', env)[0], os.path.join(d, 'antprox-rs.exe'))
-        env['ENB_ANTREPLAY'] = r'Z:\r.exe'                           # each stays overridable on its own
-        self.assertEqual(machine.resolve('antreplay', env)[0], r'Z:\r.exe')
         self.assertNotIn('antprox_live', machine.KEYS)
 
     def test_n7trace_in_the_store(self):
@@ -96,22 +96,17 @@ class Resolution(unittest.TestCase):
         env['N7TRACE'] = r'Z:\n7trace.exe'
         self.assertEqual(machine.resolve('n7trace', env), (r'Z:\n7trace.exe', 'env N7TRACE'))
 
-    def test_antreplay_fallback_ignores_a_missing_antprox_dir(self):
+    def test_antprox_fallback_ignores_a_missing_antprox_dir(self):
         store = os.path.join(self.tmp.name, 'store')
         env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store,
                'ENB_ANTPROX_DIR': os.path.join(self.tmp.name, 'no-such-dir')}
-        v, src = machine.resolve('antreplay', env)
-        self.assertEqual(v, os.path.join(store, 'tools', 'antprox', 'antreplay.exe'))
+        v, src = machine.resolve('antprox', env)
+        self.assertEqual(v, machine.defaults()['antprox'])
         self.assertIn('fallback', src)
 
-    def test_antreplay_fallback_is_the_store_and_captures_is_retired(self):
-        store = os.path.join(self.tmp.name, 'store')         # no tools/antprox folder in it
+    def test_captures_is_retired(self):
+        store = os.path.join(self.tmp.name, 'store')
         env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store}
-        v, src = machine.resolve('antreplay', env)
-        self.assertEqual(v, os.path.join(store, 'tools', 'antprox', 'antreplay.exe'))
-        self.assertIn('fallback', src)
-        self.assertEqual(machine.defaults()['antreplay'],
-                         os.path.join(machine.base(), 'baselines-det', 'tools', 'antprox', 'antreplay.exe'))
         self.assertNotIn('captures', machine.KEYS)
         self.assertNotIn('captures', machine.defaults())
         with open(self.cfg, 'w', encoding='utf-8') as f:     # an old machine.json that still names it loads
@@ -122,21 +117,16 @@ class Resolution(unittest.TestCase):
         with self.assertRaises(SystemExit):
             machine.resolve('label', env)
 
-    def test_clientrun_passes_replayexe_only_when_not_beside(self):
+    def test_clientrun_has_no_replay_path(self):
         try:
             import clientrun
         except (ImportError, AttributeError, OSError):
             self.skipTest('clientrun needs Windows')
-        from unittest import mock
-        self.assertEqual((clientrun.antprox_exe(), clientrun.antprox_exe(['/SERVER:x'])),
-                         (clientrun.ANTPROX_REPLAY, clientrun.ANTPROX))
-        beside = os.path.join(os.path.dirname(os.path.abspath(clientrun.ANTPROX_REPLAY)), 'antreplay.exe')
-        with mock.patch.dict(os.environ, {'ENB_ANTREPLAY': beside}):
-            self.assertEqual(clientrun.replay_exe_args(), [])
-        with mock.patch.dict(os.environ, {'ENB_ANTREPLAY': r'Z:\elsewhere\antreplay.exe'}):
-            self.assertEqual(clientrun.replay_exe_args(), [r'/REPLAYEXE:Z:\elsewhere\antreplay.exe'])
+        self.assertEqual(clientrun.antprox_exe(), clientrun.ANTPROX)
+        for gone in ('ANTPROX_REPLAY', 'replay_exe_args', 'replay', 'exit_report'):
+            self.assertFalse(hasattr(clientrun, gone), gone)
 
-    def test_clientrun_passes_recordings_only_when_present(self):
+    def test_clientrun_recordings_folder_only_when_present(self):
         try:
             import clientrun
         except (ImportError, AttributeError, OSError):
@@ -3278,6 +3268,53 @@ class SplitAtGlobalConnect(unittest.TestCase):
         self.assertRegex(listed, r'events load frame 11: only in the reference run: load auth\.ini ok')
         self.assertIn(f', {n} listed difference(s)', out)
         self.assertIn(f'{n} difference(s) listed, not judged (not a full comparison)', out)
+
+    FRONT = {'exe': 'C:\\a\\antprox-rs.exe', 'sha256': 'ab12cd34' + '0' * 56,
+             'listening': {'address': '127.1.2.3', 'global': 5, 'master': 6, 'sector': 7, 'front': None}}
+
+    def mark_front(self, run):
+        """result-scn.json of RUN carries e2e's `front` record (an e2e --front run, RS56)."""
+        p = os.path.join(run, 'result-scn.json')
+        res = baseline.read_json(p) if os.path.isfile(p) else {'name': 'scn', 'passed': True}
+        baseline.write_json(p, dict(res, front=self.FRONT))
+
+    def test_a_front_run_is_an_experiment_never_a_pass(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        plain = self.session(self.tmp.name, 'plain', self.OLD, self.LREF)
+        rc, out = self.verify(plain)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out.strip().splitlines()[-1], r'^RES PASS 1/1 exit=0 ')
+        self.assertNotIn('FRONT:', out)
+        front = self.session(self.tmp.name, 'front', self.OLD, self.LREF)
+        self.mark_front(front)
+        rc, out = self.verify(front)                       # matched: exit 0, same counts, but the token says what it is
+        self.assertEqual(rc, 0, out)
+        self.assertIn('FRONT: antprox ab12cd34', out)
+        res = out.strip().splitlines()[-1]
+        self.assertRegex(res, r'^RES EXPERIMENT 1/1 exit=0 fail=\[\] run=.* front=antprox-ab12cd34$')
+        self.assertNotIn('RES PASS', out)
+        diff = self.session(self.tmp.name, 'frontdiff', self.NEW, self.LREF)
+        self.mark_front(diff)
+        rc, out = self.verify(diff)                        # a difference: exit 1, still EXPERIMENT, not FAIL
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out.strip().splitlines()[-1], r'^RES EXPERIMENT 0/1 exit=1 fail=\[scn\] ')
+
+    def test_compare_runs_names_the_front_of_either_run(self):
+        a = self.session(self.tmp.name, 'a', self.OLD, self.LREF)
+        b = self.session(self.tmp.name, 'b', self.OLD, self.LREF)
+        self.mark_front(b)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            baseline.main(['compare-runs', a, b])
+        self.assertIn('second run: FRONT: antprox ab12cd34', out.getvalue())
+        self.assertNotIn('first run: FRONT', out.getvalue())
+
+    def test_capture_refuses_a_front_run(self):
+        job = {'rc': 0, 'manifest': os.path.join(self.tmp.name, 'm.json'), 'names': ['scn'], 'out': self.tmp.name}
+        baseline.write_json(job['manifest'], {'scenarios': [], 'front': self.FRONT})
+        session, why = baseline.det_run_check(job)
+        self.assertIsNone(session)
+        self.assertIn('--front', why)
 
     def test_the_two_ini_loads_are_listed_wherever_they_fall(self):
         # auth.ini read again after the GLOBAL_CONNECT (a second login of a pre-A2 build), in either run, any case

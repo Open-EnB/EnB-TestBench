@@ -2,7 +2,6 @@
 `tools/vc6/build.py link --program client-exact`), run as retail is (the terms box clicked), or a copy of retail.
 
     python tools/harness/clientrun.py run [--instance NAME] [--exe PATH] [--seconds N] [--shots N,M,...] [-- CLIENT ARGS...]
-    python tools/harness/clientrun.py replay [--instance NAME] [--exe PATH | --retail] --input FILE [--seconds N] [--shots N,M] [--messages] [-- CLIENT ARGS...]
     python tools/harness/dumpcmp.py A B           compares two draw dumps (d3d8shot D3D8SHOT_DUMP folders), see below
     python tools/harness/clientrun.py log         the last run's _except.txt (and a stubs.log, when an exe wrote one), digested
     python tools/harness/clientrun.py clean --instance NAME | --all | --older HOURS
@@ -14,7 +13,7 @@ The exe: --exe PATH (another build runs in ours-mode, its .map beside it), else 
 CLIENT_DATA_ROOT, C:\\EnBDevelopment\\ClientPOC (release\\ and Data\\; the user's folder, its name kept): each run
 copies the exe and its map into the folder it runs in (release\\, or an instance's release\\).
 
-The window tag: every client this starts (run, replay, and through Inst.use_proxy e2e.py's) shows which build it is
+The window tag: every client this starts (run, and through Inst.use_proxy e2e.py's) shows which build it is
 in its title bar, "<its title> [TAG]" (the d3d8shot proxy, D3D8SHOT_TITLE_TAG; window_tag below): client-exact;
 retail (the copy of 249f8524) as retail-ea with --ea (EA's final data) and retail-net7 without (Net-7's edited set);
 an EnB-Next build as next-transitional or next-portable, told from its path. Any other exe gets none. --tag TEXT
@@ -23,21 +22,15 @@ says it instead (--tag "" for none). The title bar is outside the back buffer: s
 Several runs at once (builders): give each its own --instance NAME. The run then uses
 CLIENT_DATA_ROOT\\inst\\NAME\\release beside its own inst\\NAME\\Data (so the client's ..\\Data paths
 resolve): Data\\client\\ini and output are the instance's own copies, every other folder a junction to
-CLIENT_DATA_ROOT\\Data's (antprox /REPLAY rewrites ini\\auth.ini's AAIUrl / LKeyUrl for its own replay server at
-each start: with one shared auth.ini the first-started client sent its account login to the second's server,
-failed, and crashed in the error message box). The release folder is filled from release\\ on each run (the exe and
+CLIENT_DATA_ROOT\\Data's (antprox rewrote ini\\auth.ini's AAIUrl / LKeyUrl for its own replay server at each start:
+with one shared auth.ini the first-started client sent its account login to the second's server, failed, and crashed
+in the error message box; the test server leaves the files alone, detnet.c answers from memory). The release folder is filled from release\\ on each run (the exe and
 its map; the DLLs and data files when they differ), with its own _except.txt and d3d8.dll proxy, and shots in
 .work/poc/shots/NAME-HHMMSS. The PID of the client is printed ("client pid N"); kill it by that PID only.
 The exe carries no test code for this: an instance's COPY of the exe gets its own mutex name (prepare() rewrites
 the string "enb_mutex_lock" in the copy to a name of the same length made from the instance's name; antprox does
 the same in memory for the retail build it knows), and the d3d8shot proxy beside it makes SetCursorPos / ClipCursor
 no-ops (D3D8SHOT_CURSOR=off) or gives the client its virtual input (D3D8SHOT_INPUT=1).
-
-replay: antprox /REPLAY (D181; the loopback server for one client; each instance gets its own address, so
-several replays run at once) starts the client (/CLIENT:<instance exe>), the proxy's D3D8SHOT_INPUT=1, the --input steps
-are posted to the window of the client.exe whose parent is that antprox (found by parent PID, not by name),
-then both are killed by PID. antprox's console output and its per-run files go in the shot folder
-(antprox.out, antprox-logs\\).
 
 --ea (with --instance, P-EA1-1): the instance lives in EA_DATA_ROOT\\inst\\NAME (C:\\EnBDevelopment\\ClientPOC_EA) over
 that folder's Data and DLLs, EA's final set (hash-proven against EA's manifest; only the *.th6 thumbnails the client writes
@@ -49,20 +42,8 @@ directory (never the game's install), waits N seconds (default 40) and kills it 
 the digest. Windowed or full screen is the registry's setting (--fullscreen is accepted and has no effect). Deletes
 stubs.log and _except.txt first (the client's exception report, written beside the exe).
 
-replay prints, after the run, whether the client exited by itself and when (D191): antprox.out's "Client exited"
-line against the time the last input step was posted ("exited by itself at ..., +2.4 s after the last input (step
-15000 click ...)"), or "still running when this run killed it". `run` reports the exit code of the process itself.
-
-replay --retail (D190): runs a COPY of the retail client (INSTALL/release/client.exe, SHA 249f8524) copied into the
-instance folder (--instance is required; the install folder is only read, D69 / D143) on the same replay input as
-ours. The d3d8shot proxy then runs with D3D8SHOT_INPUT=1: it patches the client's user32 imports (GetMessageA /
-PeekMessageA, GetCursorPos, GetMessagePos, SetCursorPos, GetForegroundWindow, GetActiveWindow, GetKeyState,
-GetAsyncKeyState, ClipCursor) to read the posted messages, as it does for our client, so the
-real cursor and keyboard are never used. The terms box ("I Agree") is the dialog's own input: a BM_CLICK is posted to
-its button (a thread of replay); the input steps go to the main window (dialogs are skipped when looking for it). There
-is no stubs.log. --shots is required (the proxy carries the hooks; `run_reference.py build` first, the proxy must be
-rebuilt for them). A retail draw dump: D3D8SHOT_DUMP=N in the environment; compare dumps with
-tools/harness/dumpcmp.py.
+`run` reports the exit code of the process itself. (The `replay` command, a client under antprox /REPLAY with posted
+input, is gone with antprox's replay server, RS55: e2e.py --testserver replay is the replay run.)
 
 --shots N,M: saves the client's own back buffer at those Present calls (1 = the first frame presented;
 never a screen grab, D69) through the d3d8shot proxy (build/d3d8shot/d3d8.dll, built by
@@ -94,15 +75,13 @@ a line, '#' comments; T is milliseconds after the window first appears, X Y clie
     T text STRING       WM_KEYDOWN / WM_KEYUP per character (VkKeyScan; Shift around capitals)
 Each step is logged to stdout with the time it was sent.
 
---messages (run, replay): starts the client with -ENABLE_MESSAGES (replay: antprox's /CLIENTOP:, as it does
-every CLIENT ARG; it adds the '-') and tools/harness/msglisten.py beside it (--pid: the client's own port), which writes the
+--messages (run): starts the client with -ENABLE_MESSAGES and tools/harness/msglisten.py beside it (--pid: the client's own port), which writes the
 client's debug messages (G_ASSERT / FAIL_IF and the reporters' others) to <shots dir>\\messages.log. The
 client drops messages until msglisten is accepted (the kernel's first message-server run, after the sound
 library starts), so the start-up asserts are not in it. An exe that tees its asserts to stubs.log (the stand-in
 builds did) has every G_ASSERT / FAIL_IF line of stubs.log appended to messages.log under a '# stubs.log' header.
 """
 import argparse
-import datetime
 import hashlib
 import json
 import threading
@@ -134,7 +113,6 @@ def live_state_hook(env, exe):
 sys.path.insert(0, HERE)
 import symbolize  # noqa: E402
 import bmp2png  # noqa: E402
-import tail  # noqa: E402
 
 MSGLISTEN = os.path.join(HERE, 'msglisten.py')
 
@@ -212,15 +190,15 @@ MAP = os.path.join(RELEASE, 'client.map')
 LOG = os.path.join(RELEASE, 'stubs.log')
 EXCEPT = os.path.join(RELEASE, '_except.txt')
 # antprox (machine.py antprox): the Rust port, AntaresProxy-Rust\target\release\antprox-rs.exe, since 2026-11-24
-# (before it, the C# 1.0.0 release of the retired AntaresProxy folder). ANTPROX_EXE overrides it. /REPLAY
-# needs antreplay.exe beside the exe. antprox is found and killed by PID, never by its file name.
-ANTPROX = machine.get('antprox')                    # live runs (start_antprox with a mode)
-ANTPROX_REPLAY = machine.get('antprox_replay')      # /REPLAY runs: antprox-rs too since 2026-12-14 (D322)
+# (before it, the C# 1.0.0 release of the retired AntaresProxy folder). ANTPROX_EXE overrides it. antprox is found
+# and killed by PID, never by its file name. Only live runs (e2e --live) and e2e's `--front antprox` start it: antprox
+# 1.3.0 has no /REPLAY (RS55), --testserver replay is every replay run.
+ANTPROX = machine.get('antprox')
 
 
-def antprox_exe(mode=None):
-    """The antprox a run starts: machine.py antprox for a live run (mode), antprox_replay for /REPLAY."""
-    return ANTPROX if mode else ANTPROX_REPLAY
+def antprox_exe():
+    """The antprox a run starts (machine.py antprox; ANTPROX_EXE overrides it)."""
+    return ANTPROX
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
 AUDIO_PROXY = (os.environ.get('ENB_AUDIO_PROXY')                         # test-plan C2 (audiolog.py build)
@@ -1070,28 +1048,6 @@ def click_agree(pid, seconds, offscreen=False):
                                                       'early_dialogs.log)' if offscreen else ''), flush=True)
 
 
-def exit_report(antprox_out, last_input, killed):
-    """D191: did the client exit by itself, and when? antprox.out's "Client exited" line (local wall clock,
-    'dd/mm/yy HH:MM:SS.mmm') against the time of the last posted input step and of this run's own kill."""
-    text = open(antprox_out, errors='replace').read()
-    m = re.search(r'^(\d\d/\d\d/\d\d \d\d:\d\d:\d\d\.\d+)(?: \[\s*\d+\])? Client exited', text, re.M)
-    if not m:
-        print('client exit: no "Client exited" line in antprox.out: still running when this run killed it' if killed
-              else 'client exit: no "Client exited" line in antprox.out')
-        return
-    at = datetime.datetime.strptime(m.group(1), '%d/%m/%y %H:%M:%S.%f')
-    if killed and at >= killed - datetime.timedelta(seconds=0.5):
-        print(f'client exit: still running when this run killed it (antprox logged the exit at {m.group(1)[9:]})')
-        return
-    if last_input:
-        t, op, rest, when = last_input
-        d = (at - when).total_seconds()
-        print(f'client exit: exited by itself at {m.group(1)[9:]}, {d:+.1f} s after the last input '
-              f'(step {t} ms {op} {rest}, posted {when.strftime("%H:%M:%S.%f")[:-3]})')
-    else:
-        print(f'client exit: exited by itself at {m.group(1)[9:]} (no input posted)')
-
-
 def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=False, restore=True):
     inst = inst or Inst()
     inst.prepare(restore=restore)
@@ -1161,18 +1117,9 @@ def convert_shots(out):
         print(f'd3d8shot.log: {len(presents)} frame lines; the last: {presents[-1].strip() if presents else "-"}')
 
 
-def replay_exe_args():
-    """['/REPLAYEXE:<machine.py antreplay>'] when that exe is not the antreplay.exe beside antprox (where antprox
-    looks by default), else []."""
-    rp = machine.get('antreplay')
-    beside = os.path.join(os.path.dirname(os.path.abspath(ANTPROX_REPLAY)), 'antreplay.exe')
-    if not rp or os.path.normcase(os.path.abspath(rp)) == os.path.normcase(beside):
-        return []
-    return ['/REPLAYEXE:' + rp]
-
-
 def recordings_folder():
-    """machine.py's recordings folder when it exists (antprox /REPLAY's /RECORDINGS:), else None."""
+    """machine.py's recordings folder when it exists (the replay set the test server's scenarios are built from, whose
+    identity a stored manifest records), else None."""
     path = machine.get('recordings')
     return path if path and os.path.isdir(path) else None
 
@@ -1214,55 +1161,27 @@ def _names_clientkind(node):
     return False
 
 
-def start_antprox(inst, out, env, args, mode=None, extra=()):
-    """antprox /REPLAY starting inst's client (out\antprox.out, out\antprox-logs); (antprox, client PID or None,
-    start time). Used by replay and tools/harness/e2e.py. mode: antprox's arguments in place of /REPLAY (a live
-    server: e2e.py's --live, e.g. ['/SERVER:localhost', '/NET7BIN:...', '/OPCODES'])."""
+def start_antprox(inst, out, env, args, mode):
+    """antprox starting inst's client for a live run (out\\antprox.out, out\\antprox-logs); (antprox, client PID or
+    None, start time). Used by tools/harness/e2e.py --live. mode: antprox's arguments, a live server
+    (['/SERVER:localhost', '/NET7BIN:...', '/OPCODES', ...]); required: antprox 1.3.0 has no /REPLAY (RS55), the
+    replay server is the test server (--testserver replay)."""
+    if not mode:
+        raise ValueError('start_antprox: antprox has no replay server any more; use the test server (e2e --testserver replay)')
     logdir = os.path.join(out, 'antprox-logs')
     os.makedirs(logdir, exist_ok=True)
-    # antprox picks its loopback address at start: two starting together can pick the same one, so start one at a
-    # time (a lock folder in %TEMP%) and let each say "Replay server ready" before the next starts
-    gate = os.path.join(os.environ.get('TEMP', '.'), 'enb-antprox-start.lock')
-    for _ in range(300):
-        try:
-            os.mkdir(gate)
-            break
-        except OSError:
-            try:
-                if time.time() - os.path.getmtime(gate) > 60:
-                    shutil.rmtree(gate, ignore_errors=True)
-            except OSError:
-                pass
-            time.sleep(0.2)
-    # /REPLAY reads machine.py's recordings (the store's copy of the replay set) when that folder exists; else
-    # antprox's own default (%LOCALAPPDATA%/AntaresProxy/recordings)
-    recs = recordings_folder() if not mode else None
     # antprox 1.3.0 treats a /CLIENT exe as retail only when its SHA-256 is a retail image, else as EnB-Next's client
     # (no INI/registry setup, no patches). Callers reach here for retail and client-exact (inst.retail: both run as
-    # retail) and, without --testserver, for any other --exe (EnB-Next builds, inst.retail False); next-transitional
-    # normally uses --testserver. So /CLIENTKIND:retail only for inst.retail, and only if this antprox lists the option
-    # (1.2.1 exits on an unknown switch).
-    exe = antprox_exe(mode)
+    # retail) and, with --live, for any other --exe (EnB-Next builds, inst.retail False). So /CLIENTKIND:retail only
+    # for inst.retail, and only if this antprox lists the option (1.2.1 exits on an unknown switch).
+    exe = antprox_exe()
     kind = ['/CLIENTKIND:retail'] if getattr(inst, 'retail', False) and antprox_knows_clientkind(exe) else []
-    a = subprocess.Popen([exe] + list(mode or ['/REPLAY']) + (['/RECORDINGS:' + recs] if recs else [])
-                         + ([] if mode else replay_exe_args())
-                         + list(extra)     # more antprox switches (e2e's --antprox-arg under /REPLAY)
-                         + ['/CLIENT:' + inst.exe] + kind + ['/LOGDIR:' + logdir]
+    a = subprocess.Popen([exe] + list(mode) + ['/CLIENT:' + inst.exe] + kind + ['/LOGDIR:' + logdir]
                          + ['/CLIENTOP:' + x.lstrip('-') for x in args], cwd=inst.dir, env=env,  # antprox adds the '-'
                          stdout=open(os.path.join(out, 'antprox.out'), 'w'), stderr=subprocess.STDOUT)
     to_job(a)           # antprox and the client it starts die with this process (job())
     start = time.time()
     pid = None
-    log, said = tail.Tail(os.path.join(out, 'antprox.out')), b''
-    try:
-        while not mode and time.time() - start < 20 and a.poll() is None:
-            said = said[-64:] + log.read()
-            if b'Replay server ready' in said:
-                break
-            time.sleep(0.1)
-    finally:
-        log.close()
-        shutil.rmtree(gate, ignore_errors=True)
     try:
         while time.time() - start < 30 and pid is None and a.poll() is None:
             for p, name in descendants(a.pid):
@@ -1274,68 +1193,6 @@ def start_antprox(inst, out, env, args, mode=None, extra=()):
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(a.pid)], capture_output=True)
         raise
     return a, pid, start
-
-
-def replay(seconds, shots, steps, inst, messages=False, args=(), restore=True):
-    inst.prepare(restore=restore)
-    env = dict(os.environ)
-    out = inst.shots_dir('replay-' if not inst.name else '')
-    os.makedirs(out, exist_ok=True)
-    proxy = inst.use_proxy(env, out, input=True)    # d3d8shot.c Hook_Input: the client reads the posted messages
-    if shots:
-        env['D3D8SHOT_FRAMES'] = shots
-    args = (['-ENABLE_MESSAGES'] if messages else []) + list(args)
-    if messages:
-        print(f'message port {message_port(env, out)}', flush=True)
-    listener = None
-    last_input, killed, self_exit = None, None, False
-    a, pid, start = start_antprox(inst, out, env, args)
-    antprox_log, said = tail.Tail(os.path.join(out, 'antprox.out')), b''    # opened at the first read
-    try:
-        print(f'antprox pid {a.pid}, client pid {pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
-        if messages and pid:
-            listener = start_listener(pid, out, seconds + 5)
-        if inst.retail and pid:
-            threading.Thread(target=click_agree, args=(pid, 60), daemon=True).start()
-        hwnd, t0, pending = None, None, list(steps)
-        end = time.time() + seconds
-        seen = 0
-        while time.time() < end:
-            if time.time() - seen > 1:
-                seen = time.time()
-                said = said[-64:] + antprox_log.read()
-                if a.poll() is not None or b'Client exited' in said:
-                    self_exit = True
-                    break
-            if pending and hwnd is None and pid:
-                hwnd = find_window(pid, inst.retail)
-                if hwnd:
-                    t0 = time.time()
-                    print(f'input: window 0x{hwnd:X} at {t0 - start:.1f} s')
-            while pending and hwnd and (time.time() - t0) * 1000 >= pending[0][0]:
-                t, op, rest = pending.pop(0)
-                post_step(hwnd, op, rest)
-                last_input = (t, op, rest, datetime.datetime.now())
-                print(f'input: {t} ms {op} {rest}')
-            time.sleep(0.05)
-        if pending:
-            print(f'input: {len(pending)} steps not sent')
-    finally:
-        antprox_log.close()
-        # D207: a client (or antprox) that exited by itself was not killed; exit_report reads killed=None as that
-        killed = None if self_exit else datetime.datetime.now()
-        if pid:
-            subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True)
-        subprocess.run(['taskkill', '/F', '/T', '/PID', str(a.pid)], capture_output=True)
-        time.sleep(1)
-        if os.path.exists(proxy):
-            os.remove(proxy)
-        stop_listener(listener, inst, out if messages else None)
-    digest(inst, out)
-    if shots:
-        convert_shots(out)
-    exit_report(os.path.join(out, 'antprox.out'), last_input, killed)
-    print('antprox output:', os.path.join(out, 'antprox.out'))
 
 
 def running_from(folder):
@@ -1737,7 +1594,7 @@ def main():
         return _guard(a[0], float(a[a.index('--seconds') + 1]) if '--seconds' in a else 90.0,
                       a[a.index('--log') + 1] if '--log' in a else None)
     ap = argparse.ArgumentParser()
-    ap.add_argument('command', choices=['run', 'replay', 'log', 'clean'])
+    ap.add_argument('command', choices=['run', 'log', 'clean'])
     ap.add_argument('--all', action='store_true', help='clean: every instance')
     ap.add_argument('--older', type=float, metavar='HOURS', help='clean: instances unused for HOURS')
     ap.add_argument('--seconds', type=int, default=40)
@@ -1748,15 +1605,15 @@ def main():
     ap.add_argument('--exe', help='the exe to run (its .map beside it), e.g. another worktree\'s '
                     'build\\programs\\client\\client.exe (default: this tree\'s)')
     ap.add_argument('--tag', metavar='TEXT',
-                    help='run / replay: the window title\'s tag in place of the one told from the exe ("" for none)')
+                    help='run: the window title\'s tag in place of the one told from the exe ("" for none)')
     ap.add_argument('--retail', action='store_true',
-                    help='replay: run a copy of the retail client under the d3d8shot input hooks (D190; needs --instance, --shots)')
+                    help='run a copy of the retail client under the d3d8shot input hooks (D190; needs --instance)')
     ap.add_argument('--ea', action='store_true',
                     help='run over EA\'s final data, ClientPOC_EA (needs --instance; the exe is still this tree\'s client, --exe\'s or --retail\'s)')
     ap.add_argument('--messages', action='store_true',
                     help='-ENABLE_MESSAGES and msglisten.py beside the client: <shots dir>\\messages.log')
     ap.add_argument('--no-restore', action='store_true',
-                    help='run / replay: keep files written by an earlier session in the instance (default: restore from pristine snapshot)')
+                    help='run: keep files written by an earlier session in the instance (default: restore from pristine snapshot)')
     ap.add_argument('args', nargs='*')
     a = ap.parse_args()
     if a.command == 'clean':
@@ -1769,10 +1626,6 @@ def main():
     if a.command == 'run':
         run(a.seconds, a.fullscreen, a.args, a.shots, read_input(a.input) if a.input else None, inst, a.messages,
             restore=not a.no_restore)
-    elif a.command == 'replay':
-        if not a.input:
-            raise SystemExit('replay needs --input FILE')
-        replay(a.seconds, a.shots, read_input(a.input), inst, a.messages, a.args, restore=not a.no_restore)
     else:
         digest(inst)
 

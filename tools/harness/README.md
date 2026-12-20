@@ -55,7 +55,8 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 ## End-to-end scenarios (`e2e.py`, D237)
 
 `python tools/harness/e2e.py run [NAME...] [--instance ID] [--exe PATH] [--messages] [--separate]` runs a client
-build through scenarios against antprox `/REPLAY` (D181; world login included) and prints one line per scenario
+build through scenarios against the test server's recorded playback (`--testserver replay`, the default when no server
+is named; `--live` for Net-7 through antprox; antprox 1.3.0 has no `/REPLAY` of its own, RS55; world login included) and prints one line per scenario
 (`PASS` / `FAIL` / `XFAIL` / `XPASS`, the generated stand-ins hit, the failure, its seconds); exit 0 only if every
 one is as expected (`XFAIL`: a scenario marked `expected-fail: REASON` ran every step and failed only on its
 `stand-in` step; `XPASS`, the stand-in no longer hit, fails the run so the stale note is removed; any other failure
@@ -116,8 +117,9 @@ test" and section 11 item 1; contract 1.4 C-PRC-8, appendix C 1; test plan G2a):
 `detrun.py --read-only`, which passes it to every run) runs a client that honours the per-user roots
 (`clientrun.USER_ROOT_KINDS`: next-transitional) with the instance's exe and data folders denied to writers. Refused
 for retail and client-exact (they write in place by design, C-PRC-8), for any other kind, without an instance, with
-`--ea`, and without `--testserver` (under antprox, antprox starts the client and rewrites `ini\auth.ini` at that
-start: there is no point between its last write and the launch).
+`--ea`, and without `--testserver` named (under `--live` antprox starts the client and rewrites `ini\auth.ini` at that
+start: there is no point between its last write and the launch; e2e's default `replay` server does not apply to
+`--read-only`, which keeps asking for the server by name, `detrun.py` always names it).
 
 - **What is denied.** The instance's `release\` and `Data\`, and its data copy `CLIENT_DATA_ROOT\rodata\NAME\Data`, a
   copy of `CLIENT_DATA_ROOT\Data` synced and **verified by content** before each session (`readonly.sync_copy`: every
@@ -413,11 +415,11 @@ toggles Ctrl+I (`[Toggle Ping]`) on and off. Unit tests: `python -m unittest too
 **The exe carries no test code (2026-11-14):** the stand-in build's input and multi-instance hooks are gone. The
 d3d8shot proxy, copied beside the instance's exe for every run, gives the client its virtual cursor and keyboard
 (`D3D8SHOT_INPUT=1`, d3d8shot.c `Hook_Input`: the exe's user32 imports), exactly as it does for the retail
-client (`clientrun.py replay --retail`), so one scenario can drive both. e2e posts with `0x5043` in wParam's high
+client (the e2e runs), so one scenario can drive both. e2e posts with `0x5043` in wParam's high
 word and sets `D3D8SHOT_INPUT_TAG=1`: the proxy strips the tag, logs each button / key-down as `input: replayed
 ...`, and drops untagged mouse and key messages (`input: NOT REPLAYED (dropped) ...`): a person's click or the
 real cursor crossing the test window does not reach the client, and the result line counts the dropped ones.
-`clientrun.py replay` posts untagged (its `post_step(tag=False)`). The window the input belongs to is known from
+(`clientrun.py replay`, which posted untagged, is gone with antprox's `/REPLAY`.) The window the input belongs to is known from
 CreateDevice on (the device's top-level window, `input: window H (the device's, before any input)`, a set-up line
 before the first frame; d3d8shot.c `In_Device`; a later device's window replaces it while no message has been
 posted since, or once the window is destroyed), so before the first posted message the cursor is the window's client
@@ -751,13 +753,11 @@ REQUEST_TARGET, the recording's SET_TARGETs pick the target; retail, ours and th
 **Station operations on a live server (2026-11-15):** `e2e.py --live [SERVER] [--retail] --instance NAME run
 sb_vendor sb_talk` (options before `run`: `--live` takes an optional SERVER, so `--live run` would read `run` as
 the server) runs the `sb_*` scenarios (and only those; the default set leaves them out) against a real Net-7
-server through antprox `/SERVER:SERVER /NET7BIN:DIR /OPCODES` instead of `/REPLAY`. SERVER defaults to
+server through antprox `/SERVER:SERVER /NET7BIN:DIR /OPCODES` instead of the test server. SERVER defaults to
 `localhost`, `--net7bin` to the user's local 2010 server (`C:\EnBDevelopment\Net7\bin_local`, account admin /
 admin, safe for any scenario). `--antprox-arg ARG` (repeatable; `--antprox-arg=ARG` when ARG starts with `-`)
-appends ARG to antprox's command line, under `/REPLAY` too (2026-12-14; antprox-rs 1.2's original profile, the
-replay's, refuses the Net-7 profile's `/DUMP:` with 'Unrecognized switch': a payload dump is live-only). The proxy is machine.py's `antprox`, the same one replay runs use (since
-2026-11-25: the store's antprox-rs.exe; the C# dev publish's role here, while the frozen 1.0.0 could not bind
-loopback (D253), has ended). Both clients run live: the retail copy (`--retail`) and ours (`--exe`, default
+appends ARG to antprox's command line (with `--live`, or with `--front antprox`, below; refused otherwise: no other
+run starts antprox). The proxy is machine.py's `antprox`. Both clients run live: the retail copy (`--retail`) and ours (`--exe`, default
 this tree's build), which the C# dev publish launched unmodified on EA-UDP since it cannot patch an unknown build
 (not re-checked with antprox-rs). The login (`_login_live.scn`) clicks the username field twice (the login screen
 swallows the first click) and clears each field (End, 14 Backspaces) before typing, since the client remembers
@@ -1158,19 +1158,18 @@ frames: antprox's answers are not held to a frame.
 ## Machine config and the baseline store (`machine.py`, `baseline.py`; test-plan C1)
 
 **`machine.py`** holds every path the harness reads outside the tree: `client_data` (ClientPOC), `ea_data`
-(ClientPOC_EA), `retail_install`, `antprox_dir` (the proxy pair's folder: the store's `tools/antprox`, default
-`<baselines>/tools/antprox`), `antprox` (live runs' proxy: `<antprox_dir>/antprox-rs.exe`, the
-Rust port 1.2.0.0), `antprox_replay` (replay runs' proxy until antprox-rs can replay: `<antprox_dir>/antprox.exe`, C# 1.1.0), `antreplay` (the replay server antprox `/REPLAY` starts: `<antprox_dir>/antreplay.exe`, C#
-1.1.0; antprox looks for it beside itself, so clientrun.py passes `/REPLAYEXE:` only when it is elsewhere; without
-the folder `antprox` and `antprox_replay` fall back to AntaresProxy-Rust's `target\release` and `antreplay` to the same
-store path, and machine.py's printout says so), `net7_bin`,
+(ClientPOC_EA), `retail_install`, `antprox_dir` (the proxy's folder: the store's `tools/antprox`, default
+`<baselines>/tools/antprox`), `antprox` (the proxy of `--live` runs and of the `--front antprox` experiment:
+`<antprox_dir>/antprox-rs.exe`; without the folder it falls back to AntaresProxy-Rust's `target\release`, and
+machine.py's printout says so; the keys `antprox_replay` and `antreplay` of the `/REPLAY` runs are retired with
+antprox 1.3.0, RS55: an old machine.json that names them is read and ignored), `net7_bin`,
 `baselines` (the store's checkout), `n7trace` (the build that decodes a capture for `tools/testserver/replay_from_trace.py`
 and `world_from_trace.py`: `<baselines>/tools/n7trace/n7trace.exe`, the retired C# AntaresProxy's build, needs the .NET 10
-runtime; `N7TRACE` names another; an old `captures` key in a machine.json is read and ignored), `recordings` (the folder antprox `/REPLAY` reads,
-`/RECORDINGS:`; default `<baselines>/inputs/captures`, the store's copy of the replay set: clientrun.py passes it
-when the folder exists, else antprox's own default `%LOCALAPPDATA%\AntaresProxy\recordings`), and `label` (this
+runtime; `N7TRACE` names another; an old `captures` key in a machine.json is read and ignored), `recordings` (the recordings folder:
+the test server's replay scenarios are built from it; default `<baselines>/inputs/captures`, the store's copy of the
+replay set), and `label` (this
 machine's name in the store, default a slug of the GPU's name). Each key: its environment variable
-(`ENB_CLIENT_DATA`, `ENB_EA_DATA`, `ENB_RETAIL_INSTALL`, `ENB_ANTPROX_DIR`, `ANTPROX_EXE` (it also overrides `antprox_replay`), `ENB_ANTPROX_REPLAY`, `ENB_ANTREPLAY`, `ENB_NET7_BIN`,
+(`ENB_CLIENT_DATA`, `ENB_EA_DATA`, `ENB_RETAIL_INSTALL`, `ENB_ANTPROX_DIR`, `ANTPROX_EXE`, `ENB_NET7_BIN`,
 `ENB_BASELINES`, `N7TRACE`, `ENB_RECORDINGS`, `ENB_MACHINE_LABEL`), else the config file (`ENB_MACHINE`, else `~/.enb/machine.json`; `machine.example.json`;
 relative paths are relative to the file), else a default beside the main checkout (a worktree's `.git` file is
 followed to it). `python tools/harness/machine.py` prints each resolved path, its source and whether it exists.
@@ -1345,11 +1344,12 @@ effect_description.cpp's three asserts a frame and frameint.cpp's frame-rate lin
 packets.json is e2e.sent_packets) and `manifest.json` (client SHA-256, data id: a hash over (path, size) of the
 data root plus the content of files up to 16 KB; the client's registry settings, read only: HKLM's 32-bit view
 and UAC's VirtualStore copy that a run reads; the instance's `Data\client\ini` hash; resolution, GPU, driver, OS;
-the d3d8 proxy's SHA-256; antprox's file name, `/DESCRIBE` version and SHA-256 and antreplay's name, version and
-SHA-256 (with `used`: false for a live run, which does not start it); EnB commit and dirty flag;
+the d3d8 proxy's SHA-256; antprox's file name, `/DESCRIBE` version and SHA-256 and `antreplay` (`used`: false,
+no name, version or SHA-256, since antprox 1.3.0, RS55: it starts no replay server; the older manifests that name
+antreplay.exe and say `used`: true for a replay run still load); EnB commit and dirty flag;
 the scenario's files' SHA-256; the server mode, with `server.db.restored_before` (each restored script's
 SHA-256) for a live run and `server.recordings` (the folder, its set hash, whether it is the store's copy) for a
-replay run; every kept file's SHA-256 and size), then rewrites the scenario's
+`--det` capture (and in the older replay runs); every kept file's SHA-256 and size), then rewrites the scenario's
 `noise.json` (every stored run against every other, raw `shot_diff`, no shot mask: differing cells and mean per
 pair, the max per shot; whether packets and verdicts were equal). A failed run is reported and stays in
 `.staging`. `verify` needs neither the game nor Windows; a file still a Git LFS pointer is reported as "run git
@@ -1534,21 +1534,56 @@ checks every file against it (so does `verify`); `--write` rewrites it from the 
 delete-then-insert scripts that also create the rows on a stock database; `--apply-db` restores them.
 `--db-snapshot` keeps its 17 tables.
 
-**The proxies** (`<store>/tools/antprox/`): `antprox-rs.exe`, `antprox.exe` (C# 1.1.0, replay runs; below) and `antreplay.exe` (Git LFS) with a `manifest.json`
+**The proxies** (`<store>/tools/antprox/`): `antprox-rs.exe` (the proxy of live runs), and the store's older pins `antprox.exe` (C# 1.1.0) and
+`antreplay.exe` (Git LFS) with a `manifest.json`
 (version, SHA-256, size, the path each was copied from and that repository's HEAD then); `baseline.py tools --add
-EXE...` copies and records one, `tools` and `verify` check them. Replay through the pair does not work yet
-(2026-11-24): antprox-rs 1.2.0.0 logs "the original profile (P1) is not built yet in the Rust proxy. Nothing was
-started" for `/REPLAY` (startup.rs: `/REPLAY` selects the original profile, which has no session code; the parsed
-`/REPLAYEXE:` and `/RECORDINGS:` are read by nothing), so antreplay.exe is never started. Replay runs therefore start
-the C# release from the store (`antprox_replay`, below) until then.
+EXE...` copies and records one, `tools` and `verify` check them. No run starts the C# pair or antprox's `/REPLAY`
+any more (antprox-rs 1.3.0 removed its replay server, RS55: `--testserver replay` is the replay server of every
+run); the pins stay in the store until the store's own change removes them.
 Tests: `tools/test_baseline.py` (CI's `python -m unittest discover -s tools -p "test_*.py"` runs it; under
 tools/harness it was never collected), with the draw-log compare on synthetic logs.
 
-**Two proxies for now (the user, 2026-11-25):** live runs start machine.py `antprox` (antprox-rs 1.2.0.0), replay
-runs `antprox_replay` (`<antprox_dir>/antprox.exe`, the C# 1.1.0 release beside antreplay 1.1.0;
-`ENB_ANTPROX_REPLAY`; clientrun.py `antprox_exe`). The split exists only because antprox-rs 1.2 cannot replay ("the
-original profile (P1) is not built yet") and goes when it can. `ANTPROX_EXE` still overrides whichever a run uses.
-A replay run's manifest names the proxy it started (`antprox`), antreplay (`used`: true) and the recordings set.
+**The default server (RS55, review L2/L4):** `e2e.py run|record|retail` and `detrun.py` with no server named get the
+test server scenario their scenarios have on the det method (`baseline.det_server`: `replay` for the default set, which
+leaves the `ts_*` ones out; each `ts_*` its own; a live scenario's `live/NAME`); names that need different servers are
+refused (`--testserver` names one anyway). e2e's `--manifest` records `server`; `e2e.py retail --retail-run` refuses to
+compare manifests whose servers differ, or one without the field ('server unknown').
+
+**One proxy (RS55, antprox-rs 1.3.0):** machine.py `antprox` is the proxy every run that starts one uses: `--live`, and
+the `--front antprox` experiment (below). Until 2026-12-20 replay runs started `antprox_replay` (the C# release, then
+antprox-rs) with `/REPLAY`; every stored baseline and gate already ran `--testserver replay`, which is now the default
+of `e2e.py run` and `detrun.py` when no server is named. A replay run's older manifest names the proxy it started
+(`antprox`), antreplay (`used`: true) and the recordings set; the new ones say `used`: false.
+
+**`--front antprox[:EXE]` (RS56, an experiment; no gate and no stored baseline uses it; `front.py`).** `e2e.py
+--testserver SCN --front antprox run NAME...` puts antprox 1.3.0's `/NOCLIENT` between the client and the test
+server, to see what the proxy does to a session. e2e starts the test server as always, then
+`antprox /PROFILE:original /NOCLIENT /SERVER:<the server's loopback address> /AUTHPORT:3800 /AUTHHTTP /GPORT:3805
+/MPORT:3801 /NOLINK /LOGDIR:<run>\antprox-logs /BIND:<that address>` (the server's own ports, from its ready file; the
+EXE after the colon, else machine.py `antprox`; `--antprox-arg ARG` adds switches), reads its one line
+`Listening (no client): address=... global=... master=... sector=... front=...` (`front.parse_listening`) and points
+the client's detnet layer at it: `DETNET_SERVER` the address, `DETNET_GLOBAL_PORT` antprox's `global=`,
+`DETNET_MASTER_PORT` its `master=`. `DETNET_AUTH_PORT` stays the test server's (the account login goes to it
+directly) and so does the network gate's `DETNET_CONTROL_PORT` (antprox never sees it); the sector comes by antprox's
+rewritten redirect. e2e launches the client itself, as with `--testserver`. antprox's console is `antprox.out` in the
+run folder, its logs `antprox-logs\`; e2e's `antprox` event source stays the test server's `testserver.log` (what the
+server received from antprox and sent to it). antprox is ended by its PID with the session.
+
+**A `--front` run is labelled everywhere, and is never a gate result.** e2e writes `front: {exe, sha256, listening}`
+into its `--manifest` and every `result-NAME.json` (and `server: {mode, scenario}` into the manifest, for every run).
+`detrun.py` takes it only as its own `--front antprox[:EXE] --experiment` (either alone, or `--front` among the
+`--e2e-arg` / `--` switches, is refused; it goes to every run of the batch, so `--retail 0 --ours 2` for the two-run
+experiment) and its RES line says `RES EXPERIMENT ...` (the counts and the exit code are the batch's own).
+`baseline.py verify` (`--run`, `--exact`) and `compare-runs` print `FRONT: antprox <sha8>` for a run that has the
+record; `verify --exact` ends with `RES EXPERIMENT <same>/<total> exit=<0 if everything matched, else 1> ...
+front=antprox-<sha8>`, never PASS or FAIL. `baseline.py capture` refuses such a run (never stored). Tests:
+`test_front.py`, `test_baseline.py` SplitAtGlobalConnect, `test_resline.py`. The test server's own
+rule, that its game sockets take connections from one named client only (`client_guard.h`), cannot hold with two
+processes (antprox's upstream sockets, the client's login) connecting to it: with `--front` it is started without
+`--expect-client` and told of no client, so it takes every connection, as in its self-tests (its address is a random
+loopback one of its own). Its exclusive binds of 3800 / 3801 / 3805 / 3500 do not block antprox: its listeners are
+OS-picked ports on the same address (checked 2026-12-20 with antprox-rs-1.3.0-c160b0b against a standalone test
+server). Only with `--testserver` and `run` (not `--live`). Tests: `tools/harness/test_front.py`.
 
 ## Audio log (`mss32log.c`, `audiolog.py`; test-plan C2)
 
