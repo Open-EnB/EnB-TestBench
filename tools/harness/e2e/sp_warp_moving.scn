@@ -1,0 +1,102 @@
+# Space (live server): warps from motion. Elanor logs in at rest in Jupiter (_login_space). Five warps, each to a
+# far nav point (W, the target panel's >> twice, as sp_flight / sp_warp: Jupiter Path the First is too close, the
+# second step on is Nav Group Shrine, 54.95k), the ship moving when Q is pressed; the packet the client sends (WARP)
+# and what the server does with the ship moving (WARP_INDEX when it drops out, about 19 s later) is compared with
+# retail's. The target is set at rest, then the ship set in motion, then Q:
+# 1. cruise: A held n = 2 s (sp_flight's A: 3 s gave 1425 units, so 2 s is a steady mid speed, below the top speed
+#    the gadget reaches), Q with A still down, then A released;
+# 2. full: the thrust gadget (640,878) clicked and left on for 8 s (the top speed; CALIBRATE on retail: sp_flight's
+#    3 s gave 1041 units), Q;
+# 3. the gadget's start click (640,878) then Q 0.3 s after it (within about 0.5 s), the ship barely under way;
+# 4. the gadget's stop click: thrust up for 3 s, then the stop click and Q 0.3 s after it, the ship at the speed it
+#    had and not yet slowed;
+# 5. the same as 1 (cruise), the closing repeat: a warp's own state (the speed the ship leaves it with) may carry.
+# After each warp drops out the next is set up: the ship is at the next nav point's neighbourhood, so W then >>
+# twice again (CALIBRATE on retail: which nav point W and >> reach from each landing, and that the warp's target is
+# still far enough; the warps may need other >> counts), and the thrust the warp left, if any, is stopped by the
+# gadget (CALIBRATE: whether the gadget is still on after a warp; a click would then turn it off, one more would
+# reverse it).
+# Calibrated: none yet, a draft for the retail run. Thresholds are sp_flight's (run 095049: the warp 49928).
+# Run: e2e.py --live --retail --db-snapshot 7 --instance warpm run sp_warp_moving (it moves Elanor; the snapshot puts
+# her back).
+name: space warps from motion: cruise, full thrust, Q at a thrust start and stop
+timeout: 900
+include _login_space
+# 1. cruise: A held 2 s
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+keydown 0x41
+alive 2
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+keyup 0x41
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# 2. full thrust: the gadget on until top speed
+# CALIBRATE on retail: the landing's W and >> (the nav point reached, its distance), and whether the gadget is still on
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+alive 8   # CALIBRATE on retail: the time to top speed
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# 3. Q right after the gadget's start click
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+click 640,878
+alive 0.3   # CALIBRATE on retail: the gap that still is 'within 0.5 s' of the click
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# 4. Q right after the gadget's stop click
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+alive 3
+click 640,878
+alive 0.3
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# 5. cruise again
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+keydown 0x41
+alive 2
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+keyup 0x41
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+expect-no CRASH

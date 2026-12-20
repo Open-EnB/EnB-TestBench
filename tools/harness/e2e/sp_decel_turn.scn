@@ -1,0 +1,64 @@
+# Space (live server): steering while the ship slows down. Elanor logs in at rest in Jupiter (_login_space). Two
+# variants, each: thrust up, stop the thrust (the ship coasts down), and steer through the coast and for a while
+# after the ship is at rest, so the decay's pose (and the packets: MOVE, TURN, TILT) is compared with retail's.
+# - Variant 1 (the gadget): the thrust gadget's upper half (640,878) forward for 3 s (sp_flight's manoeuvre: 1041
+#   units), then its stop click (the second click).
+# - Variant 2 (A released): A held for 1.5 s (a lower speed than variant 1's, so the decay starts from another
+#   speed), then released: thrust off, the ship coasts to a stop.
+# - The steering, from the stop click or the release on, in this order (hold VK for S, the arrow keys as in sp_flight;
+#   0x25 Turn Left, 0x26 Tilt Up): yaw left, pitch up, yaw and pitch together (0x27 Turn Right held with 0x28
+#   Tilt Down kept down around it), then one rdrag (nose to the left, 240,512). That is 1.5 + 1.5 + 1.5 + 2 = 6.5 s of
+#   steering: the coast of sp_flight (alive 4 after the stop click; the camera is still within 3 s) plus about 2 s
+#   at rest. CALIBRATE on retail: the coast's length from the gadget and from A, to set the steering's total.
+# - expect-pose checks the net yaw and pitch (angles, whatever the speed); the first of each variant the thrust.
+# Calibrated: none yet, a draft for the retail run. Thresholds are sp_flight's (run 093925 / 095049) where the
+# manoeuvre is the same.
+# Run: e2e.py --live --retail --db-snapshot 7 --instance decel run sp_decel_turn (it moves Elanor; the snapshot puts
+# her back).
+name: space flight: steering while the ship slows down (stop click, released A)
+timeout: 420
+include _login_space
+# variant 1: the gadget forward, then its stop click
+pose-mark
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+alive 3
+expect-pose forward 300
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+hold 0x25 for 1.5
+expect-event antprox 'received TURN\b' within 5
+hold 0x26 for 1.5
+expect-event antprox 'received TILT\b' within 5
+keydown 0x28
+hold 0x27 for 1.5
+keyup 0x28
+expect-event antprox 'received TILT\b' within 5
+rdrag 240,512 for 2   # CALIBRATE on retail: the steering's total against the coast's length
+expect-event antprox 'received TURN\b' within 5
+# the nose went left and up through the coast (the combined step turned right and down, less than the two before)
+expect-pose left 10
+expect-pose up 10
+# at rest again before the next variant
+alive 3   # CALIBRATE on retail: the coast's end
+# variant 2: A held 1.5 s, released
+pose-mark
+keydown 0x41
+alive 1.5
+keyup 0x41
+expect-event antprox 'received MOVE\b' within 5
+expect-pose forward 100   # CALIBRATE on retail: A for 1.5 s, not measured (3 s gave 1425)
+hold 0x25 for 1.5
+expect-event antprox 'received TURN\b' within 5
+hold 0x26 for 1.5
+expect-event antprox 'received TILT\b' within 5
+keydown 0x28
+hold 0x27 for 1.5
+keyup 0x28
+expect-event antprox 'received TILT\b' within 5
+rdrag 240,512 for 2   # CALIBRATE on retail: the steering's total against the coast's length
+expect-event antprox 'received TURN\b' within 5
+expect-pose left 10
+expect-pose up 10
+alive 3
+expect-no CRASH

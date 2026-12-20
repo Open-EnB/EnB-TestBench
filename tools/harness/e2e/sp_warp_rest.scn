@@ -1,0 +1,28 @@
+# Space (live server): a warp from rest, the control for sp_warp_moving. Elanor logs in at rest in Jupiter
+# (_login_space); W targets the nearest nav point (Jupiter Path the First, 1.35k: too close to warp to, see
+# sp_flight), the target panel's >> (1248,987) steps to the next one twice (Nav Group Shrine, 54.95k), and Q warps:
+# WARP, then the server's WARP_INDEX when the ship drops out, about 19 s later, some 50k on. Same steps and values
+# as sp_flight's end (run 095049: the warp 49928).
+# Run: e2e.py --live --retail --db-snapshot 7 --instance warp run sp_warp_rest (it moves Elanor; the snapshot puts
+# her back).
+name: space warp from rest (control for the warps from motion)
+timeout: 300
+include _login_space
+pose-mark
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+shot nav_target
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+alive 3
+shot warping_3s
+alive 5
+shot warping_8s
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+shot warped
+expect-no CRASH
