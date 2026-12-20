@@ -105,6 +105,7 @@ select.delete      640 968 @AvatarSelectionInterface/FE12A.DELETE  # 'Delete' un
 delete.yes         486 540 @DialogBoxInterface/TSI20A#2  # 'Confirm deletion of the character?' Yes
 delete.no          810 540   # the same box's No
 dialog.ok          636 572 @DialogBoxInterface/TSI20A  # an OK box's button (the box TSI16A over it), e.g. a refused name's GLOBAL_ERROR text (ui_charname)
+dialog.ok_short    640 537 @DialogBoxInterface/TSI20A  # the same OK box's button when its text is one line (EnB-Next's client: the box sizes to its text; measured 2026-12-20 on b3-83a8804e8's AUTH-01 'not accepted' and 'Account suspended' boxes, button y 518-556)
 login.account      656 952 @LoginInterface/FE01A.BUTTON_REGISTRA  # the login screen's 'Account Management'
 create.previous    240 950   # every creation page's 'Previous' (the profession page's goes back to character select)
 create.next        1060 950  # every creation page's 'Next' (FE_CLASS00.CONFIRM, FE_AVATAR00.CONFIRM, FA_SHIP03.CONFIRM); on the name page

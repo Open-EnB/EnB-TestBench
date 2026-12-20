@@ -1,7 +1,9 @@
 name: AUTH-01 driven: the sign-in answers Valid=FALSE with Code=3 and Message=Account suspended (auth_valid_false_code): the box, then the login screen again
 # test-plan AUTH-01, gate G3. EnB-Next's transitional client under its test profile (ENB_NET_PROFILE=test), against the test
 # server's fault answer auth_valid_false_code.ini (docs/test-server.md section 4). Rejected with a message: the box shows the server's Message (sanitized), here auth_valid_false_code.ini's "Account suspended".
-# The text is what the proxy logs for the box (d3d8shot.log: 'MessageBoxA("CAPTION", "TEXT", type 0xT) from MODULE: not shown
+# The text is the client's own messages.log line 'EATicket failure: TEXT' (tsk_login.cpp; calibrated 2026-12-20 on
+# b3-83a8804e8: EnB-Next's client shows the error in its own login UI, not a MessageBox, so the proxy's box hook sees nothing).
+# Was: what the proxy logs for the box (d3d8shot.log: 'MessageBoxA("CAPTION", "TEXT", type 0xT) from MODULE: not shown
 # (D69), IDOK returned', contract C-PRC-4); the box is never shown. After it the login screen must accept another attempt:
 # the same login click is made again and the sign-in goes out again.
 # Run by the coordinator, one scenario a client session (--det for the frame-exact form, --exe for the build under test):
@@ -15,11 +17,15 @@ click gadget login.ok
 # the request reaches the server
 wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
 # the client's reaction: rejected with the server's message
-wait-event proxy 'MessageBox\w*\("[^"]*", "Account suspended", type' within 90
+wait-event msg 'EATicket failure: Account suspended' within 90
 wait-quiet proxy 1.0 within 30
 expect-no CRASH
 shot auth_valid_false_code_box
 # the login screen is back and takes input: the same sign-in again
+# dismiss the in-game message box (tsk_login.cpp Show_Message(text, "OK_SMALL") deactivates the form until its OK;
+# EnB-Next 2026-12-20) before the form takes the second login
+click gadget dialog.ok_short
+wait-quiet proxy 0.5 within 10
 click gadget login.ok
 wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
 # (a second Valid=FALSE answer is RejectedTwice's: only the request is asserted here)
