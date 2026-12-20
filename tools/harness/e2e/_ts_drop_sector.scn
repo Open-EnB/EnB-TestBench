@@ -1,0 +1,19 @@
+name: AUTH-02 a dropped sector connection: a new login task signs in again (account and password held in memory)
+# AUTH-02, the sector connection. The server (drop_sector_login.ini: [Drop] Connection=sector, Opcode=2, When=before) closes
+# the sector connection on the client's first LOGIN without answering it (the loading screen). Expected, as retail does it
+# and EnB-Next's client unchanged: a dropped sector connection starts a new login task (retail LoginTaskClass(1)) with the
+# account name and password kept in memory: a second sign-in and global connection (global#2) and avatar list.
+# Run it with the test server scenario drop_sector_login (e2e's --testserver) against the client the checks are for.
+#
+# Not in any default set (a `_` probe, run only when named; baseline.py's DET_SERVERS does not list it). The assertions are
+# the test server's log lines and the client's observable behaviour only, to be calibrated on retail by the coordinator.
+timeout: 300
+include _login_ts
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'master#1 <- MASTER_JOIN' within 60
+wait-event antprox 'sector#1 -- drop: closed by the server at client message 1st LOGIN' within 60
+wait-event antprox 'global#2 -> GLOBAL_AVATAR_LIST' within 90
+wait-quiet proxy 1.0 within 40
+shot after_sector_drop

@@ -394,14 +394,15 @@ class DropScenarioTest(unittest.TestCase):
 
     def test_the_scenarios_are_there(self):
         for name in ('drop_global', 'drop_global_refuse', 'drop_global_silent', 'drop_master', 'drop_sector',
-                     'drop_sector_refuse', 'drop_sector_silent'):
+                     'drop_sector_refuse', 'drop_sector_silent', 'drop_global_connect', 'drop_master_join', 'drop_sector_login'):
             with open(os.path.join(self.testserver.HERE, 'scenarios', name + '.ini'), encoding='utf-8') as f:
                 text = f.read()
             self.assertIn('[Drop]', text, name)
             self.assertIn(f'Name={name}', text, name)
 
     def test_bad_drop_sections_do_not_start(self):
-        for drop, why in (('Connection=lkey\nOpcode=2\n', 'Drop.Connection'),
+        for drop, why in (('Connection=sector\nOpcode=2\nWhen=during\n', 'Drop.When'),
+                          ('Connection=lkey\nOpcode=2\n', 'Drop.Connection'),
                           ('Connection=sector\nOpcode=LOGIN\n', 'Drop.Opcode'),
                           ('Connection=sector\nOpcode=70000\n', 'Drop.Opcode'),
                           ('Connection=sector\nOpcode=2\nCount=0\n', 'Drop.Count'),
@@ -412,7 +413,7 @@ class DropScenarioTest(unittest.TestCase):
             self.assertIn(why, out, drop)
 
     def test_global_drop_and_reconnect(self):
-        for mode in ('global', 'global_refuse', 'global_silent'):
+        for mode in ('global', 'global_refuse', 'global_silent', 'global_connect'):
             rc, _ = self.testserver.selftest_once('drop_' + mode, python=True, drop=mode)
             self.assertEqual(rc, 0, mode)
 

@@ -1,0 +1,21 @@
+name: AUTH-02 a dropped master connection: a new login task signs in again (account and password held in memory)
+# AUTH-02, the master connection. The server (drop_master_join.ini: [Drop] Connection=master, Opcode=53, When=before) closes
+# the master connection on the client's first MASTER_JOIN without sending CLIENT_REDIRECT. Expected, as retail does it and
+# EnB-Next's client unchanged: a dropped master connection starts a new login task (retail LoginTaskClass(1)) with the account
+# name and password kept in memory: a second sign-in and global connection (global#2) and avatar list, with no typing.
+# Run it with the test server scenario drop_master_join (e2e's --testserver) against the client the checks are for.
+#
+# Not in any default set (a `_` probe, run only when named; baseline.py's DET_SERVERS does not list it). The assertions are
+# the test server's log lines and the client's observable behaviour only, to be calibrated on retail by the coordinator.
+timeout: 300
+include _login_ts
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+# character select takes no input while its opening plays: Enter again until the client asks for the ticket
+click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'master#1 <- MASTER_JOIN' within 60
+wait-event antprox 'master#1 -- drop: closed by the server at client message 1st MASTER_JOIN' within 30
+# the new login task, with nothing typed: a second global connection signs in and gets the avatar list again
+wait-event antprox 'global#2 -> GLOBAL_AVATAR_LIST' within 90
+wait-quiet proxy 1.0 within 40
+shot after_master_drop

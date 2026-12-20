@@ -264,7 +264,7 @@ void CordService::pump() {
 void CordService::drop(CordPeer &peer, bool silent, bool reconnect, const std::string &why) {
     dropped_ = true;
     refuse_new_ = !reconnect;
-    log_.event(peer.name_, std::string("drop: ") + (silent ? "silent from now on" : "closed by the server") + " after " + why);
+    log_.event(peer.name_, std::string("drop: ") + (silent ? "silent from now on" : "closed by the server") + " " + why);
     if (silent) {
         peer.silent = true;
     } else {

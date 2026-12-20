@@ -24,6 +24,7 @@ struct DropSpec {
     std::uint16_t opcode = 0;  // the client's message that counts
     int count = 1;             // the Nth such message, counted over the run on that kind of connection
     bool reconnect = true;     // whether a new connection of that kind is served afterwards (else refused)
+    bool before = false;       // When=before: the message is logged and not answered, then the drop (default after)
     bool silent = false;       // How=silent: the server stops answering and keeps the connection; else it closes it
 };
 

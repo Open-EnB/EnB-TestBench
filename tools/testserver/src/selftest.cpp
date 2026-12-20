@@ -264,14 +264,26 @@ void drop_checks(const std::string &mode, const std::string &log_path, const enb
     const auto master_port = static_cast<std::uint16_t>(std::stoi(g_ready["master_port"]));
     const bool silent = mode == "sector_silent";
     const bool refuse = mode == "sector_refuse";
+    const bool before = mode == "master_join" || mode == "sector_login"; // When=before: the message is not answered
+    const bool is_master = mode.rfind("master", 0) == 0;
     CordClient master(master_port, 0x1234, 0x1111222233334444ull);
     run_until([&] { master.step(); }, [&] { return master.conn->state() == enb::CordState::open; }, "the master's handshake");
     master.send(enb::MasterJoinPacket{character});
-    run_until([&] { master.step(); }, [&] { return master.has(enb::PacketOpcode::client_redirect); }, "CLIENT_REDIRECT");
-    if (mode == "master") {
-        ok("master: CLIENT_REDIRECT answered before the drop");
+    if (mode == "master_join") {
         run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close by the server");
-        ok("master: closed by the server after the first MASTER_JOIN");
+        if (master.has(enb::PacketOpcode::client_redirect)) {
+            fail("drop (before): MASTER_JOIN was answered");
+        }
+        ok("master: closed by the server on the first MASTER_JOIN, no CLIENT_REDIRECT");
+    } else {
+        run_until([&] { master.step(); }, [&] { return master.has(enb::PacketOpcode::client_redirect); }, "CLIENT_REDIRECT");
+    }
+    if (is_master) {
+        if (!before) {
+            ok("master: CLIENT_REDIRECT answered before the drop");
+            run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close by the server");
+            ok("master: closed by the server after the first MASTER_JOIN");
+        }
         CordClient again(master_port, 0x1235, 0x1111222233334445ull);
         run_until([&] { again.step(); }, [&] { return again.conn->state() == enb::CordState::open; }, "the master's reconnect handshake");
         again.send(enb::MasterJoinPacket{character});
@@ -335,7 +347,7 @@ void drop_checks(const std::string &mode, const std::string &log_path, const enb
             sector.conn->close();
         }
     }
-    const std::string kind = mode == "master" ? "master#1" : "sector#1";
+    const std::string kind = is_master ? "master#1" : "sector#1";
     if (count_lines(log_path, " " + kind + " ") == 0 || count_lines(log_path, " -- drop: ") != 1) {
         fail("the log has not exactly one drop line");
     }

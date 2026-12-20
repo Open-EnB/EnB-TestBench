@@ -1,0 +1,25 @@
+name: AUTH-02 a dropped global connection: the client's own handling (expected: it quits the game)
+# AUTH-02, the global connection. The server (drop_global_connect.ini: [Drop] Connection=global, Opcode=109, When=before)
+# closes the global connection on the client's first GLOBAL_CONNECT without answering it, i.e. just after the sign-in. Expected,
+# as retail does it and EnB-Next's client unchanged: a lost global connection quits the game; the client does not sign in again.
+# Run it with the test server scenario drop_global_connect (e2e's --testserver) against the client the checks are for.
+#
+# Not in any default set (a `_` probe, run only when named; baseline.py's DET_SERVERS does not list it). The assertions are
+# the test server's log lines and the client's observable behaviour only, to be calibrated on retail by the coordinator.
+# The client's exit is not a step here (e2e has no expect-exit step, and a wait after it fails with 'the client exited'),
+# so the last wait is the server's log of the client's end of the connection: the scenario ends at it, and the exit code
+# is in e2e.log.
+timeout: 300
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+click gadget login.username
+text tester
+click gadget login.password
+text secret
+# the connection must never be served again: no second global connection (a second sign-in) from here on
+expect-no antprox 'global#2'
+click gadget login.ok
+wait-event antprox 'global#1 -- drop: closed by the server at client message 1st GLOBAL_CONNECT' within 60
+wait-event antprox 'global#1 -- closed by the client' within 30

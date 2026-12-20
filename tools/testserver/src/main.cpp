@@ -323,14 +323,20 @@ public:
             sector_.set_prefix("Sector connection #");
         }
         master_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
-            handle_master(peer, op, payload);
-            if (drop_due("master", op)) {
+            const bool due = drop_due("master", op);
+            if (!(due && scenario_.drop.before)) {
+                handle_master(peer, op, payload);
+            }
+            if (due) {
                 master_.drop(peer, scenario_.drop.silent, scenario_.drop.reconnect, drop_what(op));
             }
         };
         sector_.on_packet = [this](CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
-            handle_sector(peer, op, payload);
-            if (drop_due("sector", op)) {
+            const bool due = drop_due("sector", op);
+            if (!(due && scenario_.drop.before)) {
+                handle_sector(peer, op, payload);
+            }
+            if (due) {
                 sector_.drop(peer, scenario_.drop.silent, scenario_.drop.reconnect, drop_what(op));
             }
         };
@@ -988,12 +994,15 @@ private:
         }
         while (auto frame = g.tcp->read_frame()) {
             log_.message(g.name_, "<-", log_.label(frame->opcode, frame->payload.size()), frame->payload);
-            if (global_recorded_) {
-                handle_global_recorded(g, *frame);
-            } else {
-                handle_global(g, *frame);
+            const bool due = drop_due("global", frame->opcode);
+            if (!(due && scenario_.drop.before)) {
+                if (global_recorded_) {
+                    handle_global_recorded(g, *frame);
+                } else {
+                    handle_global(g, *frame);
+                }
             }
-            if (drop_due("global", frame->opcode)) {
+            if (due) {
                 drop_global(g, drop_what(frame->opcode));
                 return;
             }
@@ -1016,9 +1025,10 @@ private:
 
     [[nodiscard]] std::string drop_what(std::uint16_t opcode) const {
         const int n = scenario_.drop.count;
-        return "client message " + std::to_string(n) + (n % 100 >= 11 && n % 100 <= 13 ? "th"
+        return std::string(scenario_.drop.before ? "at" : "after") + " client message " + std::to_string(n) + (n % 100 >= 11 && n % 100 <= 13 ? "th"
                                                        : n % 10 == 1 ? "st" : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th") +
-               " " + opcode_name(opcode) + " (0x" + hex_opcode(opcode) + ")";
+               " " + opcode_name(opcode) + " (0x" + hex_opcode(opcode) + ")" +
+               (scenario_.drop.before ? ", not answered" : "");
     }
 
     static std::string hex_opcode(std::uint16_t opcode) {
@@ -1029,7 +1039,7 @@ private:
 
     void drop_global(GlobalConnection &g, const std::string &why) {
         log_.event(g.name_, std::string("drop: ") + (scenario_.drop.silent ? "silent from now on" : "closed by the server") +
-                                " after " + why);
+                                " " + why);
         if (scenario_.drop.silent) {
             g.silent_ = true;
             return;

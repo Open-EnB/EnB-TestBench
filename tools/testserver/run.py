@@ -416,10 +416,10 @@ def datagram_file_check(out, want, label):
 
 
 def drop_selftest():
-    """AUTH-02, master and sector: each drop scenario (drop_master, drop_sector, drop_sector_refuse, drop_sector_silent)
+    """AUTH-02, master and sector: each drop scenario (drop_master, drop_master_join, drop_sector, drop_sector_refuse, drop_sector_silent, drop_sector_login)
     played twice by testserver_selftest --drop in lock-step; the two server logs compared with their time column."""
     rc = 0
-    for mode in ('master', 'sector', 'sector_refuse', 'sector_silent'):
+    for mode in ('master', 'master_join', 'sector', 'sector_refuse', 'sector_silent', 'sector_login'):
         outs = []
         for _ in range(2):
             r, out = selftest_once('drop_' + mode, cpp_drop=mode)
@@ -456,7 +456,7 @@ def cmd_selftest(a):
             rc2, _ = selftest_once('auth_' + answer, python=True, auth=answer)
             rc = rc or rc2
         # AUTH-02: the global connection dropped after a message, then the reconnect (scenarios drop_global*.ini)
-        for mode in ('global', 'global_refuse', 'global_silent'):
+        for mode in ('global', 'global_refuse', 'global_silent', 'global_connect'):
             rc2, _ = selftest_once('drop_' + mode, python=True, drop=mode)
             rc = rc or rc2
         return rc or oversize_serverinfo_check() or refuse_port_taken_check()

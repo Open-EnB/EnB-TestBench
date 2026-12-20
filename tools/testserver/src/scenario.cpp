@@ -198,7 +198,7 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.auth_location = ini.get_string("AuthLogin", "Location", s.auth_location);
     s.raw_auth_request = ini.get_int("Log", "RawAuthRequest", 0) != 0;
     // [Drop] (AUTH-02): Connection=global|master|sector, Opcode=<the client's opcode, a number>, Count=<N, default 1>,
-    // Reconnect=<1 default: a new connection is served; 0: refused>, How=close|silent
+    // Reconnect=<1 default: a new connection is served; 0: refused>, How=close|silent, When=after|before
     if (ini.has_entry("Drop", "Connection") || ini.has_entry("Drop", "Opcode")) {
         auto &d = s.drop;
         d.set = true;
@@ -238,6 +238,15 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             return std::nullopt;
         }
         d.silent = how == "silent";
+        auto when = ini.get_string("Drop", "When", "after");
+        for (auto &c : when) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (when != "after" && when != "before") {
+            error = "Drop.When: \"" + when + "\" is not after or before";
+            return std::nullopt;
+        }
+        d.before = when == "before";
     }
     std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
     for (const auto &[k, v] : s.server_info) {
