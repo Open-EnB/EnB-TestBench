@@ -83,6 +83,40 @@ class Resolution(unittest.TestCase):
         self.assertEqual(machine.resolve('antreplay', env)[0], r'Z:\r.exe')
         self.assertNotIn('antprox_live', machine.KEYS)
 
+    def test_n7trace_in_the_store(self):
+        store = os.path.join(self.tmp.name, 'store')
+        env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store}
+        self.assertEqual(machine.resolve('n7trace', env),
+                         (os.path.join(store, 'tools', 'n7trace', 'n7trace.exe'), 'default'))
+        env['N7TRACE'] = r'Z:\n7trace.exe'
+        self.assertEqual(machine.resolve('n7trace', env), (r'Z:\n7trace.exe', 'env N7TRACE'))
+
+    def test_antreplay_fallback_ignores_a_missing_antprox_dir(self):
+        store = os.path.join(self.tmp.name, 'store')
+        env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store,
+               'ENB_ANTPROX_DIR': os.path.join(self.tmp.name, 'no-such-dir')}
+        v, src = machine.resolve('antreplay', env)
+        self.assertEqual(v, os.path.join(store, 'tools', 'antprox', 'antreplay.exe'))
+        self.assertIn('fallback', src)
+
+    def test_antreplay_fallback_is_the_store_and_captures_is_retired(self):
+        store = os.path.join(self.tmp.name, 'store')         # no tools/antprox folder in it
+        env = {'ENB_MACHINE': self.cfg, 'ENB_BASELINES': store}
+        v, src = machine.resolve('antreplay', env)
+        self.assertEqual(v, os.path.join(store, 'tools', 'antprox', 'antreplay.exe'))
+        self.assertIn('fallback', src)
+        self.assertEqual(machine.defaults()['antreplay'],
+                         os.path.join(machine.base(), 'baselines-det', 'tools', 'antprox', 'antreplay.exe'))
+        self.assertNotIn('captures', machine.KEYS)
+        self.assertNotIn('captures', machine.defaults())
+        with open(self.cfg, 'w', encoding='utf-8') as f:     # an old machine.json that still names it loads
+            json.dump({'captures': r'Q:\old', 'label': 'box'}, f)
+        self.assertEqual(machine.resolve('label', env)[0], 'box')
+        with open(self.cfg, 'w', encoding='utf-8') as f:
+            json.dump({'bogus': 1}, f)
+        with self.assertRaises(SystemExit):
+            machine.resolve('label', env)
+
     def test_clientrun_passes_replayexe_only_when_not_beside(self):
         try:
             import clientrun
@@ -1381,6 +1415,31 @@ class Inputs(unittest.TestCase):
         rc, out = self.run_main('verify')
         self.assertEqual(rc, 0, out)
         self.assertIn('inputs/captures: 2 files', out)
+
+    def test_positions_set_keeps_its_fields(self):
+        fields = {'recorded': '2026-11-16 12:55', 'proxy': 'C# antprox 1.0.0.0', 'mode': '/POSITIONS:both',
+                  'holds': "the proxy's session log"}
+        write(os.path.join(self.top, 'positions', 'flight.log'), b'log')
+        write(os.path.join(self.top, 'positions', 'flight.positions.jsonl'), b'{}')
+        self.run_main('inputs', '--write')
+        base = baseline.read_json(os.path.join(self.store, baseline.INPUTS_MANIFEST))
+        self.assertNotIn('recorded', base['files']['positions/flight.log'])    # nothing to keep yet
+        self.assertEqual(base['sets']['positions']['files'], 2)
+        self.assertEqual(base['sets']['positions']['sha256'],
+                         baseline.folder_set_hash(os.path.join(self.top, 'positions')))
+        base['files']['positions/flight.log'].update(fields)
+        base['files']['captures/ea/alex3.json']['recorded'] = 'not kept: not a positions file'
+        baseline.write_json(os.path.join(self.store, baseline.INPUTS_MANIFEST), base)
+        rc, out = self.run_main('inputs', '--write')
+        self.assertEqual(rc, 0, out)
+        man = baseline.read_json(os.path.join(self.store, baseline.INPUTS_MANIFEST))
+        self.assertEqual({k: man['files']['positions/flight.log'][k] for k in fields}, fields)
+        self.assertNotIn('recorded', man['files']['positions/flight.positions.jsonl'])
+        self.assertNotIn('recorded', man['files']['captures/ea/alex3.json'])    # other sets: unchanged output
+        write(os.path.join(self.top, 'positions', 'flight.log'), b'changed')
+        rc, out = self.run_main('verify')
+        self.assertEqual(rc, 1)
+        self.assertIn('flight.log: SHA-256 differs', out)
 
     def test_changed_missing_and_extra_inputs_fail_verify(self):
         self.run_main('inputs', '--write')

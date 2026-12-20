@@ -9,7 +9,7 @@ echo the client's own LOGIN time; the recorded server clock kept, so every recor
 
     python tools/testserver/world_from_trace.py TRACE.jsonl|CAPTURE.pcapng --channel CHANNEL --out FILE
 
-A capture is decoded first with AntaresProxy's n7trace (N7TRACE, else the build under C:\\EnBDevelopment\\AntaresProxy);
+A capture is decoded first with the store's n7trace (machine.py n7trace, <baselines>/tools/n7trace/n7trace.exe; N7TRACE overrides);
 the decoded trace is kept beside FILE. The world files hold recorded game data: they stay under .work/, not in git.
 Karen's Jupiter entry: --channel "proxy:61469#9" from the store's inputs/captures/session_2026-10-21_111654.pcapng.
 """
@@ -19,8 +19,14 @@ import os
 import subprocess
 import sys
 
-N7TRACE = os.environ.get('N7TRACE') or (r'C:\EnBDevelopment\AntaresProxy\src\Harness\Net7Trace.Cli\bin\Debug\net10.0'
-                                        r'\n7trace.exe')
+HARNESS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'harness')
+
+
+def n7trace_exe():
+    """machine.py n7trace: the store's tools/n7trace/n7trace.exe unless N7TRACE or machine.json names another."""
+    sys.path.insert(0, HARNESS)
+    import machine
+    return machine.get('n7trace')
 DIRS = {'ProxyToClient': 's>c', 'ServerToClient': 's>c', 'ClientToProxy': 'c>s', 'ClientToServer': 'c>s'}
 
 
@@ -34,7 +40,7 @@ def main():
     trace = a.source
     if trace.lower().endswith('.pcapng'):
         trace = os.path.splitext(os.path.abspath(a.out))[0] + '.trace.jsonl'
-        r = subprocess.run([N7TRACE, 'decode', a.source, '--out', trace], capture_output=True, text=True)
+        r = subprocess.run([n7trace_exe(), 'decode', a.source, '--out', trace], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f'n7trace decode failed: {r.stdout[-2000:]}{r.stderr[-2000:]}')
     n = 0
