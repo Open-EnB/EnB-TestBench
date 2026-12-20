@@ -3338,6 +3338,27 @@ class SplitAtGlobalConnect(unittest.TestCase):
             self.assertEqual(rc, 1, (name, out))
             self.assertIn('scn: DIFF packets', out)
 
+    def test_a_duplicate_line_number_with_an_auth_line_is_not_comparable(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        mine = self.session(self.tmp.name, 'dup', self.OLD, self.LREF)
+        for name in ('testserver.log', 'events.log'):
+            path = os.path.join(mine, name)
+            with open(path, encoding='utf-8') as f:
+                text = f.read()
+            last = text.rstrip('\n').split('\n')[-1]
+            num = int(last.split('#', 1)[1].split()[0])
+            dup = f't=2000 #{num + 1} auth#2 <- GET /AuthLogin user=a'
+            dup2 = f't=2100 #{num + 1} sector#1 -> LOGIN_BAD (0x0001) 4 bytes | 00000000'
+            if name == 'events.log':
+                dup, dup2 = f'  1.00 antprox {dup}', f'  1.00 antprox {dup2}'
+            with open(path, 'a', encoding='utf-8', newline='\n') as f:
+                f.write(dup + '\n' + dup2 + '\n')
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('NOT COMPARABLE', out)
+        self.assertIn('duplicate line number #', out)
+        self.assertNotIn('SAME', out)
+
     def test_a_line_that_only_mentions_auth_is_judged(self):
         self.stored('20261219-000001', self.OLD, self.LREF)
         for text in ('sector#1 -> auth#1 <- GET /AuthLogin user=a (0x0001) 4 bytes | 00000000',

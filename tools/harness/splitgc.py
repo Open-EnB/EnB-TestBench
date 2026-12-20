@@ -149,13 +149,22 @@ def auth_line(text):
 
 
 def auth_numbers(folder):
-    """{#N} of the server log's auth-connection lines of a session folder (empty for no log)."""
-    out = set()
+    """(numbers, why): {#N} of the server log's auth-connection lines of a session folder (empty for no log). A `#N` on more
+    than one line of the log, one of them an auth line, is ambiguous (the messages are looked up by number): (None, why),
+    NOT COMPARABLE; a number that is not unique is never exempted."""
+    seen, auth = {}, set()
     for line in server_lines(folder) or []:
         m = _LINE.match(line)
-        if m and auth_line(m.group(3)):
-            out.add(int(m.group(2)))
-    return out
+        if not m:
+            continue
+        n = int(m.group(2))
+        seen[n] = seen.get(n, 0) + 1
+        if auth_line(m.group(3)):
+            auth.add(n)
+    for n in sorted(auth):
+        if seen[n] > 1:
+            return None, f'has duplicate line number #{n} in testserver.log (an auth line shares it)'
+    return auth, None
 
 
 def auth_after(folder, point):

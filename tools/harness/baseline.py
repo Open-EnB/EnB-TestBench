@@ -4173,6 +4173,7 @@ class SplitRuns:
 
     def auth(self, folder):
         """The line numbers of the folder's auth-connection lines (listed wherever they fall, splitgc.py)."""
+        """(numbers, why): see splitgc.auth_numbers."""
         if folder not in self.http:
             self.http[folder] = splitgc.auth_numbers(folder)
         return self.http[folder]
@@ -4225,12 +4226,15 @@ def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
             return None, None, f'{side} {why}'
         if run['packets_2way'] is None:
             return None, None, f'{side} has no events.log (its messages cannot be cut)'
+        auth, why = sp.auth(folder)
+        if auth is None:
+            return None, None, f'{side} {why}'
         folders.append(folder)
         points.append(point)
     cut = []
     for run, folder, point in zip((mine, other), folders, points):
         post = splitgc.post_items(sp.numbered(folder).get(name, []) if run['packets_2way'] else [], point,
-                                  sp.auth(folder))
+                                  sp.auth(folder)[0])
         cut.append(dict(run, packets_2way=post, split_frame=point.frame))
     return cut[0], cut[1], list(zip(folders, points))
 
