@@ -412,11 +412,12 @@ def cmd_selftest(a):
             datagram_file_check(out_on, True, 'python selftest')
         if not rc:
             import datagrams
-            total, unmatched, bad, _ = datagrams.join(out_on)
+            total, unmatched, bad, _, _ = datagrams.join(out_on)
             print(f'ok   join on the python self-test run: {total} datagram(s), {unmatched} unmatched, {bad} bad')
         return rc or oversize_serverinfo_check()
     if a.playback:
-        return playback_options_selftest()
+        rc = playback_options_selftest()
+        return rc or conv_adv_selftest() or (baseline_check(a.baseline_exe) if a.baseline_exe else 0)
     scenario = a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
     rc1, out1 = selftest_once(scenario)
@@ -438,6 +439,62 @@ def cmd_selftest(a):
         has_ack = any(d[3] == 1 for d in lines)
         print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
         rc = 0 if has_login and has_ack else 1
+    return rc
+
+
+def baseline_check(baseline_exe):
+    """Off = what origin/main's server does: the self-test scenario and the synthetic playback (the options' keys
+    absent) run against baseline_exe (a build of origin/main's tools/testserver, its testserver_selftest.exe beside
+    it) and against this build; every message of both logs, payloads in hex (all the bytes the server reads and
+    writes), must be the same (logcmp --time). 0 when they are."""
+    global EXE
+    mine = EXE
+    rc = 0
+    try:
+        for label, scenario, playback in (('selftest', 'jupiter_karen', False),
+                                          ('playback', make_synthetic_playback_scenario(), True)):
+            outs = []
+            for exe in (baseline_exe, mine):
+                EXE = exe
+                r, out = selftest_once(scenario, playback=playback)
+                if r:
+                    print(f'FAIL: baseline check, {label}: {exe} exit {r}')
+                    return r
+                outs.append(out)
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), outs[0], outs[1], '--time']).returncode
+            print(('ok   ' if r == 0 else 'FAIL: ') + f'baseline check, {label}: the log of {baseline_exe} and of this build')
+            rc = rc or r
+    finally:
+        EXE = mine
+    return rc
+
+
+def conv_adv_selftest():
+    """The live conversation fixture (scenarios/conv_adv.conv: an ADV before the entry's CLIENT_SET_TIME, one after, one
+    after START): with RebaseAdvTime=1 the first goes as recorded, the others are re-based; off: all as recorded."""
+    d = os.path.join(REPO, '.work', 'testserver', 'opts')
+    os.makedirs(d, exist_ok=True)
+    base = open(scenario_path('jupiter_karen'), encoding='utf-8').read().rstrip('\n')
+    rc = 0
+    for mode, key in (('on', 1), ('off', None)):
+        path = os.path.join(d, f'conv_adv_{mode}.ini')
+        text = base + '\n\n[Conversation]\nFile=' + os.path.join(HERE, 'scenarios', 'conv_adv.conv').replace('\\', '/') + '\n'
+        if key is not None:
+            text += f'\n[Replay]\nRebaseAdvTime={key}\n'
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+        out = os.path.join(REPO, '.work', 'testserver', f'selftest-convadv-{mode}')
+        shutil.rmtree(out, ignore_errors=True)
+        server, ready = start_server(out, path, pace='manual')
+        try:
+            exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
+            r = subprocess.run([exe, '--ready', os.path.join(out, 'testserver.ready'), '--conv-adv', mode], timeout=120)
+            if r.returncode == 0:
+                server.wait(10)
+        finally:
+            if server.poll() is None:
+                server.kill()
+        rc = rc or r.returncode
     return rc
 
 
@@ -513,6 +570,7 @@ def main():
     s = sub.add_parser('selftest')
     s.add_argument('--scenario', default='jupiter_karen')
     s.add_argument('--playback', action='store_true', help='run the synthetic playback self-test')
+    s.add_argument('--baseline-exe', help="with --playback: origin/main's testserver.exe: its logs must equal this build's with the options off")
     s.add_argument('--python', action='store_true', help='the Python self-test (login and global server only)')
     r = sub.add_parser('run')
     r.add_argument('--scenario', required=True)

@@ -320,8 +320,8 @@ public:
     [[nodiscard]] bool conversation_global() const { return global_recorded_; }
 
     // [Log] Datagrams=1: datagrams.log beside the server log, one line per client datagram read on the game's UDP
-    // sockets: "t=<virtual ms read> cum=<every game-socket byte read so far, this datagram's included, which is the
-    // N the detnet gate's rows carry> size=<bytes> ack=<0|1> svc=<master|sector> ops=<opcodes in order, or ->".
+    // sockets: "t=<virtual ms read> cum=<every game-socket byte read so far, this datagram's included, and those a short
+    // sync counted lost: the N the detnet gate's rows carry> lost=<the bytes counted lost so far> size=<bytes> ack=<0|1> svc=<master|sector> ops=<opcodes in order, or ->".
     // datagrams.py join RUN adds the send time from detnet_gate.txt.
     void open_datagram_log() {
         std::string path = "datagrams.log";
@@ -339,8 +339,10 @@ public:
             for (const auto op : opcodes) {
                 ops += (ops.empty() ? "" : ",") + std::to_string(op);
             }
-            std::fprintf(dgram_file_, "t=%llu cum=%llu size=%zu ack=%d svc=%s ops=%s\n",
-                         static_cast<unsigned long long>(clock_.now_ms()), static_cast<unsigned long long>(received()),
+            // cum: the bytes read plus those a short sync counted lost (lost_), the basis of the gate's SENT
+            std::fprintf(dgram_file_, "t=%llu cum=%llu lost=%llu size=%zu ack=%d svc=%s ops=%s\n",
+                         static_cast<unsigned long long>(clock_.now_ms()),
+                         static_cast<unsigned long long>(received() + lost_), static_cast<unsigned long long>(lost_),
                          size, ack_only ? 1 : 0, service.c_str(), ops.empty() ? "-" : ops.c_str());
             std::fflush(dgram_file_);
         };

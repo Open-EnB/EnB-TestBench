@@ -242,12 +242,14 @@ struct CordClient {
 int run(int argc, char **argv) {
     std::string ready_path;
     bool playback = false;
+    std::string conv_adv; // --conv-adv on|off: the live conversation fixture (scenarios/conv_adv.conv), its ADVs checked
     long adv_expect = -1; // --adv-expect N: the TimeStamp session 2 of the synthetic recording's ADVANCED_POSITIONAL_UPDATE must carry
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ready" && i + 1 < argc) ready_path = argv[++i];
         else if (a == "--step" && i + 1 < argc) g_step = std::stoi(argv[++i]);
         else if (a == "--playback") playback = true;
+        else if (a == "--conv-adv" && i + 1 < argc) conv_adv = argv[++i];
         else if (a == "--adv-expect" && i + 1 < argc) adv_expect = std::stol(argv[++i]);
     }
     std::ifstream ready(ready_path);
@@ -498,6 +500,29 @@ int run(int argc, char **argv) {
         login.ticket = character;
         login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
         sector.send(login);
+        if (!conv_adv.empty()) {
+            // conv_adv.conv: ADV (stamp 1000), CLIENT_SET_TIME (server clock 5000), ADV, START, 5 ms later ADV. On: the
+            // first goes as recorded (no clock sent yet), the others are on 5000 and 5005; off: all as recorded.
+            run_until([&] { sector.step(); },
+                      [&] { return sector.has(enb::PacketOpcode::start) &&
+                                   sector.count(enb::PacketOpcode::advanced_positional_update) >= 3; },
+                      "the conversation's ADVs");
+            std::vector<std::uint32_t> stamps;
+            for (const auto &[op, p] : sector.packets) {
+                if (op == static_cast<std::uint16_t>(enb::PacketOpcode::advanced_positional_update) && p.size() >= 10) {
+                    stamps.push_back(p[6] | p[7] << 8 | p[8] << 16 | static_cast<std::uint32_t>(p[9]) << 24);
+                }
+            }
+            const std::vector<std::uint32_t> want = conv_adv == "on" ? std::vector<std::uint32_t>{1000, 5000, 5005}
+                                                                      : std::vector<std::uint32_t>{1000, 1000, 1000};
+            if (stamps != want) {
+                std::string got;
+                for (const auto s : stamps) got += " " + std::to_string(s);
+                fail("conversation ADV TimeStamps:" + got + " (RebaseAdvTime " + conv_adv + ")");
+            }
+            ok("conversation: ADV TimeStamps " + std::to_string(stamps[0]) + " " + std::to_string(stamps[1]) + " " +
+               std::to_string(stamps[2]) + " with RebaseAdvTime " + conv_adv);
+        }
         const bool world = g_ready.count("world") ? g_ready["world"] != "0" : false;
         if (world) {
             run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::start); }, "START");

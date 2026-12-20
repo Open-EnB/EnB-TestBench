@@ -48,5 +48,6 @@ private:
     std::vector<std::uint8_t> login_time_; // the client's LOGIN time_sent (its 4 bytes after the ticket)
     std::uint64_t login_at_ = 0;
     bool rebase_adv_ = false;
+    bool clock_given_ = false; // a CLIENT_SET_TIME has been sent to the client since its LOGIN (send order)
 };
 } // namespace testserver
