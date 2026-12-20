@@ -22,6 +22,8 @@ struct Scenario {
     std::string account;  // empty: any account name is accepted
     std::string password; // empty: any password is accepted
     std::string ticket = "testbench-1";
+    bool server_info_answered = false; // [ServerInfo] Answer=1: GET /ServerInfo answers server_info (else 404)
+    std::vector<std::pair<std::string, std::string>> server_info; // its lines, in order ("LKeyUrl" may be empty)
     std::int32_t version_status = 0; // VERSION_RESPONSE: 0 accepted, 1 too old, 2 too new
     std::int32_t create_sector = 0;  // [Create] Sector: where a created character starts
     std::string create_sector_name;  // [Create] SectorName: its location on character select

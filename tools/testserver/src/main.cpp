@@ -153,6 +153,39 @@ std::map<std::string, std::string> query_values(std::string_view query) {
     return out;
 }
 
+// " key=value" per field, sorted by key as the GET /AuthLogin line shows them; a secret's value is never logged
+std::string shown_fields(const std::map<std::string, std::string> &values) {
+    std::string shown;
+    for (const auto &[k, v] : values) {
+        shown += " " + k + "=" + (k == "password" || k == "lkey" || k == "ticket" ? std::string("(not logged)") : v);
+    }
+    return shown;
+}
+
+// The Content-Length of a request head (0 when absent or not a number)
+std::size_t content_length(const std::string &head) {
+    std::string lower = head;
+    for (auto &c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const auto at = lower.find("\r\ncontent-length:");
+    if (at == std::string::npos) {
+        return 0;
+    }
+    std::size_t n = 0;
+    for (auto i = at + 17; i < lower.size() && lower[i] != '\r'; ++i) {
+        if (lower[i] >= '0' && lower[i] <= '9') {
+            n = n * 10 + static_cast<std::size_t>(lower[i] - '0');
+            if (n > 1000000) {
+                return n;
+            }
+        } else if (lower[i] != ' ' && lower[i] != '\t') {
+            return 0;
+        }
+    }
+    return n;
+}
+
 class Server;
 
 // One global (login) connection: the socket is the ByteStreamSink of EnB-Next's TcpStreamConnection
@@ -509,7 +542,22 @@ private:
                 }
                 return;
             }
-            h.reply = respond_http(h, h.head.substr(0, end));
+            // a POST's body (Content-Length bytes, at most 16 KiB) is read before the answer; a GET never waits
+            const std::string head_text = h.head.substr(0, end);
+            std::size_t body_size = 0;
+            if (head_text.starts_with("POST ")) {
+                body_size = content_length(head_text);
+                if (body_size > 16384) {
+                    log_.event(h.name, "request body too long: closed");
+                    close_socket(h.socket);
+                    h.done = true;
+                    return;
+                }
+                if (h.head.size() < end + 4 + body_size) {
+                    return;
+                }
+            }
+            h.reply = respond_http(h, head_text, h.head.substr(end + 4, body_size));
         }
         const int sent = send(h.socket, h.reply.data() + h.sent, static_cast<int>(h.reply.size() - h.sent), 0);
         if (sent > 0) {
@@ -523,7 +571,26 @@ private:
         }
     }
 
-    std::string respond_http(TextConnection &h, const std::string &head) {
+    // The renewal endpoint: the default touchsession.jsp, or the path of the scenario's LKeyUrl
+    [[nodiscard]] bool is_touch_path(const std::string &lower) const {
+        if (lower.size() >= 17 && lower.ends_with("/touchsession.jsp")) {
+            return true;
+        }
+        for (const auto &[k, v] : scenario_.server_info) {
+            if (k == "LKeyUrl" && !v.empty()) {
+                const auto scheme = v.find("://");
+                const auto slash = v.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+                std::string want = slash == std::string::npos ? "/" : v.substr(slash, v.find_first_of("?#", slash) - slash);
+                for (auto &c : want) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                return want == lower;
+            }
+        }
+        return false;
+    }
+
+    std::string respond_http(TextConnection &h, const std::string &head, const std::string &body_in) {
         const auto line_end = head.find("\r\n");
         const std::string line = head.substr(0, line_end);
         std::istringstream words(line);
@@ -551,6 +618,37 @@ private:
             const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";
             log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=" + scenario_.ticket : std::string("200 Valid=FALSE"));
             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        }
+        if (method == "POST" && lower == "/authlogin") { // EnB-Next's server interface 0.1, section 4
+            auto values = query_values(body_in);
+            const auto &user = values["username"];
+            const auto &password = values["password"];
+            log_.message(h.name, "<-", "POST /AuthLogin" + shown_fields(values));
+            const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
+                            (scenario_.password.empty() || scenario_.password == password);
+            const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";
+            log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=" + scenario_.ticket : std::string("200 Valid=FALSE"));
+            return "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        }
+        if (method == "POST" && is_touch_path(lower)) { // section 5: the body is lkey=<key>
+            auto values = query_values(body_in);
+            log_.message(h.name, "<-", "POST " + path + shown_fields(values));
+            const bool ok = !values["lkey"].empty();
+            const std::string body = ok ? "Success" : "Failed";
+            log_.message(h.name, "->", ok ? "200 Success" : "200 Failed");
+            return "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        }
+        if (method == "GET" && scenario_.server_info_answered && lower.ends_with("/serverinfo")) { // section 3
+            log_.message(h.name, "<-", "GET " + path);
+            std::string body;
+            for (const auto &[k, v] : scenario_.server_info) {
+                body += k + "=" + v + "\r\n";
+            }
+            log_.message(h.name, "->", "200 ServerInfo");
+            return "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         }
         if (method == "GET" && lower.size() >= 17 && lower.ends_with("/touchsession.jsp")) {
