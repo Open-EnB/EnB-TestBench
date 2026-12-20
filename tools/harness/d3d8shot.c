@@ -3456,7 +3456,7 @@ static void Hook_Imports(void)
 	IMAGE_IMPORT_DESCRIPTOR *imp;
 	char v[8];
 	int noregister = GetEnvironmentVariableA("D3D8SHOT_NOREGISTER", v, sizeof(v)) && v[0] == '1';
-	if (!dir->VirtualAddress) return 0;
+	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "kernel32.dll") != 0) continue;
@@ -3730,7 +3730,7 @@ static void Hook_Input(void)
 	In_Tag_Only = In_Env("D3D8SHOT_INPUT_TAG", v, sizeof(v)) && v[0] == '1';
 	In_On = !guard;
 	if (In_On && In_Env("D3D8SHOT_CURSORLOG", v, sizeof(v))) In_Trace = atoi(v);
-	if (!dir->VirtualAddress) return 0;
+	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "user32.dll") != 0) continue;
@@ -3873,7 +3873,7 @@ static void Hook_Desktop(void)
 	/* past the right edge of every monitor: SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN, and a margin */
 	Dk_Right = GetSystemMetrics(76) + GetSystemMetrics(78);
 	Dk_X = Dk_Right + 64;
-	if (!dir->VirtualAddress) return 0;
+	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
 		if (stricmp((const char *)(base + imp->Name), "user32.dll") != 0) continue;
