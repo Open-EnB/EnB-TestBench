@@ -1004,15 +1004,26 @@ def instance_leaks(out_dir):
     return leaks + removed
 
 
-def detnet_served(out_dir, other_lines=()):
+def holds_authlogin(exe_dir):
+    """Whether the instance's copy of the exe folder holds authlogin.dll (C-PRC-8): only then may release\\authlogin.log
+    be written."""
+    return os.path.isfile(os.path.join(exe_dir, 'authlogin.dll'))
+
+
+def detnet_served(out_dir, other_lines=(), test_profile=False):
     """{'network.ini', 'auth.ini': True when detnet.log shows it served from memory (contract C-PRC-11), None when it
     was never opened (no line of other_lines, the probe and event lines, names it: the client read no such file, as
     at an idle login page for auth.ini), False when it was opened but not served}. network.ini is read at every start:
-    only True passes for it."""
+    only True passes for it.
+    test_profile (ENB_NET_PROFILE=test, C-NET-9 (a), C-PRC-11): the client reads neither file, so the values are
+    False for a file that was opened at all (served from memory, or named by a line of other_lines) and None for one
+    that was not: only None passes, for both."""
     got = {m.group(1).lower() + '.ini' for l in _lines(os.path.join(out_dir, 'detnet.log')) if (m := _SERVED.search(l))}
     out = {}
     for n in ('network.ini', 'auth.ini'):
-        if n in got:
+        if test_profile:
+            out[n] = False if n in got or any(n in l.lower() for l in other_lines) else None
+        elif n in got:
             out[n] = True
         else:
             named = any(n in l.lower() for l in other_lines)
@@ -1021,11 +1032,12 @@ def detnet_served(out_dir, other_lines=()):
 
 
 def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore=(), host_before=None,
-              host_after=None):
+              host_after=None, test_profile=False):
     """The read-only run's verdict: {'pass', 'snapshot_entries', 'snapshot_diff', 'instance_leaks', 'write_failed',
     'event_count', 'probe_count', 'probe_writes', 'access_denied', 'detnet', 'host', 'not_checked'}. A check with
     nothing to read (no snapshot, no events, no probe line, no stderr file, no host state) is listed in 'not_checked'
-    and fails the run: never a PASS over nothing. Written to RUN\\readonly.json by the caller."""
+    and fails the run: never a PASS over nothing. Written to RUN\\readonly.json by the caller. test_profile: the run's
+    client was under ENB_NET_PROFILE=test: neither network.ini nor auth.ini may be opened (detnet_served)."""
     ev_path = os.path.join(out_dir, 'events.log')
     events = _lines(ev_path)
     probe_files = [os.path.join(out_dir, n) for n in ('d3d8shot.log', 'd3d8shot_stamps.log')]
@@ -1049,7 +1061,7 @@ def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore
         not_checked.append('no CreateFile probe line')
     if not os.path.exists(stderr):
         not_checked.append('client-stderr.txt missing')
-    served = detnet_served(out_dir, events + probes)
+    served = detnet_served(out_dir, events + probes, test_profile)
     res = {
         'snapshot_entries': len(before or {}),
         'snapshot_diff': [f'{k} {w}' for k, w in snapshot_diff(before or {}, after or {}, ignore)],
@@ -1060,6 +1072,7 @@ def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore
         'probe_writes': sorted(set(probe_writes(probes, exe_dir, protected))),
         'access_denied': denied_lines(diag),
         'detnet': served,
+        'test_profile': bool(test_profile),
         'host': host_problems(host_before, host_after),
         'not_checked': not_checked,
     }
@@ -1075,6 +1088,7 @@ def summary(res):
                 f'write ({res["event_count"]} event lines), no write probe into the install ({res["probe_count"]} '
                 'probe lines), no access-denied diagnostics; '
                 + ', '.join(f'{n} {"served from memory" if v else "not read"}' for n, v in res['detnet'].items())
+                + (' (test profile: neither may be opened)' if res.get('test_profile') else '')
                 + '; the host profile and VirtualStore unchanged (readonly.json)')
     parts = []
     if res.get('not_checked'):
@@ -1093,7 +1107,9 @@ def summary(res):
         parts.append(f'{len(res["access_denied"])} access-denied line(s): '
                      f'{"; ".join(f"{n}: {l}" for n, l in res["access_denied"][:4])}')
     missing = [n for n, ok in res.get('detnet', {}).items() if ok is False]
-    if missing:
+    if missing and res.get('test_profile'):
+        parts.append(f'test profile: {", ".join(missing)} opened (C-NET-9: the client reads neither file)')
+    elif missing:
         parts.append(f'detnet.log does not show {", ".join(missing)} served from memory')
     if res.get('host'):
         parts.append(f'host: {", ".join(res["host"][:6])}')

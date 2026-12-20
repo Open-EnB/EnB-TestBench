@@ -785,6 +785,95 @@ class TestChecks(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestTestProfile(unittest.TestCase):
+    """ENB_NET_PROFILE=test (C-NET-9 (a), C-PRC-11): neither network.ini nor auth.ini is opened; every other run is
+    checked as before."""
+    NET = b'..\\data\\client\\ini\\network.ini: served from memory with x\n'
+    AUTH = b'..\\data\\client\\ini\\auth.ini: served from memory with y\n'
+
+    def run_check(self, detnet, other=(), **kw):
+        tmp = tempfile.mkdtemp(prefix='ro-tp-')
+        try:
+            write(os.path.join(tmp, 'client-stderr.txt'), b'')
+            write(os.path.join(tmp, 'detnet.log'), detnet)
+            write(os.path.join(tmp, 'events.log'), b'   1.0 proxy   write: exe:chat.log = ok\n')
+            write(os.path.join(tmp, 'd3d8shot.log'), b' 1 CreateFileA("x.mix", R, disposition 3) = ok\n'
+                  + ''.join(other).encode())
+            write(os.path.join(tmp, 'outfiles.json'), json.dumps(
+                {'instance_read': True, 'files': [{'root': 'user', 'rel': 'logs/enb_client.log', 'note': None}],
+                 'deleted': []}).encode())
+            snap = {'exe/client.exe': [1, 1, 'a']}
+            host = {'my_games': False, 'localappdata': False, 'virtualstore': {}}
+            return readonly.check_run(tmp, snap, dict(snap), r'C:\i\release', [r'C:\i\release'],
+                                      host_before=host, host_after=host, **kw)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_detnet_served_under_the_test_profile(self):
+        tmp = tempfile.mkdtemp(prefix='ro-dn-')
+        try:
+            write(os.path.join(tmp, 'detnet.log'), b'')
+            self.assertEqual(readonly.detnet_served(tmp, (), True), {'network.ini': None, 'auth.ini': None})
+            write(os.path.join(tmp, 'detnet.log'), self.NET)
+            self.assertEqual(readonly.detnet_served(tmp, (), True), {'network.ini': False, 'auth.ini': None})
+            opened = [' 1 CreateFileA("..\\data\\client\\ini\\auth.ini", R, disposition 3) = ok']
+            self.assertEqual(readonly.detnet_served(tmp, opened, True), {'network.ini': False, 'auth.ini': False})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_positive_neither_opened_passes(self):
+        res = self.run_check(b'', test_profile=True)
+        self.assertTrue(res['pass'], res)
+        self.assertTrue(res['test_profile'])
+        self.assertEqual(res['detnet'], {'network.ini': None, 'auth.ini': None})
+        self.assertIn('PASS', readonly.summary(res))
+
+    def test_negative_either_opened_fails(self):
+        for detnet, other in ((self.NET, ()), (self.AUTH, ()), (self.NET + self.AUTH, ()),
+                              (b'', (' 2 CreateFileA("..\\data\\client\\ini\\network.ini", R, disposition 3) = ok\n',)),
+                              (b'', (' 2 CreateFileW("C:\\i\\Data\\client\\ini\\auth.ini", R, disposition 3) = ok\n',))):
+            res = self.run_check(detnet, other, test_profile=True)
+            self.assertFalse(res['pass'], (detnet, other))
+            line = readonly.summary(res)
+            self.assertIn('FAIL', line)
+            self.assertIn('test profile', line)
+            self.assertNotIn('served from memory', line.split('test profile')[1].split('|')[0])
+
+    def test_other_runs_unchanged(self):
+        """Without the test profile: both served passes; network.ini not served fails; auth.ini opened, not served
+        fails; an unread auth.ini passes. The default is the old check."""
+        res = self.run_check(self.NET + self.AUTH)
+        self.assertTrue(res['pass'], res)
+        self.assertFalse(res['test_profile'])
+        self.assertEqual(res['detnet'], {'network.ini': True, 'auth.ini': True})
+        self.assertTrue(self.run_check(self.NET)['pass'])
+        res = self.run_check(b'')
+        self.assertFalse(res['pass'])
+        self.assertEqual(res['detnet'], {'network.ini': False, 'auth.ini': None})
+        self.assertIn('does not show network.ini served from memory', readonly.summary(res))
+        self.assertEqual(res, self.run_check(b'', test_profile=False))
+
+    def test_authlogin_allowed_only_with_the_dll(self):
+        tmp = tempfile.mkdtemp(prefix='ro-al-')
+        try:
+            self.assertFalse(readonly.holds_authlogin(tmp))
+            write(os.path.join(tmp, 'authlogin.log'))
+            self.assertFalse(readonly.holds_authlogin(tmp))
+            write(os.path.join(tmp, 'authlogin.dll'))
+            self.assertTrue(readonly.holds_authlogin(tmp))
+            self.assertFalse(readonly.holds_authlogin(os.path.join(tmp, 'authlogin.dll')))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_authlogin_write_without_allow_is_a_diff(self):
+        """check_run with no ignore (an instance without the DLL): a written authlogin.log fails the run; with the
+        ignore (an instance with it) it passes, as before."""
+        before = {'exe/client.exe': [1, 1, 'a']}
+        after = dict(before, **{'exe/authlogin.log': [5, 9, 'f']})
+        self.assertTrue(readonly.snapshot_diff(before, after, ignore=[]))
+        self.assertEqual(readonly.snapshot_diff(before, after, ignore=['exe/authlogin.log']), [])
+
+
 class TestNotVacuous(unittest.TestCase):
     def test_u3a_stderr_line_is_access_denied(self):
         tmp = tempfile.mkdtemp(prefix='ro-den-')

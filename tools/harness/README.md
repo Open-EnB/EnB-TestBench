@@ -69,6 +69,12 @@ scenario its own client. Logs in `.work/e2e/YYYYMMDD-HHMMSS-session/` (`YYYYMMDD
 (each step, each match), `events.log` (every line of antprox.out, stubs.log, messages.log and d3d8shot.log with
 its time, written as lines arrive with repeated identical `G_ASSERT` / `FAIL_IF` lines folded to counts), `result-NAME.json`, `stubs.log`, `antprox.out`, `d3d8shot.log`, the shots.
 
+**`ENB_NET_PROFILE` by client kind (contract section 3, C-NET-9; `userroots.net_profile`):** e2e sets
+`ENB_NET_PROFILE=test` for a client kind listed in `clientrun.NET_PROFILE_KINDS`, decided before launch by the same
+window tag as the roots, never for retail or client-exact. The table is empty today (docs/test-status.md: none yet;
+`next-transitional` is added from EnB-Next's Phase 3 step A2), so no run gets it from the harness. A value already in
+the environment is the caller's and is left alone. The read-only run reads the run's value (below).
+
 **The per-user roots (contract 1.4 C-PRC-8, section 3, appendix C 1; T1; `userroots.py`):** for a client kind that
 honours them, `clientrun.USER_ROOT_KINDS` (today `next-transitional`; decided before launch by the window tag the run
 gives the client, `--tag` included, never from `contract.json`), the session sets `ENB_USER_ROOT` and `ENB_TEMP_ROOT`
@@ -93,7 +99,8 @@ them). Retail and client-exact keep their launch as it was: no handle given, so 
 antprox's own lines. A client that ends before the session expects fails the scenario at the next liveness check
 (every wait polls it: no hang, no timeout) with `the client exited (exit code N[: meaning]); its stderr: ...` — 73
 is `user folder setup failed` (EnB-Next U3a, whose line is `enb: user folder setup failed: <folder>: <os error
-code> <text>`; under antprox the report quotes `antprox.out`'s `enb: ` lines) — and an `EARLY EXIT:` line in e2e.log
+code> <text>`; under antprox the report quotes `antprox.out`'s `enb: ` lines), 78 is `server URL refused (C-NET-9
+(b))` (its line is `enb: server url refused: <reason>`; both in `userroots.EXIT_MEANING`) — and an `EARLY EXIT:` line in e2e.log
 with up to 64 KiB of the stderr (the rest stays in the file). The exit code comes from the client's process object
 (the test server's launch) or from a handle e2e opens once antprox has started it; a client seen ending gets up to
 5 s for its code to be readable. Under antprox a client that ends before antprox's process scan first sees it
@@ -129,7 +136,8 @@ start: there is no point between its last write and the launch).
   DACL (an explicit allow would beat the inherited deny); after it, every entry must hold the deny (`icacls /save`,
   read back), or it is lifted and the run stops.
 - **authlogin.log** (C-PRC-8's one known third-party write: retail's `authlogin.dll`, which the transitional client
-  loads, writes `release\authlogin.log`): created empty before the deny with an explicit allow ACE of
+  loads, writes `release\authlogin.log`), **only for an instance whose `release\` holds `authlogin.dll`**
+  (`readonly.holds_authlogin`; for any other, the file is an instance write like any other, a diff and a leak): created empty before the deny with an explicit allow ACE of
   `(WD,AD,WEA,WA)` only (no delete: authlogin.dll writes the file in place; the real runs show it written). It must be a
   regular file, not a link, inside a denied folder. Explicit ACEs come before inherited ones, so that file alone stays
   writable; no new file can be created beside it, and it cannot be deleted or renamed. The allow is removed with the
@@ -158,7 +166,8 @@ start: there is no point between its last write and the launch).
   `CreateFile` probe line, or no `client-stderr.txt` is listed under `not_checked` and fails the run (`event_count`
   and `probe_count` recorded):
   - the install's snapshot (size, write time and SHA-256 of every file and folder under `release\`, `Data\` through
-    its junctions, and the run's `ENB_CREATOR_DIR`) the same before and after, `release\authlogin.log` apart;
+    its junctions, and the run's `ENB_CREATOR_DIR`) the same before and after, `release\authlogin.log` apart when
+    the instance holds `authlogin.dll`;
   - no instance-leak FINDING or removal in the outfiles record (C4);
   - no `write: ... = failed` event;
   - no probe line (`CreateFileA/W`) of a write access or a creating disposition whose path lies in the denied folders,
@@ -167,6 +176,9 @@ start: there is no point between its last write and the launch).
     the junctions back at the shared data;
   - no access-denied line (`Access is denied`, `access denied`, `Permission denied`, error 5) in the client's stderr or
     the DLL's `logs\enb_vfs*.log`;
+  - for a client under the test profile (`ENB_NET_PROFILE=test` in the run's environment, C-NET-9 (a), C-PRC-11): neither
+    `network.ini` nor `auth.ini` is opened (no `served from memory` line in `detnet.log`, no probe or event line naming
+    either), and the file fails the run when it is; every other run keeps the check below exactly;
   - `detnet.log` shows `network.ini` served from memory (C-PRC-11; read at every start), and `auth.ini` served from
     memory whenever the client opened it: when no probe or event line names `auth.ini` (an idle login page reads
     none) it is recorded as not read, never as served; opened and not served fails;
@@ -189,7 +201,8 @@ apart), each given retail's logical location by the location rules of EnB-Next's
 `settings\Chat Logs\chat.log` `exe:chat.log`, `logs\enb_client.log` `exe:enb_client.log`, ...); for every client, the
 instance's own files (`release\`, `Data\client\ini`, `Data\client\output`; the other `Data` folders are junctions
 to the shared data and are not read) against its pristine snapshot, so only what the run wrote, changed or removed
-counts. Excluded and listed: `release\authlogin.log` (C-PRC-8's third-party write), the harness's own files
+counts. Excluded and listed: `release\authlogin.log` (C-PRC-8's third-party write), `settings\enb.lock` under
+`ENB_USER_ROOT` only (C-PRC-5, the client's own lock file; an `enb.lock` anywhere else is a FINDING), the harness's own files
 (`client.exe`, `client.map`, `d3d8.dll`, `stubs.log`, `d3d8shot.log`, `stderr.txt`, `Mss32.dll`, `mss32r.dll`, the exe
 DLL overlay its `.exe_dlls.json` names), `Data\client\ini\auth.ini` (antprox rewrites it), `.user_roots.json` and
 `.exe_dlls.json` in the instance's base, and `*.enbtmp`. FINDING, failing wherever it appears and whatever its bytes

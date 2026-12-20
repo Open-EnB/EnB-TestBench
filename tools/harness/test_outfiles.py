@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -526,6 +527,36 @@ class Exclusions(Trees):
         _, _, text = outfiles.compare(self.d('n1'), self.d('n2'))
         self.assertIn('A excluded: user:settings/login.ini.1.2.enbtmp', text)
         self.assertIn('section 6', text)
+
+    def test_enb_lock_in_settings_base_excluded(self):
+        """C-PRC-5: ENB_USER_ROOT's settings\\enb.lock (the client's own output file) is excluded and listed, never a
+        file or a FINDING; the compare is SAME with and without it."""
+        self.next_run('n1', extra={'settings/enb.lock': b''})
+        self.next_run('n2')
+        got = outfiles.load(self.d('n1'))
+        self.assertIn('settings/enb.lock', [e['rel'] for e in got['excluded']])
+        self.assertEqual([f for f in got['files'] if f['rel'].lower().endswith('enb.lock')], [])
+        self.assertIn(outfiles.LOCK_REASON, [e['reason'] for e in got['excluded']])
+        v, _, text = outfiles.compare(self.d('n1'), self.d('n2'))
+        self.assertEqual(v, 'SAME', text)
+        self.assertIn('A excluded: user:settings/enb.lock', text)
+
+    def test_enb_lock_elsewhere_still_a_finding(self):
+        """Only that file name in that place: any other enb.lock is listed and a FINDING (and so is a differing
+        neighbour), and an instance's own enb.lock is an instance write like any other."""
+        for rel in ('settings/sub/enb.lock', 'logs/enb.lock', 'enb.lock', 'settings/enb.lock.bak',
+                    'settings/enb.locks', 'cache/enb.lock'):
+            self.next_run('n1', extra={rel: b''})
+            got = outfiles.load(self.d('n1'))
+            row = [f for f in got['files'] if f['rel'] == rel]
+            self.assertEqual(len(row), 1, rel)
+            self.assertTrue(outfiles.is_finding(row[0]), rel)
+            self.assertNotIn(rel, [e['rel'] for e in got['excluded']])
+            shutil.rmtree(self.d('n1'))
+        self.next_run('n3', instance_extra={'release/enb.lock': b''})
+        got = outfiles.load(self.d('n3'))
+        self.assertIn('release/enb.lock', [f['rel'] for f in got['files'] if f['root'] == 'instance'])
+        self.assertTrue(any(f['rel'] == 'release/enb.lock' and outfiles.is_finding(f) for f in got['files']))
 
     def test_summary_line(self):
         got = self.retail_run('r1')

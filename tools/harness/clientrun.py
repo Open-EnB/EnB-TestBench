@@ -245,6 +245,12 @@ RETAIL_SHA = '249f8524'                  # the start of the retail client.exe's 
 # (userroots.py), never for retail or client-exact, whose launch environment stays unchanged.
 USER_ROOT_KINDS = ('next-transitional',)
 
+# The client kinds (window_tag's names) that take the test profile, ENB_NET_PROFILE=test (contract C-NET-9, section 3;
+# docs/test-status.md section 1): e2e sets it only for these (userroots.net_profile), decided by kind before launch,
+# never for retail or client-exact. Empty today: EnB-Next's transitional client takes it from its Phase 3 step A2, and
+# the kind is added here then (docs/test-status.md records the list).
+NET_PROFILE_KINDS = ()
+
 
 def window_tag(exe, ea=False):
     """The build's name for the window's title bar (D3D8SHOT_TITLE_TAG), or None when the exe is not one known:

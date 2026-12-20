@@ -28,6 +28,8 @@ reason, and a SAME over nothing is never given (NOTHING COMPARED, NOT COMPARABLE
                                    (clientrun.Inst: prepare, use_proxy, use_audio_log)
     Data\\client\\ini\\auth.ini       antprox rewrites its server URLs at every start (baseline.ini_settings)
     .user_roots.json, .exe_dlls.json  in the instance's base: harness state (clientrun.Inst._managed)
+    settings\\enb.lock              under ENB_USER_ROOT only: the client's lock file (C-PRC-5), kept on disk on every
+                                   platform; an enb.lock anywhere else is listed like any other file
     *.enbtmp                       the portable writer's temporaries (the design's section 6); one left is listed
   FINDING (failing, in every comparison, even when both runs hold the same bytes): a per-user file no rule of the
     design's section 2 puts where it is; a rule-11 file (user root data\\: an unclassified write); logs\\enb_vfs.log
@@ -103,6 +105,8 @@ INSTANCE_EXCLUDE = {
     USER_ROOTS_FILE: "harness state in the instance's base: the user roots of its last launch",
 }
 EXE_DLL_REASON = 'harness: the exe DLL overlay (laid from beside the exe, lifted by the next prepare)'
+LOCK_REL = 'settings/enb.lock'      # in ENB_USER_ROOT: the Settings base's lock file (C-PRC-5)
+LOCK_REASON = "C-PRC-5: the client's own lock file in its Settings base (kept on disk after exit on every platform)"
 ENBTMP_REASON = "a portable writer's temporary (EnB-Next phase-2 design section 6: mount sweeps them)"
 HARNESS_DELETES = {'release/tutorial.dat': "e2e's 'tutorial: fresh' removes it before the launch"}
 
@@ -313,6 +317,9 @@ def collect_user(user_root, temp_root=None):
         for rel, full in _walk(top):
             if rel.lower().endswith('.enbtmp'):
                 excluded.append({'root': root, 'rel': rel, 'reason': ENBTMP_REASON})
+                continue
+            if root == 'user' and rel.lower() == LOCK_REL:      # that file, there: no other enb.lock anywhere
+                excluded.append({'root': root, 'rel': rel, 'reason': LOCK_REASON})
                 continue
             logical, note = user_logical(rel) if root == 'user' else (None, TEMP_NOTE)
             files.append(_rec(root, rel, full, logical, note))
