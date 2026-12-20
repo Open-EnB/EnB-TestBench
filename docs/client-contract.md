@@ -922,8 +922,7 @@ server); this document and the harness's readers do not need it.
     over the whole run; against retail, each other discrete difference attributed under O-0.8, none a declared
     deviation; test plan G2) (proposed (harness), TestBench #100). Section 3's `ENB_NET_PROFILE` row: set by the
     harness only for the kinds it lists as taking the test profile (proposed (harness): today it sets it for none,
-    though
-    1.5's row named `run.py:point_client`); `DETNET_SERVER` is a loopback address under the test profile; the
+    though 1.5's row named `run.py:point_client`); `DETNET_SERVER` is a loopback address under the test profile; the
     `DETNET_*_PORT` defaults are the shim's only (a missing value under the test profile is a refused URL).
   - **Proposed (harness) to built** (no version change by itself, section 15; recorded here): the read-only run of
     the instance (T4; TestBench #86, `readonly.py`, `e2e.py` / `detrun.py --read-only`), named in C-PRC-8 and
