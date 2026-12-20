@@ -95,6 +95,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 try:
@@ -113,6 +114,7 @@ import builds as buildinfo                      # noqa: E402  (the proxies' and 
 sys.path.append(os.path.join(os.path.dirname(HERE), 'testserver'))
 import logcmp                                   # noqa: E402  (the test server's log: masking, byte ranges)
 import loadevents                               # noqa: E402  (the file layers: load events, probe lines)
+import splitgc                                  # noqa: E402  (verify --exact --split-at: the sign-in's end)
 
 SCHEMA = 1
 LOGS = ('e2e.log', 'events.log', 'antprox.out', 'd3d8shot.log', 'camera.txt', 'camera-track.txt', 'messages.log')
@@ -3716,8 +3718,8 @@ _PKT_TS_PLAIN = re.compile(r'(\S+) (<-|->) (.*)$')
 _PKT_TS_REPLAY = re.compile(r'(.*?connection #\d+): (received|sent) (.*)$')
 
 
-def _testserver_item(text):
-    """'received|sent CONN WHAT[ | HEX]' of a test server line (after its number), None for one that is no message."""
+def _testserver_parts(text):
+    """(kind, CONN, WHAT, ' | ' or '', HEX) of a test server line (after its number), None for one that is no message."""
     head, bar, payload = text.partition(' | ')
     m = _PKT_TS_REPLAY.match(head)
     if m:
@@ -3728,6 +3730,15 @@ def _testserver_item(text):
             return None
         conn, arrow, what = m.groups()
         kind = 'received' if arrow == '<-' else 'sent'
+    return kind, conn, what, bar, payload
+
+
+def _testserver_item(text):
+    """'received|sent CONN WHAT[ | HEX]' of a test server line (after its number), None for one that is no message."""
+    parts = _testserver_parts(text)
+    if parts is None:
+        return None
+    kind, conn, what, bar, payload = parts
     return f'{kind} {conn} {what}{bar}{payload}'
 
 
@@ -3745,6 +3756,12 @@ def exact_packets_dir(run_dir):
     without skipping keep-alives/time requests or reordering same-millisecond packets. A test server run's messages
     are 'received|sent CONN NAME ... [ | PAYLOAD]': events.log says which scenario each line number fell in, and
     testserver.log, where the run has it, what the line holds (with the lines written after e2e's last read)."""
+    return {k: [item for _, item in v] for k, v in exact_packets_numbered(run_dir).items()}
+
+
+def exact_packets_numbered(run_dir):
+    """exact_packets_dir's lists with each message's test server line number: {scenario: [(number, item), ...]}, the
+    number None for a message of another log (replay or live antprox lines carry none)."""
     out, cur = {}, None
     path = os.path.join(run_dir, 'events.log')
     if not os.path.isfile(path):
@@ -3768,27 +3785,28 @@ def exact_packets_dir(run_dir):
                     last = max(last, number)
                     item = _testserver_item(server.get(number, mt.group(2)))
                     if item:
-                        out[cur].append(item)
+                        out[cur].append((number, item))
                     continue
                 mc = _PKT_REPLAY.search(text)
                 if mc:
                     kind, name, rest = mc.groups()
                     mb = _PKT_BYTES.search(rest)
                     if mb:
-                        out[cur].append(f'{kind} {name} {mb.group(1)}')
+                        out[cur].append((None, f'{kind} {name} {mb.group(1)}'))
                         continue
                 m1 = _PKT_LIVE_UP.search(text)
                 if m1:
                     op, name = m1.groups()
-                    out[cur].append('received ' + (name if name != 'OP_' else 'OP_' + op))
+                    out[cur].append((None, 'received ' + (name if name != 'OP_' else 'OP_' + op)))
                     continue
                 m2 = _PKT_LIVE_DOWN.search(text)
                 if m2:
                     op, length_hex, name = m2.groups()
                     tag = name if name != 'OP_' else 'OP_' + op
-                    out[cur].append(f'sent {tag} {int(length_hex, 16)}')
+                    out[cur].append((None, f'sent {tag} {int(length_hex, 16)}'))
     if cur and last:
-        out[cur] += filter(None, (_testserver_item(server[n]) for n in sorted(server) if n > last))
+        out[cur] += [(n, item) for n, item in ((n, _testserver_item(server[n])) for n in sorted(server) if n > last)
+                     if item]
     return out
 
 
@@ -4097,7 +4115,8 @@ def file_layers(a, b):
         return [f'file layers: NOTHING COMPARED ({text})' if state == 'nothing' else f'file layers: {text}'], []
     ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
     src = ka is not None and ka == kb
-    res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src)
+    exempt = a.get('split_frame') is not None or b.get('split_frame') is not None     # --split-at: network.ini, auth.ini
+    res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src, exempt)
     return loadevents.files_text(res)
 
 
@@ -4137,8 +4156,151 @@ def _res_refused(rc, run, why):
     return rc
 
 
+SPLIT_WORD = 'split=GLOBAL_CONNECT'
+
+
+class SplitRuns:
+    """verify --exact --split-at GLOBAL_CONNECT (splitgc.py): the split points of the session folders, the numbered
+    messages of their scenarios and the pre-split difference lists, each read once."""
+
+    def __init__(self):
+        self.points, self.packets, self.pre = {}, {}, {}
+
+    def point(self, folder):
+        if folder not in self.points:
+            self.points[folder] = splitgc.find_point(folder, _split_parts, _events_log_messages)
+        return self.points[folder]
+
+    def numbered(self, folder):
+        if folder not in self.packets:
+            self.packets[folder] = exact_packets_numbered(folder)
+        return self.packets[folder]
+
+
+def _split_parts(text):
+    """_testserver_parts for the split point: the replay form's connection is anchored to the server log's real line form
+    (`<Word> connection #<n>: received|sent WHAT`: Global, Master, Sector), so that a diagnostic line ending the same way
+    is no message. The network comparison keeps its own, looser parser."""
+    parts = _testserver_parts(text)
+    if parts and 'connection #' in parts[1] and not re.fullmatch(r'\w+ connection #\d+', parts[1]):
+        return None
+    return parts
+
+
+def _events_log_messages(folder):
+    """{number: text after it} of the test server messages an events.log holds INSIDE a scenario (after its first
+    `e2e scenario` line; a line outside any scenario belongs to no scenario's messages), [] for none or no file."""
+    path = os.path.join(folder, 'events.log')
+    out, inside = {}, False
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                line = line.rstrip('\r\n')
+                m = re.match(r'\s*[\d.]+ (\S+)\s+(.*)$', line)
+                if not m:
+                    continue
+                if m.group(1) == 'e2e' and m.group(2).startswith('scenario '):
+                    inside = True
+                mm = re.match(r't=\d+ #(\d+) (.*)$', m.group(2)) if inside and m.group(1) == 'antprox' else None
+                if mm:
+                    out.setdefault(int(mm.group(1)), mm.group(2))
+    return out
+
+
+def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
+    """(mine, other, info) of one scenario of two runs cut at their GLOBAL_CONNECT: the scenarios with the messages from
+    the split line on and the split frame set (exact_compare_scenario and file_layers read both); info: (folder, Point)
+    of each side. (None, None, why) when the split cannot apply: NOT COMPARABLE."""
+    folders, points = [], []
+    for side, run in zip(sides, (mine, other)):
+        folder = os.path.dirname(run['stamps']) if run.get('stamps') else None
+        point, why = sp.point(folder)
+        if point is None:
+            return None, None, f'{side} {why}'
+        if run['packets_2way'] is None:
+            return None, None, f'{side} has no events.log (its messages cannot be cut)'
+        folders.append(folder)
+        points.append(point)
+    cut = []
+    for run, folder, point in zip((mine, other), folders, points):
+        post = splitgc.post_items(sp.numbered(folder).get(name, []) if run['packets_2way'] else [], point)
+        cut.append(dict(run, packets_2way=post, split_frame=point.frame))
+    return cut[0], cut[1], list(zip(folders, points))
+
+
+def split_pre_text(sp, info, ma, mb, src):
+    """[line] the split lists, not judges, for the two sessions in INFO (split_scenarios): the network layer's lines
+    before the GLOBAL_CONNECT (splitgc.network_pre), then the exempt events' differences over the whole run
+    (loadevents.exempt_differences: the `load:` events of network.ini and auth.ini). Read once per pair of sessions."""
+    (fa, pa), (fb, pb) = info
+    key = (fa, fb, src)
+    if key not in sp.pre:
+        out = splitgc.network_pre(fa, fb, pa, pb, ('run', 'reference'))
+        runs, problem = loadevents.sessions((ma.get('stamps'), mb.get('stamps')), load_content())
+        if problem:
+            out.append(f'events {problem[1]}')
+        else:
+            out += ['events ' + x for x in loadevents.exempt_differences(runs[0], runs[1], src, ('run', 'reference'))]
+        sp.pre[key] = out
+    return sp.pre[key]
+
+
+def _under(path, root):
+    """Is PATH inside ROOT once both are resolved (symlinks, junctions, `..`)?"""
+    try:
+        a, r = (os.path.normcase(os.path.realpath(x)) for x in (path, root))
+        return os.path.commonpath([a, r]) == r
+    except ValueError:                           # another drive
+        return False
+
+
+def _nlinked(path):
+    """Does PATH exist with more than one hard link?"""
+    try:
+        return os.stat(path).st_nlink > 1
+    except OSError:
+        return False
+
+
+def write_split_pre(folder, label, info, lines, stores):
+    """The pre-split differences as a file in the run folder; returns its path, or None when it could not be written
+    outside the store. A folder that resolves into any of STORES (the store's checkout, machine.py baselines) goes to
+    .work/split-at instead, never into the store."""
+    if any(_under(folder, r) for r in stores):
+        folder = os.path.join(ROOT, '.work', 'split-at', os.path.basename(os.path.normpath(folder)))
+        if any(_under(folder, r) for r in stores):
+            return None
+    path = os.path.join(folder, 'split-pre-' + re.sub(r'[^\w.-]', '_', label) + '.txt')
+    if _nlinked(path):                                  # a hard link may be a store file: never open it for writing
+        folder = os.path.join(ROOT, '.work', 'split-at', os.path.basename(os.path.normpath(folder)))
+        path = os.path.join(folder, os.path.basename(path))
+        if _nlinked(path):
+            return None
+    if any(_under(folder, r) or _under(path, r) for r in stores):
+        return None
+    os.makedirs(folder, exist_ok=True)
+    (fa, pa), (fb, pb) = info
+    fd, tmp = tempfile.mkstemp(prefix='.split-pre-', suffix='.tmp', dir=folder)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(f'# {SPLIT_WORD}: the network lines before the split and the network.ini / auth.ini load events, listed, not judged (baseline.py verify --exact --split-at)\n'
+                    f'# run: {fa}: GLOBAL_CONNECT line #{pa.number} t={pa.t} frame {pa.frame}\n'
+                    f'# reference: {fb}: GLOBAL_CONNECT line #{pb.number} t={pb.t} frame {pb.frame}\n'
+                    f'# {len(lines)} difference(s)\n')
+            f.writelines(x + '\n' for x in lines)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return path
+
+
 def verify_exact_run(args):
-    """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs."""
+    """verify --exact --run RUN [--set SET]: zero-tolerance comparison against stored runs. With --split-at
+    GLOBAL_CONNECT (splitgc.py) the network layer is compared from each run's GLOBAL_CONNECT on, the events layer
+    whole but for the network.ini and auth.ini `load:` events; what is left out is listed (a file in the run folder), not judged; a run without a GLOBAL_CONNECT is NOT
+    COMPARABLE, and the RES line says the split was used."""
     import e2e
     store = store_root(args)
     if getattr(args, 'audio_only', False):
@@ -4166,6 +4328,13 @@ def verify_exact_run(args):
     failed = []
     with_declared, total_declared, values_nothing, nothing_all = 0, {}, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
+    split = getattr(args, 'split_at', None)
+    sp, split_pre, noncomp, listed = (SplitRuns() if split else None), 0, 0, set()
+    stores = [store]
+    try:
+        stores.append(os.path.abspath(machine.get('baselines')))
+    except (KeyError, SystemExit, TypeError):
+        pass
     for p in loaded['build'].problems:
         print(f'baseline verify --exact: {p}')
     for name in names:
@@ -4227,13 +4396,38 @@ def verify_exact_run(args):
                     told.add((en['dir'], p))
                     print(f'baseline verify --exact: stored run {c}/{en["run"]}: {p}')
             declared = {}
-            same, diffs, summary = exact_compare_scenario(dict(mine, build=loaded['build']), other, mask=mask,
+            this, split_note = dict(mine, build=loaded['build']), ''
+            if split:
+                this, other, info = split_scenarios(sp, this, other, name)
+                if this is None:
+                    outcomes.append((en, None, [info], '', declared))
+                    continue
+                lines = split_pre_text(sp, info, this, other, getattr(this['build'], 'kind', None) is not None
+                                       and getattr(this['build'], 'kind', None) == getattr(other['build'], 'kind', None))
+                if (info[0][0], info[1][0], en['run']) not in listed:
+                    listed.add((info[0][0], info[1][0], en['run']))
+                    path = write_split_pre(info[0][0], en['run'], info, lines, stores)
+                    split_pre = max(split_pre, len(lines))
+                    print(f'baseline verify --exact --run: {SPLIT_WORD}: {len(lines)} listed difference(s) '
+                          f'against {c}/{en["run"]}, listed in {path or "NOWHERE (every place resolves into the store)"}, '
+                          'not judged')
+                split_note = (f'; {SPLIT_WORD} at frame {info[0][1].frame} (the reference {info[1][1].frame}), '
+                              f'{len(lines)} listed difference(s)')
+            same, diffs, summary = exact_compare_scenario(this, other, mask=mask,
                                                           audio_cut=cut, deviated=declared,
                                                           sides=("the run's", 'reference'))
-            outcomes.append((en, same, diffs, summary, declared))
+            outcomes.append((en, same, diffs, summary, declared, split_note))
         tag = (f'  [{c}/{e}/{s}, {len(ents)} runs'
                + (', the run itself left out' if own else '')
-               + (f'; {len(superseded)} of an older {name}.scn left out' if superseded else '') + ']')
+               + (f'; {len(superseded)} of an older {name}.scn left out' if superseded else '')
+              + (outcomes[0][5] if split and outcomes[0][1] is not None else '') + ']')
+        if any(o[1] is None for o in outcomes):         # the split cannot apply to a run: never SAME
+            why = next(o[2][0] for o in outcomes if o[1] is None)
+            print(f'{name}: NOT COMPARABLE {SPLIT_WORD}: {why}{tag}')
+            bad += 1
+            noncomp += 1
+            failed.append(f'{name}:NOT-COMPARABLE')
+            continue
         failing = [o for o in outcomes if not o[1]]
         if not failing:
             valued = [o for o in outcomes if VALUES_NOTHING not in o[3]] or outcomes   # one that compared values
@@ -4262,12 +4456,15 @@ def verify_exact_run(args):
           + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
           + (f'; DLLS DIFFER from stored client(s) {", ".join(c for c, v in dll_told.items() if v)} (above)'
-             if any(dll_told.values()) else ''))
-    rc = 1 if bad or (missed and args.set) else 0
+             if any(dll_told.values()) else '')
+          + (f'; {SPLIT_WORD}: the network layer is judged from the GLOBAL_CONNECT on, the events whole but for the '
+             f'network.ini / auth.ini loads; {split_pre} difference(s) listed, not judged (not a full comparison)' if split else ''))
+    rc = 2 if noncomp else 1 if bad or (missed and args.set) else 0
     import resline
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
                            ([f'missed={missed}'] if missed else [])
-                           + (['DLLS-DIFFER'] if any(dll_told.values()) else [])), flush=True)
+                           + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
+                           + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])), flush=True)
     return rc
 
 
@@ -4725,9 +4922,15 @@ def main(argv=None):
                     help='verify --run: go on when our exe is older than the newest client-source commit')
     ap.add_argument('--exact', action='store_true',
                     help='verify --run: compare with zero tolerance (pixels, draw logs, audio items, packets both ways)')
+    ap.add_argument('--split-at', choices=splitgc.POINTS, metavar='GLOBAL_CONNECT',
+                    help='verify --exact --run: compare the network and events layers from the client\'s GLOBAL_CONNECT '
+                         'on, as always; list what comes before it (a file in the run folder), not judged; NOT '
+                         'COMPARABLE for a run without one (splitgc.py)')
     ap.add_argument('--set', help='capture: the scenarios as ONE e2e session a run, stored as this set (no names: '
                                   "e2e's default set); verify --run: compare with this stored set")
     args = ap.parse_intermixed_args(argv)   # names after an option too (capture --set SET NAME...)
+    if args.split_at and not (args.command == 'verify' and args.exact and args.run):
+        ap.error('--split-at is for verify --exact --run')
     if args.command == 'capture':
         if not args.names and not args.set and not args.alone:
             ap.error('capture NAME... | capture --set SET [NAME...] [--alone NAME...]')

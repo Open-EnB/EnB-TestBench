@@ -962,7 +962,25 @@ def _diff(x, y):
     return out
 
 
-def compare_files(a, b, scenario=None, src=False):
+# verify --exact --split-at: the only events listed instead of judged, wherever they fall: the `load:` events of these two
+# INI files (A2 removes the reads; a pre-A2 build re-reads auth.ini on every ticket fetch), matched by base name,
+# case-insensitive, on either side. Any other event, and a probe line of these files, is judged.
+SPLIT_EXEMPT = ('network.ini', 'auth.ini')
+
+
+def split_exempt(key):
+    """Is an event_key one of SPLIT_EXEMPT's `load:` events (by the base name of its NAME)?"""
+    return key[0] == 'load' and ntpath.basename(key[1].replace('/', '\\')).casefold() in SPLIT_EXEMPT
+
+
+def _judged(per, exempt):
+    """PER (frame -> Counter of event_key) without the exempt events when EXEMPT."""
+    if not exempt:
+        return per
+    return {f: collections.Counter({k: n for k, n in c.items() if not split_exempt(k)}) for f, c in per.items()}
+
+
+def compare_files(a, b, scenario=None, src=False, exempt=False):
     """The file layers of two sessions (RunFiles) over SCENARIO's frames (None: the whole session), contract 1.2
     section 13.5. 'load': the load events per frame (O-EVT-1; src: SRC too, O-EVT-2, within one client): {'diffs':
     [(frame, only a, only b)], 'events': (n a, n b), 'src', 'origins', 'anomalies': ([(frame, class, example)] of a,
@@ -970,10 +988,12 @@ def compare_files(a, b, scenario=None, src=False):
     `loadevents.py compare` exits 1), 'abs': the `!abs` ones (each reported, O-EVT-1)}. 'probes': for two binding (a)
     sessions, their CreateFileA lines per frame (stricter: retail's search order), {'diffs', 'lines': (n a, n b),
     'realtime'}; otherwise {'not_compared': why} (O-EVT-3: a binding (b) client's probe lines are neither compared nor
-    derived)."""
+    derived).
+    EXEMPT (verify --exact --split-at): the `load:` events of network.ini and auth.ini (SPLIT_EXEMPT) are left out of
+    the comparison, whatever their frame; exempt_differences lists them. Everything else is compared as without it."""
     wc = src and (a.origin, b.origin) == ('logged', 'logged')
-    la = _in_range(a.per_frame(src, wc), a.frames_of(scenario))
-    lb = _in_range(b.per_frame(src, wc), b.frames_of(scenario))
+    la = _judged(_in_range(a.per_frame(src, wc), a.frames_of(scenario)), exempt)
+    lb = _judged(_in_range(b.per_frame(src, wc), b.frames_of(scenario)), exempt)
     an = (a.anomalies(scenario), b.anomalies(scenario))
     out = {'load': {'diffs': _diff(la, lb), 'events': (sum(sum(c.values()) for c in la.values()),
                                                          sum(sum(c.values()) for c in lb.values())),
@@ -990,6 +1010,23 @@ def compare_files(a, b, scenario=None, src=False):
         which = ' and '.join(s for s, r in (('first', a), ('second', b)) if r.binding == 'logged')
         out['probes'] = {'not_compared': f'binding (b) in the {which} run: its CreateFileA lines are neither '
                                          'compared nor derived (contract 1.2 O-EVT-3)'}
+    return out
+
+
+def exempt_differences(a, b, src=False, names=('first', 'second')):
+    """[line] of the exempt events' differences over the whole session (verify --exact --split-at): the `load:` events of
+    network.ini and auth.ini (SPLIT_EXEMPT), per frame, one line for each element only on one side. Listed, never
+    judged (compare_files exempt=True leaves them out)."""
+    wc = src and (a.origin, b.origin) == ('logged', 'logged')
+
+    def only(per):
+        return {f: collections.Counter({k: n for k, n in c.items() if split_exempt(k)}) for f, c in per.items()}
+    out = []
+    for f, x, y in _diff(only(a.per_frame(src, wc)), only(b.per_frame(src, wc))):
+        for side, ev in ((names[0], x), (names[1], y)):
+            for k, n in sorted(ev.items(), key=lambda kv: str(kv[0])):
+                out.append(f'load frame {"(real time)" if f is None else f}: only in the {side} run: '
+                           + " ".join(map(str, k)) + (f' (x{n})' if n > 1 else ''))
     return out
 
 

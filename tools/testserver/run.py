@@ -433,7 +433,7 @@ def cmd_selftest(a):
             total, unmatched, bad, _, _ = datagrams.join(out_on)
             print(f'ok   join on the python self-test run: {total} datagram(s), {unmatched} unmatched, {bad} bad')
         # AUTH-01: each failure answer of /AuthLogin, and the raw request log (scenarios auth_ANSWER.ini)
-        for answer in ('raw', 'valid_false', 'valid_false_code', 'http500', 'no_valid', 'refuse', 'hang', 'redirect302'):
+        for answer in ('raw', 'valid_false', 'valid_false_code', 'valid_false_reason', 'http500', 'no_valid', 'refuse', 'hang', 'redirect302'):
             rc2, _ = selftest_once('auth_' + answer, python=True, auth=answer)
             rc = rc or rc2
         return rc or oversize_serverinfo_check() or refuse_port_taken_check()
