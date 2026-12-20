@@ -7,11 +7,13 @@ are cut there; every other layer is compared as it always was, the whole scenari
 The split point of a run (one session folder: testserver.log, detclock_frames.txt, d3d8shot_stamps.log beside each
 other) comes from its test server log, which every run of the deterministic method keeps (DET_LOGS):
 
-  - the line: the first message the client sent that is a GLOBAL_CONNECT (`received GLOBAL_CONNECT` of the replay
-    format, `<- GLOBAL_CONNECT` of the message log), its number `#N` and its `t=` (the TestClock's virtual ms, the same
-    in every run of a deterministic session, test-server.md section 4);
+  - the line: the first message the client sent that is a GLOBAL_CONNECT, found with the network comparison's own
+    parser (baseline._testserver_parts: `received GLOBAL_CONNECT` of the replay format, `<- GLOBAL_CONNECT` of the
+    message log, the message's WHAT anchored, never a substring of another line), its number `#N` and its `t=` (the
+    TestClock's virtual ms, the same in every run of a deterministic session, test-server.md section 4); events.log
+    must hold that message too;
   - the frame F: the first frame whose virtual ms (C-STA-2: frame f runs at the clock after frame point f - 1's step,
-    floor; frame 1 at 0, detclock_frames.txt) has reached that `t`. F is the frame the message was read in. The
+    floor; frame 1 at 0, detclock_frames.txt, one record per frame from 1 through F, no gap) has reached that `t`. F is the frame the message was read in. The
     frame's events cannot be ordered against the read, so F counts with what comes before.
 
 Network layer: the messages before the line are the pre-split ones, the line and everything after it are compared as
@@ -20,8 +22,8 @@ pre-split, the frames after F are compared as before (loadevents.compare_files c
 listed (network: the server log's lines before the line, masked as logcmp.py masks them, the `t=` and `#N` columns
 left out, a line diff; events: loadevents.pre_differences) and are not a DIFF.
 
-A run without a GLOBAL_CONNECT line, a server log, a clock record, or a clock that never reached its `t`, has no split
-point: the comparison is NOT COMPARABLE, never SAME.
+A run without a GLOBAL_CONNECT message, a server log, an events.log holding it, a complete clock record, or a clock that
+never reached its `t`, has no split point: the comparison is NOT COMPARABLE, never SAME.
 """
 import difflib
 import os
@@ -36,7 +38,6 @@ import statelog                                 # noqa: E402  (clock_steps: detc
 
 POINTS = ('GLOBAL_CONNECT',)
 _LINE = re.compile(r'^t=(\d+) #(\d+) (.*)$')
-_CLIENT_GC = re.compile(r'(?:\breceived |<- )GLOBAL_CONNECT\b')
 
 
 class Point:
@@ -50,13 +51,23 @@ class Point:
 
 
 def first_frame_at(steps, t):
-    """F: the first frame f whose clock (C-STA-2: 0 for frame 1, else steps[f - 1]) has reached T, or None."""
-    if t <= 0:
-        return 1
-    for n in sorted(steps):
+    """(F, None), or (None, why): the first frame f whose clock (C-STA-2: frame f runs at steps[f - 1]; frame 1 at 0) has
+    reached T, when the clock file holds one record for every frame from 1 through F with no gap (an empty file, a gap
+    before F, a T the clock never reaches: no frame; T = 0 is frame 1 only with frame 1's own record)."""
+    if not steps:
+        return None, 'is empty (no frame record)'
+    n = 1
+    while n in steps:
+        if t <= 0 and n == 1:
+            return 1, None
         if steps[n] >= t:
-            return n + 1
-    return None
+            if n + 1 in steps:
+                return n + 1, None
+            return None, f'has no record of frame {n + 1}, the GLOBAL_CONNECT\'s frame'
+        n += 1
+    if any(k > n for k in steps):
+        return None, f'has a gap: no record of frame {n}'
+    return None, f'never reaches t={t}, the GLOBAL_CONNECT\'s virtual ms'
 
 
 def server_lines(folder):
@@ -65,29 +76,39 @@ def server_lines(folder):
     return logcmp.lines(path, True) if os.path.isfile(path) else None
 
 
-def find_point(folder):
-    """(Point, None) of the session folder, or (None, why) when the run has none."""
+_GC_WHAT = re.compile(r'GLOBAL_CONNECT(?=[ (,]|$)')
+
+
+def find_point(folder, parts_of, numbers_of):
+    """(Point, None) of the session folder, or (None, why) when the run has none (fail closed: NOT COMPARABLE).
+    PARTS_OF(text after the line's number) is the network comparison's own message parser (baseline._testserver_parts:
+    kind, connection, what, ...); the line must be a message the client RECEIVED whose WHAT starts with GLOBAL_CONNECT,
+    never a substring of another line. NUMBERS_OF(folder): the message numbers events.log holds; it must hold this
+    one, else the messages cannot be cut."""
     lines = server_lines(folder) if folder else None
     if lines is None:
-        return None, 'no testserver.log'
+        return None, 'has no testserver.log'
     index = number = t = None
     for i, line in enumerate(lines):
         m = _LINE.match(line)
-        if m and _CLIENT_GC.search(m.group(3).partition(' | ')[0]):
+        parts = parts_of(m.group(3)) if m else None
+        if parts and parts[0] == 'received' and _GC_WHAT.match(parts[2]):
             index, number, t = i, int(m.group(2)), int(m.group(1))
             break
     if index is None:
-        return None, 'no client GLOBAL_CONNECT in testserver.log'
+        return None, 'has no client GLOBAL_CONNECT message in testserver.log'
+    if number not in numbers_of(folder):
+        return None, f'has an events.log without the GLOBAL_CONNECT message (#{number}): empty, unparseable or cut'
     clock = os.path.join(folder, 'detclock_frames.txt')
     if not os.path.isfile(clock):
-        return None, 'no detclock_frames.txt (the frame of the GLOBAL_CONNECT is unknown)'
+        return None, 'has no detclock_frames.txt (the frame of the GLOBAL_CONNECT is unknown)'
     try:
         steps = statelog.clock_steps(clock)
     except (OSError, ValueError) as e:
-        return None, f'detclock_frames.txt unreadable ({e})'
-    frame = first_frame_at(steps, t)
+        return None, f'has an unreadable detclock_frames.txt ({e})'
+    frame, why = first_frame_at(steps, t)
     if frame is None:
-        return None, f'detclock_frames.txt never reaches t={t}, the GLOBAL_CONNECT\'s virtual ms'
+        return None, f'has a detclock_frames.txt that {why}'
     return Point(number, index, t, frame), None
 
 

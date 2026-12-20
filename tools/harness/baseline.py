@@ -3717,8 +3717,8 @@ _PKT_TS_PLAIN = re.compile(r'(\S+) (<-|->) (.*)$')
 _PKT_TS_REPLAY = re.compile(r'(.*?connection #\d+): (received|sent) (.*)$')
 
 
-def _testserver_item(text):
-    """'received|sent CONN WHAT[ | HEX]' of a test server line (after its number), None for one that is no message."""
+def _testserver_parts(text):
+    """(kind, CONN, WHAT, ' | ' or '', HEX) of a test server line (after its number), None for one that is no message."""
     head, bar, payload = text.partition(' | ')
     m = _PKT_TS_REPLAY.match(head)
     if m:
@@ -3729,6 +3729,15 @@ def _testserver_item(text):
             return None
         conn, arrow, what = m.groups()
         kind = 'received' if arrow == '<-' else 'sent'
+    return kind, conn, what, bar, payload
+
+
+def _testserver_item(text):
+    """'received|sent CONN WHAT[ | HEX]' of a test server line (after its number), None for one that is no message."""
+    parts = _testserver_parts(text)
+    if parts is None:
+        return None
+    kind, conn, what, bar, payload = parts
     return f'{kind} {conn} {what}{bar}{payload}'
 
 
@@ -4158,7 +4167,7 @@ class SplitRuns:
 
     def point(self, folder):
         if folder not in self.points:
-            self.points[folder] = splitgc.find_point(folder)
+            self.points[folder] = splitgc.find_point(folder, _testserver_parts, _events_log_lines)
         return self.points[folder]
 
     def numbered(self, folder):
@@ -4167,7 +4176,21 @@ class SplitRuns:
         return self.packets[folder]
 
 
-def split_scenarios(sp, mine, other, name, sides=("the run's", 'the reference')):
+def _events_log_lines(folder):
+    """The numbers of the test server messages an events.log holds ([] for none, or no file): the same lines that
+    exact_packets_numbered reads (antprox lines `t=.. #N ...`)."""
+    path = os.path.join(folder, 'events.log')
+    out = []
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = re.match(r'\s*[\d.]+ antprox (t=\d+ #(\d+) .*)$', line.rstrip('\r\n'))
+                if m:
+                    out.append(int(m.group(2)))
+    return out
+
+
+def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
     """(mine, other, info) of one scenario of two runs cut at their GLOBAL_CONNECT: the scenarios with the messages from
     the split line on and the split frame set (exact_compare_scenario and file_layers read both); info: (folder, Point)
     of each side. (None, None, why) when the split cannot apply: NOT COMPARABLE."""
@@ -4178,7 +4201,7 @@ def split_scenarios(sp, mine, other, name, sides=("the run's", 'the reference'))
         if point is None:
             return None, None, f'{side} {why}'
         if run['packets_2way'] is None:
-            return None, None, f'{side} folder has no events.log (its messages cannot be cut)'
+            return None, None, f'{side} has no events.log (its messages cannot be cut)'
         folders.append(folder)
         points.append(point)
     cut = []
@@ -4205,13 +4228,27 @@ def split_pre_text(sp, info, ma, mb, src):
     return sp.pre[key]
 
 
-def write_split_pre(folder, label, info, lines, store_run):
-    """The pre-split differences as a file in the run folder (for a stored run: .work/split-at, never the store);
-    returns its path."""
-    if store_run:
+def _under(path, root):
+    """Is PATH inside ROOT once both are resolved (symlinks, junctions, `..`)?"""
+    try:
+        a, r = (os.path.normcase(os.path.realpath(x)) for x in (path, root))
+        return os.path.commonpath([a, r]) == r
+    except ValueError:                           # another drive
+        return False
+
+
+def write_split_pre(folder, label, info, lines, stores):
+    """The pre-split differences as a file in the run folder; returns its path, or None when it could not be written
+    outside the store. A folder that resolves into any of STORES (the store's checkout, machine.py baselines) goes to
+    .work/split-at instead, never into the store."""
+    if any(_under(folder, r) for r in stores):
         folder = os.path.join(ROOT, '.work', 'split-at', os.path.basename(os.path.normpath(folder)))
+        if any(_under(folder, r) for r in stores):
+            return None
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, f'split-pre-{label}.txt')
+    path = os.path.join(folder, 'split-pre-' + re.sub(r'[^\w.-]', '_', label) + '.txt')
+    if any(_under(path, r) for r in stores):
+        return None
     (fa, pa), (fb, pb) = info
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(f'# {SPLIT_WORD}: the differences BEFORE the split, listed, not judged (baseline.py verify --exact --split-at)\n'
@@ -4256,6 +4293,11 @@ def verify_exact_run(args):
     told = set()                                # the stored runs' declaration problems, printed once
     split = getattr(args, 'split_at', None)
     sp, split_pre, noncomp, listed = (SplitRuns() if split else None), 0, 0, set()
+    stores = [store]
+    try:
+        stores.append(os.path.abspath(machine.get('baselines')))
+    except (KeyError, SystemExit, TypeError):
+        pass
     for p in loaded['build'].problems:
         print(f'baseline verify --exact: {p}')
     for name in names:
@@ -4327,10 +4369,11 @@ def verify_exact_run(args):
                                        and getattr(this['build'], 'kind', None) == getattr(other['build'], 'kind', None))
                 if (info[0][0], info[1][0], en['run']) not in listed:
                     listed.add((info[0][0], info[1][0], en['run']))
-                    path = write_split_pre(info[0][0], en['run'], info, lines, man is not None)
+                    path = write_split_pre(info[0][0], en['run'], info, lines, stores)
                     split_pre = max(split_pre, len(lines))
                     print(f'baseline verify --exact --run: {SPLIT_WORD}: {len(lines)} difference(s) before the split '
-                          f'against {c}/{en["run"]}, listed in {path}, not judged')
+                          f'against {c}/{en["run"]}, listed in {path or "NOWHERE (every place resolves into the store)"}, '
+                          'not judged')
                 split_note = (f'; {SPLIT_WORD} at frame {info[0][1].frame} (the reference {info[1][1].frame}), '
                               f'{len(lines)} pre-split difference(s) listed')
             same, diffs, summary = exact_compare_scenario(this, other, mask=mask,
