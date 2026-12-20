@@ -197,6 +197,41 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.auth_reason_url = ini.get_string("AuthLogin", "ReasonUrl", s.auth_reason_url);
     s.auth_location = ini.get_string("AuthLogin", "Location", s.auth_location);
     s.raw_auth_request = ini.get_int("Log", "RawAuthRequest", 0) != 0;
+    s.renewal_fail_first = ini.get_int("Renewal", "FailFirst", 0);
+    if (s.renewal_fail_first < 0 || s.renewal_fail_first > 1000) {
+        error = "Renewal.FailFirst: " + std::to_string(s.renewal_fail_first) + " is not 0 to 1000";
+        return std::nullopt;
+    }
+    {
+        const auto marks = ini.get_string("Clock", "Marks"); // ms, comma separated, ascending
+        std::size_t at = 0;
+        if (!marks.empty() && marks.back() == ',') { // "1000," names a mark that is not there
+            error = "Clock.Marks: \"" + marks + "\" is not milliseconds, ascending, comma separated (a trailing comma)";
+            return std::nullopt;
+        }
+        while (at < marks.size()) {
+            auto end = marks.find(',', at);
+            if (end == std::string::npos) {
+                end = marks.size();
+            }
+            auto item = marks.substr(at, end - at);
+            while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) {
+                item.erase(item.begin());
+            }
+            while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) {
+                item.pop_back();
+            }
+            const bool digits = !item.empty() && item.size() <= 12 &&
+                                std::all_of(item.begin(), item.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+            const std::uint64_t value = digits ? std::stoull(item) : 0;
+            if (!digits || (!s.clock_marks.empty() && value <= s.clock_marks.back())) {
+                error = "Clock.Marks: \"" + marks + "\" is not milliseconds, ascending, comma separated";
+                return std::nullopt;
+            }
+            s.clock_marks.push_back(value);
+            at = end + 1;
+        }
+    }
     // [Drop] (AUTH-02): Connection=global|master|sector, Opcode=<the client's opcode, a number>, Count=<N, default 1>,
     // Reconnect=<1 default: a new connection is served; 0: refused>, How=close|silent, When=after|before
     if (ini.has_entry("Drop", "Connection") || ini.has_entry("Drop", "Opcode")) {

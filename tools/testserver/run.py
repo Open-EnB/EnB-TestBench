@@ -281,7 +281,8 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None, drop=None, cpp_drop=None):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None, drop=None, cpp_drop=None,
+                  renewal=False):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -296,7 +297,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
             r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
                                 os.path.join(out, 'testserver.ready')]
                                + (['--serverinfo', serverinfo] if serverinfo else [])
-                               + (['--auth', auth] if auth else []) + (['--drop', drop] if drop else []))
+                               + (['--auth', auth] if auth else []) + (['--drop', drop] if drop else [])
+                               + (['--renewal'] if renewal else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
@@ -367,6 +369,30 @@ def oversize_serverinfo_check():
     ok = r.returncode != 0 and 'over 16384' in r.stderr
     print(('ok   ' if ok else 'FAIL: ') + 'oversized ServerInfo: the server refuses to start')
     return 0 if ok else 1
+
+
+def bad_renewal_options_check():
+    """[Renewal] FailFirst out of range, and [Clock] Marks that are not ascending milliseconds, are startup errors."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    bad = (('FailFirst', '[Renewal]\nFailFirst=1001\n', 'Renewal.FailFirst'),
+           ('FailFirst', '[Renewal]\nFailFirst=-1\n', 'Renewal.FailFirst'),
+           ('Marks', '[Clock]\nMarks=5000,1000\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=1000,1000\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=10,x\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=10,,20\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=1000,\n', 'Clock.Marks'),
+           ('Marks', '[Clock]\nMarks=,1000\n', 'Clock.Marks'))
+    rc = 0
+    for n, (what, text, want) in enumerate(bad):
+        path = os.path.join(d, f'renewal_bad{n}.ini')
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('[Scenario]\nName=bad\n\n' + text)
+        r = subprocess.run([EXE, '--scenario', path, '--key', KEY], capture_output=True, text=True, timeout=30)
+        ok = r.returncode != 0 and want in r.stderr
+        print(('ok   ' if ok else 'FAIL: ') + f'{text.splitlines()[1]}: the server refuses to start')
+        rc |= 0 if ok else 1
+    return rc
 
 
 def refuse_port_taken_check():
@@ -441,6 +467,9 @@ def cmd_selftest(a):
         for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
             rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
             rc = rc or rc2
+        # AUTH-04 and WB-01: [Renewal] FailFirst, [Clock] Marks, ServerInfo's @SERVER@ and the panel pages (renewal.ini)
+        rc2, _ = selftest_once('renewal', python=True, renewal=True)
+        rc = rc or rc2 or bad_renewal_options_check()
         # [Log] Datagrams: off writes no file; on writes one (no UDP in this self-test: it is empty or has lines only
         # from the HTTP-free global server, none here) and the join tool runs on it
         rc3, out_off = selftest_once(a.scenario, python=True)

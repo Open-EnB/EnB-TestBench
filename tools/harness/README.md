@@ -48,6 +48,8 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `readonly.py`, `test_readonly.py` | the read-only install run (T4; EnB-Next's phase-2 user-files design section 8, section 11 item 1): `e2e.py --read-only` / `detrun.py --read-only` deny the instance and its data copy to writers while the client runs; `readonly.py lift [--instance NAME] [--force]`, `status` (below, "The read-only install run") | nothing (icacls) |
 | `camchan.py`, `tail.py`, their tests | the camera channel's reader (the proxy's `D3D8SHOT_CAMERAMAP` shared memory) and a growing log read through one handle (README, "Defender and file churn") | nothing |
 | `d3d8shot_panel.c`, `d3d8shot_panel_guard.h` (in the proxy), `panelhost.py`, `test_panelhost.py` | the web panel capture (test-plan C17, minimal: WB-03). `e2e.py --panels` starts `panelhost.py`'s listener on 127.0.0.1 in the session (`panelhost.jsonl`: each request's line, headers in order, body, form fields raw and decoded; answered by itself, a CONNECT 502, nothing forwarded; a request it cannot frame 400, a body over its limit 413, each closed; `--panel-redirect MATCH STATUS LOCATION` (needs `--panels`) redirects the first matching request once) and sets `D3D8SHOT_PANELPROXY` / `D3D8SHOT_PANELLOG` for the proxy (without `--panels` both are taken out of the launch environment). The proxy hooks client.exe's `CoCreateInstance` of BrowserEngine.dll's FEBrowserEngine2 (registered to the install's DLL, so no proxy DLL can stand in), logs `IFEBrowserEngine2`'s CreateBrowser (name, URL, rectangle, options, querydata verbatim), DestroyBrowser, Navigate, SetUpdateRate and the URL / cursor properties, and the game interface's GetIDsOfNames / Invoke (the bridge) to `panels.jsonl`. **Fail-closed:** either variable present turns it on, and the engine is then refused (REGDB_E_CLASSNOTREG, logged) unless the proxy is a strict `127.A.B.C:PORT`, the guard is in place, urlmon's session proxy is set (this process only; loopback direct, since it is the whole process's WinINet, authlogin's too) and the engine's own vtable and WinINet `InternetOpenA` are hooked. The guard is on wininet.dll's WS2_32 imports: `getaddrinfo` / `GetAddrInfoExW` refuse any name but `localhost` or a strict `127.A.B.C` (no best-fit folding of UTF-16 names), `connect` and the ConnectEx `WSAIoctl` hands out refuse any address outside 127.0.0.0/8 and ::1 (WSAEACCES); every refusal is logged. **Outside the guard:** transports that are not WinINet (WinHTTP, the system's name service, SMB) and a client that does not import `CoCreateInstance`. `panelhost.py summary RUN` digests both logs. Without either variable nothing changes, and a panel's request goes to its real host | the proxy |
+| `panelrect.py`, `test_g3_scenarios.py` | WB-02 by a check: retail's panel rectangle (`panels.jsonl` of an `e2e.py --panels --retail` run, C17) against a client with no browser engine, by the pixels: `rects RUN`, `check --retail RUN --size WxH NAME=OPEN,CLOSED ...`, `relate ...` (below, "The G3 scenarios") | nothing |
+| `../testserver/touchcheck.py` | AUTH-04: the session touch's schedule (soft 90 min on a sector change, hard 115 min, the 15-minute retries) judged from a run's `testserver.log`: `touchcheck.py RUN --case soft\|hard\|retry\|hard_retry` (below) | nothing |
 | `detnet.c` (in the proxy), `../testserver/run.py` | the client pointed at the test server in-process (`DETNET_SERVER`: its ini reads served from memory, authlogin.dll on plain HTTP); `e2e.py --testserver SCENARIO` runs a session against the server in place of antprox (`docs/test-server.md`) | VC6 (the proxy), MSVC + CMake (the server) |
 
 ## End-to-end scenarios (`e2e.py`, D237)
@@ -229,6 +231,63 @@ counterpart read (`hidden_avatars.ini`, an `enb_client.<N>.log` rotation, a rule
 file on one side only without an attribution), 2 NOT COMPARABLE (a run unreadable, its copies not the bytes recorded,
 or its instance not read) or NOTHING COMPARED (no two files' bytes compared: one-sided `KNOWN` rows alone). It is not part of `verify --exact` or `compare-runs`: the stored
 baselines hold no output files.
+
+**The G3 scenarios (2026-12-20; test-plan AUTH-01, AUTH-04, WB-01, WB-02; gate G3).** Named only (`e2e.NAMED_ONLY`:
+`ts_auth_*`, `ts_lkey_*`, `ts_panels_*` are in neither the default set nor a det capture's), each against a server scenario of its
+own, for EnB-Next's transitional client under its test profile (`ENB_NET_PROFILE=test`, set by the harness for its kind). The
+coordinator runs and calibrates them; none has run yet, so every wait pattern and text below is the design's, not a
+recording. `NAME` is the instance. `clientrun.NET_PROFILE_KINDS` is still empty, so e2e does not set `ENB_NET_PROFILE=test` for the
+transitional client: put it in e2e's environment (a value already there is left alone) until the kind is listed.
+
+| Scenario | Server scenario (`tools/testserver/scenarios/`) | What it asserts | Run, and judge |
+|---|---|---|---|
+| `ts_auth_refuse`, `ts_auth_hang`, `ts_auth_http500`, `ts_auth_no_valid`, `ts_auth_redirect302`, `ts_auth_valid_false`, `ts_auth_valid_false_code`, `ts_auth_valid_false_reason` | `auth_<fault>` | the sign-in request reaches the server (not `refuse`); the proxy logs the box with the text of EnB-Next's phase-3-design section 3.3 (INV-300 for `refuse` and `hang`, INV-301 for `http500`, `no_valid`, `redirect302`, "The account name or password was not accepted." for `valid_false` and `valid_false_reason`, the server's `Message` "Account suspended" for `valid_false_code`); no crash; a second login click makes a second sign-in (the login screen is back), and for the five faults that are not `Valid=FALSE` a second box | `e2e.py --testserver auth_<fault> --instance NAME run ts_auth_<fault>`; `hang` takes 30 s a try unless `ENB_NET_TIMEOUT_MS=3000` is in e2e's environment. The run sends no `GLOBAL_CONNECT`: `verify --exact --split-at GLOBAL_CONNECT` is NOT COMPARABLE for it (contract O-NET-1), the scenario is the judge |
+| `ts_lkey_soft` | `lkey_soft` | a sector change group (`/play 1`, `/stop`) in the first minutes and another at 88.5 min send nothing; at 91 virtual minutes another sends the soft touch; nothing follows by 117 min (the success reset both deadlines: unreset, the hard one fires at 115) | `D3D8SHOT_CLOCK=virtual-fast e2e.py --det --testserver lkey_soft --instance NAME run ts_lkey_soft`, then `touchcheck.py RUN --case soft` |
+| `ts_lkey_hard` | `lkey_hard` | no sector change after the early one: the touch goes out by itself at 115 min | the same with `lkey_hard`, `--case hard` |
+| `ts_lkey_retry` | `lkey_retry` (`FailFirst=1`) | the 91 min touch is answered Failed; the group at 104.5 min (13 to 15 min after it: touchcheck requires the gap) sends nothing; the one at 107 min sends the retry (Success) | the same with `lkey_retry`, `--case retry` |
+| `ts_lkey_hard_retry` | `lkey_hard_retry` (`FailFirst=1`) | the 115 min touch is Failed; the group at 118 min sends nothing; the retry follows by itself at 130 min | the same with `lkey_hard_retry`, `--case hard_retry` |
+| `ts_panels_rnw`, `_support`, `_bug`, `_help`, `_credits` | `panels_mixed` | the panel's window opens from its trigger and closes with its close box; RNW asks the test server for `GET /panel/rnw`, the others ask for no page; shots `panels_NAME_open` / `_closed` (what the view says and where it sits are `panelrect.py`'s, below) | one session: `e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits`; retail's rectangles and shots: the same with `--retail --panels` (its `panels.jsonl`); then `panelrect.py check`, `content` (both default to requiring the five) and `relate` |
+
+The renewal's clock: the test server's clock is the client's virtual clock under `--det` (`--pace gate`), and the server
+scenario's `[Clock] Marks=` makes it log `clock mark MS` at each figure, so the scenarios wait on virtual time by events and a
+real second is not a unit (`docs/test-server.md` section 4). The client counts the deadlines from its settings store's creation at
+start-up, so each fires a few virtual seconds after its figure. Every case brackets its figure (a group just before it that must send nothing, one just after that must send the touch), and the groups must END before the figure they stay under (about a minute of virtual time each: `/play 1` to `/stop`). `touchcheck.py`'s windows are frame-exact in principle and **provisional** until the first run: `--sector-slack-ms 30000` (a touch riding a sector change: the scenario queues its input 60 frames after the mark, then `alive 1`, a few keys and the hand-off, about 5 s), `--start-ms 20000` (a deadline counts from the settings store's creation at start-up) and `--poll-ms 1000` (a touch due by the clock goes out at the next poll, a frame); the first calibration run replaces them with what it shows.
+**The soft figures are bracketed only to about ±1–2 min today** (groups at 88.5 and 91 min for the 90 min deadline; 104.5 and 107 min
+around the retry's 15 min, about 13.5 min after the failure): a group is about a minute long and must end before its figure.
+`touchcheck.py` reads the marks from the log, prints "soft figures bracketed to -a/+b min, provisional until calibrated" (and "soft
+retry ...") on its verdict line, and `--max-bracket-min` (3) refuses a looser one. After the calibration run the groups move to about
+30 s either side: 89.5 and 90.5 min, and t1 + 14.5 and t1 + 15.5 min (about 105.6 and 106.6 min); that is an edit of the server
+scenario's `[Clock] Marks=` and of the scenario's `wait-event ... 'clock mark MS'` lines, not of code. Idling costs real time: plain `virtual` paces to the wall clock
+(90 to 132 minutes), `virtual-fast` does not (about 2.5 virtual minutes a real one on a movie-idle run, `docs/determinism-census.md`
+"One-shot workers"; the lkey check was never reached by a scenario before these), and `--det` leaves a `D3D8SHOT_CLOCK` already in
+the environment alone (`detswitches.turn_on`). A client that polls the renewal only in the game task does so inside the world,
+which is where these scenarios idle (`replay`'s empty Jupiter, no turning planet).
+
+The panels: a client with a route (`panels_mixed`'s RNW) shows a page the test server serves at `/panel/NAME`, so the request
+is an event of the same server log the other scenarios wait on, and no port has to be told to the server (`@SERVER@`). Retail
+has no use for that route (its URLs are compiled in); `--panels` is how retail's panel calls reach `panels.jsonl`. The
+transitional client logs no rectangle (no browser engine call), so WB-02 is the pixels: `panelrect.py check --retail RUN --size
+1280x1024 RNW=OPEN.png,CLOSED.png ...` takes retail's rectangle from `panels.jsonl` and requires, for every panel of `--require` (the five), retail's own pair of shots
+(`--retail-shots`; without them or without a panel the verdict is NOT COMPARABLE, never a pass), that at least `--min-coverage`
+(0.9) of the rectangle differs between our open and closed shots, that in a band around the rectangle (`--frame-band`, default
+measured from how far retail's own changes reach beyond it: the window frame, the game's own and the same in both) what ours
+changed matches what retail changed, each pixel within `--tolerance` (4) of one of the other's in both directions (a shifted or
+missing frame fails; what ours changes beyond the band is out of place, what retail changes there is not compared), and that the
+box of ours' changes inside the rectangle plus its unmatched ones outside has each of its four edges within the tolerance of retail's
+rectangle. Coverage and edges assume the window leaves its browser box open to the scene behind it (the first run shows whether it
+does). All three figures are **provisional** until calibrated. `--require` defaults to the G3 set (RNW, SUPPORT, BUG, HELP, CREDITS);
+an explicit subset prints `NOT G3: subset` on the verdict line. `panelrect.py content` is WB-01's "what it says": no log or state field the harness reads
+carries the panel's text (the client writes its ServerInfo "ignored" lines to the debugger only), so BUG and HELP
+("This page is not available on this server."), the refused SUPPORT route (EnB-Next's route_blocked view: a different reason line
+under the headline, "This page is not on this machine, and the test profile allows only pages that are."), CREDITS (the local
+credits view) and RNW (the test server's fixed page at `/panel/rnw`) are compared with **stored reference crops** of retail's whole
+rectangle, so the reason line is in them and not only the headline: `REFDIR/not_available_WxH.png` (BUG, HELP),
+`route_blocked_WxH.png` (SUPPORT: a match on the generic crop fails it), `credits_WxH.png` and `rnw_page_WxH.png`, made by `panelrect.py crop` from a shot the owner has accepted, after checking in the full shot that the
+view sits where retail's does (a crop cannot show that); without them the verdict is NOT COMPARABLE (none are stored yet). No evidence of SUPPORT's refusal exists
+beyond that view and the server's log having no request for it: a log line a run keeps is EnB-Next's to add; `relate --rect NAME --same A=SHOT,B=SHOT` / `--differ ...` compare the panel pixels of two
+shots (no route against no route equal, against the credits view different). **Not covered:** PIT (its trigger is a starbase
+web terminal no scenario has a gadget for), panel passes (SSO), and a resolution other than the run's (`e2e.py` has no resolution
+selector until RD-04: one pair of runs per resolution). Unit tests: `python -m unittest tools/test_g3_scenarios.py`.
 
 **Scenarios** are `tools/harness/e2e/NAME.scn`, in the order world_entry, starmap, options, pda_pages, cargo, chat,
 then the rest by name (2026-11-14: the chat panel's windows chat_windows, group_windows, help_windows, petition,

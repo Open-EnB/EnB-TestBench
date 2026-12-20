@@ -212,6 +212,24 @@ connection from that process only, by the owner of the loopback port in the syst
   auth port is free (bind, close), else the server will not start. A GET's body is not read. Selftest: `run.py selftest --python`
   runs each answer (status, body, the refused connect, the hang with a 1.5 s client timeout, the redirect) and the
   raw log's redaction; the legacy-GET pin covers the option off.
+- Renewal, clock marks and panel pages (G3: AUTH-04 and WB-01, 2026-12-20; `scenarios/renewal.ini` is what `run.py selftest
+  --python` checks them on). `[Renewal] FailFirst=N` answers the first N session touches `Failed` (the POST of the renewal
+  and retail's `GET .../touchsession.jsp?lkey=` share the count; a POST without an `lkey` is `Failed` and a GET without
+  `lkey=` is `Success`, as before, and neither is counted),
+  every later one as before; the log's answer line is `-> 200 Failed`. `[Clock] Marks=MS,MS,...` (ascending, milliseconds)
+  makes the server log one event line, `clock mark MS`, the first time its clock has reached MS, at the sync that moved it
+  there: under `--pace gate` the clock is the client's virtual clock (section 9), so a scenario waits on the virtual time
+  with `wait-event antprox 'clock mark 5460000'` and not on real seconds (a `--pace wall` run: the host's). A mark is
+  never logged twice; a value that is not milliseconds, not ascending or over 12 digits, one with an empty item (a leading, doubled or trailing comma), or `FailFirst` outside 0 to 1000,
+  is a start-up error. In a `[ServerInfo]` value `@SERVER@` is this server's own `host:port` (each run picks its address),
+  so a scenario can name its own routes: `Panel.RNW=http://@SERVER@/panel/rnw`. With `[ServerInfo] Answer=1`, `GET
+  <anything>/panel/NAME` answers `200 text/html` (a small page that names the panel) and logs `<- GET /panel/name` and
+  `-> 200 panel name`, the path only (the query a client appends is not logged). The G3 server scenarios built on these,
+  each `replay.ini` plus what its header says (`tools/test_g3_scenarios.py` fails when one drifts): `lkey_soft`,
+  `lkey_hard`, `lkey_retry` and `lkey_hard_retry` (a synthetic `[GlobalLogin] LoginKey`, without which no touch is sent)
+  and `panels_mixed` (RNW and PIT routed here, SUPPORT on a host that is not loopback, BUG, HELP and CREDITS unrouted).
+  Judged by `tools/testserver/touchcheck.py` (the touches' times and answers from the log) and
+  `tools/harness/panelrect.py` (README, "The G3 scenarios").
 - A dropped connection and its reconnect (AUTH-02; `scenarios/drop_*.ini`, each charselect_two plus a `[Drop]`).
   The server ends one connection once, at a scripted point, so a client's reconnect (or its return to the login
   screen) can be tested. `[Drop]` keys: `Connection=global|master|sector` (which service; its first connection that
