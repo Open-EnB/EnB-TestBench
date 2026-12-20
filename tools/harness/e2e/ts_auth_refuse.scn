@@ -1,7 +1,9 @@
 name: AUTH-01 driven: the sign-in connection is refused (the auth port is not listened on) (auth_refuse): the box, then the login screen again
 # test-plan AUTH-01, gate G3. EnB-Next's transitional client under its test profile (ENB_NET_PROFILE=test), against the test
 # server's fault answer auth_refuse.ini (docs/test-server.md section 4). Unreachable: the box is the INV-300 text (EnB-Next phase-3-a2-deviations.md 18; retail's has "EA.com" in place of "The server"). No request reaches the server, so its log has no line to wait on.
-# The text is what the proxy logs for the box (d3d8shot.log: 'MessageBoxA("CAPTION", "TEXT", type 0xT) from MODULE: not shown
+# The text is the client's own messages.log line 'EATicket failure: TEXT' (tsk_login.cpp; calibrated 2026-12-20 on
+# b3-83a8804e8: EnB-Next's client shows the error in its own login UI, not a MessageBox, so the proxy's box hook sees nothing).
+# Was: what the proxy logs for the box (d3d8shot.log: 'MessageBoxA("CAPTION", "TEXT", type 0xT) from MODULE: not shown
 # (D69), IDOK returned', contract C-PRC-4); the box is never shown. After it the login screen must accept another attempt:
 # the same login click is made again and the sign-in goes out again (nothing reaches this server: it is refused).
 # Run by the coordinator, one scenario a client session (--det for the frame-exact form, --exe for the build under test):
@@ -13,12 +15,16 @@ timeout: 300
 include _auth_login
 click gadget login.ok
 # the client's reaction: unreachable
-wait-event proxy 'MessageBox\w*\("[^"]*", "The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\)", type' within 90
+wait-event msg 'EATicket failure: The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\) 0  tsk_login\.cpp' within 90
 wait-quiet proxy 1.0 within 30
 expect-no CRASH
 shot auth_refuse_box
 # the login screen is back and takes input: the same sign-in again
+# dismiss the in-game message box (tsk_login.cpp Show_Message(text, "OK_SMALL") deactivates the form until its OK;
+# EnB-Next 2026-12-20) before the form takes the second login
+click gadget dialog.ok
+wait-quiet proxy 0.5 within 10
 click gadget login.ok
-wait-event proxy 'MessageBox\w*\("[^"]*", "The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\)", type' within 90
+wait-event msg 'EATicket failure: The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\) 0  tsk_login\.cpp' within 90
 wait-quiet proxy 1.0 within 30
 shot auth_refuse_again
