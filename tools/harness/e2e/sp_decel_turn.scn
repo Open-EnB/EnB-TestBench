@@ -21,52 +21,154 @@
 # (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
 # authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
 # Recorded and captured 2026-12-19 with antprox-rs 1.2.1.0 (the store's, f123b25c).
+# De-phased input (EnB-TestBench TE2): under the frame scheduler every step lands on a fixed frame grid, so
+# the presses and releases below would all meet the client's 6-frame (100 ms) input pump at one phase. Each input
+# step has an `alive` step of k frames (k/60 s, no step for k=0) directly before it; k is drawn in step order from
+# random.Random(20261219).randrange(6), once, one per input step (every keydown/keyup/hold/rdrag press and the thrust-gadget clicks). Table: line of the step -> k.
+# A hold is kept whole (expect-pose samples only during hold and rdrag): only its press is offset.
+# Do not redraw: change the seed only with the table.
+#   102: click 640,878 -> k=4
+#   107: click 640,878 -> k=2
+#   110: hold 0x25 for 1.5 -> k=4
+#   115: hold 0x25 for 0.3 -> k=5
+#   117: hold 0x26 for 0.3 -> k=4
+#   119: hold 0x25 for 0.3 -> k=4
+#   121: hold 0x26 for 0.3 -> k=2
+#   123: hold 0x25 for 0.3 -> k=4
+#   125: hold 0x26 for 0.3 -> k=1
+#   127: hold 0x25 for 0.3 -> k=5
+#   129: hold 0x26 for 0.3 -> k=4
+#   131: hold 0x25 for 0.3 -> k=1
+#   133: hold 0x26 for 0.3 -> k=1
+#   135: hold 0x25 for 0.3 -> k=2
+#   137: hold 0x26 for 0.3 -> k=3
+#   139: hold 0x25 for 0.3 -> k=1
+#   141: hold 0x26 for 0.3 -> k=3
+#   143: hold 0x25 for 0.3 -> k=3
+#   145: hold 0x26 for 0.3 -> k=4
+#   147: hold 0x25 for 0.3 -> k=4
+#   148: hold 0x26 for 0.3 -> k=0
+#   150: hold 0x25 for 0.3 -> k=2
+#   152: hold 0x26 for 0.3 -> k=4
+#   154: hold 0x25 for 0.3 -> k=1
+#   156: hold 0x26 for 0.3 -> k=3
+#   158: hold 0x25 for 0.3 -> k=2
+#   160: hold 0x26 for 0.3 -> k=1
+#   162: hold 0x26 for 1.5 -> k=3
+#   165: keydown 0x28 -> k=5
+#   167: hold 0x27 for 1.5 -> k=2
+#   169: keyup 0x28 -> k=2
+#   172: rdrag 240,512 for 2 -> k=4
+#   182: keydown 0x41 -> k=0
+#   185: keyup 0x41 -> k=1
+#   190: hold 0x25 for 0.8 -> k=3
+#   192: hold 0x25 for 0.3 -> k=1
+#   194: hold 0x26 for 0.3 -> k=5
+#   196: hold 0x25 for 0.3 -> k=3
+#   197: hold 0x26 for 0.3 -> k=0
+#   199: hold 0x25 for 0.3 -> k=5
+#   200: hold 0x26 for 0.3 -> k=0
+#   201: hold 0x25 for 0.3 -> k=0
+#   203: hold 0x26 for 0.3 -> k=3
+#   205: hold 0x25 for 0.3 -> k=4
+#   207: hold 0x26 for 0.3 -> k=5
+#   208: hold 0x25 for 0.3 -> k=0
+#   210: hold 0x26 for 0.3 -> k=1
+#   212: hold 0x25 for 0.3 -> k=3
+#   214: hold 0x26 for 0.3 -> k=3
+#   216: hold 0x25 for 0.3 -> k=2
+#   218: hold 0x26 for 0.3 -> k=4
+#   219: hold 0x25 for 0.3 -> k=0
+#   221: hold 0x26 for 0.3 -> k=3
+#   222: hold 0x25 for 0.3 -> k=0
+#   224: hold 0x26 for 0.3 -> k=2
+#   226: hold 0x25 for 0.3 -> k=4
+#   228: hold 0x26 for 0.3 -> k=4
+#   230: hold 0x25 for 0.3 -> k=2
+#   232: hold 0x26 for 0.3 -> k=4
+#   234: hold 0x26 for 1.5 -> k=5
+#   237: keydown 0x28 -> k=4
+#   239: hold 0x27 for 1.5 -> k=4
+#   241: keyup 0x28 -> k=5
+#   244: rdrag 240,512 for 2 -> k=2
+#
 name: space flight: steering while the ship slows down (stop click, released A)
 timeout: 420
 include _login_space
 # variant 1: the gadget forward, then its stop click. Calibrated on retail 2026-12-19 (run 183152): the ship
 # comes to rest 4.1 to 4.9 s after the stop click; the steering keeps going until about 2 s after it.
 pose-mark
+alive 0.06666
 click 640,878
 expect-event antprox 'received MOVE\b' within 10
 alive 3
 expect-pose forward 300
+alive 0.03333
 click 640,878
 expect-event antprox 'received MOVE\b' within 10
+alive 0.06666
 hold 0x25 for 1.5
 expect-event antprox 'received TURN\b' within 5
 # taps across the moment of rest (about 1.6 s to 8.8 s after the stop click; rest came 4.1 to 4.9 s after it in
 # runs 183152 and 183750): 0x25 then 0x26, 0.3 s each, 12 pairs
+alive 0.08333
+hold 0x25 for 0.3
+alive 0.06666
+hold 0x26 for 0.3
+alive 0.06666
+hold 0x25 for 0.3
+alive 0.03333
+hold 0x26 for 0.3
+alive 0.06666
+hold 0x25 for 0.3
+alive 0.01666
+hold 0x26 for 0.3
+alive 0.08333
+hold 0x25 for 0.3
+alive 0.06666
+hold 0x26 for 0.3
+alive 0.01666
+hold 0x25 for 0.3
+alive 0.01666
+hold 0x26 for 0.3
+alive 0.03333
+hold 0x25 for 0.3
+alive 0.05
+hold 0x26 for 0.3
+alive 0.01666
+hold 0x25 for 0.3
+alive 0.05
+hold 0x26 for 0.3
+alive 0.05
+hold 0x25 for 0.3
+alive 0.06666
+hold 0x26 for 0.3
+alive 0.06666
 hold 0x25 for 0.3
 hold 0x26 for 0.3
+alive 0.03333
 hold 0x25 for 0.3
+alive 0.06666
 hold 0x26 for 0.3
+alive 0.01666
 hold 0x25 for 0.3
+alive 0.05
 hold 0x26 for 0.3
+alive 0.03333
 hold 0x25 for 0.3
+alive 0.01666
 hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
+alive 0.05
 hold 0x26 for 1.5
 expect-event antprox 'received TILT\b' within 5
+alive 0.08333
 keydown 0x28
+alive 0.03333
 hold 0x27 for 1.5
+alive 0.03333
 keyup 0x28
 expect-event antprox 'received TILT\b' within 5
+alive 0.06666
 rdrag 240,512 for 2
 expect-event antprox 'received TURN\b' within 5
 # the nose went left and up through the coast (the combined step turned right and down, less than the two before)
@@ -79,41 +181,66 @@ alive 3
 pose-mark
 keydown 0x41
 alive 1.5
+alive 0.01666
 keyup 0x41
 expect-event antprox 'received MOVE\b' within 5
 # taps across the moment of rest (about 0.8 s to 8 s after the release; rest came 2.8 to 6.5 s after it in runs
 # 183152 and 183750): 0x25 then 0x26, 0.3 s each, 12 pairs
+alive 0.05
 hold 0x25 for 0.8
+alive 0.01666
+hold 0x25 for 0.3
+alive 0.08333
+hold 0x26 for 0.3
+alive 0.05
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+alive 0.08333
 hold 0x25 for 0.3
 hold 0x26 for 0.3
 hold 0x25 for 0.3
+alive 0.05
+hold 0x26 for 0.3
+alive 0.06666
+hold 0x25 for 0.3
+alive 0.08333
 hold 0x26 for 0.3
 hold 0x25 for 0.3
+alive 0.01666
+hold 0x26 for 0.3
+alive 0.05
+hold 0x25 for 0.3
+alive 0.05
+hold 0x26 for 0.3
+alive 0.03333
+hold 0x25 for 0.3
+alive 0.06666
 hold 0x26 for 0.3
 hold 0x25 for 0.3
+alive 0.05
 hold 0x26 for 0.3
 hold 0x25 for 0.3
+alive 0.03333
 hold 0x26 for 0.3
+alive 0.06666
 hold 0x25 for 0.3
+alive 0.06666
 hold 0x26 for 0.3
+alive 0.03333
 hold 0x25 for 0.3
+alive 0.06666
 hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
-hold 0x25 for 0.3
-hold 0x26 for 0.3
+alive 0.08333
 hold 0x26 for 1.5
 expect-event antprox 'received TILT\b' within 5
+alive 0.06666
 keydown 0x28
+alive 0.06666
 hold 0x27 for 1.5
+alive 0.08333
 keyup 0x28
 expect-event antprox 'received TILT\b' within 5
+alive 0.03333
 rdrag 240,512 for 2
 expect-event antprox 'received TURN\b' within 5
 # the net turn is left (the taps and the drag); the net pitch is not checked: run 183152 ended 0.3 up
