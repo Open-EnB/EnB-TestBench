@@ -759,6 +759,12 @@ private:
             log_.message(h.name, "->", "200 Valid=FALSE Code=" + std::to_string(scenario_.auth_code) + " Message=" + scenario_.auth_message);
             return ok_reply("Valid=FALSE\r\nCode=" + std::to_string(scenario_.auth_code) + "\r\nMessage=" + scenario_.auth_message + "\r\n");
         }
+        if (a == "valid_false_reason") {
+            log_.message(h.name, "->", "200 Valid=FALSE reasoncode=" + std::to_string(scenario_.auth_reason_code) + " reasontext=" +
+                                           scenario_.auth_reason_text + " reasonurl=" + scenario_.auth_reason_url);
+            return ok_reply("Valid=FALSE\r\nreasoncode=" + std::to_string(scenario_.auth_reason_code) + "\r\nreasontext=" +
+                            scenario_.auth_reason_text + "\r\nreasonurl=" + scenario_.auth_reason_url + "\r\n");
+        }
         if (a == "no_valid") {
             log_.message(h.name, "->", "200 without Valid (Ticket=x)");
             return ok_reply("Ticket=x\r\n");
