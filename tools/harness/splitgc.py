@@ -81,26 +81,30 @@ def server_lines(folder):
 _GC_WHAT = re.compile(r'GLOBAL_CONNECT(?=[ (,]|$)')
 
 
-def find_point(folder, parts_of, numbers_of):
+def find_point(folder, parts_of, messages_of):
     """(Point, None) of the session folder, or (None, why) when the run has none (fail closed: NOT COMPARABLE).
-    PARTS_OF(text after the line's number) is the network comparison's own message parser (baseline._testserver_parts:
-    kind, connection, what, ...); the line must be a message the client RECEIVED whose WHAT starts with GLOBAL_CONNECT,
-    never a substring of another line. NUMBERS_OF(folder): the message numbers events.log holds; it must hold this
-    one, else the messages cannot be cut."""
+    PARTS_OF(text after the line's number) is the message parser (baseline._split_parts: the network comparison's, with the
+    connection anchored to the server log's real line form); the line must be a message the client RECEIVED whose WHAT
+    starts with GLOBAL_CONNECT, never a substring of another line. MESSAGES_OF(folder): {number: text} of the messages
+    events.log holds inside a scenario; it must hold this one, the same message (number, kind, connection, WHAT), else
+    the messages cannot be cut."""
     lines = server_lines(folder) if folder else None
     if lines is None:
         return None, 'has no testserver.log'
-    index = number = t = None
+    index = number = t = want = None
     for i, line in enumerate(lines):
         m = _LINE.match(line)
         parts = parts_of(m.group(3)) if m else None
         if parts and parts[0] == 'received' and _GC_WHAT.match(parts[2]):
-            index, number, t = i, int(m.group(2)), int(m.group(1))
+            index, number, t, want = i, int(m.group(2)), int(m.group(1)), parts[:3]
             break
     if index is None:
         return None, 'has no client GLOBAL_CONNECT message in testserver.log'
-    if number not in numbers_of(folder):
-        return None, f'has an events.log without the GLOBAL_CONNECT message (#{number}): empty, unparseable or cut'
+    held = messages_of(folder).get(number)
+    got = parts_of(held) if held is not None else None
+    if got is None or got[:3] != want:
+        return None, (f'has an events.log without the GLOBAL_CONNECT message (#{number}) inside a scenario: '
+                      'empty, unparseable, cut, or another message')
     clock = os.path.join(folder, 'detclock_frames.txt')
     if not os.path.isfile(clock):
         return None, 'has no detclock_frames.txt (the frame of the GLOBAL_CONNECT is unknown)'

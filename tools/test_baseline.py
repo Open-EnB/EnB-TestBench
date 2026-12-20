@@ -3434,7 +3434,38 @@ class SplitAtGlobalConnect(unittest.TestCase):
         # the replay format's line is one too
         ok = self.session(self.tmp.name, 'replay', self.OLD, self.REF_LOADS, gc=False,
                           raw=('Global connection #1: received GLOBAL_CONNECT 0x006d, 27 bytes | 0c00',))
-        self.assertEqual(splitgc.find_point(ok, baseline._testserver_parts, baseline._events_log_lines)[0].number, 5)
+        self.assertEqual(splitgc.find_point(ok, baseline._split_parts, baseline._events_log_messages)[0].number, 5)
+
+    def test_a_diagnostic_line_in_the_replay_form_is_no_split_point(self):
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        mine = self.session(self.tmp.name, 'diag', self.OLD, self.REF_LOADS, gc=False,
+                            raw=('diagnostic: Global connection #1: received GLOBAL_CONNECT 0x006d, 27 bytes | 0c00',
+                                 'note Global connection #1: received GLOBAL_CONNECT 0x006d, 27 bytes | 0c00'))
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('has no client GLOBAL_CONNECT message', out)
+        # the network comparison's parser is not the split's: it still reads such a line as a message
+        self.assertIsNotNone(baseline._testserver_parts('diagnostic: Global connection #1: received X 0x6d, 4 bytes'))
+        self.assertIsNone(baseline._split_parts('diagnostic: Global connection #1: received X 0x6d, 4 bytes'))
+        self.assertIsNotNone(baseline._split_parts('Sector connection #2: received X 0x6d, 4 bytes'))
+
+    def test_the_message_must_be_in_events_log_inside_a_scenario(self):
+        self.stored('20261219-000001', self.OLD, self.REF_LOADS)
+        good = self.session(self.tmp.name, 'good', self.OLD, self.REF_LOADS)
+        with open(os.path.join(good, 'events.log'), encoding='utf-8') as f:
+            body = f.read()
+        lines = body.splitlines(True)
+        gc = next(x for x in lines if 'GLOBAL_CONNECT' in x)
+        scen = lines[0]
+        for name, text in (
+                ('outside', ''.join([gc, scen] + [x for x in lines[1:] if x is not gc])),     # before any scenario
+                ('other', body.replace('<- GLOBAL_CONNECT', '-> GLOBAL_CONNECT')),                # sent, not received
+                ('renumbered', body.replace(' #4 global#1 <- GLOBAL_CONNECT', ' #44 global#1 <- GLOBAL_CONNECT'))):
+            mine = self.session(self.tmp.name, name, self.OLD, self.REF_LOADS, events=text)
+            rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 2, (name, out))
+            self.assertIn('has an events.log without the GLOBAL_CONNECT message', out)
+            self.assertNotIn('SAME', out)
 
     def test_events_log_missing_empty_or_without_the_message(self):
         self.stored('20261219-000001', self.OLD, self.REF_LOADS)
@@ -3527,6 +3558,23 @@ class SplitAtGlobalConnect(unittest.TestCase):
                 path = baseline.write_split_pre(link, 'r', info, ['x'], [store])
                 self.assertTrue(path.startswith(os.path.join(work, '.work', 'split-at')), path)
                 self.assertEqual(os.listdir(inside), [])
+        # a hard link: the file is replaced, never written through (the linked file keeps its content), or diverted
+        hard = os.path.join(self.tmp.name, 'hard')
+        os.makedirs(hard)
+        keep = os.path.join(store, 'precious.txt')
+        with open(keep, 'w') as f:
+            f.write('store file')
+        os.link(keep, os.path.join(hard, 'split-pre-r.txt'))
+        with mock.patch.object(baseline, 'ROOT', work):
+            path = baseline.write_split_pre(hard, 'r', info, ['x'], [store])
+        with open(keep) as f:
+            self.assertEqual(f.read(), 'store file')
+        self.assertTrue(path.startswith(os.path.join(work, '.work', 'split-at')), path)
+        self.assertEqual(os.listdir(hard), ['split-pre-r.txt'])
+        with mock.patch.object(baseline, 'ROOT', work):                 # a plain rewrite leaves no temp file
+            again = baseline.write_split_pre(os.path.join(self.tmp.name, 'plain'), 'r', info, ['x'], [store])
+            baseline.write_split_pre(os.path.join(self.tmp.name, 'plain'), 'r', info, ['y'], [store])
+        self.assertEqual(os.listdir(os.path.dirname(again)), ['split-pre-r.txt'])
         # through the command: a run folder inside the store
         self.stored('20261219-000001', self.OLD, self.LREF)
         mine = self.session(os.path.join(self.store, 'other'), 'mine', self.NEW, self.LRUN)

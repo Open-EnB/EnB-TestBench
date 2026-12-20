@@ -95,6 +95,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 try:
@@ -4167,7 +4168,7 @@ class SplitRuns:
 
     def point(self, folder):
         if folder not in self.points:
-            self.points[folder] = splitgc.find_point(folder, _testserver_parts, _events_log_lines)
+            self.points[folder] = splitgc.find_point(folder, _split_parts, _events_log_messages)
         return self.points[folder]
 
     def numbered(self, folder):
@@ -4176,17 +4177,33 @@ class SplitRuns:
         return self.packets[folder]
 
 
-def _events_log_lines(folder):
-    """The numbers of the test server messages an events.log holds ([] for none, or no file): the same lines that
-    exact_packets_numbered reads (antprox lines `t=.. #N ...`)."""
+def _split_parts(text):
+    """_testserver_parts for the split point: the replay form's connection is anchored to the server log's real line form
+    (`<Word> connection #<n>: received|sent WHAT`: Global, Master, Sector), so that a diagnostic line ending the same way
+    is no message. The network comparison keeps its own, looser parser."""
+    parts = _testserver_parts(text)
+    if parts and 'connection #' in parts[1] and not re.fullmatch(r'\w+ connection #\d+', parts[1]):
+        return None
+    return parts
+
+
+def _events_log_messages(folder):
+    """{number: text after it} of the test server messages an events.log holds INSIDE a scenario (after its first
+    `e2e scenario` line; a line outside any scenario belongs to no scenario's messages), [] for none or no file."""
     path = os.path.join(folder, 'events.log')
-    out = []
+    out, inside = {}, False
     if os.path.isfile(path):
         with open(path, encoding='utf-8', errors='replace') as f:
             for line in f:
-                m = re.match(r'\s*[\d.]+ antprox (t=\d+ #(\d+) .*)$', line.rstrip('\r\n'))
-                if m:
-                    out.append(int(m.group(2)))
+                line = line.rstrip('\r\n')
+                m = re.match(r'\s*[\d.]+ (\S+)\s+(.*)$', line)
+                if not m:
+                    continue
+                if m.group(1) == 'e2e' and m.group(2).startswith('scenario '):
+                    inside = True
+                mm = re.match(r't=\d+ #(\d+) (.*)$', m.group(2)) if inside and m.group(1) == 'antprox' else None
+                if mm:
+                    out.setdefault(int(mm.group(1)), mm.group(2))
     return out
 
 
@@ -4237,6 +4254,14 @@ def _under(path, root):
         return False
 
 
+def _nlinked(path):
+    """Does PATH exist with more than one hard link?"""
+    try:
+        return os.stat(path).st_nlink > 1
+    except OSError:
+        return False
+
+
 def write_split_pre(folder, label, info, lines, stores):
     """The pre-split differences as a file in the run folder; returns its path, or None when it could not be written
     outside the store. A folder that resolves into any of STORES (the store's checkout, machine.py baselines) goes to
@@ -4245,17 +4270,29 @@ def write_split_pre(folder, label, info, lines, stores):
         folder = os.path.join(ROOT, '.work', 'split-at', os.path.basename(os.path.normpath(folder)))
         if any(_under(folder, r) for r in stores):
             return None
-    os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, 'split-pre-' + re.sub(r'[^\w.-]', '_', label) + '.txt')
-    if any(_under(path, r) for r in stores):
+    if _nlinked(path):                                  # a hard link may be a store file: never open it for writing
+        folder = os.path.join(ROOT, '.work', 'split-at', os.path.basename(os.path.normpath(folder)))
+        path = os.path.join(folder, os.path.basename(path))
+        if _nlinked(path):
+            return None
+    if any(_under(folder, r) or _under(path, r) for r in stores):
         return None
+    os.makedirs(folder, exist_ok=True)
     (fa, pa), (fb, pb) = info
-    with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(f'# {SPLIT_WORD}: the network lines before the split and the network.ini / auth.ini load events, listed, not judged (baseline.py verify --exact --split-at)\n'
-                f'# run: {fa}: GLOBAL_CONNECT line #{pa.number} t={pa.t} frame {pa.frame}\n'
-                f'# reference: {fb}: GLOBAL_CONNECT line #{pb.number} t={pb.t} frame {pb.frame}\n'
-                f'# {len(lines)} difference(s)\n')
-        f.writelines(x + '\n' for x in lines)
+    fd, tmp = tempfile.mkstemp(prefix='.split-pre-', suffix='.tmp', dir=folder)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(f'# {SPLIT_WORD}: the network lines before the split and the network.ini / auth.ini load events, listed, not judged (baseline.py verify --exact --split-at)\n'
+                    f'# run: {fa}: GLOBAL_CONNECT line #{pa.number} t={pa.t} frame {pa.frame}\n'
+                    f'# reference: {fb}: GLOBAL_CONNECT line #{pb.number} t={pb.t} frame {pb.frame}\n'
+                    f'# {len(lines)} difference(s)\n')
+            f.writelines(x + '\n' for x in lines)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
     return path
 
 
