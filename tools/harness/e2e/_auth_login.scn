@@ -1,0 +1,21 @@
+# Shared by the ts_auth_* scenarios (AUTH-01 driven): the start-up movie skipped, the login screen's account name and
+# password typed (the same steps as _auth_probe.scn up to the login click). Included; not run on its own.
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+# the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)
+click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+click gadget login.username
+# the settings prefill the field (admin): empty it before typing (_auth_probe.scn: extra backspaces on an empty field do nothing)
+alive 1
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+text tester
+click gadget login.password
+text secret

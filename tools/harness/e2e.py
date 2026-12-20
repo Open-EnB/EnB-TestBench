@@ -206,6 +206,8 @@ ORDER = ['world_entry', 'starmap', 'options', 'pda_pages', 'cargo', 'chat']
 # Scenarios that must run after everything else (one that leaves the world changed where no following scenario may
 # use it: it then costs no extra client start). None today.
 LAST = []
+# The G3 scenarios (test-plan AUTH-01, AUTH-04, WB-01, WB-02) run only when named: tools/harness/README.md, "The G3 scenarios".
+NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_')
 STANDIN_HIT = 'stand-in hit:'
 SOURCES = ('antprox', 'stubs', 'msg', 'proxy', 'files', 'audio', 'any')
 ACTIONS = ('click', 'rclick', 'move', 'down', 'up', 'key', 'keydown', 'keyup', 'text', 'stray')
@@ -885,8 +887,10 @@ def load(name, gadgets=None):
 def scenario_names(live=False):
     """The default set: under /REPLAY every scenario but the live ones; with --live the station ones (sb_*).
     The space ones (sp_*: live, another character in space, avatar 7) and the account screens' (ui_*: live, they
-    create and delete characters, --db-snapshot schema) run only when named."""
-    have = sorted(f[:-4] for f in os.listdir(SCN) if f.endswith('.scn') and not f.startswith(('_', 'sp_', 'ui_'))
+    create and delete characters, --db-snapshot schema) run only when named, and so do the G3 scenarios of the test
+    server's own scripts (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*: each needs a server scenario of its own, the
+    ts_lkey_* ones an hour of virtual time), so that none joins the default set or a det capture's."""
+    have = sorted(f[:-4] for f in os.listdir(SCN) if f.endswith('.scn') and not f.startswith(('_', 'sp_', 'ui_') + NAMED_ONLY)
                   and f.startswith('sb_') == bool(live))
     return ([n for n in ORDER if n in have] + [n for n in have if n not in ORDER and n not in LAST]
             + [n for n in LAST if n in have])

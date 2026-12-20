@@ -1,0 +1,40 @@
+name: WB-01 driven: the SUPPORT panel opens from its real trigger (Help tab -> Get Help -> billing (UIPopupBrowserClass 1 'SUPPORT')) and its close box closes it (refused)
+# test-plan WB-01 and WB-02, gate G3. EnB-Next's transitional client under its test profile, the panel service (EnB-Next
+# phase-3-b2-panel-service.md): panels_mixed.ini gives it a route that is not on loopback (Panel.SUPPORT=https://example.invalid/...): under the test profile that is an invalid value (C-NET-9 (a)), the panel is unavailable and nothing is requested.
+# Asserted here: the pop-up browser's window opens (its fc_jweb01.ini is loaded, as browser_*.scn asserts), the route's page is asked
+# for from the test server (testserver.log: `received GET /panel/NAME`, nothing else is) or no page is, the close box closes the
+# window, and the game takes input after. What the panel DRAWS is the shots', judged by tools/harness/panelrect.py (WB-02):
+#   the shots panels_support_open and panels_support_closed are one scene with the panel open and gone, so the pixels that differ are the
+#   panel's, and retail's rectangle (panels.jsonl of a retail run of this scenario with --panels, test-plan C17) must be covered.
+# Run by the coordinator, the five scenarios in one session (the server scenario is one for all five):
+#   e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits
+#   e2e.py --retail --panels --testserver panels_mixed --instance RNAME run (the same names)     # retail's rectangles
+#   python tools/harness/panelrect.py check --retail RETAIL_RUN --size 1280x1024 RNW=OPEN.png,CLOSED.png ...   (the shots of ours)
+#   python tools/harness/panelrect.py relate --retail RETAIL_RUN --size 1280x1024 --rect BUG --same BUG=BUG_OPEN.png,HELP=HELP_OPEN.png
+#       (no route shows one view: BUG against HELP; SUPPORT, whose route is refused, is the contract's reading of the same view,
+#       C-NET-9 (a); the B2 note's route_blocked view, with a Copy link, would differ: report it) --differ BUG=...,CREDITS=...
+# One resolution a run (e2e has no resolution selector yet, RD-04): the rectangle "per resolution" is one such pair of runs each.
+timeout: 400
+include _login
+# no page of this panel is asked for from the server (it has none)
+expect-no antprox 'received (GET|POST) \S*/panel/'
+click gadget chat.tab.help
+alive 0.5
+click gadget help.gethelp
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget petition.billing
+expect-event proxy '^load: .*fc_jweb01\.ini = ok ' within 10
+wait-quiet proxy 2.0 within 30
+alive 3
+shot panels_support_open
+click gadget browser.close
+expect-event proxy '^load: .*fc_jweb01\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+shot panels_support_closed
+# the Help System shows itself again (0x5D3F80); its close box closes it
+click gadget petition.close
+expect-event proxy '^load: .*fa_hsi01a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+key 0xC0
+expect-event antprox 'received REQUEST_TARGET 0x0017, 8 bytes' within 10

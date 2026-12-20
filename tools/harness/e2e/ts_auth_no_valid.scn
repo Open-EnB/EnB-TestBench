@@ -1,0 +1,27 @@
+name: AUTH-01 driven: the sign-in answer has no Valid key (200, body Ticket=x) (auth_no_valid): the box, then the login screen again
+# test-plan AUTH-01, gate G3. EnB-Next's transitional client under its test profile (ENB_NET_PROFILE=test), against the test
+# server's fault answer auth_no_valid.ini (docs/test-server.md section 4). A 200 with no Valid is a bad reply: the INV-301 box.
+# The text is what the proxy logs for the box (d3d8shot.log: 'MessageBoxA("CAPTION", "TEXT", type 0xT) from MODULE: not shown
+# (D69), IDOK returned', contract C-PRC-4); the box is never shown. After it the login screen must accept another attempt:
+# the same login click is made again and the sign-in goes out again.
+# Run by the coordinator, one scenario a client session (--det for the frame-exact form, --exe for the build under test):
+#   e2e.py --testserver auth_no_valid --instance NAME run ts_auth_no_valid
+# Cross-client: retail's box text for the same answer is _auth_probe.scn's (d3d8shot.log); this client's differs only where
+# phase-3-a2-deviations.md 17 and 18 say. The run never sends GLOBAL_CONNECT, so baseline.py verify --exact --split-at
+# GLOBAL_CONNECT reports NOT COMPARABLE for it, by contract O-NET-1: the box and the second attempt are the assertions.
+timeout: 300
+include _auth_login
+click gadget login.ok
+# the request reaches the server
+wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
+# the client's reaction: a bad reply
+wait-event proxy 'MessageBox\w*\("[^"]*", "The server is temporarily unavailable\. This may be due to routine server maintenance or other network issues\. Please try again later\. \(INV-301\)", type' within 90
+wait-quiet proxy 1.0 within 30
+expect-no CRASH
+shot auth_no_valid_box
+# the login screen is back and takes input: the same sign-in again
+click gadget login.ok
+wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
+wait-event proxy 'MessageBox\w*\("[^"]*", "The server is temporarily unavailable\. This may be due to routine server maintenance or other network issues\. Please try again later\. \(INV-301\)", type' within 90
+wait-quiet proxy 1.0 within 30
+shot auth_no_valid_again

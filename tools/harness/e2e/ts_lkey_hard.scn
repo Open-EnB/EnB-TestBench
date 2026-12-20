@@ -1,0 +1,45 @@
+name: AUTH-04 driven: the hard touch at 115 min needs no sector change (the soft deadline is never looked at without one)
+# test-plan AUTH-04, gate G3: the session renewal's schedule on the virtual clock (EnB-Next phase-3-design.md section 5;
+# retail's settings_store.cpp 0x7CB6F0: from the settings store's creation at start-up, soft deadline 90 min checked only on
+# a sector change, hard deadline 115 min checked on every poll, a failed touch retried 15 min later on its own tier, a
+# success resets both). The touch is POST <LKeyUrl> (EnB-Next) or GET .../touchsession.jsp?lkey= (retail), sent only with a
+# login key from GLOBAL_LOGIN: the server scenario lkey_hard.ini gives one ([GlobalLogin] LoginKey).
+# The test server's clock is the client's virtual clock under --det (--pace gate, docs/test-server.md section 9), and
+# [Clock] Marks= of the server scenario makes it log `clock mark MS` when it reaches MS: the scenario waits on those lines, not
+# on real seconds. A sector change group at the start sends nothing; then no sector change: the soft deadline (90 min) passes unseen and the
+# touch goes out by itself at 115 min.
+# Run by the coordinator, alone (a client session of 1 to 2 hours of virtual time; D3D8SHOT_CLOCK=virtual-fast skips the
+# pacing: about 2.5 virtual minutes a real minute measured on a movie-idle run, so a few tens of real minutes; plain
+# `virtual` is real time; the timeout below is for that). e2e's environment:
+#   D3D8SHOT_CLOCK=virtual-fast  (--det leaves a value already set alone)
+#   e2e.py --det --testserver lkey_hard --instance NAME run ts_lkey_hard
+# then the judge, from the run folder (the schedule's times are the log's, the scenario cannot read them):
+#   python tools/testserver/touchcheck.py RUN_DIR --case hard
+# Retail: the same two commands with --retail (its touch is the GET; touchcheck reads either).
+timeout: 10000
+include _login
+# a sector change group in the first minutes: no touch: /play 1 hands the client off to the recording's first sector (Leave_Sector), the recording
+# hands it on to the second, /stop brings it home (play1.scn's steps)
+key 0x08
+expect-event proxy '^input: replayed key 0x8'
+alive 1
+text '/play 1'
+key 0x0D
+expect-event antprox 'command "/play 1"' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 20
+wait-event antprox 'Sector connection #[0-9]+: playback of 1, sector session 2 of 2' within 60
+wait-quiet proxy 2 within 60
+key 0x08
+alive 1
+text '/stop'
+key 0x0D
+expect-event antprox 'command "/stop"' within 10
+wait-event antprox 'playback of 1 stopped \(/stop\)' within 10
+wait-event antprox 'sent SERVER_HANDOFF.*back to' within 10
+wait-event antprox 'Sector connection #[0-9]+: received START_ACK' within 120
+wait-quiet proxy 2 within 60
+# no sector change from here: the hard deadline (115 min) is checked on every poll
+wait-event antprox 'received (GET|POST) \S*touchsession\.jsp' within 7200
+# 116 min: nothing else was sent in the minute after the touch (touchcheck: exactly one touch)
+wait-event antprox 'clock mark 6960000' within 600
+expect-no CRASH

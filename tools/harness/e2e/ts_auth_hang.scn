@@ -1,0 +1,27 @@
+name: AUTH-01 driven: the sign-in request is read and never answered (auth_hang): the box, then the login screen again
+# test-plan AUTH-01, gate G3. EnB-Next's transitional client under its test profile (ENB_NET_PROFILE=test), against the test
+# server's fault answer auth_hang.ini (docs/test-server.md section 4). Timeout: the same INV-300 box once the client's deadline is over: 30 s by default; ENB_NET_TIMEOUT_MS (a cap, real ms, under ENB_NET_PROFILE=test: C-NET-9 (c)) shortens it, e.g. ENB_NET_TIMEOUT_MS=3000 in e2e's environment. The virtual clock stands while the request is out (INFINITE wait), so under --det the box falls on the same frame every run.
+# The text is what the proxy logs for the box (d3d8shot.log: 'MessageBoxA("CAPTION", "TEXT", type 0xT) from MODULE: not shown
+# (D69), IDOK returned', contract C-PRC-4); the box is never shown. After it the login screen must accept another attempt:
+# the same login click is made again and the sign-in goes out again.
+# Run by the coordinator, one scenario a client session (--det for the frame-exact form, --exe for the build under test):
+#   e2e.py --testserver auth_hang --instance NAME run ts_auth_hang
+# Cross-client: retail's box text for the same answer is _auth_probe.scn's (d3d8shot.log); this client's differs only where
+# phase-3-a2-deviations.md 17 and 18 say. The run never sends GLOBAL_CONNECT, so baseline.py verify --exact --split-at
+# GLOBAL_CONNECT reports NOT COMPARABLE for it, by contract O-NET-1: the box and the second attempt are the assertions.
+timeout: 300
+include _auth_login
+click gadget login.ok
+# the request reaches the server
+wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
+# the client's reaction: timeout
+wait-event proxy 'MessageBox\w*\("[^"]*", "The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\)", type' within 90
+wait-quiet proxy 1.0 within 30
+expect-no CRASH
+shot auth_hang_box
+# the login screen is back and takes input: the same sign-in again
+click gadget login.ok
+wait-event antprox '<- (GET|POST) \S*AuthLogin' within 30
+wait-event proxy 'MessageBox\w*\("[^"]*", "The server is temporarily unavailable\. This may be due to routine server maintenance or a problem with your Internet Service Provider\. Please check your ISP connection or try again later\. \(INV-300\)", type' within 90
+wait-quiet proxy 1.0 within 30
+shot auth_hang_again

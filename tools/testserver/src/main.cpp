@@ -588,6 +588,11 @@ public:
     // A sync's end: everything received is served (the caller polled until no socket was ready), the EA-UDP
     // services pumped at the new time, then the answer, so the test knows the server's replies are on the wire
     void finish_sync() {
+        // [Clock] Marks=: each time the clock has reached is logged once (a scenario waits on the line)
+        while (next_mark_ < scenario_.clock_marks.size() && scenario_.clock_marks[next_mark_] <= clock_.now_ms()) {
+            log_.event("server", "clock mark " + std::to_string(scenario_.clock_marks[next_mark_]));
+            ++next_mark_;
+        }
         if (use_replay()) {
             replay_.tick();
         }
@@ -890,7 +895,7 @@ private:
         if (method == "POST" && is_touch_path(lower)) { // section 5: the body is lkey=<key>
             auto values = query_values(body_in, true);
             log_.message(h.name, "<-", "POST " + path + shown_fields(values));
-            const bool ok = !values["lkey"].empty();
+            const bool ok = !values["lkey"].empty() && ++touches_ > static_cast<std::uint64_t>(scenario_.renewal_fail_first);
             const std::string body = ok ? "Success" : "Failed";
             log_.message(h.name, "->", ok ? "200 Success" : "200 Failed");
             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
@@ -899,15 +904,34 @@ private:
         if (method == "GET" && scenario_.server_info_answered && lower.ends_with("/serverinfo")) { // section 3
             log_.message(h.name, "<-", "GET " + path);
             std::string body;
+            const std::string self = dotted(address_) + ":" + std::to_string(options_.auth_port);
             for (const auto &[k, v] : scenario_.server_info) {
-                body += k + "=" + v + "\r\n";
+                std::string value = v;
+                for (auto at = value.find("@SERVER@"); at != std::string::npos; at = value.find("@SERVER@", at + self.size())) {
+                    value.replace(at, 8, self); // this server's own host:port, which each run picks (docs/test-server.md section 4)
+                }
+                body += k + "=" + value + "\r\n";
             }
             log_.message(h.name, "->", "200 ServerInfo");
             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         }
+        if (method == "GET" && scenario_.server_info_answered && lower.find("/panel/") != std::string::npos) { // a panel's page
+            const auto name = lower.substr(lower.rfind('/') + 1); // /panel/help: the route's last segment; the query is not logged
+            log_.message(h.name, "<-", "GET " + path);
+            log_.message(h.name, "->", "200 panel " + name);
+            const std::string page = "<html><head><title>EnB-TestBench panel " + name + "</title></head><body style=\"background:#123;"
+                                     "color:#eee;font:16px sans-serif\">EnB-TestBench test server: panel " + name + "</body></html>";
+            return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+                   std::to_string(page.size()) + "\r\nConnection: close\r\n\r\n" + page;
+        }
         if (method == "GET" && lower.size() >= 17 && lower.ends_with("/touchsession.jsp")) {
             log_.message(h.name, "<-", "GET " + path);
+            if (++touches_ <= static_cast<std::uint64_t>(scenario_.renewal_fail_first)) { // [Renewal] FailFirst=N
+                log_.message(h.name, "->", "200 Failed");
+                return "HTTP/1.1 200 \r\nServer: AuthServer/2.5\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n"
+                       "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nFailed\r\n0\r\n\r\n";
+            }
             log_.message(h.name, "->", "200 Success");
             return "HTTP/1.1 200 \r\nServer: AuthServer/2.5\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n"
                    "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n7\r\nSuccess\r\n0\r\n\r\n";
@@ -1348,6 +1372,8 @@ private:
     TestClock &clock_;
     MessageLog &log_;
     Scenario &scenario_;
+    std::uint64_t touches_ = 0;   // the session touches answered so far ([Renewal] FailFirst=)
+    std::size_t next_mark_ = 0;   // the next of the scenario's [Clock] Marks= to log
     const enb::RsaPrivateKey &key_;
     ClientGuard guard_;
     std::uint32_t address_ = 0;
