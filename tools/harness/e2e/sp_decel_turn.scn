@@ -13,8 +13,14 @@
 # - expect-pose checks the net yaw and pitch (angles, whatever the speed); the first of each variant the thrust.
 # Calibrated: none yet, a draft for the retail run. Thresholds are sp_flight's (run 093925 / 095049) where the
 # manoeuvre is the same.
-# Run: e2e.py --live --retail --db-snapshot 7 --instance decel run sp_decel_turn (it moves Elanor; the snapshot puts
-# her back).
+# Taps through the moment of rest (after the rdrag, both variants): 0x25 then 0x26 held 0.3 s each, repeated, for 4 s.
+# Run (a live recording, then the deterministic runs on the test server; docs/test-server.md section 12, docs/runner.md
+# 'A live set'; it moves Elanor, the snapshot puts her back):
+#   e2e.py --live --retail --db-snapshot 7 --instance decel --antprox-arg=/DUMP:0000,0001,...,00ed run sp_decel_turn
+#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_decel_turn.conv --name sp_decel_turn
+#   python tools/harness/detrun.py sp_decel_turn --det --retail 2 --ours 0 --testserver live/sp_decel_turn --parallel 2 --out OUT
+# (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
+# authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
 name: space flight: steering while the ship slows down (stop click, released A)
 timeout: 420
 include _login_space
@@ -39,6 +45,22 @@ expect-event antprox 'received TURN\b' within 5
 # the nose went left and up through the coast (the combined step turned right and down, less than the two before)
 expect-pose left 10
 expect-pose up 10
+# taps through the moment of rest: 0x25 then 0x26 held 0.3 s each, every 0.6 s, for 4 s (about 2 s each side of the
+# expected rest time)   # CALIBRATE on retail (the rest time)
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
 # at rest again before the next variant
 alive 3   # CALIBRATE on retail: the coast's end
 # variant 2: A held 1.5 s, released
@@ -60,5 +82,21 @@ rdrag 240,512 for 2   # CALIBRATE on retail: the steering's total against the co
 expect-event antprox 'received TURN\b' within 5
 expect-pose left 10
 expect-pose up 10
+# taps through the moment of rest: 0x25 then 0x26 held 0.3 s each, every 0.6 s, for 4 s (about 2 s each side of the
+# expected rest time)   # CALIBRATE on retail (the rest time)
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
 alive 3
 expect-no CRASH
