@@ -186,5 +186,66 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(clientrun.guard_victims([20, 40, 60], table), [20])
 
 
+class ClientKindTest(unittest.TestCase):
+    """start_antprox passes /CLIENTKIND:retail only to an antprox whose /DESCRIBE lists it (1.3.0 and later) and only
+    for a retail-like instance. Nothing is launched: /DESCRIBE and Popen are mocked."""
+    D130 = '{"version": "1.3.0", "options": [{"name": "/CLIENT"}, {"name": "/CLIENTKIND", "values": ["retail"]}]}'
+    D121 = '{"version": "1.2.1", "options": [{"name": "/CLIENT"}, {"name": "/LOGDIR"}]}'
+
+    def _argv(self, describe, retail=True):
+        """The argv start_antprox hands to Popen, with antprox's /DESCRIBE answering `describe` (an Exception: fails)."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            exe = os.path.join(tmp, 'antprox.exe')
+            with open(exe, 'wb') as f:
+                f.write(b'x')
+            inst = clientrun.Inst.__new__(clientrun.Inst)
+            inst.retail, inst.exe, inst.dir = retail, os.path.join(tmp, 'client.exe'), tmp
+            out = os.path.join(tmp, 'out')
+            os.makedirs(out)
+            if isinstance(describe, Exception):
+                run = mock.Mock(side_effect=describe)
+            else:
+                run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=describe, stderr=''))
+            popen = mock.Mock(side_effect=RuntimeError('stop: not launched'))
+            clientrun._CLIENTKIND_CACHE.clear()
+            with mock.patch.object(clientrun, 'antprox_exe', return_value=exe), \
+                    mock.patch.object(clientrun, 'recordings_folder', return_value=None), \
+                    mock.patch.object(clientrun, 'replay_exe_args', return_value=[]), \
+                    mock.patch.dict(os.environ, {'TEMP': tmp}), \
+                    mock.patch.object(clientrun.subprocess, 'run', run), \
+                    mock.patch.object(clientrun.subprocess, 'Popen', popen):
+                with self.assertRaises(RuntimeError):
+                    clientrun.start_antprox(inst, out, {}, [])
+            return popen.call_args[0][0]
+
+    def test_1_3_0_gets_the_switch(self):
+        argv = self._argv(self.D130)
+        self.assertIn('/CLIENTKIND:retail', argv)
+        self.assertEqual(argv.index('/CLIENTKIND:retail'), argv.index([a for a in argv if a.startswith('/CLIENT:')][0]) + 1)
+
+    def test_1_2_1_gets_none(self):
+        self.assertNotIn('/CLIENTKIND:retail', self._argv(self.D121))
+
+    def test_describe_failure_gets_none(self):
+        for bad in ('not json', '', '[]', OSError('no exe'), subprocess.TimeoutExpired('x', 1)):
+            self.assertNotIn('/CLIENTKIND:retail', self._argv(bad), repr(bad))
+
+    def test_non_retail_instance_gets_none(self):
+        self.assertNotIn('/CLIENTKIND:retail', self._argv(self.D130, retail=False))
+
+    def test_describe_runs_once_per_exe(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            exe = os.path.join(tmp, 'antprox.exe')
+            with open(exe, 'wb') as f:
+                f.write(b'x')
+            clientrun._CLIENTKIND_CACHE.clear()
+            run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=self.D130, stderr=''))
+            with mock.patch.object(clientrun.subprocess, 'run', run):
+                self.assertTrue(clientrun.antprox_knows_clientkind(exe))
+                self.assertTrue(clientrun.antprox_knows_clientkind(exe))
+            self.assertEqual(run.call_count, 1)
+            self.assertFalse(clientrun.antprox_knows_clientkind(os.path.join(tmp, 'missing.exe')))
+
+
 if __name__ == '__main__':
     unittest.main()

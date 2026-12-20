@@ -1177,6 +1177,40 @@ def recordings_folder():
     return path if path and os.path.isdir(path) else None
 
 
+_CLIENTKIND_CACHE = {}
+
+
+def antprox_knows_clientkind(path):
+    """True when `path /DESCRIBE` (antprox 1.3.0 and later: JSON) lists the /CLIENTKIND option. antprox 1.2.1 rejects
+    unknown switches and exits, so any failure (no exe, no JSON, option absent) is False. One /DESCRIBE per exe
+    (cached by path, mtime and size)."""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    except (OSError, TypeError):
+        return False
+    if key not in _CLIENTKIND_CACHE:
+        found = False
+        try:
+            r = subprocess.run([path, '/DESCRIBE'], capture_output=True, text=True, timeout=20)
+            found = _mentions_clientkind(json.loads(r.stdout))
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+            pass
+        _CLIENTKIND_CACHE[key] = found
+    return _CLIENTKIND_CACHE[key]
+
+
+def _mentions_clientkind(node):
+    """Any string (dict key or value, at any depth) of a /DESCRIBE document that names CLIENTKIND."""
+    if isinstance(node, str):
+        return 'clientkind' in node.lower()
+    if isinstance(node, dict):
+        return any(_mentions_clientkind(k) or _mentions_clientkind(v) for k, v in node.items())
+    if isinstance(node, (list, tuple)):
+        return any(_mentions_clientkind(v) for v in node)
+    return False
+
+
 def start_antprox(inst, out, env, args, mode=None, extra=()):
     """antprox /REPLAY starting inst's client (out\antprox.out, out\antprox-logs); (antprox, client PID or None,
     start time). Used by replay and tools/harness/e2e.py. mode: antprox's arguments in place of /REPLAY (a live
@@ -1200,10 +1234,17 @@ def start_antprox(inst, out, env, args, mode=None, extra=()):
     # /REPLAY reads machine.py's recordings (the store's copy of the replay set) when that folder exists; else
     # antprox's own default (%LOCALAPPDATA%/AntaresProxy/recordings)
     recs = recordings_folder() if not mode else None
-    a = subprocess.Popen([antprox_exe(mode)] + list(mode or ['/REPLAY']) + (['/RECORDINGS:' + recs] if recs else [])
+    # antprox 1.3.0 treats a /CLIENT exe as retail only when its SHA-256 is a retail image, else as EnB-Next's client
+    # (no INI/registry setup, no patches). Callers reach here for retail and client-exact (inst.retail: both run as
+    # retail) and, without --testserver, for any other --exe (EnB-Next builds, inst.retail False); next-transitional
+    # normally uses --testserver. So /CLIENTKIND:retail only for inst.retail, and only if this antprox lists the option
+    # (1.2.1 exits on an unknown switch).
+    exe = antprox_exe(mode)
+    kind = ['/CLIENTKIND:retail'] if getattr(inst, 'retail', False) and antprox_knows_clientkind(exe) else []
+    a = subprocess.Popen([exe] + list(mode or ['/REPLAY']) + (['/RECORDINGS:' + recs] if recs else [])
                          + ([] if mode else replay_exe_args())
                          + list(extra)     # more antprox switches (e2e's --antprox-arg under /REPLAY)
-                         + ['/CLIENT:' + inst.exe, '/LOGDIR:' + logdir]
+                         + ['/CLIENT:' + inst.exe] + kind + ['/LOGDIR:' + logdir]
                          + ['/CLIENTOP:' + x.lstrip('-') for x in args], cwd=inst.dir, env=env,  # antprox adds the '-'
                          stdout=open(os.path.join(out, 'antprox.out'), 'w'), stderr=subprocess.STDOUT)
     to_job(a)           # antprox and the client it starts die with this process (job())
