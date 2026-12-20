@@ -294,7 +294,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None, drop=None, cpp_drop=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -309,12 +309,13 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
             r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
                                 os.path.join(out, 'testserver.ready')]
                                + (['--serverinfo', serverinfo] if serverinfo else [])
-                               + (['--auth', auth] if auth else []))
+                               + (['--auth', auth] if auth else []) + (['--drop', drop] if drop else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
             argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else []) \
-                + (['--adv-expect', str(adv_expect)] if adv_expect is not None else [])
+                + (['--adv-expect', str(adv_expect)] if adv_expect is not None else []) \
+                + (['--drop', cpp_drop] if cpp_drop else [])
             r = subprocess.run(argv, timeout=120)
         if r.returncode == 0:
             server.wait(10)         # the self-test's 'quit'; a failed one leaves the server to the kill below
@@ -427,6 +428,24 @@ def datagram_file_check(out, want, label):
     return 0 if ok else 1
 
 
+def drop_selftest():
+    """AUTH-02, master and sector: each drop scenario (drop_master, drop_master_join, drop_sector, drop_sector_refuse, drop_sector_silent, drop_sector_login)
+    played twice by testserver_selftest --drop in lock-step; the two server logs compared with their time column."""
+    rc = 0
+    for mode in ('master', 'master_join', 'sector', 'sector_refuse', 'sector_silent', 'sector_login'):
+        outs = []
+        for _ in range(2):
+            r, out = selftest_once('drop_' + mode, cpp_drop=mode)
+            outs.append(out)
+            rc = rc or r
+        if rc:
+            return rc
+        rc = subprocess.run([sys.executable, os.path.join(HERE, 'logcmp.py'), outs[0], outs[1], '--time']).returncode
+        if rc:
+            return rc
+    return 0
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
@@ -448,6 +467,10 @@ def cmd_selftest(a):
         # AUTH-01: each failure answer of /AuthLogin, and the raw request log (scenarios auth_ANSWER.ini)
         for answer in ('raw', 'valid_false', 'valid_false_code', 'valid_false_reason', 'http500', 'no_valid', 'refuse', 'hang', 'redirect302'):
             rc2, _ = selftest_once('auth_' + answer, python=True, auth=answer)
+            rc = rc or rc2
+        # AUTH-02: the global connection dropped after a message, then the reconnect (scenarios drop_global*.ini)
+        for mode in ('global', 'global_refuse', 'global_silent', 'global_connect'):
+            rc2, _ = selftest_once('drop_' + mode, python=True, drop=mode)
             rc = rc or rc2
         return rc or oversize_serverinfo_check() or refuse_port_taken_check()
     if a.playback:
@@ -474,7 +497,7 @@ def cmd_selftest(a):
         has_ack = any(d[3] == 1 for d in lines)
         print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
         rc = 0 if has_login and has_ack else 1
-    return rc
+    return rc or drop_selftest()
 
 
 def baseline_check(baseline_exe):

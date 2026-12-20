@@ -1124,6 +1124,43 @@ def recordings_folder():
     return path if path and os.path.isdir(path) else None
 
 
+_CLIENTKIND_CACHE = {}
+
+
+def antprox_knows_clientkind(path):
+    """True when `path /DESCRIBE` (antprox 1.3.0 and later: JSON) exits 0 and lists the /CLIENTKIND option by name.
+    antprox 1.2.1 rejects unknown switches and exits, so any failure (no exe, nonzero exit, no JSON, option absent) is
+    False. A probe that answered (exit 0, JSON) is cached by path, mtime and size; a failed one (timeout, no exe, bad
+    output) is not, so the next launch asks again."""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    except (OSError, TypeError):
+        return False
+    if key not in _CLIENTKIND_CACHE:
+        try:
+            r = subprocess.run([path, '/DESCRIBE'], capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                return False
+            doc = json.loads(r.stdout)
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+            return False
+        _CLIENTKIND_CACHE[key] = _names_clientkind(doc)
+    return _CLIENTKIND_CACHE[key]
+
+
+def _names_clientkind(node):
+    """A string of a /DESCRIBE document (dict key or value, at any depth) that is the option's name: CLIENTKIND,
+    case ignored, with an optional leading '/' or '-' and trailing ':' or '='. A sentence that mentions it is not."""
+    if isinstance(node, str):
+        return node.strip().lstrip('/-').rstrip(':=').lower() == 'clientkind'
+    if isinstance(node, dict):
+        return any(_names_clientkind(k) or _names_clientkind(v) for k, v in node.items())
+    if isinstance(node, (list, tuple)):
+        return any(_names_clientkind(v) for v in node)
+    return False
+
+
 def start_antprox(inst, out, env, args, mode):
     """antprox starting inst's client for a live run (out\\antprox.out, out\\antprox-logs); (antprox, client PID or
     None, start time). Used by tools/harness/e2e.py --live. mode: antprox's arguments, a live server
@@ -1133,7 +1170,13 @@ def start_antprox(inst, out, env, args, mode):
         raise ValueError('start_antprox: antprox has no replay server any more; use the test server (e2e --testserver replay)')
     logdir = os.path.join(out, 'antprox-logs')
     os.makedirs(logdir, exist_ok=True)
-    a = subprocess.Popen([antprox_exe()] + list(mode) + ['/CLIENT:' + inst.exe, '/LOGDIR:' + logdir]
+    # antprox 1.3.0 treats a /CLIENT exe as retail only when its SHA-256 is a retail image, else as EnB-Next's client
+    # (no INI/registry setup, no patches). Callers reach here for retail and client-exact (inst.retail: both run as
+    # retail) and, with --live, for any other --exe (EnB-Next builds, inst.retail False). So /CLIENTKIND:retail only
+    # for inst.retail, and only if this antprox lists the option (1.2.1 exits on an unknown switch).
+    exe = antprox_exe()
+    kind = ['/CLIENTKIND:retail'] if getattr(inst, 'retail', False) and antprox_knows_clientkind(exe) else []
+    a = subprocess.Popen([exe] + list(mode) + ['/CLIENT:' + inst.exe] + kind + ['/LOGDIR:' + logdir]
                          + ['/CLIENTOP:' + x.lstrip('-') for x in args], cwd=inst.dir, env=env,  # antprox adds the '-'
                          stdout=open(os.path.join(out, 'antprox.out'), 'w'), stderr=subprocess.STDOUT)
     to_job(a)           # antprox and the client it starts die with this process (job())

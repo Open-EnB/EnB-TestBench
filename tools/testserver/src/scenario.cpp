@@ -197,6 +197,57 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.auth_reason_url = ini.get_string("AuthLogin", "ReasonUrl", s.auth_reason_url);
     s.auth_location = ini.get_string("AuthLogin", "Location", s.auth_location);
     s.raw_auth_request = ini.get_int("Log", "RawAuthRequest", 0) != 0;
+    // [Drop] (AUTH-02): Connection=global|master|sector, Opcode=<the client's opcode, a number>, Count=<N, default 1>,
+    // Reconnect=<1 default: a new connection is served; 0: refused>, How=close|silent, When=after|before
+    if (ini.has_entry("Drop", "Connection") || ini.has_entry("Drop", "Opcode")) {
+        auto &d = s.drop;
+        d.set = true;
+        d.connection = ini.get_string("Drop", "Connection");
+        for (auto &c : d.connection) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (d.connection != "global" && d.connection != "master" && d.connection != "sector") {
+            error = "Drop.Connection: \"" + d.connection + "\" is not global, master or sector";
+            return std::nullopt;
+        }
+        const auto opcode = ini.get_string("Drop", "Opcode");
+        bool found = false;
+        try {
+            std::size_t idx = 0;
+            const long v = std::stol(opcode, &idx, 0);
+            found = idx == opcode.size() && v >= 0 && v <= 0xFFFF;
+            d.opcode = static_cast<std::uint16_t>(v);
+        } catch (const std::exception &) {
+        }
+        if (!found) {
+            error = "Drop.Opcode: \"" + opcode + "\" is not an opcode number (0..65535, decimal or 0x..)";
+            return std::nullopt;
+        }
+        d.count = ini.get_int("Drop", "Count", 1);
+        if (d.count < 1) {
+            error = "Drop.Count: must be 1 or more";
+            return std::nullopt;
+        }
+        d.reconnect = ini.get_int("Drop", "Reconnect", 1) != 0;
+        auto how = ini.get_string("Drop", "How", "close");
+        for (auto &c : how) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (how != "close" && how != "silent") {
+            error = "Drop.How: \"" + how + "\" is not close or silent";
+            return std::nullopt;
+        }
+        d.silent = how == "silent";
+        auto when = ini.get_string("Drop", "When", "after");
+        for (auto &c : when) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (when != "after" && when != "before") {
+            error = "Drop.When: \"" + when + "\" is not after or before";
+            return std::nullopt;
+        }
+        d.before = when == "before";
+    }
     std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
     for (const auto &[k, v] : s.server_info) {
         info_size += k.size() + 1 + v.size() + 2;

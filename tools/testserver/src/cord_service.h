@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -48,6 +49,7 @@ public:
     bool opened = false;
     std::vector<std::uint8_t> handshake_bytes; // the client's datagrams up to the end of the handshake, for the log
     bool close_logged = false;
+    bool silent = false; // [Drop] How=silent: its datagrams are read and not answered, nothing more is sent
 };
 
 class CordService {
@@ -75,6 +77,11 @@ public:
         }
         send_frame(peer, static_cast<std::uint16_t>(P::opcode), *payload.value, what);
     }
+
+    // [Drop] (AUTH-02): the connection ends here, as the scenario says. close: the queued packets go out, then CLOSE;
+    // silent: nothing more is answered or sent and the peer is kept. Logs one line. reconnect false: a new client's
+    // handshake is then ignored (one line for each client port and session).
+    void drop(CordPeer &peer, bool silent, bool reconnect, const std::string &why);
 
     Handler on_packet;
     // [Log] Datagrams=1: called once for every datagram the run's client sent this service and that was read: its
@@ -115,5 +122,9 @@ private:
     int count_ = 0;
     std::vector<std::uint16_t> read_ops_; // the opcodes read_messages took since receive() cleared it
     std::uint64_t last_pump_ = 0;
+    bool dropped_ = false;         // a [Drop] happened: the next new client is a reconnect
+    bool refuse_new_ = false;      // [Drop] Reconnect=0
+    bool reconnect_logged_ = false;
+    std::set<std::uint64_t> refused_logged_;
 };
 } // namespace testserver
