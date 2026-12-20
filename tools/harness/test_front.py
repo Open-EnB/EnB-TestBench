@@ -4,6 +4,7 @@ with a front, and e2e's default server (RS55: no /REPLAY any more). No antprox, 
 mocked."""
 import argparse
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -223,7 +224,7 @@ class E2eServerTest(unittest.TestCase):
 
     def args(self, **kw):
         base = dict(command='run', live=None, testserver=None, front=None, antprox_arg=None, net7bin='X',
-                    read_only=False)
+                    read_only=False, names=[])
         base.update(kw)
         return argparse.Namespace(**base)
 
@@ -232,6 +233,30 @@ class E2eServerTest(unittest.TestCase):
             a = self.args(command=command)
             self.assertIsNone(self.e2e.settle_server(a))
             self.assertEqual(a.testserver, 'replay')
+
+    def test_the_default_server_follows_the_names(self):
+        for names, want in ((['world_entry', 'starmap'], 'replay'), (['ts_charselect'], 'charselect_two'),
+                            (['ts_world'], 'jupiter_karen'), (['ts_station'], 'station_karen'),
+                            (['sb_buysell'], 'live/sb_buysell'), ([], 'replay')):
+            a = self.args(names=names)
+            self.assertIsNone(self.e2e.settle_server(a), names)
+            self.assertEqual((a.testserver, a.testserver_defaulted), (want, True), names)
+
+    def test_names_that_need_different_servers_are_refused(self):
+        for names in (['world_entry', 'ts_charselect'], ['ts_charselect', 'ts_world'], ['sb_buysell', 'sb_talk']):
+            a = self.args(names=names)
+            why = self.e2e.settle_server(a)
+            self.assertIn('more than one test server scenario', why or '', names)
+            self.assertIsNone(a.testserver)
+        a = self.args(names=['world_entry', 'ts_charselect'], testserver='replay')      # named: the caller's choice
+        self.assertIsNone(self.e2e.settle_server(a))
+        self.assertFalse(getattr(a, 'testserver_defaulted', False))
+
+    def test_the_default_set_leaves_the_ts_scenarios_out(self):
+        import baseline
+        sets = [n for n in self.e2e.scenario_names(False) if n not in baseline.DET_SERVERS]
+        self.assertTrue(sets and not any(n.startswith('ts_') for n in sets))
+        self.assertTrue(any(n.startswith('ts_') for n in self.e2e.scenario_names(False)))
 
     def test_a_named_server_and_live_are_left_alone(self):
         a = self.args(testserver='station_karen')
@@ -284,13 +309,137 @@ class E2eServerTest(unittest.TestCase):
         self.assertEqual(start.call_args[0][0], clientrun.antprox_exe())
 
 
+class ServerRecordTest(unittest.TestCase):
+    """The server and the front in e2e's --manifest, and retail's refusal to compare runs of different servers."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import e2e
+        except (ImportError, AttributeError, OSError):
+            raise unittest.SkipTest('e2e needs Windows')
+        cls.e2e = e2e
+
+    def args(self, **kw):
+        base = dict(testserver=None, live=None, front=None)
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def test_run_server(self):
+        self.assertEqual(self.e2e.run_server(self.args(testserver='replay')),
+                         {'mode': 'testserver', 'scenario': 'replay'})
+        self.assertEqual(self.e2e.run_server(self.args(live='localhost')), {'mode': 'live', 'server': 'localhost'})
+
+    def test_run_front(self):
+        rec = {'exe': 'A', 'sha256': 'ab' * 32, 'listening': {}}
+        self.assertEqual(self.e2e.run_front(self.args(front='antprox'), [{'name': 'x'}, {'front': rec}]), rec)
+        self.assertIsNone(self.e2e.run_front(self.args(), [{'name': 'x'}]))
+        with mock.patch.object(front, 'sha256_of', return_value='cd' * 32):
+            got = self.e2e.run_front(self.args(front='antprox:C:\\b\\a.exe'), [])      # no result reached it: still marked
+        self.assertEqual((got['exe'], got['sha256'], got['listening']), ('C:\\b\\a.exe', 'cd' * 32, None))
+
+    def test_front_record_from_the_process(self):
+        proc = mock.Mock(exe='A.exe', listening={'address': '127.1.1.1'})
+        with mock.patch.object(front, 'sha256_of', return_value='ef' * 32):
+            self.assertEqual(front.record(proc), {'exe': 'A.exe', 'sha256': 'ef' * 32,
+                                                  'listening': {'address': '127.1.1.1'}})
+        self.assertEqual(front.label({'sha256': 'abcdef0123' + '0' * 54}), 'FRONT: antprox abcdef01')
+        self.assertEqual(front.label({}), 'FRONT: antprox unknown')
+
+    def test_server_mismatch(self):
+        r = {'server': {'mode': 'testserver', 'scenario': 'replay'}}
+        self.assertIsNone(self.e2e.server_mismatch(r, dict(r)))
+        self.assertIn('differ', self.e2e.server_mismatch(r, {'server': {'mode': 'testserver', 'scenario': 'x'}}))
+        self.assertIn('differ', self.e2e.server_mismatch(r, {'server': {'mode': 'live', 'server': 'localhost'}}))
+        why = self.e2e.server_mismatch(r, {})
+        self.assertIn('server unknown', why)
+        self.assertIn('retail manifest', why)
+        self.assertIn('ours manifest', self.e2e.server_mismatch({}, r))
+
+    def retail_check(self, retail_manifest, ours_server):
+        """e2e.retail_check with the ours run faked (its manifest written) and `compare` replaced; (rc, output,
+        whether compare ran)."""
+        import io
+        import contextlib
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        rm = os.path.join(tmp.name, 'retail.json')
+        with open(rm, 'w') as f:
+            json.dump(retail_manifest, f)
+
+        def popen(cmd, **kw):
+            with open(cmd[cmd.index('--manifest') + 1], 'w') as f:
+                json.dump({'scenarios': [], 'server': ours_server} if ours_server else {'scenarios': []}, f)
+            return mock.Mock(wait=lambda: 0, returncode=0)
+        args = argparse.Namespace(names=['world_entry'], instance='x', exe=None, retail_run=rm, messages=False, tag=None,
+                                  testserver='replay', no_shots=True, detail=False)
+        out = io.StringIO()
+        with mock.patch.object(self.e2e.subprocess, 'Popen', popen), mock.patch.object(self.e2e.time, 'sleep'), \
+                mock.patch.object(self.e2e, 'OUT', tmp.name), mock.patch.object(self.e2e, 'compare', return_value=0) as cmp, \
+                contextlib.redirect_stdout(out):
+            rc = self.e2e.retail_check(args)
+        return rc, out.getvalue(), cmp.called
+
+    def test_retail_run_of_the_same_server_is_compared(self):
+        srv = {'mode': 'testserver', 'scenario': 'replay'}
+        rc, out, compared = self.retail_check({'scenarios': [], 'server': srv}, srv)
+        self.assertEqual((rc, compared), (0, True), out)
+
+    def test_retail_run_of_another_server_is_refused(self):
+        rc, out, compared = self.retail_check({'scenarios': [], 'server': {'mode': 'testserver', 'scenario': 'x'}},
+                                              {'mode': 'testserver', 'scenario': 'replay'})
+        self.assertEqual((rc, compared), (2, False), out)
+        self.assertIn('the servers differ', out)
+
+    def test_an_older_manifest_without_the_server_is_refused(self):
+        rc, out, compared = self.retail_check({'scenarios': []}, {'mode': 'testserver', 'scenario': 'replay'})
+        self.assertEqual((rc, compared), (2, False), out)
+        self.assertIn('server unknown', out)
+
+
 class DetrunDefaultTest(unittest.TestCase):
     def parse(self, *argv):
         import detrun
         return detrun.parse_args(list(argv))
 
+    def refused(self, *argv):
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            self.parse(*argv)
+        return err.getvalue()
+
     def test_default_is_replay(self):
         self.assertEqual(self.parse('login', '--retail', '0', '--ours', '1').testserver, 'replay')
+
+    def test_default_follows_the_scenarios(self):
+        self.assertEqual(self.parse('ts_charselect').testserver, 'charselect_two')
+        self.assertEqual(self.parse('sb_buysell').testserver, 'live/sb_buysell')
+
+    def test_scenarios_of_different_servers_are_refused(self):
+        self.assertIn('more than one test server scenario', self.refused('login', 'ts_charselect'))
+        self.assertEqual(self.parse('login', 'ts_charselect', '--testserver', 'replay').testserver, 'replay')
+
+    def test_front_needs_experiment(self):
+        self.assertIn('--experiment', self.refused('login', '--front', 'antprox'))
+        self.assertIn('--experiment is for --front', self.refused('login', '--experiment'))
+        # not through the e2e passthrough either: that would be unmarked
+        self.assertIn('own switch', self.refused('login', '--e2e-arg=--front', '--e2e-arg=antprox'))
+        self.assertIn('own switch', self.refused('login', '--', '--front', 'antprox'))
+        self.assertIn('own switch', self.refused('login', '--', '--front=antprox'))
+
+    def test_experiment_front_reaches_every_e2e_command_and_the_res_line(self):
+        import detrun
+        a = self.parse('login', '--front', 'antprox', '--experiment')
+        self.assertEqual((a.front, a.experiment), ('antprox', True))
+        cmd = detrun.build_e2e_cmd(['login'], 'ours', 'out', 'inst', testserver=a.testserver, front=a.front)
+        self.assertEqual(cmd[cmd.index('--front') + 1], 'antprox')
+        self.assertNotIn('--front', detrun.build_e2e_cmd(['login'], 'ours', 'out', 'inst', testserver='replay'))
+        rows = [('a', 'ours-1 vs ours-2', 'SAME', '')]
+        line = detrun.res_summary(rows, 0, {'ours-1': 0}, [], 'o', experiment=True)
+        self.assertEqual(line, 'RES EXPERIMENT 1/1 exit=0 fail=[] run=o')
+        line = detrun.res_summary(rows, 1, {'ours-1': 1}, [], 'o', experiment=True)
+        self.assertTrue(line.startswith('RES EXPERIMENT ') and 'exit=1' in line, line)
 
     def test_named_server_wins_and_live_is_left_alone(self):
         self.assertEqual(self.parse('login', '--testserver', 'station_karen').testserver, 'station_karen')

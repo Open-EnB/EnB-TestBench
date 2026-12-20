@@ -4,8 +4,12 @@
                                    [--exe PATH] [--instance NAME] [--tag TEXT] [--parallel N] [--no-lock]
                                    [--e2e-arg ARG ...] [-- E2E_ARGS...]
 
-Without --testserver (and no `--live` among the e2e switches) every run gets `--testserver replay`, the recorded
-playback: antprox 1.3.0 has no replay server of its own (RS55), and every stored baseline and gate names it already.
+Without --testserver (and no `--live` among the e2e switches) every run gets the test server scenario the
+scenarios have on the det method (baseline.det_server: `replay`, the recorded playback, for the default set; the ts_*
+ones their own; a live scenario's recorded conversation live/NAME): antprox 1.3.0 has no replay server of its own
+(RS55). Scenarios that need different servers are refused. --front antprox[:EXE] --experiment (both: --front alone is
+refused, and so is e2e's own --front among the passed-through switches) puts antprox in front of the test server in every
+run (e2e --front, RS56): an experiment, never a gate: the batch's RES line says EXPERIMENT in place of PASS or FAIL.
 
 Each run is one e2e.py session under the client lock (tools/harness/clientlock.py, the host-wide lock of
 C:/EnBDevelopment/EnB/.work/coord): serially (--parallel 1, the default) each run holds it alone; with --parallel N
@@ -45,7 +49,6 @@ import detswitches  # noqa: E402
 import machine  # noqa: E402
 
 E2E = os.path.join(HERE, 'e2e.py')
-DEFAULT_TESTSERVER = 'replay'       # e2e.DEFAULT_TESTSERVER (e2e is not imported here)
 BASELINE = os.path.join(HERE, 'baseline.py')
 DEFAULT_OUT_BASE = os.path.join(REPO, '.work', 'detrun')
 COORD_LOCK = r'C:\EnBDevelopment\EnB\.work\coord\clientlock.py'
@@ -89,8 +92,8 @@ def build_run_env(base_env):
     return env
 
 
-def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=()):
-    """Build the e2e.py command list for one run."""
+def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=(), front=None):
+    """Build the e2e.py command list for one run. front: e2e's --front value (detrun's --front with --experiment)."""
     cmd = [sys.executable, E2E, '--instance', instance, '--det', '--audio', '--out', run_out]
     if kind == 'retail':
         cmd.append('--retail')
@@ -98,6 +101,8 @@ def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=
         cmd.extend(['--exe', exe_path])
     if testserver:
         cmd.extend(['--testserver', testserver])
+    if front:
+        cmd.extend(['--front', front])
     cmd.extend(extra_args)
     cmd.append('run')
     cmd.extend(scenarios)
@@ -376,6 +381,10 @@ def parse_args(argv=None):
     ap.add_argument('--ours', type=int, default=None, help='number of ours runs (default 1 if neither flag given)')
     ap.add_argument('--testserver', metavar='SCN',
                     help='passed through to e2e.py --testserver (default `replay`, unless e2e\'s --live is passed)')
+    ap.add_argument('--front', metavar='antprox[:EXE]',
+                    help='e2e --front for every run (RS56: antprox in front of the test server); only with --experiment')
+    ap.add_argument('--experiment', action='store_true',
+                    help='say that this batch is an experiment: required by --front; the RES line says EXPERIMENT')
     ap.add_argument('--out', metavar='DIR', help='root folder for this batch (default .work/detrun/<timestamp>)')
     ap.add_argument('--exe', metavar='PATH', help='ours client exe (default enb_root client-exact.exe)')
     ap.add_argument('--instance', default=None,
@@ -411,8 +420,19 @@ def parse_args(argv=None):
     if args.parallel < 1:
         ap.error('--parallel must be at least 1')
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
+    if any(a == '--front' or a.startswith('--front=') for a in args.extra_e2e):
+        ap.error('--front is detrun\'s own switch, with --experiment (not passed through to e2e)')
+    if args.front and not args.experiment:
+        ap.error('--front puts antprox in front of the test server: an experiment, never a gate run; add --experiment')
+    if args.experiment and not args.front:
+        ap.error('--experiment is for --front')
     if not args.testserver and not any(a == '--live' or a.startswith('--live=') for a in args.extra_e2e):
-        args.testserver = DEFAULT_TESTSERVER        # what a run with no server named is, since antprox lost /REPLAY
+        # what a run with no server named is, since antprox lost /REPLAY: the det method's server of the scenarios
+        import baseline
+        try:
+            args.testserver = baseline.det_server(args.scenarios)
+        except SystemExit as e:
+            ap.error(str(e).replace('baseline: ', '', 1) + ' (name --testserver)')
     if args.read_only:
         if args.retail:
             raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '
@@ -467,6 +487,7 @@ def main(argv=None):
 
     print(f'detrun: out={out_dir}, scenarios={args.scenarios}, retail={args.retail}, ours={args.ours}'
           + (f', testserver={args.testserver}' if args.testserver else '')
+          + (f', EXPERIMENT front={args.front}' if args.front else '')
           + (f', extra_e2e={args.extra_e2e}' if args.extra_e2e else ''), flush=True)
 
     run_dirs = {}
@@ -481,7 +502,7 @@ def main(argv=None):
         e2e_cmd = build_e2e_cmd(
             args.scenarios, kind, run_out, run_instance(args.instance or default_instance(out_dir), label, args.parallel),
             exe_path=exe_path if kind == 'ours' else None,
-            testserver=args.testserver, extra_args=args.extra_e2e,
+            testserver=args.testserver, extra_args=args.extra_e2e, front=args.front,
         )
         cmd = wrap_with_lock(e2e_cmd, f'detrun-{label}', lock_path if use_lock else None, wait_min=args.wait,
                              slot=args.parallel > 1)
@@ -533,18 +554,19 @@ def main(argv=None):
     any_bad_rc = any(rc != 0 for rc in run_rcs.values())
     rc = 1 if (any_diff or any_bad_rc) else 0
     leaked = [label for label, _ in runs if any(v for k, v in run_health(run_dirs[label]).items() if k != 'sessions')]
-    print(res_summary(rows, rc, run_rcs, leaked, out_dir), flush=True)
+    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front)), flush=True)
     return rc
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
     fails = [f'{sc}({pair.replace(" vs ", "~")})' for sc, pair, verdict, _ in rows if not is_same(verdict)]
     fails += [f'exit:{label}' for label, r in run_rcs.items() if r != 0]
     notes = [f'leak={",".join(leaked)}'] if leaked else []
-    return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes)
+    return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
+                            experiment=experiment)
 
 
 if __name__ == '__main__':

@@ -11,6 +11,11 @@ import resline  # noqa: E402
 class ResLine(unittest.TestCase):
     def test_pass_and_fail_follow_the_exit_code_only(self):
         self.assertEqual(resline.res_line(0, 26, 26, [], 'out'), 'RES PASS 26/26 exit=0 fail=[] run=out')
+        # a run with antprox in front (e2e --front) is an experiment: never PASS or FAIL, the exit code the same
+        self.assertEqual(resline.res_line(0, 26, 26, [], 'out', experiment=True),
+                         'RES EXPERIMENT 26/26 exit=0 fail=[] run=out')
+        self.assertEqual(resline.res_line(1, 25, 26, ['a'], 'out', ['x'], experiment=True),
+                         'RES EXPERIMENT 25/26 exit=1 fail=[a] run=out x')
         self.assertEqual(resline.res_line(1, 26, 26, [], 'out', ['missed=2']),
                          'RES FAIL 26/26 exit=1 fail=[] run=out missed=2')
 

@@ -1512,7 +1512,9 @@ class Session:
                     self.a, self.pid, _ = testserver.start(self.inst, self.out, env, client_args, args.testserver,
                                                            stderr=stderr, front=front_fn)
             self.client_proc = getattr(self.a, 'client', None)
+            self.front_record = None
             if getattr(self.a, 'front', None):
+                self.front_record = front.record(self.a.front)      # the run is an experiment: result-*.json, manifest
                 lis = self.a.front.listening
                 self.note(f'front antprox pid {self.a.front.pid}: the client\'s DETNET_SERVER {lis["address"]}, global '
                           f'{lis["global"]}, master {lis["master"]}, sector {lis["sector"]} (the test server\'s auth and '
@@ -2483,6 +2485,8 @@ class Session:
                 import symbolize
                 syms = symbolize.load(self.inst.map)
                 res['crash_at'] = [f'{v:08X} {symbolize.name_of(syms, v)}' for v in symbolize.crash_addrs(crash[0])[:5]]
+            if getattr(self, 'front_record', None):
+                res['front'] = self.front_record
             note(f'result: {json.dumps(res)}')
             with open(os.path.join(self.out, f'result-{sc["name"]}.json'), 'w', encoding='utf-8') as f:
                 json.dump(res, f, indent=1)
@@ -3354,6 +3358,20 @@ def retail_check(args):
         if not os.path.exists(m):
             print(f'retail: no manifest {m} (the run stopped early: see its log)')
             return 2
+    # runs of different servers are not comparable (a --retail-run from another server, or from before the
+    # manifests said which: 'server unknown'); the retail run's own manifest too
+    mans = []
+    for m in (ours_man, retail_man):
+        try:
+            with open(m, encoding='utf-8') as f:
+                mans.append(json.load(f))
+        except (OSError, ValueError) as e:
+            print(f'retail: {m}: not a run manifest ({e})')
+            return 2
+    why = server_mismatch(*mans)
+    if why:
+        print(f'retail: not compared: {why}')
+        return 2
     return compare(ours_man, retail_man, shots=not args.no_shots, detail=args.detail)
 
 
@@ -3824,11 +3842,21 @@ def gadgets_command(args):
     return 0
 
 
+def default_server(names):
+    """The test server scenario a run with no server named gets for the scenarios NAMES (baseline.det_server_of:
+    DET_SERVERS' for the ts_* ones, live/NAME for a live scenario's recorded conversation, else the recorded playback
+    `replay`; the same one a capture uses). SystemExit with the names when they need different servers (one session,
+    one server)."""
+    import baseline
+    return baseline.det_server(names) if names else DEFAULT_TESTSERVER
+
+
 def settle_server(args):
     """The server a run gets, in args: antprox 1.3.0 has no replay server (RS55), so a `run`, `record` or `retail` with
-    neither --live nor --testserver gets the test server's recorded playback (DEFAULT_TESTSERVER; every stored
-    baseline and gate names it already). --front antprox (front.py, an experiment) and --antprox-arg are checked here.
-    -> the refusal's text, or None."""
+    neither --live nor --testserver gets the test server scenario its scenarios have on the det method
+    (default_server; the recorded playback `replay` for the default set, which leaves the ts_* ones out). The names
+    of a run that need different servers are refused. --front antprox (front.py, an experiment) and --antprox-arg are
+    checked here. -> the refusal's text, or None."""
     if args.front is not None:
         try:
             front.parse_spec(args.front)
@@ -3840,7 +3868,42 @@ def settle_server(args):
         return '--antprox-arg needs --live or --front antprox (no other run starts antprox)'
     # (--read-only keeps asking for the server by name: readonly.refusal's 'needs --testserver', as before)
     if args.command in ('run', 'record', 'retail') and not args.live and not args.testserver and not args.read_only:
-        args.testserver = DEFAULT_TESTSERVER
+        try:
+            args.testserver = default_server(getattr(args, 'names', None) or [])
+        except SystemExit as e:
+            return str(e).replace('baseline: ', '', 1) + ' (name --testserver)'
+        args.testserver_defaulted = True
+    return None
+
+
+def run_server(args):
+    """The server of a run, for its --manifest (retail_check refuses to compare runs of different servers):
+    {'mode': 'testserver', 'scenario': S} or {'mode': 'live', 'server': SERVER}; the test server wins, as in Session."""
+    if args.testserver:
+        return {'mode': 'testserver', 'scenario': args.testserver}
+    return {'mode': 'live', 'server': args.live}
+
+
+def run_front(args, results):
+    """The --manifest's `front` (front.record: exe, sha256, listening) of a --front run, else None."""
+    for r in results:
+        if r.get('front'):
+            return r['front']
+    if not args.front:
+        return None
+    import clientrun
+    return front.record(front.parse_spec(args.front) or clientrun.antprox_exe())
+
+
+def server_mismatch(ours, retail):
+    """Why two run manifests (dicts) may not be compared, or None: their servers differ, or one has no `server` (a
+    manifest from before RS55 L4: 'server unknown')."""
+    a, b = ours.get('server'), retail.get('server')
+    if a is None or b is None:
+        return 'server unknown: the ' + ' and the '.join(n for n, s in (('ours', a), ('retail', b)) if s is None) + \
+            ' manifest has no `server` (an older run); the servers cannot be compared'
+    if a != b:
+        return f'the servers differ: ours {json.dumps(a, sort_keys=True)}, retail {json.dumps(b, sort_keys=True)}'
     return None
 
 
@@ -3872,7 +3935,7 @@ def main(argv=None):
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER',
                     help='a live server through antprox in place of the test server (default localhost: the local Net-7 server)')
     ap.add_argument('--testserver', metavar='SCENARIO',
-                    help='the test server (tools/testserver, docs/test-server.md) with this scenario: the client pointed at it in-process (detnet.c); the antprox event source is its message log. The default, `replay` (the recorded playback), when neither --testserver nor --live is given (antprox 1.3.0 has no replay server of its own)')
+                    help='the test server (tools/testserver, docs/test-server.md) with this scenario: the client pointed at it in-process (detnet.c); the antprox event source is its message log. The default when neither --testserver nor --live is given (antprox 1.3.0 has no replay server of its own): the one the scenarios have on the det method (`replay`, the recorded playback, for the default set; baseline.det_server)')
     ap.add_argument('--front', metavar='antprox[:EXE]',
                     help='an experiment (RS56, no gate uses it; tools/harness/front.py): antprox (its /NOCLIENT; EXE, else '
                          'machine.py antprox) in front of the test server, the client\'s global and master connections '
@@ -3911,6 +3974,9 @@ def main(argv=None):
     if why:
         print(f'e2e: {why}')
         return 2
+    if getattr(args, 'testserver_defaulted', False) and not args.names and args.command in ('run', 'retail'):
+        import baseline                 # the default set as the recorded playback serves it: the ts_* have scripts of their own
+        args.names = [n for n in scenario_names(False) if n not in baseline.DET_SERVERS]
     global OUT
     if args.out:
         OUT = os.path.abspath(args.out)
@@ -4025,6 +4091,7 @@ def main(argv=None):
     if args.manifest:
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
+                       'server': run_server(args), 'front': run_front(args, results),
                        'exe_dlls': RUN_EXE_DLLS,
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag')}

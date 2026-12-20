@@ -1481,6 +1481,12 @@ run); the pins stay in the store until the store's own change removes them.
 Tests: `tools/test_baseline.py` (CI's `python -m unittest discover -s tools -p "test_*.py"` runs it; under
 tools/harness it was never collected), with the draw-log compare on synthetic logs.
 
+**The default server (RS55, review L2/L4):** `e2e.py run|record|retail` and `detrun.py` with no server named get the
+test server scenario their scenarios have on the det method (`baseline.det_server`: `replay` for the default set, which
+leaves the `ts_*` ones out; each `ts_*` its own; a live scenario's `live/NAME`); names that need different servers are
+refused (`--testserver` names one anyway). e2e's `--manifest` records `server`; `e2e.py retail --retail-run` refuses to
+compare manifests whose servers differ, or one without the field ('server unknown').
+
 **One proxy (RS55, antprox-rs 1.3.0):** machine.py `antprox` is the proxy every run that starts one uses: `--live`, and
 the `--front antprox` experiment (below). Until 2026-12-20 replay runs started `antprox_replay` (the C# release, then
 antprox-rs) with `/REPLAY`; every stored baseline and gate already ran `--testserver replay`, which is now the default
@@ -1499,7 +1505,17 @@ the client's detnet layer at it: `DETNET_SERVER` the address, `DETNET_GLOBAL_POR
 directly) and so does the network gate's `DETNET_CONTROL_PORT` (antprox never sees it); the sector comes by antprox's
 rewritten redirect. e2e launches the client itself, as with `--testserver`. antprox's console is `antprox.out` in the
 run folder, its logs `antprox-logs\`; e2e's `antprox` event source stays the test server's `testserver.log` (what the
-server received from antprox and sent to it). antprox is ended by its PID with the session. The test server's own
+server received from antprox and sent to it). antprox is ended by its PID with the session.
+
+**A `--front` run is labelled everywhere, and is never a gate result.** e2e writes `front: {exe, sha256, listening}`
+into its `--manifest` and every `result-NAME.json` (and `server: {mode, scenario}` into the manifest, for every run).
+`detrun.py` takes it only as its own `--front antprox[:EXE] --experiment` (either alone, or `--front` among the
+`--e2e-arg` / `--` switches, is refused; it goes to every run of the batch, so `--retail 0 --ours 2` for the two-run
+experiment) and its RES line says `RES EXPERIMENT ...` (the counts and the exit code are the batch's own).
+`baseline.py verify` (`--run`, `--exact`) and `compare-runs` print `FRONT: antprox <sha8>` for a run that has the
+record; `verify --exact` ends with `RES EXPERIMENT <same>/<total> exit=<0 if everything matched, else 1> ...
+front=antprox-<sha8>`, never PASS or FAIL. `baseline.py capture` refuses such a run (never stored). Tests:
+`test_front.py`, `test_baseline.py` SplitAtGlobalConnect, `test_resline.py`. The test server's own
 rule, that its game sockets take connections from one named client only (`client_guard.h`), cannot hold with two
 processes (antprox's upstream sockets, the client's login) connecting to it: with `--front` it is started without
 `--expect-client` and told of no client, so it takes every connection, as in its self-tests (its address is a random

@@ -3269,6 +3269,53 @@ class SplitAtGlobalConnect(unittest.TestCase):
         self.assertIn(f', {n} listed difference(s)', out)
         self.assertIn(f'{n} difference(s) listed, not judged (not a full comparison)', out)
 
+    FRONT = {'exe': 'C:\\a\\antprox-rs.exe', 'sha256': 'ab12cd34' + '0' * 56,
+             'listening': {'address': '127.1.2.3', 'global': 5, 'master': 6, 'sector': 7, 'front': None}}
+
+    def mark_front(self, run):
+        """result-scn.json of RUN carries e2e's `front` record (an e2e --front run, RS56)."""
+        p = os.path.join(run, 'result-scn.json')
+        res = baseline.read_json(p) if os.path.isfile(p) else {'name': 'scn', 'passed': True}
+        baseline.write_json(p, dict(res, front=self.FRONT))
+
+    def test_a_front_run_is_an_experiment_never_a_pass(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        plain = self.session(self.tmp.name, 'plain', self.OLD, self.LREF)
+        rc, out = self.verify(plain)
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out.strip().splitlines()[-1], r'^RES PASS 1/1 exit=0 ')
+        self.assertNotIn('FRONT:', out)
+        front = self.session(self.tmp.name, 'front', self.OLD, self.LREF)
+        self.mark_front(front)
+        rc, out = self.verify(front)                       # matched: exit 0, same counts, but the token says what it is
+        self.assertEqual(rc, 0, out)
+        self.assertIn('FRONT: antprox ab12cd34', out)
+        res = out.strip().splitlines()[-1]
+        self.assertRegex(res, r'^RES EXPERIMENT 1/1 exit=0 fail=\[\] run=.* front=antprox-ab12cd34$')
+        self.assertNotIn('RES PASS', out)
+        diff = self.session(self.tmp.name, 'frontdiff', self.NEW, self.LREF)
+        self.mark_front(diff)
+        rc, out = self.verify(diff)                        # a difference: exit 1, still EXPERIMENT, not FAIL
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out.strip().splitlines()[-1], r'^RES EXPERIMENT 0/1 exit=1 fail=\[scn\] ')
+
+    def test_compare_runs_names_the_front_of_either_run(self):
+        a = self.session(self.tmp.name, 'a', self.OLD, self.LREF)
+        b = self.session(self.tmp.name, 'b', self.OLD, self.LREF)
+        self.mark_front(b)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            baseline.main(['compare-runs', a, b])
+        self.assertIn('second run: FRONT: antprox ab12cd34', out.getvalue())
+        self.assertNotIn('first run: FRONT', out.getvalue())
+
+    def test_capture_refuses_a_front_run(self):
+        job = {'rc': 0, 'manifest': os.path.join(self.tmp.name, 'm.json'), 'names': ['scn'], 'out': self.tmp.name}
+        baseline.write_json(job['manifest'], {'scenarios': [], 'front': self.FRONT})
+        session, why = baseline.det_run_check(job)
+        self.assertIsNone(session)
+        self.assertIn('--front', why)
+
     def test_the_two_ini_loads_are_listed_wherever_they_fall(self):
         # auth.ini read again after the GLOBAL_CONNECT (a second login of a pre-A2 build), in either run, any case
         self.stored('20261219-000001', self.OLD, self.LREF + [lg(40, 'AUTH.INI')])

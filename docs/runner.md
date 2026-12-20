@@ -34,8 +34,9 @@ the section you need.
 (for example `next-transitional-c70ae740`), `<set>` the scenarios: for the default set,
 `python tools/harness/e2e.py list` with the `ts_*` scenarios left out (26 scenarios).
 
-Every recipe names its server (`--testserver replay`, `live/NAME`). A run that names none gets `--testserver replay`
-(`detrun.py` and `e2e.py run`; antprox 1.3.0 has no replay server of its own, so no run starts antprox's `/REPLAY`);
+Every recipe names its server (`--testserver replay`, `live/NAME`). A run that names none gets the server its scenarios have on the det
+method (`replay` for the default set; `ts_*` and `live/NAME` ones their own; names needing different servers are refused;
+`detrun.py` and `e2e.py run`; antprox 1.3.0 has no replay server of its own, so no run starts antprox's `/REPLAY`);
 antprox starts only for `e2e.py --live` and the `--front antprox` experiment (README, "One proxy"), neither a gate.
 
 **Self-exactness of a build (G2; the swap rule):** three runs, each against the stored reference.
@@ -127,7 +128,8 @@ RES  PASS|FAIL <same>/<total> exit=<n> fail=[<scenario>:<first diff>] run=<out>
 FLAG <PR#> <file> <one-line concern>
 ```
 
-The tools print the `RES` line themselves; a runner copies it, adding the build or PR it ran. It lists the scenarios as
+A run with antprox in front of the test server (`--front`, an experiment) says `RES EXPERIMENT ...` in place of PASS or FAIL;
+it is never a gate result. The tools print the `RES` line themselves; a runner copies it, adding the build or PR it ran. It lists the scenarios as
 the tools reported them (SAME, SAME with declared deviations, DIFF, NOT COMPARED); a
 declared deviation is not a DIFF. Add prose only to a FAIL or a FLAG, and keep it to what the tool printed. A
 coordinator batches questions into one message rather than several.

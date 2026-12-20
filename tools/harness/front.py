@@ -25,6 +25,7 @@ antprox's console output is <run>/antprox.out and its own log files <run>/antpro
 event source stays the test server's log (testserver.log), which is what the server received from antprox and sent
 to it. antprox is ended by its PID with the session (clientrun.to_job as well: it dies with the harness).
 """
+import hashlib
 import os
 import re
 import subprocess
@@ -117,7 +118,36 @@ def start(exe, ready, out, extra=(), wait=LISTEN_WAIT, to_job=None):
                              + text[-1500:])
         time.sleep(0.1)
     proc.listening = listening
+    proc.exe = exe
     return proc, listening
+
+
+def sha256_of(path):
+    try:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                h.update(block)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def record(proc_or_exe, listening=None):
+    """The `front` record a run carries (e2e's --manifest and every result-NAME.json): {'exe', 'sha256',
+    'listening'}. Its presence marks the run an experiment (RS56): baseline.py verify and compare-runs print
+    `FRONT: antprox <sha8>` for it, verify's RES token is EXPERIMENT, capture refuses it, detrun takes it only with
+    --experiment. Given the antprox Popen (front.start's), or an exe path (and the line, when known)."""
+    if isinstance(proc_or_exe, str):
+        exe = proc_or_exe
+    else:
+        exe, listening = proc_or_exe.exe, listening or proc_or_exe.listening
+    return {'exe': exe, 'sha256': sha256_of(exe), 'listening': listening}
+
+
+def label(record_):
+    """'FRONT: antprox <sha8>' (the line baseline.py prints for a run that has the record)."""
+    return f'FRONT: antprox {(record_.get("sha256") or "unknown")[:8]}'
 
 
 def stop(proc):
