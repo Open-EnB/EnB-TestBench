@@ -4133,6 +4133,7 @@ unsigned long WINAPI D3d8shot_Frame(void)
 
 static void Detnet_Init(void);
 static void Msgport_Init(void);
+static void Panel_Init(void);
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
 	if (reason == DLL_PROCESS_ATTACH) {
@@ -4148,6 +4149,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 		Detclock_Init(inst);
 		Detnet_Init();		/* the test server redirect (detnet.c), off without DETNET_SERVER */
 		Msgport_Init();		/* the message server's port (detnet.c), off without D3D8SHOT_MSGPORT */
+		Panel_Init();		/* the web panel capture (d3d8shot_panel.c, C17), off without D3D8SHOT_PANELPROXY / _PANELLOG */
 	}
 	if (reason == DLL_PROCESS_DETACH) Fpuwatch_Exit();
 	if (reason == DLL_PROCESS_DETACH) Detclock_Exit();
@@ -4169,3 +4171,5 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 #include "d3d8shot_ui.c"
 #include "d3d8shot_state.c"
 #include "detnet.c"
+#include "d3d8shot_panel.c"	/* after detnet.c: its Dn_Slot, Dn_Hook and <wininet.h> */
+

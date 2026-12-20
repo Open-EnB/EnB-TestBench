@@ -1444,6 +1444,12 @@ class Session:
         # the camera channel (camchan.py): shared memory, no file per publication; camera.txt at close
         self.camera = camchan.CameraChannel()
         env.update(self.camera.env())
+        # --panels (test-plan C17, minimal: WB-03): the panels' requests answered by a local host of ours on loopback
+        # (panelhost.py, panelhost.jsonl), the engine's calls logged by the proxy (d3d8shot_panel.c, panels.jsonl);
+        # the proxy refuses the browser engine if it cannot point it there, so no request leaves loopback
+        self.panelhost = panel_setup(env, args, self.out)
+        if self.panelhost:
+            self.note(f'panels: D3D8SHOT_PANELPROXY={env["D3D8SHOT_PANELPROXY"]} (panelhost.jsonl, panels.jsonl)')
         env.update(D3D8SHOT_DRAWLOG='1')    # every shot also writes shot_NAME_<frame>.json, its draw log (test-plan C3)
         # the scenarios' frames: headers (fixed-frame shots), the session's
         frames = sorted({f for sc in scs for f in sc.get('frames') or []})
@@ -2602,6 +2608,8 @@ class Session:
             self.client_handle = None
         # --read-only: lifted before any of the harness's own cleanup writes into the instance
         self._lift()
+        if getattr(self, 'panelhost', None):
+            self.panelhost.close()
         # the client's last camera publication, as the camera.txt the runs keep (baseline.py LOGS)
         self.camera.save(os.path.join(self.out, 'camera.txt'))
         self.camera.close()
@@ -2647,6 +2655,21 @@ class Session:
                 bmp2png.write_png(bmp[:-4] + '.png', w, h, rows)
                 os.remove(bmp)
         self.elog.close()
+
+
+def panel_setup(env, args, out):
+    """--panels (test-plan C17, minimal): panelhost.py's listener started in OUT and the proxy's two variables set in
+    ENV; the Host, or None. Without --panels both variables are taken out of ENV (one inherited from the shell would
+    turn the proxy's capture on, and with it its refusal of the browser engine)."""
+    if not getattr(args, 'panels', False):
+        env.pop('D3D8SHOT_PANELLOG', None)
+        env.pop('D3D8SHOT_PANELPROXY', None)
+        return None
+    import panelhost
+    host = panelhost.Host(out, [panelhost.Rule(*r) for r in getattr(args, 'panel_redirect', None) or []])
+    port = host.start()
+    env.update(D3D8SHOT_PANELLOG='1', D3D8SHOT_PANELPROXY=f'127.0.0.1:{port}')
+    return host
 
 
 def live_mode(args):
@@ -3809,10 +3832,20 @@ def main(argv=None):
     ap.add_argument('--read-only', action='store_true',
                     help='the read-only install run (readonly.py, T4): the instance and its data copy denied to '
                          'writers while the client runs; --testserver and a client that honours the user roots only')
+    ap.add_argument('--panels', action='store_true',
+                    help="the web panels (test-plan C17, minimal): their requests to a local host on loopback "
+                         '(panelhost.py, panelhost.jsonl; nothing is forwarded), the browser engine\'s calls to '
+                         'panels.jsonl (d3d8shot_panel.c)')
+    ap.add_argument('--panel-redirect', nargs=3, action='append', metavar=('MATCH', 'STATUS', 'LOCATION'),
+                    help='--panels: the first request whose URL contains MATCH answered STATUS with Location: '
+                         'LOCATION (repeatable)')
     ap.add_argument('--camera-track', action='store_true',
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
     args.record = args.command == 'record'
+    if getattr(args, 'panel_redirect', None) and not getattr(args, 'panels', False):
+        print('e2e: --panel-redirect needs --panels')
+        return 2
     global OUT
     if args.out:
         OUT = os.path.abspath(args.out)
