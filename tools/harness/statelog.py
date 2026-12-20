@@ -17,8 +17,20 @@ the IEEE-754 binary32 bits. The checks:
   - with the frames the run asked for (ENB_STATE_LOG's range, D3D8SHOT_FRAMES, the queue's shot frames), no line is
     for another frame.
 
-  python tools/harness/statelog.py check RUN\\state.jsonl [--clock RUN\\detclock_frames.txt] [--range A-B]
+  python tools/harness/statelog.py check RUN\\state.jsonl [--clock RUN\\detclock_frames.txt | --live] [--range A-B]
       [--frames 1,2,...]
+
+--live (harness-only; NOT a contract claim until contract 1.6, which docs/client-contract.md does not state yet): a
+live run, where the clock layer is off. The proxy then stamps "ms" as the real ms since activation, from
+timeGetTime() (frame 1 is 0), and writes state_clock.json beside state.jsonl at activation:
+  {"timeGetTime": N, "wall": "YYYY-MM-DD HH:MM:SS.mmm"}
+both clocks at that moment (the wall clock local time, from GetSystemTimePreciseAsFileTime, else
+GetSystemTimeAsFileTime). A side file keeps state.jsonl's lines exactly as C-STA-1 defines them. check --live takes no
+--clock (there are no per-frame records to check "ms" against): "ms" never decreases, frame 1's is 0, and
+state_clock.json is there and well formed; the rest checks as without it. --live refuses a folder that holds
+detclock_frames.txt (a stale state_clock.json must not stand in for the per-frame check), and a check without --live
+or --clock refuses a folder that holds state_clock.json, saying which mode to use. The run needs ENB_STATE_LOG=A-B (the side
+file is written for that range only), which e2e.py --live passes through; the run folder keeps both files.
 
 compare: two runs' state logs field by field, frame by frame (O-STA-1: names and integers equal, floats bit-equal,
 hex digits in either case), over the frames --from / --to bound (default: all). Exit 0 SAME, 1 DIFF, 2 NOT
@@ -40,8 +52,10 @@ reason.
       [--e2e A\\e2e.log B\\e2e.log] [--samples N]
 """
 import argparse
+import datetime
 import json
 import math
+import os
 import re
 import sys
 
@@ -51,6 +65,7 @@ TASKS = ('login', 'client', 'none')
 # C-STA-1's view: a fixed list, "none" for any other or when the writer cannot tell
 VIEWS = ('CharacterViewClass', 'MainViewClass', 'MenuViewClass', 'StarbaseViewClass', 'Movie3DViewClass',
          'ScriptedMovieViewClass', 'LoadingViewClass', 'none')
+WALL = re.compile(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}\Z')
 HEX = re.compile(r'[0-9a-fA-F]{8}\Z')
 
 
@@ -173,6 +188,37 @@ def expected_ms(f, steps):
     """C-STA-2: frame 1, the clock at activation (0); frame f, the clock after frame point f - 1's step (None:
     no record of it)."""
     return 0 if f == 1 else steps.get(f - 1)
+
+
+def check_clock_file(path):
+    """[problem] for state_clock.json (--live): one JSON object with exactly 'timeGetTime' (an integer, 0 .. 2^32 - 1)
+    and 'wall' ('YYYY-MM-DD HH:MM:SS.mmm', a real date and time)."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+    except OSError as e:
+        return [f'{path}: not readable ({e.strerror or e})']
+    try:
+        o = json.loads(text)
+    except ValueError as e:
+        return [f'{path}: not JSON ({e})']
+    if not isinstance(o, dict):
+        return [f'{path}: not a JSON object']
+    probs = []
+    if set(o) != {'timeGetTime', 'wall'}:
+        probs.append(f'{path}: keys {sorted(o)}, want [\'timeGetTime\', \'wall\']')
+    t = o.get('timeGetTime')
+    if not _int(t) or not 0 <= t < 2 ** 32:
+        probs.append(f'{path}: "timeGetTime" {t!r} is not an integer in 0 .. 2^32 - 1')
+    w = o.get('wall')
+    if not isinstance(w, str) or not WALL.match(w):
+        probs.append(f'{path}: "wall" {w!r} is not YYYY-MM-DD HH:MM:SS.mmm')
+    else:
+        try:
+            datetime.datetime.strptime(w[:19], '%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            probs.append(f'{path}: "wall" {w!r} is not a real date and time')
+    return probs
 
 
 def parse_range(text):
@@ -452,6 +498,8 @@ def main(argv=None):
     c = sub.add_parser('check', help='check a state.jsonl')
     c.add_argument('file')
     c.add_argument('--clock', help="the run's detclock_frames.txt: check each ms against C-STA-2")
+    c.add_argument('--live', action='store_true',
+                   help='a live run (clock layer off; harness-only): state_clock.json beside the file, no --clock')
     c.add_argument('--range', help="ENB_STATE_LOG's A-B")
     c.add_argument('--frames', help='other frames asked for, comma-separated (D3D8SHOT_FRAMES, queued shots)')
     m = sub.add_parser('compare', help='two state logs, field by field')
@@ -464,6 +512,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == 'compare':
         return compare_main(a)
+    if a.live and a.clock:
+        ap.error('--live and --clock exclude each other: a live run has no virtual clock records')
     lines = read(a.file)
     steps = clock_steps(a.clock) if a.clock else None
     allowed = None
@@ -474,6 +524,19 @@ def main(argv=None):
     probs = check(lines, steps, allowed)
     for i, p in probs:
         print(f'{a.file}:{i}: {p}')
+    folder = os.path.dirname(os.path.abspath(a.file))
+    side_path = os.path.join(folder, 'state_clock.json')
+    misuse = []
+    if a.live:
+        if os.path.exists(os.path.join(folder, 'detclock_frames.txt')):
+            misuse.append(f'{folder}: detclock_frames.txt is there: a deterministic run, not a live one; '
+                          'use --clock detclock_frames.txt, not --live')
+        misuse += check_clock_file(side_path)
+    elif not a.clock and os.path.exists(side_path):
+        misuse.append(f'{side_path} is there: a live run; use --live (a deterministic run: --clock detclock_frames.txt)')
+    for p in misuse:
+        print(p)
+    probs = probs + [(0, p) for p in misuse]
     frames = [o['f'] for _, o, e in lines if not e and _int(o.get('f'))]
     span = f', frames {frames[0]}..{frames[-1]}' if frames else ''
     print(f'{len(lines)} lines{span}: {"OK" if not probs else f"{len(probs)} problems"}')

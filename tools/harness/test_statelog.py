@@ -174,6 +174,89 @@ class Cli(Files):
         self.assertEqual(statelog.main(['check', good, '--frames', '1']), 1)
 
 
+class Live(Files):
+    """check --live (TB3; harness-only until contract 1.6): the real clock, state_clock.json beside state.jsonl."""
+    GOOD = '{"timeGetTime":123456,"wall":"2026-12-19 14:05:09.042"}\n'
+
+    def run_live(self, objs, side=GOOD, *extra):
+        state = self.jsonl(objs)
+        if side is not None:
+            self.write('state_clock.json', side)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = statelog.main(['check', state, '--live', *extra])
+        return code, out.getvalue()
+
+    def test_ok_with_real_ms(self):
+        code, out = self.run_live([obj(1, 0), obj(2, 17), obj(3, 33), obj(5, 90)])
+        self.assertEqual(code, 0, out)
+        self.assertIn('OK', out)
+
+    def test_ms_going_back_fails(self):
+        code, out = self.run_live([obj(1, 0), obj(2, 17), obj(3, 16)])
+        self.assertEqual(code, 1)
+        self.assertIn('goes back', out)
+
+    def test_frame_one_not_zero_fails(self):
+        code, out = self.run_live([obj(1, 5), obj(2, 17)])
+        self.assertEqual(code, 1)
+        self.assertIn("frame 1's", out)
+
+    def test_side_file_missing(self):
+        code, out = self.run_live([obj(1, 0)], None)
+        self.assertEqual(code, 1)
+        self.assertIn('state_clock.json', out)
+        self.assertIn('not readable', out)
+
+    def test_side_file_malformed(self):
+        for text in ('', 'nope', '[1]', '{"timeGetTime":1}', '{"timeGetTime":-1,"wall":"2026-12-19 14:05:09.042"}',
+                     '{"timeGetTime":"1","wall":"2026-12-19 14:05:09.042"}',
+                     '{"timeGetTime":1,"wall":"2026-12-19 14:05:09"}',
+                     '{"timeGetTime":1,"wall":"2026-13-19 14:05:09.042"}',
+                     '{"timeGetTime":1,"wall":"2026-12-19 14:05:09.042","x":1}'):
+            with self.subTest(text=text):
+                code, out = self.run_live([obj(1, 0)], text)
+                self.assertEqual(code, 1, out)
+                self.assertIn('state_clock.json', out)
+
+    def test_other_checks_still_apply(self):
+        code, out = self.run_live([obj(1, 0), obj(2, 17)], self.GOOD, '--range', '1-1')
+        self.assertEqual(code, 1)
+        self.assertIn('was not asked for', out)
+
+    def test_live_and_clock_exclude_each_other(self):
+        good = self.jsonl([obj(1, 0)])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            statelog.main(['check', good, '--live', '--clock', self.clock(2)])
+
+    def test_live_refuses_a_deterministic_run_folder(self):
+        self.clock(3)
+        code, out = self.run_live([obj(1, 0), obj(2, 17)])
+        self.assertEqual(code, 1)
+        self.assertIn('detclock_frames.txt', out)
+        self.assertIn('--clock', out)
+
+    def test_side_file_without_a_mode_says_which(self):
+        good = self.jsonl([obj(1, 0), obj(2, 17)])
+        self.write('state_clock.json', self.GOOD)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(statelog.main(['check', good]), 1)
+        self.assertIn('use --live', out.getvalue())
+
+    def test_no_side_file_no_mode_still_passes(self):
+        good = self.jsonl([obj(1, 0), obj(2, 17)])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(statelog.main(['check', good]), 0)
+
+    def test_e2e_passes_the_state_log_env_through(self):
+        # e2e.py --live starts the client with the caller's environment (env = dict(os.environ)): ENB_STATE_LOG
+        # reaches the proxy, whose D3D8SHOT_DIR is the run folder, so both files stay there
+        src = open(os.path.join(HERE, 'e2e.py'), encoding='utf-8').read()
+        self.assertIn('env = dict(os.environ)', src)
+        self.assertNotIn("env.pop('ENB_STATE_LOG'", src)
+
+
 class Compare(Files):
     def logs(self, a, b):
         return {o['f']: o for o in a}, {o['f']: o for o in b}
