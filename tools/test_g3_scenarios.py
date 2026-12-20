@@ -91,8 +91,8 @@ class ServerScenarioTest(unittest.TestCase):
                        'Marks=5460000,6270000,6420000'},
         'lkey_hard_retry': {'LoginKey=lkey-testbench-synthetic', '[Renewal]', 'FailFirst=1', '[Clock]',
                             'Marks=6960000,7080000'},
-        'panels_mixed': {'[ServerInfo]', 'Answer=1', 'Panel.RNW=http://@SERVER@/panel/rnw',
-                         'Panel.PIT=http://@SERVER@/panel/pit', 'Panel.SUPPORT=https://example.invalid/panel/support'},
+        'panels_mixed': {'[ServerInfo]', 'Answer=1', 'Panel.RNW=http://@PANELHOST@/panel/rnw',
+                         'Panel.PIT=http://@PANELHOST@/panel/pit', 'Panel.SUPPORT=https://example.invalid/panel/support'},
     }
 
     def test_replay_plus_what_the_header_says(self):

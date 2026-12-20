@@ -97,13 +97,16 @@ void nonblocking(SOCKET s) {
     ioctlsocket(s, FIONBIO, &on);
 }
 
-SOCKET open_listener(std::uint32_t address, std::uint16_t port, int type) {
+// exclusive false (the panel listener, 127.0.0.1): no SO_EXCLUSIVEADDRUSE, so it never keeps another user of 127.0.0.1 away
+SOCKET open_listener(std::uint32_t address, std::uint16_t port, int type, bool exclusive = true) {
     SOCKET s = socket(AF_INET, type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
         return s;
     }
-    BOOL exclusive = TRUE; // nobody else may take this address and port while we hold it
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof(exclusive));
+    if (exclusive) { // nobody else may take this address and port while we hold it
+        BOOL on = TRUE;
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&on), sizeof(on));
+    }
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(address);
@@ -120,6 +123,13 @@ SOCKET open_listener(std::uint32_t address, std::uint16_t port, int type) {
 std::string dotted(std::uint32_t address) {
     return std::to_string(address >> 24) + "." + std::to_string((address >> 16) & 255) + "." +
            std::to_string((address >> 8) & 255) + "." + std::to_string(address & 255);
+}
+
+// every `placeholder` of value replaced by `with` (what is put in is not searched again)
+void replace_placeholder(std::string &value, const std::string &placeholder, const std::string &with) {
+    for (auto at = value.find(placeholder); at != std::string::npos; at = value.find(placeholder, at + with.size())) {
+        value.replace(at, placeholder.size(), with);
+    }
 }
 
 // %XX and '+' of a query value
@@ -308,6 +318,7 @@ struct TextConnection {
     bool waiting = false; // control: a "sync" not answered yet
     std::uint64_t need = 0; // control, --pace gate: the bytes the client says it has sent the game's sockets
     bool hanging = false;   // auth, [AuthLogin] Answer=hang: the request was read and is never answered
+    bool panel = false;     // accepted on the panel listener (127.0.0.1): serves GET /panel/NAME and nothing else
     std::uint64_t hang_from = 0; // the server's clock when it began to hang
 };
 
@@ -428,6 +439,7 @@ public:
             std::fclose(dgram_file_);
         }
         close_socket(auth_);
+        close_socket(panel_);
         close_socket(global_);
         close_socket(control_);
         for (auto &h : http_) {
@@ -480,6 +492,27 @@ public:
         return true;
     }
 
+    // The panel listener: 127.0.0.1 at a port the OS picks (port 0, so parallel servers never collide), opened only when
+    // a [ServerInfo] value uses @PANELHOST@. EnB-Next's client shows its web panels in WebView2, whose sandboxed network
+    // service reaches loopback at 127.0.0.1 only, not at this server's own 127.x.y.z (docs/test-server.md section 4).
+    // True when none is wanted or it is open (panel_port()), false (and the error) when it cannot be.
+    bool open_panel_listener(std::string &error) {
+        if (!scenario_.panel_host_used) {
+            return true;
+        }
+        panel_ = open_listener(0x7F000001u, 0, SOCK_STREAM, false);
+        sockaddr_in a{};
+        int size = sizeof(a);
+        if (panel_ == INVALID_SOCKET || getsockname(panel_, reinterpret_cast<sockaddr *>(&a), &size) != 0) {
+            close_socket(panel_);
+            error = "[ServerInfo] @PANELHOST@: no listener on 127.0.0.1 (the panel listener)";
+            return false;
+        }
+        panel_port_ = ntohs(a.sin_port);
+        return true;
+    }
+
+    [[nodiscard]] std::uint16_t panel_port() const { return panel_port_; } // 0: no panel listener
     [[nodiscard]] std::uint32_t address() const { return address_; }
     [[nodiscard]] bool quit() const { return quit_; }
 
@@ -496,6 +529,9 @@ public:
         FD_ZERO(&writes);
         if (client_named && auth_ != INVALID_SOCKET) {
             FD_SET(auth_, &reads);
+        }
+        if (client_named && panel_ != INVALID_SOCKET) {
+            FD_SET(panel_, &reads);
         }
         if (game) {
             FD_SET(global_, &reads);
@@ -534,6 +570,9 @@ public:
         }
         if (auth_ != INVALID_SOCKET && FD_ISSET(auth_, &reads)) {
             accept_http();
+        }
+        if (panel_ != INVALID_SOCKET && FD_ISSET(panel_, &reads)) {
+            accept_panel();
         }
         if (game) {
             if (FD_ISSET(global_, &reads)) {
@@ -672,6 +711,21 @@ private:
         TextConnection h;
         h.socket = s;
         h.name = "auth#" + std::to_string(++auth_count_);
+        log_.event(h.name, "connected");
+        http_.push_back(std::move(h));
+    }
+
+    // The panel listener's connection: the page's reader is any process of the machine (WebView2's network service, not
+    // the client), so the client guard does not apply; it can only fetch the fixed panel pages, which tell nothing
+    void accept_panel() {
+        SOCKET s = accept_one(panel_);
+        if (s == INVALID_SOCKET) {
+            return;
+        }
+        TextConnection h;
+        h.socket = s;
+        h.panel = true;
+        h.name = "panel#" + std::to_string(++panel_count_);
         log_.event(h.name, "connected");
         http_.push_back(std::move(h));
     }
@@ -815,6 +869,13 @@ private:
         for (auto &c : lower) {
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
+        if (h.panel) { // the panel listener serves the pages and nothing else: no sign-in, no ServerInfo, no renewal
+            if (!(method == "GET" && lower.find("/panel/") != std::string::npos)) {
+                log_.message(h.name, "<-", method + " " + path);
+                log_.message(h.name, "->", "404");
+                return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+        }
         const bool auth_path = (method == "GET" && lower == "/authlogin") || (method == "POST" && lower.ends_with("/authlogin"));
         if (auth_path && scenario_.raw_auth_request) { // [Log] RawAuthRequest=1
             std::string shown_line = line; // the line as received, the query's secret values replaced
@@ -919,11 +980,11 @@ private:
             log_.message(h.name, "<-", "GET " + path);
             std::string body;
             const std::string self = dotted(address_) + ":" + std::to_string(options_.auth_port);
+            const std::string panel_host = "127.0.0.1:" + std::to_string(panel_port_); // the panel listener (empty value if none)
             for (const auto &[k, v] : scenario_.server_info) {
                 std::string value = v;
-                for (auto at = value.find("@SERVER@"); at != std::string::npos; at = value.find("@SERVER@", at + self.size())) {
-                    value.replace(at, 8, self); // this server's own host:port, which each run picks (docs/test-server.md section 4)
-                }
+                replace_placeholder(value, "@SERVER@", self); // this server's own host:port, which each run picks (docs/test-server.md section 4)
+                replace_placeholder(value, "@PANELHOST@", panel_host); // where a WebView2 panel can reach it: 127.0.0.1, the OS's port
                 body += k + "=" + value + "\r\n";
             }
             log_.message(h.name, "->", "200 ServerInfo");
@@ -1456,6 +1517,8 @@ private:
     ClientGuard guard_;
     std::uint32_t address_ = 0;
     SOCKET auth_ = INVALID_SOCKET;
+    SOCKET panel_ = INVALID_SOCKET;      // 127.0.0.1, an OS-picked port: only when @PANELHOST@ is used (open_panel_listener)
+    std::uint16_t panel_port_ = 0;
     bool refuse_reported_ = false;
     SOCKET global_ = INVALID_SOCKET;
     CordService master_;
@@ -1484,6 +1547,7 @@ public:
 
 private:
     int auth_count_ = 0;
+    int panel_count_ = 0;
     int global_count_ = 0;
     int drop_seen_ = 0;        // [Drop]: client messages of its opcode so far on its kind of connection
     bool drop_done_ = false;   // [Drop]: it happened (once per run)
@@ -1614,11 +1678,16 @@ int run(int argc, char **argv) {
         std::fprintf(stderr, "no address where every listener binds (%s)\n", o.bind.c_str());
         return 1;
     }
+    if (!server.open_panel_listener(error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
     const std::string where = dotted(server.address());
     log.event("server", "scenario \"" + scenario->name + "\", listening on " + where + ": auth " +
                             std::to_string(o.auth_port) + ", global " + std::to_string(o.global_port) + ", master " +
                             std::to_string(o.master_port) + " (data " + std::to_string(o.master_data_port) + "), sector " +
                             std::to_string(o.sector_port) + " (data " + std::to_string(o.sector_data_port) + "), control " + std::to_string(o.control_port) +
+                            (server.panel_port() ? ", panel 127.0.0.1:" + std::to_string(server.panel_port()) : std::string()) +
                             ", pace " + o.pace +
                             (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages") +
                             (server.conversation_sessions() ? ", a recorded conversation of " +
@@ -1628,7 +1697,11 @@ int run(int argc, char **argv) {
     if (!o.ready.empty()) {
         std::ofstream ready(o.ready, std::ios::binary);
         ready << "address=" << where << "\nauth_port=" << o.auth_port << "\nglobal_port=" << o.global_port
-              << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\nworld=" << server.world_.size() << "\ncontrol_port=" << o.control_port << "\n";
+              << "\nmaster_port=" << o.master_port << "\nsector_port=" << o.sector_port << "\nworld=" << server.world_.size();
+        if (server.panel_port()) { // only when a [ServerInfo] value uses @PANELHOST@ (127.0.0.1:panel_port)
+            ready << "\npanel_port=" << server.panel_port();
+        }
+        ready << "\ncontrol_port=" << o.control_port << "\n"; // last: start_server waits for it
     }
     if (scenario->rebase_adv_time) {
         log.event("server", "note: [Replay] RebaseAdvTime=1: each replayed ADVANCED_POSITIONAL_UPDATE's TimeStamp is "

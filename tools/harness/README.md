@@ -248,7 +248,7 @@ transitional client: put it in e2e's environment (a value already there is left 
 | `ts_lkey_hard` | `lkey_hard` | no sector change after the early one: the touch goes out by itself at 115 min | the same with `lkey_hard`, `--case hard` |
 | `ts_lkey_retry` | `lkey_retry` (`FailFirst=1`) | the 91 min touch is answered Failed; the group at 104.5 min (13 to 15 min after it: touchcheck requires the gap) sends nothing; the one at 107 min sends the retry (Success) | the same with `lkey_retry`, `--case retry` |
 | `ts_lkey_hard_retry` | `lkey_hard_retry` (`FailFirst=1`) | the 115 min touch is Failed; the group at 118 min sends nothing; the retry follows by itself at 130 min | the same with `lkey_hard_retry`, `--case hard_retry` |
-| `ts_panels_rnw`, `_support`, `_bug`, `_help`, `_credits` | `panels_mixed` | the panel's window opens from its trigger and closes with its close box; RNW asks the test server for `GET /panel/rnw`, the others ask for no page; shots `panels_NAME_open` / `_closed` (what the view says and where it sits are `panelrect.py`'s, below) | one session: `e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits`; retail's rectangles and shots: the same with `--retail --panels` (its `panels.jsonl`); then `panelrect.py check`, `content` (both default to requiring the five) and `relate` |
+| `ts_panels_rnw`, `_support`, `_bug`, `_help`, `_credits` | `panels_mixed` | the panel's window opens from its trigger and closes with its close box; RNW asks the test server for `GET /panel/rnw` (on its panel listener, `panel#N`, 127.0.0.1: see below), the others ask for no page; shots `panels_NAME_open` / `_closed` (what the view says and where it sits are `panelrect.py`'s, below) | one session: `e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits`; retail's rectangles and shots: the same with `--retail --panels` (its `panels.jsonl`); then `panelrect.py check`, `content` (both default to requiring the five) and `relate` |
 
 The renewal's clock: the test server's clock is the client's virtual clock under `--det` (`--pace gate`), and the server
 scenario's `[Clock] Marks=` makes it log `clock mark MS` at each figure, so the scenarios wait on virtual time by events and a
@@ -266,7 +266,12 @@ the environment alone (`detswitches.turn_on`). A client that polls the renewal o
 which is where these scenarios idle (`replay`'s empty Jupiter, no turning planet).
 
 The panels: a client with a route (`panels_mixed`'s RNW) shows a page the test server serves at `/panel/NAME`, so the request
-is an event of the same server log the other scenarios wait on, and no port has to be told to the server (`@SERVER@`). Retail
+is an event of the same server log the other scenarios wait on, and no port has to be told to the server (`@PANELHOST@`).
+The route points at 127.0.0.1 and a port the OS picks, not at the server's own random 127.x.y.z (`@SERVER@`): EnB-Next's panels
+are WebView2 views, and WebView2's sandboxed network service reaches loopback only at 127.0.0.1 (any other 127/8 address
+is `ERR_CONNECTION_RESET` or `_REFUSED`), so the server opens a second listener there, for the panel pages only (every
+other request is a 404; `docs/test-server.md` section 4). The log line stays `received GET /panel/rnw`, on a `panel#N`
+connection instead of `auth#N`. Retail
 has no use for that route (its URLs are compiled in); `--panels` is how retail's panel calls reach `panels.jsonl`. The
 transitional client logs no rectangle (no browser engine call), so WB-02 is the pixels: `panelrect.py check --retail RUN --size
 1280x1024 RNW=OPEN.png,CLOSED.png ...` takes retail's rectangle from `panels.jsonl` and requires, for every panel of `--require` (the five), retail's own pair of shots

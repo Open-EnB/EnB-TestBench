@@ -1,6 +1,6 @@
 name: WB-01 driven: the RNW panel opens from its real trigger (Help tab -> Self Help (UIPopupBrowserClass 0 'RNW')) and its close box closes it (route)
 # test-plan WB-01 and WB-02, gate G3. EnB-Next's transitional client under its test profile, the panel service (EnB-Next
-# phase-3-b2-panel-service.md): panels_mixed.ini gives it a route on this server (Panel.RNW=http://@SERVER@/panel/rnw): the panel loads that page with a plain GET.
+# phase-3-b2-panel-service.md): panels_mixed.ini gives it a route on this server (Panel.RNW=http://@PANELHOST@/panel/rnw): the panel loads that page with a plain GET.
 # Asserted here: the pop-up browser's window opens (its fc_jweb01.ini is loaded, as browser_*.scn asserts), the route's page is asked
 # for from the test server (testserver.log: `received GET /panel/NAME`, nothing else is) or no page is, the close box closes the
 # window, and the game takes input after. What the panel DRAWS is the shots', judged by tools/harness/panelrect.py (WB-02):
