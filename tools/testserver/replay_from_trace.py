@@ -2,7 +2,7 @@
 
     python tools/testserver/replay_from_trace.py CAPTURE.pcapng|TRACE.jsonl --out FILE [--avatar-index N] [--name NAME]
 
-A capture is decoded first with AntaresProxy's n7trace (N7TRACE, else the build under C:\\EnBDevelopment\\AntaresProxy);
+A capture is decoded first with the store's n7trace (machine.py n7trace, <baselines>/tools/n7trace/n7trace.exe; N7TRACE overrides);
 the decoded trace is kept beside FILE. Matches Antares.Replay's RecordingReader: EA recordings use ea:* channels
 (ClientToServer / ServerToClient), Net-7 recordings use proxy:* channels (ClientToProxy / ProxyToClient, skipping
 sessions where the proxy sent nothing after LOGIN). Sector sessions are grouped by LOGIN's AvatarIdLow and sorted
@@ -17,8 +17,14 @@ import struct
 import subprocess
 import sys
 
-N7TRACE = os.environ.get('N7TRACE') or (r'C:\EnBDevelopment\AntaresProxy\src\Harness\Net7Trace.Cli\bin\Debug\net10.0'
-                                        r'\n7trace.exe')
+HARNESS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'harness')
+
+
+def n7trace_exe():
+    """machine.py n7trace: the store's tools/n7trace/n7trace.exe unless N7TRACE or machine.json names another."""
+    sys.path.insert(0, HARNESS)
+    import machine
+    return machine.get('n7trace')
 
 
 def _parse_iso(text):
@@ -181,7 +187,7 @@ def main():
         trace = os.path.splitext(os.path.abspath(a.out))[0] + '.trace.jsonl'
         if not os.path.isfile(trace) or os.path.getmtime(trace) < os.path.getmtime(a.source):
             os.makedirs(os.path.dirname(os.path.abspath(trace)), exist_ok=True)
-            r = subprocess.run([N7TRACE, 'decode', a.source, '--out', trace], capture_output=True, text=True)
+            r = subprocess.run([n7trace_exe(), 'decode', a.source, '--out', trace], capture_output=True, text=True)
             if r.returncode:
                 raise SystemExit(f'n7trace decode failed: {r.stdout[-2000:]}{r.stderr[-2000:]}')
     else:

@@ -200,7 +200,7 @@ MAP = os.path.join(RELEASE, 'client.map')
 LOG = os.path.join(RELEASE, 'stubs.log')
 EXCEPT = os.path.join(RELEASE, '_except.txt')
 # antprox (machine.py antprox): the Rust port, AntaresProxy-Rust\target\release\antprox-rs.exe, since 2026-11-24
-# (before it, the C# 1.0.0 release AntaresProxy\releases\antprox-1.0.0-win-x64). ANTPROX_EXE overrides it. /REPLAY
+# (before it, the C# 1.0.0 release of the retired AntaresProxy folder). ANTPROX_EXE overrides it. /REPLAY
 # needs antreplay.exe beside the exe. antprox is found and killed by PID, never by its file name.
 ANTPROX = machine.get('antprox')                    # live runs (start_antprox with a mode)
 ANTPROX_REPLAY = machine.get('antprox_replay')      # /REPLAY runs: antprox-rs too since 2026-12-14 (D322)

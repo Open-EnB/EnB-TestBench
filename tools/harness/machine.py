@@ -20,11 +20,13 @@ Keys (docs/test-plan.md section 1, "usable on any device"):
                      whichever of the two keys a run uses
     antreplay        the replay server antprox /REPLAY starts: <antprox_dir>/antreplay.exe (C# 1.1.0); antprox looks
                      for it beside itself, so clientrun.py passes /REPLAYEXE: when it is elsewhere; without the
-                     folder, AntaresProxy's releases\antprox-1.1.0-win-x64\antreplay.exe
+                     folder, the same file name under <baselines>/tools/antprox (where the folder would be)
     net7_bin         the local Net-7 server's bin folder (--live)
     baselines        the checkout of the baseline store, Open-EnB/baselines-det (tools/harness/baseline.py), by default
                      <base>/baselines-det; the older Open-EnB/baselines holds real-clock runs, not comparable with --det
-    captures         AntaresProxy's replay captures
+    n7trace          the n7trace build that decodes a capture (tools/testserver/replay_from_trace.py, world_from_trace.py):
+                     <baselines>/tools/n7trace/n7trace.exe, the store's copy of the retired C# AntaresProxy's build
+                     (net10.0, framework-dependent: it needs the .NET 10 runtime); N7TRACE names another
     recordings       the folder antprox /REPLAY reads its recordings from (/RECORDINGS:): the store's copy of the
                      replay set, <baselines>/inputs/captures by default (clientrun.py passes it when it exists)
     label            this machine's name in the store's <env> folder (default: a slug of the GPU's name)
@@ -57,7 +59,7 @@ ENV = {
     'antreplay': 'ENB_ANTREPLAY',
     'net7_bin': 'ENB_NET7_BIN',
     'baselines': 'ENB_BASELINES',
-    'captures': 'ENB_CAPTURES',
+    'n7trace': 'N7TRACE',
     'recordings': 'ENB_RECORDINGS',
     'label': 'ENB_MACHINE_LABEL',
     'net7_control_port': 'ENB_NET7_CONTROL_PORT',
@@ -66,6 +68,7 @@ KEYS = list(ENV)
 DIR_EXES = {'antprox': 'antprox-rs.exe', 'antprox_replay': 'antprox-rs.exe',
             'antreplay': 'antreplay.exe'}                                   # their defaults inside antprox_dir
 OVERRIDES = {'antprox_replay': 'ANTPROX_EXE'}   # read before the key's own variable: ANTPROX_EXE names the one proxy
+RETIRED = ('captures',)       # keys an older machine.json may still hold: read and ignored
 VALUE_KEYS = ('label', 'net7_control_port')        # not paths
 PATH_KEYS = [k for k in KEYS if k not in VALUE_KEYS]
 
@@ -112,10 +115,10 @@ def defaults(root=ROOT):
         'antprox_dir': None,             # <baselines>/tools/antprox when asked
         'antprox': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
         'antprox_replay': os.path.join(b, 'AntaresProxy-Rust', 'target', 'release', 'antprox-rs.exe'),
-        'antreplay': os.path.join(b, 'AntaresProxy', 'releases', 'antprox-1.1.0-win-x64', 'antreplay.exe'),
+        'antreplay': os.path.join(b, 'baselines-det', 'tools', 'antprox', 'antreplay.exe'),
         'net7_bin': os.path.join(b, 'Net7', 'bin_local'),
         'baselines': os.path.join(b, 'baselines-det'),
-        'captures': os.path.join(b, 'AntaresProxy', 'captures'),
+        'n7trace': None,                 # <baselines>/tools/n7trace/n7trace.exe when asked
         'recordings': None,              # <baselines>/inputs/captures when asked (baselines resolved first)
         'label': None,                   # gpu_label() when asked
         'net7_control_port': None,       # e2e.net7_control_port reads Net7Config.cfg then
@@ -134,7 +137,7 @@ def load_config(path):
         data = json.load(f)
     if not isinstance(data, dict):
         raise SystemExit(f'{path}: not a JSON object')
-    unknown = sorted(set(data) - set(KEYS) - {'comment'})
+    unknown = sorted(set(data) - set(KEYS) - set(RETIRED) - {'comment'})
     if unknown:
         raise SystemExit(f'{path}: unknown keys {unknown} (known: {KEYS})')
     return data
@@ -163,12 +166,16 @@ def resolve(key, environ=None, root=ROOT):
         v = gpu_label()
     elif key == 'recordings' and v is None:
         v = os.path.join(resolve('baselines', environ, root)[0], 'inputs', 'captures')
+    elif key == 'n7trace':
+        v = os.path.join(resolve('baselines', environ, root)[0], 'tools', 'n7trace', 'n7trace.exe')
     elif key == 'antprox_dir':
         v = os.path.join(resolve('baselines', environ, root)[0], 'tools', 'antprox')
     elif key in DIR_EXES:
         d = resolve('antprox_dir', environ, root)[0]
         if os.path.isdir(d):
             return os.path.join(d, DIR_EXES[key]), 'default (antprox_dir)'
+        if key == 'antreplay':          # the store's path, wherever baselines points
+            v = os.path.join(d, DIR_EXES[key])
         return v, 'default: no antprox_dir folder, the fallback'
     return v, 'default'
 

@@ -2964,7 +2964,11 @@ def db_dumps_in(d):
 
 INPUTS = 'inputs'
 INPUTS_MANIFEST = 'inputs/manifest.json'
-INPUT_SETS = ('captures', 'records', 'db', 'conversations')
+INPUT_SETS = ('captures', 'records', 'db', 'conversations', 'positions')
+# per-file fields of a hand-described input that `inputs --write` carries over from the manifest it rewrites (it
+# computes the rest from the files): inputs/positions/ (the live flights through the retired C# proxy: recorded, the
+# proxy and mode, what the file holds)
+KEPT_FIELDS = {'positions': ('recorded', 'proxy', 'mode', 'holds')}
 # antprox /REPLAY's ids (antreplay's RecordingLibrary.Number: one entry per avatar of each recording under
 # /RECORDINGS:, ordered by the avatar's login date). 'scenario': a scenario's comment names the id with the recording;
 # 'rule': the date order (all five EA recordings are 2004, before the Net-7 ones), not observed in a log.
@@ -3024,6 +3028,10 @@ def scenario_refs():
 def build_inputs_manifest(store):
     top = os.path.join(store, INPUTS)
     plays, records = scenario_refs()
+    try:
+        old = read_json(os.path.join(store, INPUTS_MANIFEST)).get('files', {})
+    except (OSError, ValueError, AttributeError):
+        old = {}
     files, sets = {}, {}
     for rel, p in sorted(folder_files(top).items()):
         if rel == 'manifest.json':
@@ -3039,6 +3047,10 @@ def build_inputs_manifest(store):
             e['scenarios'] = records.get(parts[1].split('-')[-1], [])
         elif parts[0] == 'conversations' and rel.endswith('.conv'):
             e['scenarios'] = [parts[-1][:-len('.conv')]]       # live/NAME's recorded sector (test-server.md 12)
+        elif parts[0] in KEPT_FIELDS:
+            prev = old.get(rel)
+            if isinstance(prev, dict):
+                e.update({k: prev[k] for k in KEPT_FIELDS[parts[0]] if k in prev})
         files[rel] = e
     for s in INPUT_SETS:
         mine = {r: e for r, e in files.items() if r.startswith(s + '/')}
