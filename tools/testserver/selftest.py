@@ -166,6 +166,12 @@ LEGACY_GET_REPLY = (b'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nServer: Aut
                     b'Connection: close\r\n\r\nValid=TRUE\r\nTicket=testbench-1\r\n')
 
 
+POST_OK_REPLY = (b'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: 40\r\n'
+                 b'Connection: close\r\n\r\nValid=TRUE\r\nTicket=ticket-secret-value\r\n')
+POST_FALSE_REPLY = (b'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: 13\r\n'
+                    b'Connection: close\r\n\r\nValid=FALSE\r\n')
+
+
 def legacy_get(addr, port, log):
     """The retail GET /AuthLogin: its reply bytes and its two log lines are fixed strings (as on main)."""
     r = raw(addr, port, [b'GET /AuthLogin?username=tester&password=secret&serviceID=2184&version=2.5 HTTP/1.1\r\n'
@@ -197,6 +203,11 @@ def http_checks(addr, port, mode, log_path):
     if mode != 'absent':  # a scenario with an account password
         status, body = http(addr, port, '/AuthLogin', dict(form, password='wrong'))
         check(status == 200 and dict(reply_lines(body)).get('Valid') == 'FALSE', 'POST /AuthLogin, wrong password: Valid=FALSE')
+    if mode != 'absent':    # the POST /AuthLogin answers, as fixed strings (options off)
+        for pw, want in (('secret-pw-value', POST_OK_REPLY), ('wrong', POST_FALSE_REPLY)):
+            data = f'username=tester&password={pw}&serviceID=2184&version=2.5'.encode()
+            r = raw(addr, port, [post_head(f'Content-Length: {len(data)}\r\n') + data], pause=0)
+            check(r == want, f'POST /AuthLogin, {"right" if pw != "wrong" else "wrong"} password: reply bytes unchanged')
     touch = '/renew/touch' if mode == 'full' else '/misc/touchsession.jsp'
     status, body = http(addr, port, touch, {'lkey': 'session-key-value'})
     check(status == 200 and body.startswith('Success'), f'POST {touch}: Success')
@@ -219,6 +230,11 @@ def http_checks(addr, port, mode, log_path):
     check(not [v for v in secrets if v in log], 'log holds no password, lkey or ticket value')
     check('pass%77ord' not in log and 'mark=enc1 password=(not logged) serviceid=2184 username=tester' in log,
           'a percent-encoded name (pass%77ord, l%6bey) is decoded, then redacted')
+    if mode != 'absent':
+        tails = log.replace('\r\n', '\n').split('\n')
+        check(sum(l.endswith('-> 200 Valid=TRUE Ticket=(not logged)') for l in tails) >= 2 and
+              sum(l.endswith('-> 200 Valid=FALSE') for l in tails) >= 1 and ' raw ' not in log,
+              'POST /AuthLogin answer log lines unchanged, no raw lines with the option off')
     if mode == 'absent':
         legacy_get(addr, port, log)
 
@@ -232,6 +248,7 @@ AUTH_POST = (b'POST /AuthLogin HTTP/1.1\r\nHost: t\r\nUser-Agent: EnBTestClient/
              % len(AUTH_BODY) + AUTH_BODY)
 # (status line prefix, body) per answer; the scenarios give Code=3, Message=Account suspended, the default Location
 AUTH_ANSWERS = {
+    'raw': (b'HTTP/1.1 200 ', b'Valid=TRUE\r\nTicket=testbench-1\r\n'),   # auth_raw.ini: no fault answer
     'valid_false': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\n'),
     'valid_false_code': (b'HTTP/1.1 200 ', b'Valid=FALSE\r\nCode=3\r\nMessage=Account suspended\r\n'),
     'http500': (b'HTTP/1.1 500 ', b''),
@@ -254,6 +271,36 @@ def hang_once(addr, port, request, what):
     check(got is None, f'{what}: no answer within the client\'s 1.5 s timeout, the connection still open')
     sock.close()
     time.sleep(0.6)
+
+
+def raw_extras(addr, port):
+    """The raw log's harder inputs: credential headers, a JSON body, no Content-Type, repeated keys, + and
+    %-encoded names, a form Content-Type with a parameter and another case."""
+    def post(body, ctype, extra=''):
+        ct = f'Content-Type: {ctype}\r\n' if ctype else ''
+        return (f'POST /AuthLogin HTTP/1.1\r\nHost: t\r\n{extra}{ct}Content-Length: {len(body)}\r\n'
+                f'Connection: close\r\n\r\n').encode() + body
+    for r in (
+        post(b'{"a":"json-secret"}', 'application/json', 'authorization: Bearer bearer-secret\r\nCookie: sid=cookie-secret\r\n'
+             'Proxy-Authorization: Basic proxy-secret\r\nSet-Cookie: s=cookie-secret\r\n'),
+        post(b'raw-secret', ''),
+        post(b'a=1&a=2&b+c=3&d%20e=4&%2526f=5&PassWord=rep-secret&password=rep-secret',
+             'Application/X-WWW-Form-Urlencoded; charset=UTF-8'),
+        post(b'x=1&Ticket=rep-secret', 'application/x-www-form-urlencoded'),
+        b'GET /AuthLogin?a=1&a=2&PASSWORD=rep-secret&Pass+word=1&password=rep-secret HTTP/1.1\r\nHost: t\r\n'
+        b'Connection: close\r\n\r\n',
+    ):
+        raw(addr, port, [r], pause=0)
+
+
+EXTRA_LOG = (
+    'raw header: authorization: (not logged)', 'raw header: Cookie: (not logged)',
+    'raw header: Proxy-Authorization: (not logged)', 'raw header: Set-Cookie: (not logged)',
+    'raw body: 19 bytes, Content-Type application/json (not logged)',
+    'raw body: 10 bytes, Content-Type (none) (not logged)',
+    'raw body keys: a,a,b+c,d%20e,%2526f,PassWord,password',
+    'raw body keys: x,Ticket',
+    'raw request line: GET /AuthLogin?a=1&a=2&PASSWORD=(not logged)&Pass+word=1&password=(not logged) HTTP/1.1')
 
 
 def auth_checks(addr, port, cfg, answer, log_path):
@@ -279,8 +326,13 @@ def auth_checks(addr, port, cfg, answer, log_path):
             check(got == body, f'{answer}, {what} /AuthLogin: body {body!r}')
             if answer == 'redirect302':
                 check(b'\r\nLocation: /elsewhere/AuthLogin\r\n' in head, 'redirect302: Location /elsewhere/AuthLogin')
+    if answer != 'hang':    # (a hang would hold each of these for the client's timeout)
+        raw_extras(addr, port)
     log = open(log_path, encoding='utf-8', errors='replace').read()
     lines = log.replace('\r\n', '\n').split('\n')
+    if answer == 'raw':     # no fault answer: the normal success, its ticket never logged
+        check(sum(l.endswith('-> 200 Valid=TRUE Ticket=(not logged)') for l in lines) >= 2 and 'testbench-1' not in log,
+              'raw, no fault answer: GET and POST success logs say Ticket=(not logged), the ticket is nowhere in the log')
     if answer == 'hang':
         check(sum(' closed by the client after ' in l and l.endswith('ms of the server\'s clock, unanswered') for l in lines) == 2,
               'hang: the log says when each client gave up, with the time elapsed')
@@ -290,11 +342,12 @@ def auth_checks(addr, port, cfg, answer, log_path):
     check(any(l.endswith('raw request line: POST /AuthLogin HTTP/1.1') for l in lines), 'raw log: the POST request line')
     for want in ('raw header: user-AGENT: EnBTestClient/1.0 (x)', 'raw header: X-MiXeD-Case: Yes', 'raw header: Host: t',
                  'raw header: Content-Type: application/x-www-form-urlencoded', 'raw header: User-Agent: EnBTestClient/1.0 (x)',
-                 'raw body keys: username,PassWord,TICKET,l%4bey,serviceID'):
+                 'raw body keys: username,PassWord,TICKET,l%4bey,serviceID') + (() if answer == 'hang' else EXTRA_LOG):
         check(any(l.endswith(want) for l in lines), f'raw log: "{want}"')
     heads = [l.split('raw header: ', 1)[1] for l in lines if 'raw header: ' in l][:3]
     check(heads == ['user-AGENT: EnBTestClient/1.0 (x)', 'X-MiXeD-Case: Yes', 'Host: t'], 'raw log: headers in arrival order')
-    check(not [v for v in ('get-secret', 'post-secret') if v in log], 'raw log: no password, lkey or ticket value')
+    check(not [v for v in ('get-secret', 'post-secret', 'bearer-secret', 'cookie-secret', 'proxy-secret', 'json-secret',
+                           'raw-secret', 'rep-secret') if v in log], 'raw log: no password, lkey, ticket, credential header or odd-body value')
 
 
 def main():
