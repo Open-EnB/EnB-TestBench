@@ -4164,12 +4164,19 @@ class SplitRuns:
     messages of their scenarios and the pre-split difference lists, each read once."""
 
     def __init__(self):
-        self.points, self.packets, self.pre = {}, {}, {}
+        self.points, self.packets, self.pre, self.http = {}, {}, {}, {}
 
     def point(self, folder):
         if folder not in self.points:
             self.points[folder] = splitgc.find_point(folder, _split_parts, _events_log_messages)
         return self.points[folder]
+
+    def auth(self, folder):
+        """The line numbers of the folder's auth-connection lines (listed wherever they fall, splitgc.py)."""
+        """(numbers, why): see splitgc.auth_numbers."""
+        if folder not in self.http:
+            self.http[folder] = splitgc.auth_numbers(folder)
+        return self.http[folder]
 
     def numbered(self, folder):
         if folder not in self.packets:
@@ -4219,23 +4226,28 @@ def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
             return None, None, f'{side} {why}'
         if run['packets_2way'] is None:
             return None, None, f'{side} has no events.log (its messages cannot be cut)'
+        auth, why = sp.auth(folder)
+        if auth is None:
+            return None, None, f'{side} {why}'
         folders.append(folder)
         points.append(point)
     cut = []
     for run, folder, point in zip((mine, other), folders, points):
-        post = splitgc.post_items(sp.numbered(folder).get(name, []) if run['packets_2way'] else [], point)
+        post = splitgc.post_items(sp.numbered(folder).get(name, []) if run['packets_2way'] else [], point,
+                                  sp.auth(folder)[0])
         cut.append(dict(run, packets_2way=post, split_frame=point.frame))
     return cut[0], cut[1], list(zip(folders, points))
 
 
 def split_pre_text(sp, info, ma, mb, src):
     """[line] the split lists, not judges, for the two sessions in INFO (split_scenarios): the network layer's lines
-    before the GLOBAL_CONNECT (splitgc.network_pre), then the exempt events' differences over the whole run
+    before the GLOBAL_CONNECT (splitgc.network_pre), the auth-connection lines after it (splitgc.http_after), then the exempt events' differences over the whole run
     (loadevents.exempt_differences: the `load:` events of network.ini and auth.ini). Read once per pair of sessions."""
     (fa, pa), (fb, pb) = info
     key = (fa, fb, src)
     if key not in sp.pre:
         out = splitgc.network_pre(fa, fb, pa, pb, ('run', 'reference'))
+        out += splitgc.http_after(fa, fb, pa, pb, ('run', 'reference'))
         runs, problem = loadevents.sessions((ma.get('stamps'), mb.get('stamps')), load_content())
         if problem:
             out.append(f'events {problem[1]}')
@@ -4283,7 +4295,7 @@ def write_split_pre(folder, label, info, lines, stores):
     fd, tmp = tempfile.mkstemp(prefix='.split-pre-', suffix='.tmp', dir=folder)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as f:
-            f.write(f'# {SPLIT_WORD}: the network lines before the split and the network.ini / auth.ini load events, listed, not judged (baseline.py verify --exact --split-at)\n'
+            f.write(f'# {SPLIT_WORD}: the network lines before the split and the auth-connection lines after it and the network.ini / auth.ini load events, listed, not judged (baseline.py verify --exact --split-at)\n'
                     f'# run: {fa}: GLOBAL_CONNECT line #{pa.number} t={pa.t} frame {pa.frame}\n'
                     f'# reference: {fb}: GLOBAL_CONNECT line #{pb.number} t={pb.t} frame {pb.frame}\n'
                     f'# {len(lines)} difference(s)\n')

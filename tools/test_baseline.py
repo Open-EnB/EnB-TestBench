@@ -3306,6 +3306,74 @@ class SplitAtGlobalConnect(unittest.TestCase):
         rc, out = self.verify(near, '--split-at', 'GLOBAL_CONNECT')
         self.assertEqual(rc, 1, out)
 
+    def test_auth_connection_lines_after_the_split_are_listed(self):
+        """the sign-in's HTTP lines of a second login or a renewal: listed wherever they fall, SAME; the game's are judged"""
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        late = ('auth#2 -- connected', 'auth#2 <- POST /AuthLogin user=a', 'auth#2 -> 200 Valid=TRUE', 'auth#2 -- closed')
+        mine = self.session(self.tmp.name, 'mine', self.OLD, self.LREF, raw=late)
+        rc, out = self.verify(mine)
+        self.assertEqual(rc, 1, out)                                  # without the option the whole log is judged
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME', out)
+        n = int(out.strip().splitlines()[-1].rsplit('pre=', 1)[1])
+        self.assertEqual(n, 4)
+        with open(os.path.join(mine, 'split-pre-20261219-000001.txt'), encoding='utf-8') as fh:
+            listed = fh.read()
+        self.assertIn('network (auth connection, after the split) only in the run run: auth#2 <- POST /AuthLogin user=a', listed)
+        self.assertIn('only in the run run: auth#2 -- connected', listed)
+        # the same lines in the reference too: nothing to list
+        shutil.rmtree(self.scen_dir)
+        self.stored('20261219-000001', self.OLD, self.LREF, raw=late)
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.strip().endswith('pre=0'), out)
+
+    def test_a_game_connection_difference_after_the_split_is_judged(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        for name, raw in (('sector', ('sector#1 -> LOGIN_BAD (0x0001) 4 bytes | 00000000',)),
+                          ('mixed', ('auth#2 <- GET /AuthLogin user=a', 'sector#1 -> LOGIN_BAD (0x0001) 4 bytes | 00000000'))):
+            mine = self.session(self.tmp.name, name, self.OLD, self.LREF, raw=raw)
+            rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 1, (name, out))
+            self.assertIn('scn: DIFF packets', out)
+
+    def test_a_duplicate_line_number_with_an_auth_line_is_not_comparable(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        mine = self.session(self.tmp.name, 'dup', self.OLD, self.LREF)
+        for name in ('testserver.log', 'events.log'):
+            path = os.path.join(mine, name)
+            with open(path, encoding='utf-8') as f:
+                text = f.read()
+            last = text.rstrip('\n').split('\n')[-1]
+            num = int(last.split('#', 1)[1].split()[0])
+            dup = f't=2000 #{num + 1} auth#2 <- GET /AuthLogin user=a'
+            dup2 = f't=2100 #{num + 1} sector#1 -> LOGIN_BAD (0x0001) 4 bytes | 00000000'
+            if name == 'events.log':
+                dup, dup2 = f'  1.00 antprox {dup}', f'  1.00 antprox {dup2}'
+            with open(path, 'a', encoding='utf-8', newline='\n') as f:
+                f.write(dup + '\n' + dup2 + '\n')
+        rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('NOT COMPARABLE', out)
+        self.assertIn('duplicate line number #', out)
+        self.assertNotIn('SAME', out)
+
+    def test_a_line_that_only_mentions_auth_is_judged(self):
+        self.stored('20261219-000001', self.OLD, self.LREF)
+        for text in ('sector#1 -> auth#1 <- GET /AuthLogin user=a (0x0001) 4 bytes | 00000000',
+                     'global#1 <- say auth#2: received x (0x0002) 4 bytes | 00000000',
+                     'sector#1 <- xauth#3 <- GET /ServerInfo (0x0002) 4 bytes | 00000000'):
+            mine = self.session(self.tmp.name, 'm', self.OLD, self.LREF, raw=(text,))
+            rc, out = self.verify(mine, '--split-at', 'GLOBAL_CONNECT')
+            self.assertEqual(rc, 1, (text, out))
+            self.assertIn('scn: DIFF packets', out)
+            shutil.rmtree(mine)
+        for yes in ('auth#1 <- GET /ServerInfo', 'auth#12 -> 200 x', 'auth#1 -- closed', 'auth#1: received GET', 'auth#1: closed'):
+            self.assertTrue(splitgc.auth_line(yes), yes)
+        for no in ('xauth#1 <- GET /x', 'global#1 <- auth#1 <- x', 'auth#x <- y', 'auth#1', 'auth#1 <-x', 'server -- auth#1 -- up'):
+            self.assertFalse(splitgc.auth_line(no), no)
+
     def test_the_ini_files_probe_lines_are_still_judged(self):
         """only the `load:` events are exempt: the probe lines of the same reads (two binding (a) runs) are compared"""
         self.stored('20261219-000001', self.OLD, self.REF_LOADS)

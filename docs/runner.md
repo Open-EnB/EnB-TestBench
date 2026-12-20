@@ -43,7 +43,7 @@ python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default
 
 **Self-exactness with the sign-in split (only when the brief says `--split-at`, e.g. EnB-Next A2):** the same runs, each
 verified with the split at the client's GLOBAL_CONNECT. The network layer is judged from it on, every other layer whole; the
-network lines before it and the `network.ini` / `auth.ini` load events (wherever they fall) are listed in
+network lines before it, the `network.ini` / `auth.ini` load events and every `auth#N` (sign-in HTTP) line, after the GLOBAL_CONNECT too (wherever they fall), are listed in
 `<out>/ours-K/split-pre-<ref>.txt` and are not a DIFF. The RES line ends `split=GLOBAL_CONNECT pre=<n>`: report it
 as it is, it is not a full comparison. A run without a GLOBAL_CONNECT is NOT COMPARABLE (`exit=2`), a FAIL.
 

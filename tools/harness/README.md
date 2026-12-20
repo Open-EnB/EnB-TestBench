@@ -1200,6 +1200,14 @@ differences listed against any one stored run. Without the option every output i
   GLOBAL_CONNECT). They are matched by the file's base name, case-insensitive, only as `load:` events, on either side
   (`loadevents.SPLIT_EXEMPT`); a probe line of those files, or any other event, is judged, and a differing frame of any other
   event is a DIFF.
+- **The sign-in's HTTP lines are listed wherever they fall** (contract O-NET-1: a second login or a renewal brings them after the
+  GLOBAL_CONNECT): every line of the server log on an `auth#N` connection (connected, received, sent, closed; `AuthLogin` GET or POST,
+  `ServerInfo`, the renewal), matched by the log's anchored line form (`auth#<n>` right after the `#N` column, then `<-`, `->`, `--`
+  or `:`; `splitgc.auth_line`), never by substring: a line on another connection that merely contains `auth#1` is judged. After the
+  split they are cut out of the judged messages and listed as a line diff of the two runs' auth lines (`network (auth connection,
+  after the split) only in the ...`), in the same `split-pre-<ref>.txt`, counted in `pre=` (no separate `http=`). A message on
+  any other connection after the split is judged exactly as before. A `#N` that appears on more than one server-log line, when any
+  of them is an auth line, makes the scenario NOT COMPARABLE (`duplicate line number #N`): a number that is not unique is never exempted.
 - **Every other layer** (shots, draw logs, audio, database, verdict, crash) is compared over the whole scenario as always.
 - **The split frame F** is the first frame whose clock has reached `t` (C-STA-2: frame f runs at the clock after frame point f - 1's
   step, `detclock_frames.txt`, floor ms; one record per frame from 1 through F, no gap). It is only reported on each line (`at frame
