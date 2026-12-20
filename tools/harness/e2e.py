@@ -91,6 +91,15 @@ The format (one step a line, '#' comments, shell-style quoting):
     stray click X,Y|gadget NAME / stray key KEYS the same input UNtagged, as a person's would be (the tag's
                                   self-test: the proxy must drop it and log 'NOT REPLAYED')
     alive S                       S seconds pass with the client running and no expect-no line matched
+    wait-exit [code N] [within S] the client process exits (default 30 s): passes when it has; fails when it still runs
+                                  at S, and at any expect-no or CRASH line until then (the standing watches stay on
+                                  up to the exit and are read once more after it). The scenario's last step (a
+                                  parse error otherwise): the client is gone, so the session ends there and the next
+                                  scenario starts a fresh one. Not a crash: a CRASH: line fails it, and so does an
+                                  NTSTATUS exit code (0xC0000000 and above) unless the scenario says expect-crash;
+                                  `code N` requires exactly that exit code (an unknown one fails). When the server
+                                  has ended too, it must have ended by its own quit (exit code 0), else it fails.
+                                  The exit code is in e2e.log (AUTH-02: a lost global connection quits the game)
     wait-since SOURCE PATTERN S   until S seconds after the newest SOURCE line matching PATTERN in this scenario (a
                                   wait-event's match counts): a shot at a fixed point of a playback, which antreplay
                                   plays at the recorded pace from the sector's LOGIN, whatever the client's load
@@ -691,6 +700,19 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             if len(args) != 1:
                 raise ScenarioError(f'{where}: alive SECONDS')
             st['seconds'] = float(args[0])
+        elif op == 'wait-exit':
+            args, st['within'] = _within(args, 30.0, where)
+            st['code'] = None
+            if len(args) == 2 and args[0] == 'code':
+                try:
+                    st['code'] = int(args[1], 0)
+                    if not 0 <= st['code'] <= 0xFFFFFFFF:
+                        raise ValueError
+                except ValueError:
+                    raise ScenarioError(f'{where}: wait-exit code N: N a number from 0 to 0xFFFFFFFF')
+                args = []
+            if args or st['within'] <= 0:
+                raise ScenarioError(f'{where}: wait-exit [code N] [within SECONDS] (SECONDS above 0)')
         elif op in ('walk-to', 'face'):
             args, st['within'] = _within(args, 30.0 if op == 'walk-to' else 15.0, where)
             st['tol'] = 2.0
@@ -771,6 +793,9 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     if not sc['steps']:
         raise ScenarioError(f'{name}: no steps')
     _check_held(sc['steps'], name)
+    for k, step in enumerate(sc['steps']):
+        if step['op'] == 'wait-exit' and k != len(sc['steps']) - 1:
+            raise ScenarioError(f'{name}:{step["line"]}: wait-exit ends the session (the client is gone): it must be the last step')
     return sc
 
 
@@ -1966,6 +1991,7 @@ class Session:
                 fail = self.dead = 'no client process under antprox'
             steps = sc['steps'] if first else sc['steps'][sc['own']:]
             own_at = sc['own'] if first else 0
+            exited = False                  # wait-exit passed: the client is gone, nothing below may ask it for anything
             for k, st in enumerate(steps):
                 if fail:
                     break
@@ -2342,6 +2368,39 @@ class Session:
                         sched.waited(sched.external())
                         sched.end = max(sched.end, sched.anchor)
                         sched.leave_wait()
+                elif op == 'wait-exit':
+                    if sched:
+                        sched.enter_wait()
+                    try:
+                        def _check():
+                            text, hit = standing_check(standing, sc['expect_crash'])
+                            if hit is not None:
+                                crashed['hit'] = hit
+                            return text, hit
+                        def _code():            # a client seen ending gets a moment for its code to be readable
+                            end = time.monotonic() + EXIT_SETTLE
+                            code = self.client_exit_code()
+                            while code is None and (self.client_proc is not None or self.client_handle) \
+                                    and time.monotonic() < end:
+                                time.sleep(0.05)
+                                code = self.client_exit_code()
+                            return code
+                        fail = wait_exit(st['within'], deadline, ev.poll, _check,
+                                         lambda: bool(self.pid) and _alive(self.pid), _code, lambda: self.a.poll(),
+                                         lambda: self.dead or self.exit_report(), expect_code=st['code'],
+                                         crash_ok=sc['expect_crash'] is not None,
+                                         release=(lambda: sched.release()) if sched else None)
+                        if fail == 'scenario timeout':
+                            fail = f'scenario timeout ({sc["timeout"]:.0f} s)'
+                        elif fail and fail.startswith('wait-exit:'):
+                            fail = f'{st["line"]}: {fail}'
+                    finally:
+                        if sched:
+                            sched.leave_wait()
+                    if fail is None:
+                        exited = True
+                        self.dead = self.dead or 'the client exited (wait-exit)'
+                        note(f'  the client exited (exit code {self.client_exit_code()}), as the step expects')
                 elif op == 'alive' and sched:
                     sched.waited(max(sched.anchor, sched.end) + framesched.frames_of(st['seconds']))
                     fail = reach(sched.anchor, st['seconds'] * 3 + 120)
@@ -2428,11 +2487,11 @@ class Session:
                     if n < st['min']:
                         fail = (f'{sc["name"]}:{st["line"]}: expect-ink {st["shot"]}: {n} bright pixels in the box, '
                                 f'fewer than {st["min"]} ({path})')
-            if not fail:
+            if not fail and not exited:
                 fail = drain()
-            if not fail and self.virtual and sched:     # the frames up to frame_end drawn before anything ends the client
+            if not fail and not exited and self.virtual and sched:     # the frames up to frame_end drawn before anything ends the client
                 fail = reach(max(sched.anchor, sched.end), 120)
-            if not fail:
+            if not fail and not exited:
                 fail = tick()
             if crashed['hit'] is not None:              # expect-crash: wherever it came, the scenario ends passed
                 note(f'  crashed as expected (expect-crash {sc["expect_crash"].pattern!r}): {crashed["hit"][2][:200]}')
@@ -3333,6 +3392,59 @@ def keeps_session(res):
     """Whether the next scenario may run in this client: only after a PASS. An XFAIL's stand-in left its goal unmet
     (browser_credits: the pop-up browser is never destroyed), so the world is not as the scenario found it."""
     return verdict(res) == 'PASS'
+
+
+NTSTATUS_ERROR = 0xC0000000     # an exit code at or above this is an NTSTATUS error: a crash or a kill, not a quit
+
+
+def wait_exit(within, deadline, poll, check, client_running, client_code, server_code, report, expect_code=None,
+              crash_ok=False, clock=time.time, sleep=time.sleep, release=None):
+    """The step `wait-exit [code N] [within S]`: until the client process has exited, -> (failure text or None). Every
+    pass polls the event streams (poll) and reads the standing watches (check -> (text, hit): standing_check's) first,
+    so an expect-no or CRASH line fails the step even when the client exits at the same moment, and the watches are read
+    once more after the exit has been seen (the lines it left on its way out). A client that still runs after `within`
+    seconds fails it; a test server that ended while the client still runs is the early-exit report's (report), not a
+    quit; `deadline` is the scenario's own time-out ('scenario timeout'). release(): the frame schedule's hold, let go
+    each pass.
+
+    The exit: client_code() is the client's exit code (None: not known). With expect_code the code must be exactly it
+    (an unknown one fails); without, an NTSTATUS error (0xC0000000 and above) fails unless crash_ok (the scenario
+    declares expect-crash), since a crash is not a quit. And when the server has ended as well, server_code() (None
+    while it runs, else its exit code) must be 0, its own quit: any other end of the server fails the step."""
+    end = clock() + within
+    while True:
+        poll()
+        text, hit = check()
+        if text:
+            return text
+        if not client_running():        # gone
+            poll()
+            text, hit = check()
+            if text:
+                return text
+            code = client_code()
+            if expect_code is not None:
+                if code is None:
+                    return f'wait-exit: the client ended and its exit code is not known (code {expect_code} asked)'
+                if code & 0xFFFFFFFF != expect_code & 0xFFFFFFFF:
+                    return f'wait-exit: the client exited with code {code & 0xFFFFFFFF} (0x{code & 0xFFFFFFFF:08X}), not {expect_code}'
+            elif code is not None and code & 0xFFFFFFFF >= NTSTATUS_ERROR and not crash_ok:
+                return (f'wait-exit: the client ended with the NTSTATUS error 0x{code & 0xFFFFFFFF:08X}: a crash, not a quit '
+                        f'(a scenario that expects one says expect-crash)')
+            ended = server_code()
+            if ended is not None and ended != 0:
+                return f'wait-exit: the client and the server both ended, and the server with exit code {ended}, not its own quit'
+            return None
+        if server_code() is not None:
+            return report()
+        now = clock()
+        if now > deadline:
+            return 'scenario timeout'
+        if now > end:
+            return f'wait-exit: the client still runs {within:.0f} s after the step began'
+        if release:
+            release()
+        sleep(0.05)
 
 
 def standing_check(standing, expect_crash):

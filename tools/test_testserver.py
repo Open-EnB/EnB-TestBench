@@ -400,5 +400,104 @@ class ClientGuardTest(unittest.TestCase):
         self.assertNotIn('rejected', console)
 
 
+class DropScenarioTest(unittest.TestCase):
+    """AUTH-02: [Drop] (docs/test-server.md section 4) in the built server. The global connection's drop and reconnect
+    run through selftest.py (no game client); the master's and sector's are the C++ self-test's (`run.py selftest`)."""
+
+    def setUp(self):
+        import run as testserver
+        if not os.path.isfile(testserver.EXE):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        self.testserver = testserver
+
+    def bad_scenario(self, drop):
+        """The server's exit code and console for a scenario with this [Drop] section."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'bad.ini')
+            with open(os.path.join(self.testserver.HERE, 'scenarios', 'charselect_two.ini'), encoding='utf-8') as f:
+                text = f.read()
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text + '\n[Drop]\n' + drop)
+            r = subprocess.run([self.testserver.EXE, '--scenario', path, '--key', self.testserver.KEY, '--pace', 'manual',
+                                '--root', self.testserver.REPO, '--log', os.path.join(d, 'x.log'), '--ready', os.path.join(d, 'x.ready')],
+                               capture_output=True, text=True, timeout=20, cwd=d)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_the_scenarios_are_there(self):
+        for name in ('drop_global', 'drop_global_refuse', 'drop_global_silent', 'drop_master', 'drop_sector',
+                     'drop_sector_refuse', 'drop_sector_silent', 'drop_global_connect', 'drop_master_join', 'drop_sector_login'):
+            with open(os.path.join(self.testserver.HERE, 'scenarios', name + '.ini'), encoding='utf-8') as f:
+                text = f.read()
+            self.assertIn('[Drop]', text, name)
+            self.assertIn(f'Name={name}', text, name)
+
+    def test_bad_drop_sections_do_not_start(self):
+        for drop, why in (('Connection=sector\nOpcode=2\nWhen=during\n', 'Drop.When'),
+                          ('Connection=lkey\nOpcode=2\n', 'Drop.Connection'),
+                          ('Connection=sector\nOpcode=LOGIN\n', 'Drop.Opcode'),
+                          ('Connection=sector\nOpcode=70000\n', 'Drop.Opcode'),
+                          ('Connection=sector\nOpcode=2\nCount=0\n', 'Drop.Count'),
+                          ('Connection=sector\nOpcode=2\nHow=explode\n', 'Drop.How'),
+                          ('Opcode=2\n', 'Drop.Connection')):
+            rc, out = self.bad_scenario(drop)
+            self.assertNotEqual(rc, 0, drop)
+            self.assertIn(why, out, drop)
+
+    def test_global_drop_and_reconnect(self):
+        for mode in ('global', 'global_refuse', 'global_silent', 'global_connect'):
+            rc, _ = self.testserver.selftest_once('drop_' + mode, python=True, drop=mode)
+            self.assertEqual(rc, 0, mode)
+
+    def test_a_registration_request_reaches_the_log_and_the_item_fires(self):
+        """H2's positive control: a registration request that does hit the server is in testserver.log, and the AUTH-03
+        server-log check (noregistration.py, the scenario's patterns) fires on it, and not on the sign-in routes."""
+        sys.path.insert(0, os.path.join(HERE, 'harness'))
+        import noregistration
+        with tempfile.TemporaryDirectory() as out:
+            server, ready = self.testserver.start_server(out, 'charselect_two')
+            try:
+                port = int(ready['auth_port'])
+                import urllib.request
+                for path in ('/AuthLogin?username=tester&password=x&serviceID=2184&version=2.5', '/ServerInfo',
+                             '/misc/touchsession.jsp?lkey=x'):
+                    try:
+                        urllib.request.urlopen(f'http://{ready["address"]}:{port}{path}', timeout=10).read()
+                    except Exception:      # a 404 is an answer too
+                        pass
+                with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
+                    quiet = noregistration.server_log_hits(os.path.join(out, 'testserver.log'))
+                self.assertEqual(quiet, [], 'the sign-in routes are not registration requests')
+                body = b'regserverurl=x&firstname=a'
+                req = urllib.request.Request(f'http://{ready["address"]}:{port}/reg/complete', data=body,
+                                             headers={'Content-Type': 'application/x-www-form-urlencoded'})
+                try:
+                    urllib.request.urlopen(req, timeout=10).read()
+                except Exception:
+                    pass
+                self.testserver.control(ready, 'quit')
+                server.wait(10)
+            finally:
+                if server.poll() is None:
+                    server.kill()
+            log = os.path.join(out, 'testserver.log')
+            hits = noregistration.server_log_hits(log)
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn('POST /reg/complete', hits[0][1])
+            # and through the whole check: a run folder holding this log (and a state log) FAILs on server-log
+            with open(os.path.join(out, 'state.jsonl'), 'w') as f:
+                f.write('{"f":1,"ms":0,"ui":{"windows":["LoginInterface"]}}\n')
+            verdict, _, _, fails, _ = noregistration.check(out)
+            self.assertEqual((verdict, fails), ('FAIL', ['server-log']))
+
+    def test_no_drop_section_no_drop(self):
+        """A scenario without [Drop] never drops: the ordinary Python self-test holds two global logins in a row."""
+        rc, out = self.testserver.selftest_once('charselect_two', python=True)
+        self.assertEqual(rc, 0)
+        with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
+            log = f.read()
+        self.assertNotIn('drop:', log)
+        self.assertNotIn('reconnect after the drop', log)
+
+
 if __name__ == '__main__':
     unittest.main()

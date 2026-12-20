@@ -1052,6 +1052,149 @@ class GateRowsTest(unittest.TestCase):
             gate.close()
 
 
+class WaitExitTest(unittest.TestCase):
+    """The step `wait-exit [code N] [within S]` (AUTH-02: a lost global connection quits the game): parsed, and its loop
+    (e2e.wait_exit) on a fake clock, client, server and watches. No existing step's behaviour is touched."""
+
+    def parse(self, text):
+        return P(text)['steps']
+
+    def test_parse(self):
+        steps = self.parse('expect-no antprox x\nwait-exit\n')
+        self.assertEqual((steps[-1]['op'], steps[-1]['within'], steps[-1]['code']), ('wait-exit', 30.0, None))
+        self.assertEqual(self.parse('wait-exit within 12.5')[-1]['within'], 12.5)
+        st = self.parse('wait-exit code 0xC0000005 within 7')[-1]
+        self.assertEqual((st['code'], st['within']), (0xC0000005, 7.0))
+        self.assertEqual(self.parse('wait-exit code 0')[-1]['code'], 0)
+
+    def test_parse_refusals(self):
+        for bad in ('wait-exit 5', 'wait-exit within', 'wait-exit within x', 'wait-exit within 0', 'wait-exit within -3',
+                    'wait-exit code', 'wait-exit code x', 'wait-exit code -1', 'wait-exit code 0x100000000',
+                    'wait-exit code 1 2'):
+            with self.assertRaises(e2e.ScenarioError, msg=bad):
+                self.parse(bad)
+        with self.assertRaises(e2e.ScenarioError) as cm:
+            self.parse('wait-exit within 5\nalive 1')
+        self.assertIn('must be the last step', str(cm.exception))
+
+    def test_other_steps_still_parse(self):
+        self.assertEqual([s['op'] for s in self.parse('alive 3\nwait-event antprox x within 5')], ['alive', 'wait-event'])
+
+    class Fake:
+        """A clock the loop's sleeps advance; the client exits at `exit_at` with `code`; the server ends at
+        `server_ends_at` with `server_exit`; `lines` are (time, text) the watch sees."""
+
+        def __init__(self, exit_at=None, code=0, server_ends_at=None, server_exit=0, lines=()):
+            self.t = 0.0
+            self.exit_at, self.code, self.server_ends_at, self.server_exit = exit_at, code, server_ends_at, server_exit
+            self.lines = list(lines)
+            self.hit = None
+            self.polls = self.releases = 0
+
+        def clock(self):
+            return self.t
+
+        def sleep(self, s):
+            self.t += s
+
+        def poll(self):
+            self.polls += 1
+            for at, text in self.lines:
+                if at <= self.t and self.hit is None:
+                    self.hit = text
+
+        def check(self):
+            return (f'3: expect-no antprox matched: {self.hit}' if self.hit else None), None
+
+        def client(self):
+            return self.exit_at is None or self.t < self.exit_at
+
+        def client_code(self):
+            return self.code
+
+        def server_code(self):
+            return None if self.server_ends_at is None or self.t < self.server_ends_at else self.server_exit
+
+        def release(self):
+            self.releases += 1
+
+    def run_loop(self, f, within=10, deadline=1000, **kw):
+        return e2e.wait_exit(within, deadline, f.poll, f.check, f.client, f.client_code, f.server_code, lambda: 'REPORT',
+                             clock=f.clock, sleep=f.sleep, release=f.release, **kw)
+
+    def test_the_client_exits_in_time(self):
+        f = self.Fake(exit_at=2.0)
+        self.assertIsNone(self.run_loop(f))
+        self.assertGreater(f.polls, 2)
+        self.assertGreater(f.releases, 0)
+
+    def test_already_gone_passes(self):
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=0.0)))
+
+    def test_still_running_at_the_limit_fails(self):
+        f = self.Fake()
+        out = self.run_loop(f, within=3)
+        self.assertEqual(out, 'wait-exit: the client still runs 3 s after the step began')
+        self.assertTrue(3 <= f.t < 3.2)
+
+    def test_an_expect_no_line_before_the_exit_fails(self):
+        f = self.Fake(exit_at=5.0, lines=[(1.0, 'global#2 -> GLOBAL_AVATAR_LIST')])
+        out = self.run_loop(f)
+        self.assertIn('matched: global#2 -> GLOBAL_AVATAR_LIST', out)
+        self.assertLess(f.t, 1.2)          # at once: the client is not waited for
+
+    def test_a_line_written_as_the_client_exits_fails_too(self):
+        f = self.Fake(exit_at=2.0)
+        seen = []
+
+        def check():            # nothing before the exit is seen; the poll after it brings the line
+            seen.append(f.client())
+            return (None, None) if f.client() else ('3: expect-no antprox matched: global#2 appeared', None)
+        out = e2e.wait_exit(10, 1000, f.poll, check, f.client, f.client_code, f.server_code, lambda: 'REPORT',
+                            clock=f.clock, sleep=f.sleep)
+        self.assertIn('global#2 appeared', out)
+
+    def test_an_ntstatus_exit_code_is_a_crash_not_a_quit(self):
+        for code in (0xC0000005, 0xC000013A, 0xFFFFFFFF, -1073741819):     # (Popen gives a signed code on some paths)
+            out = self.run_loop(self.Fake(exit_at=1.0, code=code))
+            self.assertIn('NTSTATUS error', out, hex(code & 0xFFFFFFFF))
+            self.assertIn('expect-crash', out)
+        for code in (0, 1, 78, 0xBFFFFFFF, 259):
+            self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=code)), code)
+
+    def test_expect_crash_lets_an_ntstatus_exit_pass(self):
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=0xC0000005), crash_ok=True))
+
+    def test_an_unknown_exit_code_is_not_judged(self):
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=None)))
+
+    def test_code_n_requires_exactly_n(self):
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=78), expect_code=78))
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=0xC0000005), expect_code=0xC0000005))
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=-1073741819), expect_code=0xC0000005))
+        out = self.run_loop(self.Fake(exit_at=1.0, code=0), expect_code=78)
+        self.assertEqual(out, 'wait-exit: the client exited with code 0 (0x00000000), not 78')
+        self.assertIn('not 0', self.run_loop(self.Fake(exit_at=1.0, code=1), expect_code=0))
+        self.assertIn('not known', self.run_loop(self.Fake(exit_at=1.0, code=None), expect_code=0))
+        # N set: the NTSTATUS rule does not apply on top of it, and expect-crash is not needed for N itself
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=1.0, code=0xC0000409), expect_code=0xC0000409))
+
+    def test_both_ended_needs_the_server_to_have_quit(self):
+        """L1: the client and the server both ended: only the server's own quit (exit code 0) passes."""
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=2.0, server_ends_at=2.0, server_exit=0)))
+        self.assertIsNone(self.run_loop(self.Fake(exit_at=2.0, server_ends_at=3.0, server_exit=7)))   # (still up at the exit)
+        out = self.run_loop(self.Fake(exit_at=2.0, server_ends_at=2.0, server_exit=1))
+        self.assertIn('server with exit code 1, not its own quit', out)
+        out = self.run_loop(self.Fake(exit_at=2.0, server_ends_at=1.5, server_exit=0xC0000005 - 2 ** 32))
+        self.assertEqual(out, 'REPORT')            # the server ended first, the client running: the early-exit report
+
+    def test_the_server_ending_while_the_client_runs_is_the_early_exit_report(self):
+        self.assertEqual(self.run_loop(self.Fake(server_ends_at=1.0)), 'REPORT')
+
+    def test_the_scenario_deadline_wins(self):
+        self.assertEqual(self.run_loop(self.Fake(), within=100, deadline=4), 'scenario timeout')
+
+
 class DefaultSetTest(unittest.TestCase):
     """The default set of docs/runner.md: `e2e.py list` without the ts_* scenarios, the ones the stored reference
     next-transitional-c70ae740 holds. A scenario added to the list fails this until someone decides it joins the

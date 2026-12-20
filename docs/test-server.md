@@ -212,6 +212,42 @@ connection from that process only, by the owner of the loopback port in the syst
   auth port is free (bind, close), else the server will not start. A GET's body is not read. Selftest: `run.py selftest --python`
   runs each answer (status, body, the refused connect, the hang with a 1.5 s client timeout, the redirect) and the
   raw log's redaction; the legacy-GET pin covers the option off.
+- A dropped connection and its reconnect (AUTH-02; `scenarios/drop_*.ini`, each charselect_two plus a `[Drop]`).
+  The server ends one connection once, at a scripted point, so a client's reconnect (or its return to the login
+  screen) can be tested. `[Drop]` keys: `Connection=global|master|sector` (which service; its first connection that
+  reaches the point); `Opcode=N` (the client's message that counts, a number, decimal or `0x..`: 110 / 0x6E
+  GLOBAL_TICKET_REQUEST, 53 / 0x35 MASTER_JOIN, 2 LOGIN); `Count=N` (default 1: the Nth such message on that kind of
+  connection, counted over the run); `How=close|silent` (default `close`); `When=after|before` (default `after`); `Reconnect=1|0` (default 1). The trigger is
+  a client message, not a clock: the point is the same in every run whatever the pace (`--pace wall` included), where a
+  time would vary. It happens once per run. With `When=after` the server first handles the message (its reply is sent, and flushed
+  before the drop); with `When=before` the message is logged and not answered (a client that is waiting for the reply
+  is dropped without it: GLOBAL_CONNECT without GLOBAL_LOGIN, MASTER_JOIN without CLIENT_REDIRECT). Then: `close` ends the connection as a server would (global: the socket's FIN; master and sector:
+  the queued packets, then EA-UDP's CLOSE, so the client sees it at once); `silent` keeps the connection and answers
+  nothing more (global: the bytes are read and dropped; EA-UDP: its datagrams are read and not answered, no more is
+  sent), so the client finds out by its own time-out. After a drop a new connection of that kind is served as any
+  (`Reconnect=1`; EA-UDP: a new session, or the same session's new handshake), or refused (`Reconnect=0`: a new global
+  connection is accepted and closed before the key exchange, so no RSA key is sent; a new EA-UDP handshake gets no
+  answer, as if the service were gone). The other services are not touched. A bad `[Drop]` (an unknown
+  `Connection` or `When`, an `Opcode` that is not a number from 0 to 65535, `Count` under 1, an unknown `How`) does not start.
+  The log has one line for the drop, on the connection's own name, and one for the first reconnect:
+  `global#1 -- drop: closed by the server after client message 1st GLOBAL_TICKET_REQUEST (0x006e)` (`silent from now
+  on` for `How=silent`), then on the new connection `global#2 -- reconnect after the drop: accepted`, or `refused
+  (closed before the key exchange)`; EA-UDP: `sector#2 -- reconnect after the drop: accepted`, or, once for each client
+  port and session, `sector -- reconnect after the drop: refused (the handshake is not answered)`. The scenarios:
+  `drop_global`, `drop_global_refuse`, `drop_global_silent` (110), `drop_master` (53), `drop_sector`,
+  `drop_sector_refuse`, `drop_sector_silent` (2), all `When=after` and for the self-tests; and one per drop point for
+  the e2e probes `_ts_drop_global`, `_ts_drop_master` and `_ts_drop_sector` (`tools/harness/e2e/`, AUTH-02's client
+  side: the client's expected handling, unchanged from retail, is in each scenario's header): `drop_global_connect`
+  (109 GLOBAL_CONNECT, `When=before`: a lost global connection quits the game), `drop_master_join` (53) and
+  `drop_sector_login` (2), both `When=before` (a dropped master or sector connection starts a new login task with the
+  account name and password kept in memory: a second sign-in, global connection and avatar list, all served as the
+  first). The probes assert only the server's log lines (the drop, `global#2 -> GLOBAL_AVATAR_LIST`) and the client's
+  observable behaviour, for the coordinator to calibrate on retail. 'Quit to Login' and 'Quit to Character Select' are
+  the client's own and need no drop. Selftest: `run.py selftest --python` runs the three global ones
+  (`selftest.py --drop`, and `global_connect` for the unanswered GLOBAL_CONNECT: the first ticket answered, then the EOF or the silence, the reconnect's whole login, a second
+  ticket request not dropped, and the two log lines); `run.py selftest` (the C++ one, `testserver_selftest --drop`)
+  plays the master's and the sector's six, each twice in lock-step, and compares the two server logs with their time
+  column (SAME). Not covered without a game client: what retail or EnB-Next's client does after the drop.
 - Its log (`--log`, `testserver.log` in a run folder) has one line per message in and out: virtual time, a running
   number, the connection, the direction, the message's name, size and decoded summary, and its payload in hex. No
   wall time and no OS-chosen value is written (the `t=` column is the TestClock's: with `--pace wall` it varies,
