@@ -1,20 +1,32 @@
 """Which builds a run used, and whether each is current with its sources (test-plan gate G1, issue #21).
 
     python tools/harness/builds.py          the d3d8 proxy, mss32log and the test server: SHA-256, sources, stale or not
-    python tools/harness/builds.py hold NAME                  copy the current builds into tools/held/NAME
-    python tools/harness/builds.py install-held DIR [KEYS]    put a held folder's builds in place (KEYS: d3d8,...)
+                                            (a stale build also says which held folder, if any, has its exact binary)
+    python tools/harness/builds.py hold NAME [KEYS]           copy the named builds (default all three) into tools/held/NAME
+    python tools/harness/builds.py install-held DIR [KEYS] [--reference REF]
+                                            put a held folder's builds in place (KEYS: d3d8,...)
 
 The builds are not reproducible (a VC6 or MSVC rebuild of the same sources gives another hash), so a build that backs
 a stored reference is held before anything rebuilds it, and a stale build is replaced from a held folder whose
 sources match the tree's before anyone rebuilds. A held folder holds d3d8.dll, mss32.dll and testserver.exe, SHA256SUMS
-and builds.json (each build's sha256 and sources_sha256; older folders: the builds.py lines in README.txt).
-install-held checks every file first and installs nothing unless all pass; the builds it replaces are kept in
-tools/held/replaced-<time>.
+and builds.json (each build's sha256, sources_sha256 and whether its sources were current when held; older folders:
+the builds.py lines in README.txt). `hold` holds each build it is told to, stale or not (a stale one is recorded as
+such), but never a test server on a missing or dirty EnB-Next. install-held checks every file first and installs
+nothing unless all pass; the builds it replaces are kept in tools/held/replaced-<time>. It refuses a build whose
+sources are not the tree's, unless the install is for a reference run (--reference REF) and the build's sha256 is one
+that reference recorded.
+
+A stored reference records, in each run's manifest.json (runs/<client>/<env>/<scenario>/<run>/), the full sha256 of the
+d3d8 proxy, mss32log and the test server it was captured with ("builds"). A run compared against a reference
+(detrun.py --reference REF; REF is the store's client folder, e.g. next-transitional-c70ae740) accepts a build with
+stale sources when its sha256 is one the reference recorded for that build, and says so (`reference-exact`). A capture,
+and any run not compared against a reference, needs current sources. Any other stale or missing build is refused.
 
 The proxies' builds keep a copy of the sources they were compiled from beside the DLL (run_reference.py build,
 audiolog.py build): the build is current when every copy equals the tree's file. The test server's build writes
 build/testserver.sources.json (tools/testserver/run.py build): current when the exe and the sources still hash as
-they did then. A stale or missing build is named; `baseline.py capture` and detrun.py refuse to run over one.
+they did then. A stale or missing build is named; `baseline.py capture` and detrun.py refuse to run over one (detrun.py --reference:
+except a reference-exact one).
 """
 import hashlib
 import json
@@ -140,6 +152,48 @@ def stale(builds):
     return [why for b in builds.values() for why in b['stale']]
 
 
+def reference_hashes(reference, store=None):
+    """{build: {sha256}} that the stored reference REFERENCE (a folder under the store's runs/) recorded in its runs'
+    manifest.json ("builds"). Exits when the reference is not in the store or records no build."""
+    if store is None:
+        import machine
+        store = machine.get('baselines')
+    folder = os.path.join(store, 'runs', reference)
+    if not reference or reference in ('.', '..') or os.path.basename(reference) != reference or not os.path.isdir(folder):
+        raise SystemExit(f'builds: no stored reference {reference!r} in {store}')
+    out = {}
+    for d, _, files in os.walk(folder):
+        if 'manifest.json' not in files:
+            continue
+        try:
+            with open(os.path.join(d, 'manifest.json'), encoding='utf-8') as f:
+                recorded = json.load(f).get('builds')
+        except (OSError, ValueError):
+            continue
+        for key, rec in (recorded.items() if isinstance(recorded, dict) else ()):
+            sha = rec.get('sha256') if isinstance(rec, dict) else None
+            if isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{64}', sha):
+                out.setdefault(key, set()).add(sha)
+    if not out:
+        raise SystemExit(f'builds: the reference {reference!r} records no build (no manifest.json with "builds")')
+    return out
+
+
+def gate(builds, reference=None, ref_hashes=None):
+    """(problems, exact): the reasons that stop a run, and {build: reference} of the stale builds the run may use
+    because their sha256 is the one REFERENCE recorded. Without a reference every stale or missing build is a problem
+    (a capture, or a run not compared against a reference)."""
+    problems, exact = [], {}
+    for key, b in builds.items():
+        if not b['stale']:
+            continue
+        if reference and ref_hashes is not None and b.get('sha256') and b['sha256'] in ref_hashes.get(key, ()):
+            exact[key] = reference
+        else:
+            problems += b['stale']
+    return problems, exact
+
+
 def contract():
     """The harness-client contract this harness implements: its version, the tag and whether the tree's document is
     still the tagged one."""
@@ -202,25 +256,32 @@ def _enb_next_ok(commit):
     return bool(commit) and not str(commit).endswith('-dirty')
 
 
-def hold(name, root=HELD, builds=None, tgts=None):
-    """Copy the current builds into ROOT/NAME with SHA256SUMS and builds.json. Refuses a stale build or an existing
-    folder. Returns the folder."""
+def hold(name, root=HELD, builds=None, tgts=None, only=None):
+    """Copy the builds named in ONLY (default: all) into ROOT/NAME with SHA256SUMS and builds.json, stale or not: each
+    build's record has its sha256, sources_sha256 and `sources_current`. Refuses an unbuilt build, a test server on
+    a missing or dirty EnB-Next, an unknown key or an existing folder. Returns the folder."""
     builds, tgts = builds or all_builds(), tgts or targets()
     folder = os.path.join(root, name)
     if os.path.exists(folder):
         raise SystemExit(f'builds hold: {folder} exists')
-    if stale(builds):
-        raise SystemExit('builds hold: a build is stale; hold only current builds:\n  ' + '\n  '.join(stale(builds)))
-    if 'testserver' in tgts and not _enb_next_ok(builds['testserver'].get('enb_next')):
+    keys = sorted(only) if only else list(tgts)
+    unknown = [k for k in keys if k not in tgts or k not in builds]
+    if unknown:
+        raise SystemExit(f'builds hold: not a build: {", ".join(unknown)} (one of {", ".join(tgts)})')
+    missing = [k for k in keys if not builds[k].get('sha256') or not os.path.isfile(tgts[k][0])]
+    if missing:
+        raise SystemExit(f'builds hold: not built: {", ".join(missing)}')
+    if 'testserver' in keys and not _enb_next_ok(builds['testserver'].get('enb_next')):
         raise SystemExit('builds hold: the test server is built on an EnB-Next that is missing or dirty '
                          f'({builds["testserver"].get("enb_next")}): it could not be verified later')
     os.makedirs(folder)
     sums, record = [], {}
-    for key, (path, _) in tgts.items():
+    for key in keys:
         dest = os.path.join(folder, HELD_FILES[key])
-        shutil.copy2(path, dest)
+        shutil.copy2(tgts[key][0], dest)
         sums.append(f'{sha256_file(dest)} *{HELD_FILES[key]}')
         record[key] = {k: builds[key][k] for k in ('sha256', 'sources_sha256', 'enb_next') if builds[key].get(k)}
+        record[key]['sources_current'] = not builds[key]['stale']
     with open(os.path.join(folder, 'SHA256SUMS'), 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(sums) + '\n')
     with open(os.path.join(folder, 'builds.json'), 'w', encoding='utf-8', newline='\n') as f:
@@ -228,10 +289,24 @@ def hold(name, root=HELD, builds=None, tgts=None):
     return folder
 
 
-def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None):
+def held_matches(key, sha, root=HELD):
+    """Names of the held folders whose file for build KEY has the SHA-256 SHA."""
+    out = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        path = os.path.join(root, name, HELD_FILES[key])
+        if os.path.isfile(path) and sha and sha256_file(path) == sha:
+            out.append(name)
+    return out
+
+
+def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None, reference=None, ref_hashes=None):
     """Install a held folder's builds in place of the tree's, so builds.py reads them current: only when each file
     matches SHA256SUMS and its record, and was built from the tree's sources as they are now. Every check runs
-    before anything is copied; the builds replaced go to ROOT/replaced-<time>. Returns the lines to print."""
+    before anything is copied; the builds replaced go to ROOT/replaced-<time>. For a reference run (REFERENCE, with
+    its REF_HASHES, reference_hashes()) a build of other sources is installed too when its sha256 is one the reference
+    recorded: it then keeps the sources it was built from (no copies of the tree's beside the proxy, the test
+    server's stamp from the folder's record), so builds.py still calls it stale and a run accepts it as
+    reference-exact. Returns the lines to print."""
     tgts = tgts or targets()
     tree = tree or {'d3d8': None, 'mss32log': None, 'testserver': testserver_sources()}
     stamp = stamp or TESTSERVER_STAMP
@@ -261,32 +336,43 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None)
         elif not _same(got, rec.get('sha256')):
             problems.append(f'{key}: no record of {HELD_FILES[key]} in builds.json / README.txt')
         elif not _same(current, rec.get('sources_sha256')):
-            problems.append(f'{key}: held build is of sources {rec.get("sources_sha256", "?")[:16]}, '
-                            f'the tree\'s are {current[:16]}: rebuild instead')
+            if reference and ref_hashes is not None and got in ref_hashes.get(key, ()) and \
+                    (sources is not None or _enb_next_ok(rec.get('enb_next'))):
+                plan.append((key, held, path, sources, rec))
+                notes.append(f'{key}: reference-exact ({reference}), sources not the tree\'s')
+            else:
+                problems.append(f'{key}: held build is of sources {rec.get("sources_sha256", "?")[:16]}, '
+                                f'the tree\'s are {current[:16]}: rebuild instead'
+                                + (f' (and {got[:16]} is not a build {reference} recorded)' if reference else ''))
         elif sources is None and not (_enb_next_ok(rec.get('enb_next'))
                                       and rec.get('enb_next') == tree['testserver'].get('enb_next')):
             problems.append(f'{key}: no clean EnB-Next commit recorded ({rec.get("enb_next")}), or another than the '
                             f'submodule\'s ({tree["testserver"].get("enb_next")})')
         else:
-            plan.append((key, held, path, sources))
+            plan.append((key, held, path, sources, None))
     if problems:
         raise SystemExit('builds install-held: nothing installed:\n  ' + '\n  '.join(problems))
     if not plan:
         raise SystemExit(f'builds install-held: no held build in {folder}')
     backup = os.path.join(root, 'replaced-' + time.strftime('%Y%m%d-%H%M%S'))
     lines = list(notes)
-    for key, held, path, sources in plan:
+    for key, held, path, sources, exact in plan:
         if os.path.isfile(path) and sha256_file(path) != sha256_file(held):
             os.makedirs(os.path.join(backup, key), exist_ok=True)
             shutil.copy2(path, os.path.join(backup, key, os.path.basename(path)))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         shutil.copy2(held, path)
         for s in sources or ():
-            shutil.copy2(s, os.path.join(os.path.dirname(path), os.path.basename(s)))
+            copy = os.path.join(os.path.dirname(path), os.path.basename(s))
+            if exact is None:
+                shutil.copy2(s, copy)
+            elif os.path.isfile(copy):      # a reference-exact build was not built from these: no copy says it was
+                os.remove(copy)
         if sources is None:
             os.makedirs(os.path.dirname(stamp), exist_ok=True)
+            built = tree['testserver'] if exact is None else {k: exact.get(k) for k in ('sources_sha256', 'enb_next')}
             with open(stamp, 'w', encoding='utf-8', newline='\n') as f:
-                json.dump(dict(tree['testserver'], exe_sha256=sha256_file(path)), f, indent=1)
+                json.dump(dict(built, exe_sha256=sha256_file(path)), f, indent=1)
         lines.append(f'{key}: installed {sha256_file(path)[:16]} from {folder}')
     if os.path.isdir(backup):
         lines.append(f'the builds replaced: {backup}')
@@ -299,22 +385,32 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None)
 def main():
     cmd, args = sys.argv[1:2], sys.argv[2:]
     if cmd == ['hold']:
-        if len(args) != 1:
-            raise SystemExit('usage: builds.py hold NAME')
-        print(f'builds hold: {hold(args[0])}')
+        if len(args) not in (1, 2):
+            raise SystemExit('usage: builds.py hold NAME [d3d8,mss32log,testserver]')
+        print(f'builds hold: {hold(args[0], only=set(args[1].split(",")) if len(args) == 2 else None)}')
         return 0
     if cmd == ['install-held']:
+        ref = None
+        if '--reference' in args:
+            i = args.index('--reference')
+            if i + 1 >= len(args):
+                raise SystemExit('usage: builds.py install-held DIR [KEYS] [--reference REF]')
+            ref, args = args[i + 1], args[:i] + args[i + 2:]
         if len(args) not in (1, 2):
-            raise SystemExit('usage: builds.py install-held DIR [d3d8,mss32log,testserver]')
-        print('\n'.join(install_held(args[0], set(args[1].split(',')) if len(args) == 2 else None)))
+            raise SystemExit('usage: builds.py install-held DIR [d3d8,mss32log,testserver] [--reference REF]')
+        print('\n'.join(install_held(args[0], set(args[1].split(',')) if len(args) == 2 else None, reference=ref,
+                                     ref_hashes=reference_hashes(ref) if ref else None)))
     elif cmd:
-        raise SystemExit(f'usage: builds.py [hold NAME | install-held DIR [KEYS]] (not {cmd[0]})')
+        raise SystemExit(f'usage: builds.py [hold NAME [KEYS] | install-held DIR [KEYS] [--reference REF]] (not {cmd[0]})')
     builds = all_builds()
     for name, b in builds.items():
         print(f'{name:11} {(b["sha256"] or "-")[:16]}  sources {(b["sources_sha256"] or "-")[:16]}  '
               + ('STALE' if b['stale'] else 'current'))
         for why in b['stale']:
             print('    ' + why)
+        if b['stale'] and b['sha256']:
+            held = held_matches(name, b['sha256'])
+            print('    its sha256 is held in ' + ', '.join(held) if held else '    its sha256 is in no held folder')
     print(f'contract    {contract()}')
     return 1 if stale(builds) else 0
 
