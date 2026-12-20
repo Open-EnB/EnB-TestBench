@@ -199,6 +199,14 @@ class ConvFromAntproxTest(unittest.TestCase):
            '16/12/26 18:05:00.000 [ 1] Sending [0x0002] via UDP, 1 bytes: ff\n'
            '16/12/26 18:05:00.050 [ 1] Received [0x0004] for the client, 1 bytes: 01\n')
 
+    def test_the_thread_id_column_is_optional(self):
+        # antprox-rs from RS29 (TB4) drops the `[ n]` column: the same log without it parses the same
+        import conv_from_antprox
+        names = {2: 'LOGIN', 0x34: 'CLIENT_SET_TIME', 5: 'START'}
+        old = conv_from_antprox.parse(io.StringIO(self.LOG), names)
+        new = conv_from_antprox.parse(io.StringIO(self.LOG.replace(' [ 1]', '')), names)
+        self.assertEqual([x['messages'] for x in new], [x['messages'] for x in old])
+
     def test_sessions_times_names(self):
         import conv_from_antprox
         sessions = conv_from_antprox.parse(io.StringIO(self.LOG), {2: 'LOGIN', 0x34: 'CLIENT_SET_TIME', 5: 'START'})
