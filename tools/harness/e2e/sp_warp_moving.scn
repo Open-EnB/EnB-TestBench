@@ -51,8 +51,8 @@ expect-pose moved 20000
 alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
 # 2. full thrust: the gadget on until top speed
 # CALIBRATE on retail: the landing's W and >> (the nav point reached, its distance), and whether the gadget is still on
-key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
-wait-quiet proxy 0.5 within 10
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
@@ -69,8 +69,8 @@ expect-pose moved 20000
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
 alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
 # 3. Q right after the gadget's start click
-key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
-wait-quiet proxy 0.5 within 10
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
@@ -86,8 +86,8 @@ expect-pose moved 20000
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
 alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
 # 4. Q right after the gadget's stop click
-key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
-wait-quiet proxy 0.5 within 10
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
@@ -106,8 +106,8 @@ expect-pose moved 20000
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
 alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
 # 5. cruise again
-key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
-wait-quiet proxy 0.5 within 10
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
@@ -124,8 +124,8 @@ expect-pose moved 20000
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
 alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
 # 6. cruise with Q while turning: A held 2 s, 0x25 (Turn Left) held from 1 s before Q until 1 s after it
-key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
-wait-quiet proxy 0.5 within 10
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
