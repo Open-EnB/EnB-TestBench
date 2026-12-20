@@ -3943,6 +3943,8 @@ static void Hook_Com(void)
 	}
 }
 
+static int Safety_On = 0, Safety_Auth = 0;		/* Hook_Safety patched the exe; authlogin.dll found and patched */
+static void Safety_Auth_Patch(void);
 static void Init(void)
 {
 	char path[MAX_PATH], log[MAX_PATH], frames[512];
@@ -4073,10 +4075,11 @@ static void Init(void)
 	Hook_Input();
 	Hook_Desktop();
 	Hook_Com();
+	Safety_Auth_Patch();
 }
 
 /* Safety (D69), installed at DLL_PROCESS_ATTACH (the program imports d3d8.dll, so before its WinMain): the
-   program's DialogBoxParamA and MessageBoxA imports open nothing (a dialog answers IDOK, logged: the client's
+   program's (and authlogin.dll's) DialogBoxParamA, MessageBoxA/W/ExA/IndirectA imports open nothing (a dialog answers IDOK, logged: the client's
    EULA / ROC text 0x847D20 and -MENU 0x846C90 dialogs go on; a message box's text is logged), unless
    D3D8SHOT_DIALOGS=1. And a first-chance vectored handler writes one 'CRASH:' line (the code, the faulting
    address, the exe's code addresses on the stack) and one 'CRASH regs:' line to d3d8shot.log before the
@@ -4089,10 +4092,61 @@ static int WINAPI Safe_DialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND parent,
 	else Log("DialogBoxParamA(%s): not shown (D69), IDOK returned\n", tmpl);
 	return IDOK;
 }
+/* The module a call came from, by its return address (the first argument's address less one word: every Safe_
+   function is __stdcall, so the return address sits just below the arguments): the file name only. */
+static const char *Safe_Caller(DWORD ret, char *buf, int size)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+	char path[MAX_PATH];
+	const char *slash;
+	buf[0] = 0;
+	if (!VirtualQuery((void *)ret, &mbi, sizeof(mbi)) || !mbi.AllocationBase
+			|| !GetModuleFileNameA((HMODULE)mbi.AllocationBase, path, sizeof(path))) {
+		_snprintf(buf, size, "%08lX", ret);
+		buf[size - 1] = 0;
+		return buf;
+	}
+	slash = strrchr(path, '\\');
+	_snprintf(buf, size, "%s", slash ? slash + 1 : path);
+	buf[size - 1] = 0;
+	return buf;
+}
+static void Safe_Box_Log(const char *api, DWORD ret, const char *caption, const char *text, UINT type)
+{
+	char who[MAX_PATH];
+	Log("%s(\"%s\", \"%s\", type 0x%X) from %s: not shown (D69), IDOK returned\n", api, caption ? caption : "",
+		text ? text : "", type, Safe_Caller(ret, who, sizeof(who)));
+}
 static int WINAPI Safe_MessageBoxA(HWND wnd, LPCSTR text, LPCSTR caption, UINT type)
 {
 	if (!Real) Init();
-	Log("MessageBoxA(\"%s\", \"%s\"): not shown (D69), IDOK returned\n", caption ? caption : "", text ? text : "");
+	Safe_Box_Log("MessageBoxA", *((DWORD *)&wnd - 1), caption, text, type);
+	return IDOK;
+}
+static int WINAPI Safe_MessageBoxExA(HWND wnd, LPCSTR text, LPCSTR caption, UINT type, WORD lang)
+{
+	if (!Real) Init();
+	Safe_Box_Log("MessageBoxExA", *((DWORD *)&wnd - 1), caption, text, type);
+	return IDOK;
+}
+static int WINAPI Safe_MessageBoxW(HWND wnd, LPCWSTR text, LPCWSTR caption, UINT type)
+{
+	char t[512], c[256];
+	if (!Real) Init();
+	t[0] = c[0] = 0;
+	if (text) WideCharToMultiByte(CP_ACP, 0, text, -1, t, sizeof(t), NULL, NULL);
+	if (caption) WideCharToMultiByte(CP_ACP, 0, caption, -1, c, sizeof(c), NULL, NULL);
+	t[sizeof(t) - 1] = c[sizeof(c) - 1] = 0;
+	Safe_Box_Log("MessageBoxW", *((DWORD *)&wnd - 1), c, t, type);
+	return IDOK;
+}
+static int WINAPI Safe_MessageBoxIndirectA(const MSGBOXPARAMSA *p)
+{
+	if (!Real) Init();
+	if (!p) return IDOK;
+	/* the call's return address is the word below its one argument */
+	Safe_Box_Log("MessageBoxIndirectA", *((DWORD *)&p - 1), p->lpszCaption && ((DWORD)p->lpszCaption >> 16) ? p->lpszCaption : "",
+		p->lpszText && ((DWORD)p->lpszText >> 16) ? p->lpszText : "", p->dwStyle);
 	return IDOK;
 }
 
@@ -4134,19 +4188,12 @@ static LONG CALLBACK Safe_Crash_Log(EXCEPTION_POINTERS *info)
 }
 
 typedef PVOID (WINAPI *AddVectoredHandlerType)(ULONG, LONG (CALLBACK *)(EXCEPTION_POINTERS *));
-static void Hook_Safety(void)
+/* One module's user32 imports: the dialog and message box entries go to the Safe_ functions above. */
+static void Safety_Patch_Module(unsigned char *base)
 {
-	char v[8];
-	unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
 	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
 	IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
 	IMAGE_IMPORT_DESCRIPTOR *imp;
-	AddVectoredHandlerType add;
-	Exe_Lo = (DWORD)base + nt->OptionalHeader.BaseOfCode;
-	Exe_Hi = Exe_Lo + nt->OptionalHeader.SizeOfCode;
-	add = (AddVectoredHandlerType)GetProcAddress(GetModuleHandleA("kernel32.dll"), "AddVectoredExceptionHandler");
-	if (add) add(1, Safe_Crash_Log);
-	if (GetEnvironmentVariableA("D3D8SHOT_DIALOGS", v, sizeof(v)) && v[0] == '1') return;
 	if (!dir->VirtualAddress) return;
 	for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress); imp->Name; imp++) {
 		IMAGE_THUNK_DATA *names, *funcs;
@@ -4160,8 +4207,42 @@ static void Hook_Safety(void)
 			n = (const char *)((IMAGE_IMPORT_BY_NAME *)(base + (DWORD)names->u1.AddressOfData))->Name;
 			if (!strcmp(n, "DialogBoxParamA")) Patch((void **)&funcs->u1.Function, (void *)Safe_DialogBoxParamA);
 			else if (!strcmp(n, "MessageBoxA")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxA);
+			else if (!strcmp(n, "MessageBoxW")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxW);
+			else if (!strcmp(n, "MessageBoxExA")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxExA);
+			else if (!strcmp(n, "MessageBoxIndirectA")) Patch((void **)&funcs->u1.Function, (void *)Safe_MessageBoxIndirectA);
 		}
 	}
+}
+
+static void Hook_Safety(void)
+{
+	char v[8];
+	unsigned char *base = (unsigned char *)GetModuleHandleA(NULL);
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	AddVectoredHandlerType add;
+	Exe_Lo = (DWORD)base + nt->OptionalHeader.BaseOfCode;
+	Exe_Hi = Exe_Lo + nt->OptionalHeader.SizeOfCode;
+	add = (AddVectoredHandlerType)GetProcAddress(GetModuleHandleA("kernel32.dll"), "AddVectoredExceptionHandler");
+	if (add) add(1, Safe_Crash_Log);
+	if (GetEnvironmentVariableA("D3D8SHOT_DIALOGS", v, sizeof(v)) && v[0] == '1') return;
+	Safety_Patch_Module(base);
+	Safety_On = 1;
+	Safety_Auth_Patch();
+}
+
+/* authlogin.dll (the sign-in's HTTP answer and its message boxes) is patched the same way when it is loaded.
+   Called at the proxy's attach (Hook_Safety) and again at the end of Init (the first Direct3DCreate8, when the
+   exe has loaded more); the second call logs once whether it was found, as the log is not open at attach. A
+   LoadLibrary of authlogin.dll after Init is NOT patched: its boxes would show. The log line says which. */
+static void Safety_Auth_Patch(void)
+{
+	HMODULE auth;
+	if (!Safety_On) return;
+	if (!Safety_Auth && (auth = GetModuleHandleA("authlogin.dll")) != NULL) {
+		Safety_Patch_Module((unsigned char *)auth);
+		Safety_Auth = 1;
+	}
+	if (LogFile) Log("safety: authlogin.dll %s at init\n", Safety_Auth ? "found, its user32 imports patched" : "not loaded (a later LoadLibrary is not patched)");
 }
 
 void * WINAPI Direct3DCreate8(UINT version)
