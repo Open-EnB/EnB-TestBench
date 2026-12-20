@@ -1,5 +1,6 @@
 #include "conv_controller.h"
 
+#include "conv_secrets.h"
 #include "playback.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
@@ -145,6 +146,9 @@ void ConversationController::tick() {
             script_.recorded_server_clock()) {
             // the game clock as REQUEST_TIME answers it, at the moment the reply was due
             set_adv_time_stamp(payload, *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_));
+        }
+        for (const auto &n : unmask_secrets(p.message->opcode, payload, std::string{})) {
+            log_.event(peer->name_, "conversation: " + n);
         }
         sector_.send_frame(*peer, p.message->opcode, payload, what);
         if (p.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::set_client_time)) {

@@ -25,6 +25,7 @@
 #include "client_guard.h"
 #include "clock.h"
 #include "conv_controller.h"
+#include "conv_secrets.h"
 #include "galaxy_patch.h"
 #include "cord_service.h"
 #include "msglog.h"
@@ -1049,6 +1050,9 @@ private:
                 }
                 what = "(recorded, global trigger " + std::to_string(out.trigger) + "; galaxy at " + dotted(address_) +
                        ")";
+            }
+            for (const auto &n : unmask_secrets(r.message->opcode, payload, scenario_.ticket)) {
+                log_.event(g.name_, "conversation: " + n);
             }
             const bool queued = g.tcp->send_frame(r.message->opcode, payload);
             log_.message(g.name_, "->", log_.label(r.message->opcode, payload.size()) + " " + what +
