@@ -1,0 +1,122 @@
+# Space (live server): steering while the ship slows down. Elanor logs in at rest in Jupiter (_login_space). Two
+# variants, each: thrust up, stop the thrust (the ship coasts down), and steer through the coast, across the moment
+# it comes to rest and on after it, so the decay's pose (and the packets: MOVE, TURN, TILT) is compared with retail's.
+# - Variant 1 (the gadget): the thrust gadget's upper half (640,878) forward for 3 s (expect-pose forward 300), then
+#   its stop click. Then: yaw left 1.5 s (0x25), 12 taps (0x25 then 0x26, 0.3 s each: 7.2 s), pitch up 1.5 s (0x26),
+#   yaw and pitch together 1.5 s (0x27 Turn Right held, 0x28 Tilt Down kept down around it), one rdrag (nose left,
+#   240,512, 2 s); then the net turn: left 10 and up 10 (the combined step turned right and down, less).
+# - Variant 2 (A released): A held 1.5 s (a lower speed, so the decay starts from another one; its MOVE is
+#   checked, not its distance: an expect-pose there takes about 3 s, past the rest), released. Then: yaw left
+#   0.8 s, 12 taps (7.2 s), pitch up 1.5 s, the combined step, one rdrag; the net turn left 10 only (the net
+#   pitch is not checked: run 183152 ended 0.3 up).
+# Calibrated on retail 2026-12-19 (runs 183152, 183750, 184338): the ship came to rest 4.1 to 7.7 s after the stop
+# click and 2.8 to 6.5 s after the release; the taps cover about 1.6 to 8.8 s and 0.8 to 8 s after them, and the
+# steering goes on several seconds past the rest (about 14 s after the stop or the release in all). Thresholds are
+# sp_flight's (runs 093925 / 095049) where the manoeuvre is the same.
+# Run (a live recording, then the deterministic runs on the test server; docs/test-server.md section 12, docs/runner.md
+# 'A live set'; it moves Elanor, the snapshot puts her back; ENB_STATE_LOG=1-1000000 in front of the first and third):
+#   e2e.py --live --retail --db-snapshot 7 --instance decel --antprox-arg=/DUMP:0000,0001,...,00ed run sp_decel_turn
+#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_decel_turn.conv
+#   python tools/harness/detrun.py sp_decel_turn --det --retail 2 --ours 0 --testserver live/sp_decel_turn --parallel 2 --out OUT
+# (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
+# authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
+# Recorded and captured 2026-12-19 with antprox-rs 1.2.1.0 (the store's, f123b25c).
+name: space flight: steering while the ship slows down (stop click, released A)
+timeout: 420
+include _login_space
+# variant 1: the gadget forward, then its stop click. Calibrated on retail 2026-12-19 (run 183152): the ship
+# comes to rest 4.1 to 4.9 s after the stop click; the steering keeps going until about 2 s after it.
+pose-mark
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+alive 3
+expect-pose forward 300
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+hold 0x25 for 1.5
+expect-event antprox 'received TURN\b' within 5
+# taps across the moment of rest (about 1.6 s to 8.8 s after the stop click; rest came 4.1 to 4.9 s after it in
+# runs 183152 and 183750): 0x25 then 0x26, 0.3 s each, 12 pairs
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x26 for 1.5
+expect-event antprox 'received TILT\b' within 5
+keydown 0x28
+hold 0x27 for 1.5
+keyup 0x28
+expect-event antprox 'received TILT\b' within 5
+rdrag 240,512 for 2
+expect-event antprox 'received TURN\b' within 5
+# the nose went left and up through the coast (the combined step turned right and down, less than the two before)
+expect-pose left 10
+expect-pose up 10
+# at rest again before the next variant
+alive 3
+# variant 2: A held 1.5 s, released. Calibrated on retail 2026-12-19 (run 183152): the ship comes to rest about
+# 2.8 to 6.5 s after the release. No expect-pose between the release and the steering: it takes about 3 s, past the rest.
+pose-mark
+keydown 0x41
+alive 1.5
+keyup 0x41
+expect-event antprox 'received MOVE\b' within 5
+# taps across the moment of rest (about 0.8 s to 8 s after the release; rest came 2.8 to 6.5 s after it in runs
+# 183152 and 183750): 0x25 then 0x26, 0.3 s each, 12 pairs
+hold 0x25 for 0.8
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x25 for 0.3
+hold 0x26 for 0.3
+hold 0x26 for 1.5
+expect-event antprox 'received TILT\b' within 5
+keydown 0x28
+hold 0x27 for 1.5
+keyup 0x28
+expect-event antprox 'received TILT\b' within 5
+rdrag 240,512 for 2
+expect-event antprox 'received TURN\b' within 5
+# the net turn is left (the taps and the drag); the net pitch is not checked: run 183152 ended 0.3 up
+expect-pose left 10
+alive 3
+expect-no CRASH

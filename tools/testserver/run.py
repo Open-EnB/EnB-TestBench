@@ -281,7 +281,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -295,7 +295,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
         if python:
             r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
                                 os.path.join(out, 'testserver.ready')]
-                               + (['--serverinfo', serverinfo] if serverinfo else []))
+                               + (['--serverinfo', serverinfo] if serverinfo else [])
+                               + (['--auth', auth] if auth else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
@@ -367,6 +368,23 @@ def oversize_serverinfo_check():
     return 0 if ok else 1
 
 
+def refuse_port_taken_check():
+    """[AuthLogin] Answer=refuse with the auth port already held: the server refuses to start (another listener
+    would answer where the client expects a refusal)."""
+    import socket
+    holder = socket.socket()
+    holder.bind(('127.0.0.1', 0))
+    holder.listen(1)
+    try:
+        r = subprocess.run([EXE, '--scenario', scenario_path('auth_refuse'), '--key', KEY, '--bind', '127.0.0.1',
+                            '--auth-port', str(holder.getsockname()[1])], capture_output=True, text=True, timeout=30)
+    finally:
+        holder.close()
+    ok = r.returncode != 0 and 'auth port' in r.stderr and 'already in use' in r.stderr
+    print(('ok   ' if ok else 'FAIL: ') + 'refuse with the auth port taken: the server refuses to start')
+    return 0 if ok else 1
+
+
 def scenario_with_log(scenario, datagrams):
     """A copy of the scenario (a name or a file) with [Log] Datagrams=datagrams, under .work/testserver."""
     src = scenario_path(scenario)
@@ -414,7 +432,11 @@ def cmd_selftest(a):
             import datagrams
             total, unmatched, bad, _, _ = datagrams.join(out_on)
             print(f'ok   join on the python self-test run: {total} datagram(s), {unmatched} unmatched, {bad} bad')
-        return rc or oversize_serverinfo_check()
+        # AUTH-01: each failure answer of /AuthLogin, and the raw request log (scenarios auth_ANSWER.ini)
+        for answer in ('raw', 'valid_false', 'valid_false_code', 'http500', 'no_valid', 'refuse', 'hang', 'redirect302'):
+            rc2, _ = selftest_once('auth_' + answer, python=True, auth=answer)
+            rc = rc or rc2
+        return rc or oversize_serverinfo_check() or refuse_port_taken_check()
     if a.playback:
         rc = playback_options_selftest()
         return rc or conv_adv_selftest() or (baseline_check(a.baseline_exe) if a.baseline_exe else 0)

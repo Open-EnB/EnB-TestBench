@@ -166,6 +166,63 @@ std::string shown_fields(const std::map<std::string, std::string> &values) {
     return shown;
 }
 
+// A query or body as received ("a=1&B=2"): each item kept in its own spelling, but the value of password, lkey and
+// ticket (the name percent-decoded, any case) replaced; with names_only just the names, comma-joined, in order
+std::string raw_fields(std::string_view fields, bool names_only) {
+    std::string out;
+    while (!fields.empty()) {
+        const auto amp = fields.find('&');
+        const auto item = fields.substr(0, amp);
+        fields = amp == std::string_view::npos ? std::string_view{} : fields.substr(amp + 1);
+        const auto eq = item.find('=');
+        const std::string name(item.substr(0, eq));
+        std::string key = url_decode(name);
+        for (auto &c : key) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        if (!out.empty()) {
+            out += names_only ? "," : "&";
+        }
+        out += name;
+        if (!names_only && eq != std::string_view::npos) {
+            out += "=" + (key == "password" || key == "lkey" || key == "ticket" ? std::string("(not logged)")
+                                                                                 : std::string(item.substr(eq + 1)));
+        }
+    }
+    return out;
+}
+
+// Whether the head's Content-Type is application/x-www-form-urlencoded (parameters allowed): only then is a body's text
+// read as fields
+bool form_content_type(const std::string &head) {
+    int types = 0;
+    bool form = false;
+    std::size_t at = head.find("\r\n");
+    while (at != std::string::npos) {
+        const auto next = head.find("\r\n", at + 2);
+        std::string line = head.substr(at + 2, next == std::string::npos ? std::string::npos : next - at - 2);
+        at = next;
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        std::string name = line.substr(0, colon);
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+        for (auto &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (name != "content-type") {
+            continue;
+        }
+        std::string v = line.substr(colon + 1);
+        v = v.substr(0, v.find(';'));
+        v.erase(0, v.find_first_not_of(" \t"));
+        while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+        for (auto &c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        ++types;
+        form = v == "application/x-www-form-urlencoded";
+    }
+    return types == 1 && form; // two Content-Types (even alike): not read as a form
+}
+
 // The Content-Length of a POST head: 0 when absent, the number, or -1 when malformed (not 1 to 9 digits alone,
 // whitespace only around them) or duplicated with different values. Over max_body is the caller's 413.
 constexpr long max_body = 16384;
@@ -248,6 +305,8 @@ struct TextConnection {
     bool done = false;
     bool waiting = false; // control: a "sync" not answered yet
     std::uint64_t need = 0; // control, --pace gate: the bytes the client says it has sent the game's sockets
+    bool hanging = false;   // auth, [AuthLogin] Answer=hang: the request was read and is never answered
+    std::uint64_t hang_from = 0; // the server's clock when it began to hang
 };
 
 class Server {
@@ -367,10 +426,32 @@ public:
 
     // Every listener on one address; false (nothing held) if one does not bind.
     bool listen_at(std::uint32_t address) {
-        auth_ = open_listener(address, options_.auth_port, SOCK_STREAM);
+        // [AuthLogin] Answer=refuse: the auth port is not listened on, so the client's connect is refused
+        if (scenario_.auth_answer != "refuse") {
+            auth_ = open_listener(address, options_.auth_port, SOCK_STREAM);
+        } else {
+            const auto a = options_.auth_port;
+            if (a == options_.global_port || a == options_.control_port || a == options_.master_port ||
+                a == options_.master_data_port || a == options_.sector_port || a == options_.sector_data_port) {
+                std::fprintf(stderr, "[AuthLogin] Answer=refuse: the auth port %u is one of this server's own ports, so the "
+                                     "connection would not be refused\n", static_cast<unsigned>(a));
+                return false;
+            }
+            SOCKET probe = open_listener(address, options_.auth_port, SOCK_STREAM); // free, or another listener would answer
+            const bool taken = probe == INVALID_SOCKET;
+            close_socket(probe);
+            if (taken) {
+                if (!refuse_reported_) {
+                    refuse_reported_ = true;
+                    std::fprintf(stderr, "[AuthLogin] Answer=refuse: the auth port %u is already in use, so the connection "
+                                         "would not be refused\n", static_cast<unsigned>(options_.auth_port));
+                }
+                return false;
+            }
+        }
         global_ = open_listener(address, options_.global_port, SOCK_STREAM);
         control_ = open_listener(address, options_.control_port, SOCK_STREAM);
-        if (auth_ == INVALID_SOCKET || global_ == INVALID_SOCKET || control_ == INVALID_SOCKET ||
+        if ((auth_ == INVALID_SOCKET && scenario_.auth_answer != "refuse") || global_ == INVALID_SOCKET || control_ == INVALID_SOCKET ||
             !master_.open(address, options_.master_port, options_.master_data_port) ||
             !sector_.open(address, options_.sector_port, options_.sector_data_port)) {
             close_socket(auth_);
@@ -399,7 +480,7 @@ public:
         fd_set writes;
         FD_ZERO(&reads);
         FD_ZERO(&writes);
-        if (client_named) {
+        if (client_named && auth_ != INVALID_SOCKET) {
             FD_SET(auth_, &reads);
         }
         if (game) {
@@ -437,7 +518,7 @@ public:
         if (ready <= 0) {
             return 0;
         }
-        if (FD_ISSET(auth_, &reads)) {
+        if (auth_ != INVALID_SOCKET && FD_ISSET(auth_, &reads)) {
             accept_http();
         }
         if (game) {
@@ -577,6 +658,17 @@ private:
     }
 
     void serve_http(TextConnection &h) {
+        if (h.hanging) { // read and never answered: the connection stays open until the client closes it
+            char buffer[4096];
+            const int got = recv(h.socket, buffer, sizeof(buffer), 0);
+            if (got == 0 || (got < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+                log_.event(h.name, "closed by the client after " + std::to_string(clock_.now_ms() - h.hang_from) +
+                                       " ms of the server's clock, unanswered");
+                close_socket(h.socket);
+                h.done = true;
+            }
+            return;
+        }
         if (h.reply.empty()) {
             char buffer[4096];
             const int got = recv(h.socket, buffer, sizeof(buffer), 0);
@@ -614,6 +706,10 @@ private:
                     return; // the rest of the body comes in later segments
                 }
                 h.reply = respond_http(h, head_text, h.head.substr(end + 4, body_size));
+                if (h.hanging) {
+                    h.hang_from = clock_.now_ms();
+                    return;
+                }
             }
         }
         const int sent = send(h.socket, h.reply.data() + h.sent, static_cast<int>(h.reply.size() - h.sent), 0);
@@ -647,6 +743,40 @@ private:
         return false;
     }
 
+    // [AuthLogin] Answer=: the scenario's failure answer, for GET and POST alike; "" when the connection hangs
+    std::string fault_answer(TextConnection &h, bool post) {
+        const std::string &a = scenario_.auth_answer;
+        const std::string type = post ? "text/plain; charset=utf-8" : "text/plain";
+        const auto ok_reply = [&](const std::string &body) {
+            return "HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+                   std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        };
+        if (a == "valid_false") {
+            log_.message(h.name, "->", "200 Valid=FALSE");
+            return ok_reply("Valid=FALSE\r\n");
+        }
+        if (a == "valid_false_code") {
+            log_.message(h.name, "->", "200 Valid=FALSE Code=" + std::to_string(scenario_.auth_code) + " Message=" + scenario_.auth_message);
+            return ok_reply("Valid=FALSE\r\nCode=" + std::to_string(scenario_.auth_code) + "\r\nMessage=" + scenario_.auth_message + "\r\n");
+        }
+        if (a == "no_valid") {
+            log_.message(h.name, "->", "200 without Valid (Ticket=x)");
+            return ok_reply("Ticket=x\r\n");
+        }
+        if (a == "http500") {
+            log_.message(h.name, "->", "500, empty body");
+            return "HTTP/1.1 500 Internal Server Error\r\nServer: AuthServer/2.5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        if (a == "redirect302") {
+            log_.message(h.name, "->", "302 Location: " + scenario_.auth_location);
+            return "HTTP/1.1 302 Found\r\nServer: AuthServer/2.5\r\nLocation: " + scenario_.auth_location +
+                   "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        }
+        log_.message(h.name, "->", "(no answer: the connection stays open until the client closes it)"); // hang
+        h.hanging = true;
+        return {};
+    }
+
     std::string respond_http(TextConnection &h, const std::string &head, const std::string &body_in) {
         const auto line_end = head.find("\r\n");
         const std::string line = head.substr(0, line_end);
@@ -660,26 +790,88 @@ private:
         for (auto &c : lower) {
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
+        const bool auth_path = (method == "GET" && lower == "/authlogin") || (method == "POST" && lower.ends_with("/authlogin"));
+        if (auth_path && scenario_.raw_auth_request) { // [Log] RawAuthRequest=1
+            std::string shown_line = line; // the line as received, the query's secret values replaced
+            const auto at_target = line.find(target);
+            if (q != std::string::npos && at_target != std::string::npos) {
+                shown_line = line.substr(0, at_target + q + 1) + raw_fields(std::string_view(target).substr(q + 1), false) +
+                             line.substr(at_target + target.size());
+            }
+            log_.message(h.name, "<-", "raw request line: " + shown_line);
+            std::string content_type;
+            bool folded_secret = false;
+            for (auto at = line_end; at != std::string::npos && at < head.size();) {
+                const auto next = head.find("\r\n", at + 2);
+                std::string header = head.substr(at + 2, next == std::string::npos ? std::string::npos : next - at - 2);
+                at = next;
+                if (!header.empty() && (header[0] == ' ' || header[0] == '\t')) { // a folded line goes with its header
+                    log_.message(h.name, "<-", folded_secret ? std::string("raw header: (continuation, not logged)")
+                                                             : "raw header: " + header);
+                    continue;
+                }
+                folded_secret = false;
+                const auto colon = header.find(':');
+                std::string name = colon == std::string::npos ? std::string() : header.substr(0, colon);
+                while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
+                for (auto &c : name) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                if (name == "authorization" || name == "proxy-authorization" || name == "cookie" || name == "set-cookie") {
+                    header = header.substr(0, colon + 1) + " (not logged)"; // the name and its place stay
+                    folded_secret = true;
+                } else if (name == "content-type") {
+                    const auto v = header.find_first_not_of(" \t", colon + 1);
+                    content_type = v == std::string::npos ? std::string() : header.substr(v);
+                }
+                log_.message(h.name, "<-", "raw header: " + header);
+            }
+            if (method == "POST" || !body_in.empty()) { // key names only of a form body; anything else is not parsed
+                const bool form = form_content_type(head);
+                if (form) {
+                    log_.message(h.name, "<-", "raw body keys: " + raw_fields(body_in, true));
+                } else {
+                    log_.message(h.name, "<-", "raw body: " + std::to_string(body_in.size()) + " bytes, Content-Type " +
+                                                   (content_type.empty() ? std::string("(none)") : content_type) + " (not logged)");
+                }
+            }
+        }
+        if (auth_path && !scenario_.auth_answer.empty()) {
+            const bool post = method == "POST";
+            if (post) {
+                log_.message(h.name, "<-", "POST " + path + (scenario_.raw_auth_request && !form_content_type(head) ? std::string(" (body not logged)")
+                                                                                                     : shown_fields(query_values(body_in, true))));
+            } else {
+                log_.message(h.name, "<-", "GET /AuthLogin" + shown_fields(query_values(q == std::string::npos ? "" : std::string_view(target).substr(q + 1), true)));
+            }
+            return fault_answer(h, post);
+        }
         if (method == "GET" && lower == "/authlogin") {
             auto values = query_values(q == std::string::npos ? "" : std::string_view(target).substr(q + 1));
             const auto &user = values["username"];
             const auto &password = values["password"];
             // the query without the password: the test account's name and the client's other fields
             std::string shown;
-            for (const auto &[k, v] : values) {
-                shown += " " + k + "=" + (k == "password" ? std::string("(not logged)") : v);
+            if (scenario_.raw_auth_request) { // [Log] RawAuthRequest=1: password, lkey and ticket, whatever their spelling
+                shown = shown_fields(query_values(q == std::string::npos ? "" : std::string_view(target).substr(q + 1), true));
+            } else {
+                for (const auto &[k, v] : values) {
+                    shown += " " + k + "=" + (k == "password" ? std::string("(not logged)") : v);
+                }
             }
             log_.message(h.name, "<-", "GET /AuthLogin" + shown);
             const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
                             (scenario_.password.empty() || scenario_.password == password);
             const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";
-            log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=" + scenario_.ticket : std::string("200 Valid=FALSE"));
+            log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=" + (scenario_.raw_auth_request ? std::string("(not logged)") : scenario_.ticket)
+                                          : std::string("200 Valid=FALSE"));
             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nServer: AuthServer/2.5\r\nContent-Length: " +
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         }
         if (method == "POST" && lower.ends_with("/authlogin")) { // <base>/AuthLogin: the server URL may carry a path (section 1) // EnB-Next's server interface 0.1, section 4
             auto values = query_values(body_in, true);
-            log_.message(h.name, "<-", "POST " + path + shown_fields(values)); // before the lookups add empty keys
+            log_.message(h.name, "<-", "POST " + path + (scenario_.raw_auth_request && !form_content_type(head) ? std::string(" (body not logged)")
+                                                                                                 : shown_fields(values))); // before the lookups add empty keys
             const auto &user = values["username"];
             const auto &password = values["password"];
             const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
@@ -875,7 +1067,8 @@ private:
         case enb::PacketOpcode::global_connect: {
             const auto connect = enb::decode_payload<enb::GlobalConnectPacket>(frame.payload);
             if (connect.value) {
-                log_.event(g.name_, "ticket \"" + connect.value->ticket + "\"" +
+                log_.event(g.name_, (scenario_.raw_auth_request ? std::string("ticket (not logged)")    // RawAuthRequest: no secret
+                                                                : "ticket \"" + connect.value->ticket + "\"") +
                                         (connect.value->ticket == scenario_.ticket ? " (ours)" : " (not ours)"));
             }
             // GLOBAL_LOGIN first: the login screen reads its creation time once the avatar list is in
@@ -1153,6 +1346,7 @@ private:
     ClientGuard guard_;
     std::uint32_t address_ = 0;
     SOCKET auth_ = INVALID_SOCKET;
+    bool refuse_reported_ = false;
     SOCKET global_ = INVALID_SOCKET;
     CordService master_;
     CordService sector_;

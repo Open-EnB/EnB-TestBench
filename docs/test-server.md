@@ -190,6 +190,26 @@ connection from that process only, by the owner of the loopback port in the syst
   Password: empty accepts any; the Ticket handed out), `[GlobalLogin]`, `[Galaxy]`, `[Slot0]` .. `[Slot4]` (a
   character each: CharacterInfo and AvatarDescription fields by name; no section, an empty slot). Created and
   deleted characters change the server's copy for the run.
+- Failure answers of the sign-in (AUTH-01; `scenarios/auth_ANSWER.ini`, each charselect_two plus the two options).
+  `[AuthLogin] Answer=` applies to `GET /AuthLogin` and `POST <base>/AuthLogin` alike; without it nothing changes
+  (the reply bytes and log lines are the same as before). Values: `valid_false` (200, `Valid=FALSE`);
+  `valid_false_code` (that, then `Code=<[AuthLogin] Code, default 1>` and `Message=<[AuthLogin] Message, default
+  "Login failed">`); `http500` (500, empty body); `no_valid` (200, body `Ticket=x`, no `Valid` key); `refuse` (the auth
+  port is not listened on: the connect is refused; the other listeners start as usual); `hang` (the request is read,
+  never answered, the connection kept open; when the client closes it the log says `closed by the client after N ms
+  of the server's clock, unanswered`, N on the server's clock: real time under `--pace wall`); `redirect302` (302,
+  `Location: <[AuthLogin] Location, default /elsewhere/AuthLogin>`, empty body). `[Log] RawAuthRequest=1` logs, for
+  `/AuthLogin` requests, `raw request line:` (as received, the query's items in their order and spelling), one `raw
+  header:` per header (arrival order, original case, the User-Agent as is) and `raw body keys:` (a POST's names, in
+  order, as spelled). The value of `password`, `lkey` and `ticket` (name percent-decoded, any case) is `(not logged)`
+  in the query and in the shown fields; the body's values are never written. The values of `Authorization`,
+  `Proxy-Authorization`, `Cookie` and `Set-Cookie` are `(not logged)` (name and place kept). `raw body keys:` only for
+  a `application/x-www-form-urlencoded` body (parameters allowed); any other body is `raw body: N bytes, Content-Type
+  <value> (not logged)` and its `POST` log line says `(body not logged)`. With the option on, the success answer's
+  ticket is `Ticket=(not logged)` on GET too (`auth_raw.ini`: no fault answer). `refuse` checks at startup that the
+  auth port is free (bind, close), else the server will not start. A GET's body is not read. Selftest: `run.py selftest --python`
+  runs each answer (status, body, the refused connect, the hang with a 1.5 s client timeout, the redirect) and the
+  raw log's redaction; the legacy-GET pin covers the option off.
 - Its log (`--log`, `testserver.log` in a run folder) has one line per message in and out: virtual time, a running
   number, the connection, the direction, the message's name, size and decoded summary, and its payload in hex. No
   wall time and no OS-chosen value is written (the `t=` column is the TestClock's: with `--pace wall` it varies,
