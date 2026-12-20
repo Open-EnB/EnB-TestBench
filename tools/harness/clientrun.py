@@ -625,6 +625,13 @@ class Inst:
             # the addresses of the barriers, the lock spin and Get_Milliseconds' origin, of this exe
             self.det_switches = detswitches.apply(env, self.src_exe)
             print(self.det_switches, flush=True)
+        elif env.get('ENB_STATE_LOG'):
+            # the retail state hook outside the virtual clock too: a live run's state log on the real clock (TB3,
+            # statelog.py check --live); without D3D8SHOT_STATEHOOK retail writes only state_clock.json
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)
+            import statehook
+            print(statehook.apply(env, self.src_exe), flush=True)
         if input:
             env['D3D8SHOT_INPUT'] = '1'
             if tag:
