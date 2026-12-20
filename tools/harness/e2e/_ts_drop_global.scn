@@ -1,4 +1,6 @@
-name: AUTH-02 a dropped global connection: the client's own handling (expected: it quits the game)
+# Calibrated 2026-12-20 on retail 249f8524 and EnB-Next b3-83a8804e8 (.work/g3/dropretail, .work/g3/a0203): both clients
+# behave the same here, step for step in testserver.log.
+name: AUTH-02 a dropped global connection: the client's own handling (as retail: nothing more is sent and the client stays up)
 # AUTH-02, the global connection. The server (drop_global_connect.ini: [Drop] Connection=global, Opcode=109, When=before)
 # closes the global connection on the client's first GLOBAL_CONNECT without answering it, i.e. just after the sign-in. Expected,
 # as retail does it and EnB-Next's client unchanged: a lost global connection quits the game; the client does not sign in again.
@@ -22,4 +24,7 @@ text secret
 expect-no antprox 'global#2'
 click gadget login.ok
 wait-event antprox 'global#1 -- drop: closed by the server at client message 1st GLOBAL_CONNECT' within 60
-wait-exit within 60
+# retail neither reconnects nor quits within 60 s of a global connection dropped at GLOBAL_CONNECT; the client must not
+# open a new global connection (the expect-no above) and must stay up and quiet
+alive 60
+expect-no CRASH

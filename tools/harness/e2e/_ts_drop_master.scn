@@ -1,4 +1,6 @@
-name: AUTH-02 a dropped master connection: a new login task signs in again (account and password held in memory)
+# Calibrated 2026-12-20 on retail 249f8524 and EnB-Next b3-83a8804e8 (.work/g3/dropretail, .work/g3/a0203): both clients
+# behave the same here, step for step in testserver.log.
+name: AUTH-02 a dropped master connection: as retail: the master connection is re-made and MASTER_JOIN sent again, no new sign-in
 # AUTH-02, the master connection. The server (drop_master_join.ini: [Drop] Connection=master, Opcode=53, When=before) closes
 # the master connection on the client's first MASTER_JOIN without sending CLIENT_REDIRECT. Expected, as retail does it and
 # EnB-Next's client unchanged: a dropped master connection starts a new login task (retail LoginTaskClass(1)) with the account
@@ -23,7 +25,12 @@ wait-event antprox 'master#1 -- drop: closed by the server at client message 1st
 # the new login task, with nothing typed: a second global connection signs in and gets the avatar list again
 # the second sign-in's request: the new login task sends the account name and a password from memory (the log shows the
 # keys, the password redacted), after the drop (the wait starts at the last input step: the first sign-in is before it)
-wait-event antprox 'auth#\d+ <- (?:GET|POST) \S*AuthLogin password=\(not logged\) .*username=tester' within 90
-wait-event antprox 'global#2 -> GLOBAL_AVATAR_LIST' within 90
-wait-quiet proxy 1.0 within 40
-shot after_master_drop
+expect-no antprox 'auth#\d+ <- (?:GET|POST) \S*AuthLogin'
+wait-event antprox 'master#2 -- reconnect after the drop: accepted' within 30
+wait-event antprox 'master#2 <- MASTER_JOIN' within 30
+wait-event antprox 'master#2 -> CLIENT_REDIRECT' within 30
+wait-event antprox 'sector#1 -- a client' within 30
+expect-no CRASH
+# charselect_two serves no world: the sector entry the client goes on to never completes (under --det it stops presenting
+# frames there), so the probe ends at the sector connection. Run it WITHOUT --det (plain e2e run): under the virtual clock
+# the stalled sector entry keeps the session from ending (scenario timeout) after every assertion has matched.

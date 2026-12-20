@@ -1,4 +1,6 @@
-name: AUTH-02 a dropped sector connection: a new login task signs in again (account and password held in memory)
+# Calibrated 2026-12-20 on retail 249f8524 and EnB-Next b3-83a8804e8 (.work/g3/dropretail, .work/g3/a0203): both clients
+# behave the same here, step for step in testserver.log.
+name: AUTH-02 a dropped sector connection: as retail: a new global connection through the version check, no new sign-in
 # AUTH-02, the sector connection. The server (drop_sector_login.ini: [Drop] Connection=sector, Opcode=2, When=before) closes
 # the sector connection on the client's first LOGIN without answering it (the loading screen). Expected, as retail does it
 # and EnB-Next's client unchanged: a dropped sector connection starts a new login task (retail LoginTaskClass(1)) with the
@@ -21,7 +23,10 @@ wait-event antprox 'master#1 <- MASTER_JOIN' within 60
 wait-event antprox 'sector#1 -- drop: closed by the server at client message 1st LOGIN' within 60
 # the second sign-in's request: the new login task sends the account name and a password from memory (the log shows the
 # keys, the password redacted), after the drop (the wait starts at the last input step: the first sign-in is before it)
-wait-event antprox 'auth#\d+ <- (?:GET|POST) \S*AuthLogin password=\(not logged\) .*username=tester' within 90
-wait-event antprox 'global#2 -> GLOBAL_AVATAR_LIST' within 90
+expect-no antprox 'auth#\d+ <- (?:GET|POST) \S*AuthLogin'
+wait-event antprox 'global#2 -- connected' within 30
+wait-event antprox 'global#2 <- VERSION_REQUEST' within 30
+wait-event antprox 'global#2 -> VERSION_RESPONSE' within 30
+expect-no CRASH
 wait-quiet proxy 1.0 within 40
 shot after_sector_drop
