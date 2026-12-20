@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import outfiles  # noqa: E402
+import readonly  # noqa: E402
 
 # the formats as the client writes them: ui_chat_panel.cpp ("\r\n\r\nLog Started at: %s\r\n" with asctime's own
 # '\n'; "%s(%d):%2d:%2d:%2d  %s\r\n") and unknown_log.cpp ("%s: %s:" with "%m/%d/%y %H:%M:%S", then "\n")
@@ -55,9 +57,12 @@ class Trees(unittest.TestCase):
         return os.path.join(self.tmp, *p)
 
     # an instance as clientrun.Inst lays it out: base\release, base\Data\client\{ini,output}, base\.pristine
+    dll = True      # the instance's copy holds authlogin.dll (retail's does); a test sets False for one that does not
+
     def instance(self, name='inst', extra=None):
         base = self.d(name)
-        files = {'release/chat.log': PRISTINE_CHAT, 'release/tutorial.dat': b'tut',
+        files = {'release/authlogin.dll': b'MZ'} if self.dll else {}
+        files |= {'release/chat.log': PRISTINE_CHAT, 'release/tutorial.dat': b'tut',
                  'release/Mss32.dll': b'mss', 'Data/client/ini/auth.ini': b'[auth]\n',
                  'Data/client/output/login.ini': b'[Login]\nName=old\n', 'Data/client/output/cam-1.ini': b'cam\n'}
         files.update(extra or {})
@@ -527,6 +532,36 @@ class Exclusions(Trees):
         self.assertIn('A excluded: user:settings/login.ini.1.2.enbtmp', text)
         self.assertIn('section 6', text)
 
+    def test_enb_lock_in_settings_base_excluded(self):
+        """C-PRC-5: ENB_USER_ROOT's settings\\enb.lock (the client's own output file) is excluded and listed, never a
+        file or a FINDING; the compare is SAME with and without it."""
+        self.next_run('n1', extra={'settings/enb.lock': b''})
+        self.next_run('n2')
+        got = outfiles.load(self.d('n1'))
+        self.assertIn('settings/enb.lock', [e['rel'] for e in got['excluded']])
+        self.assertEqual([f for f in got['files'] if f['rel'].lower().endswith('enb.lock')], [])
+        self.assertIn(outfiles.LOCK_REASON, [e['reason'] for e in got['excluded']])
+        v, _, text = outfiles.compare(self.d('n1'), self.d('n2'))
+        self.assertEqual(v, 'SAME', text)
+        self.assertIn('A excluded: user:settings/enb.lock', text)
+
+    def test_enb_lock_elsewhere_still_a_finding(self):
+        """Only that file name in that place: any other enb.lock is listed and a FINDING (and so is a differing
+        neighbour), and an instance's own enb.lock is an instance write like any other."""
+        for rel in ('settings/sub/enb.lock', 'logs/enb.lock', 'enb.lock', 'settings/enb.lock.bak',
+                    'settings/enb.locks', 'cache/enb.lock'):
+            self.next_run('n1', extra={rel: b''})
+            got = outfiles.load(self.d('n1'))
+            row = [f for f in got['files'] if f['rel'] == rel]
+            self.assertEqual(len(row), 1, rel)
+            self.assertTrue(outfiles.is_finding(row[0]), rel)
+            self.assertNotIn(rel, [e['rel'] for e in got['excluded']])
+            shutil.rmtree(self.d('n1'))
+        self.next_run('n3', instance_extra={'release/enb.lock': b''})
+        got = outfiles.load(self.d('n3'))
+        self.assertIn('release/enb.lock', [f['rel'] for f in got['files'] if f['root'] == 'instance'])
+        self.assertTrue(any(f['rel'] == 'release/enb.lock' and outfiles.is_finding(f) for f in got['files']))
+
     def test_summary_line(self):
         got = self.retail_run('r1')
         line = outfiles.summary_line(got)
@@ -598,6 +633,31 @@ class Round2(Trees):
                 v, rows, _ = outfiles.compare(self.d('n1' + tag), self.d('r' + tag))
                 self.assertIn('FINDING', [r['status'] for r in rows])
                 self.assertEqual(v, 'DIFF')
+
+    def test_authlogin_log_without_the_dll_is_a_finding(self):
+        """C-PRC-8: the exclusion needs release\\authlogin.dll in the instance's copy; without it the write is listed
+        and a FINDING (instance_leaks), for a client under the user roots and for one that writes in place."""
+        self.dll = False
+        got = self.next_run('n1')
+        self.assertNotIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+        rows = [r for r in got['files'] if r['rel'] == 'release/authlogin.log']
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(outfiles.is_finding(rows[0]))
+        self.assertEqual(readonly.instance_leaks(self.d('n1')), ['instance:release/authlogin.log'])
+        got = self.retail_run('r1')
+        self.assertNotIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+        self.assertIn('release/authlogin.log', {r['rel'] for r in got['files']})
+        self.next_run('n2')
+        v, _, _ = outfiles.compare(self.d('n1'), self.d('n2'))
+        self.assertEqual(v, 'DIFF')
+
+    def test_authlogin_log_with_the_dll_is_excluded_and_no_leak(self):
+        self.assertTrue(self.dll)
+        self.next_run('n1')
+        self.assertEqual(readonly.instance_leaks(self.d('n1')), [])
+        got = outfiles.load(self.d('n1'))
+        self.assertIn('release/authlogin.log', {e['rel'] for e in got['excluded']})
+        self.assertNotIn('release/authlogin.log', {r['rel'] for r in got['files']})
 
     def test_authlogin_under_user_roots_is_no_leak(self):
         got = self.next_run('n1')

@@ -233,6 +233,38 @@ class RootsEdgeTest(RootsFixture):
             self.assertNotIn(userroots.OVERRIDE, '\n'.join(notes))
 
 
+class NetProfileTest(unittest.TestCase):
+    """ENB_NET_PROFILE=test by client kind (C-NET-9, section 3): a per-kind table, empty today."""
+    def test_table_is_empty_and_never_names_retail_or_client_exact(self):
+        self.assertEqual(clientrun.NET_PROFILE_KINDS, ())
+        env = {}
+        for kind in ('next-transitional', 'retail', 'client-exact', None):
+            self.assertEqual(userroots.net_profile(env, kind, False, clientrun.NET_PROFILE_KINDS), [])
+        self.assertEqual(env, {})
+
+    def test_listed_kind_gets_test(self):
+        env = {'PATH': 'x'}
+        notes = userroots.net_profile(env, 'next-transitional', False, ('next-transitional',))
+        self.assertEqual(env['ENB_NET_PROFILE'], 'test')
+        self.assertEqual(len(notes), 1)
+        self.assertIn('ENB_NET_PROFILE=test', notes[0])
+
+    def test_unlisted_and_retail_do_not(self):
+        for kind, retail in (('next-native', False), ('next-transitional', True), (None, False)):
+            env = {}
+            self.assertEqual(userroots.net_profile(env, kind, retail, ('next-transitional',)), [])
+            self.assertNotIn('ENB_NET_PROFILE', env)
+
+    def test_caller_value_left_alone(self):
+        env = {'ENB_NET_PROFILE': 'other'}
+        notes = userroots.net_profile(env, 'next-transitional', False, ('next-transitional',))
+        self.assertEqual(env['ENB_NET_PROFILE'], 'other')
+        self.assertIn('kept', notes[0])
+        env = {'ENB_NET_PROFILE': 'test'}            # for a kind not listed too: nothing touched
+        self.assertEqual(userroots.net_profile(env, 'retail', True, ()), [])
+        self.assertEqual(env, {'ENB_NET_PROFILE': 'test'})
+
+
 class ExitReportTest(unittest.TestCase):
     LINE = r'enb: user folder setup failed: C:\x\a-file\user: 183 Cannot create a file when that file already exists.'
 
@@ -240,6 +272,15 @@ class ExitReportTest(unittest.TestCase):
         text = userroots.exit_report(73, self.LINE + '\r\n')
         self.assertTrue(text.startswith('the client exited (exit code 73: user folder setup failed)'), text)
         self.assertIn(self.LINE, text)
+
+    def test_78_named_beside_73(self):
+        line = 'enb: server url refused: DETNET_AUTH_PORT missing'
+        text = userroots.exit_report(78, line + '\r\n')
+        self.assertTrue(text.startswith('the client exited (exit code 78: server URL refused (C-NET-9 (b)))'), text)
+        self.assertIn(line, text)
+        self.assertIn('73: user folder setup failed', userroots.exit_report(73, ''))      # 73 untouched
+        self.assertEqual(set(userroots.EXIT_MEANING), {73, 78})
+        self.assertEqual(userroots.exit_report(79, ''), 'the client exited (exit code 79); its stderr empty')
 
     def test_other_codes(self):
         self.assertEqual(userroots.exit_report(0, ''), 'the client exited (exit code 0); its stderr empty')

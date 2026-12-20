@@ -38,6 +38,22 @@ def honours(kind, retail, kinds):
     return not retail and kind is not None and kind in kinds
 
 
+NET_PROFILE = 'ENB_NET_PROFILE'     # the key the harness sets, to NET_PROFILE_VALUE, for a kind that takes the test profile
+NET_PROFILE_VALUE = 'test'
+
+
+def net_profile(env, kind, retail, kinds):
+    """Sets ENB_NET_PROFILE=test in env, the client's environment, for a client of a kind listed in kinds (never a
+    retail run, as for the roots); the lines to note in e2e.log. A value already in env is the caller's and is left
+    alone, whatever the kind; nothing is noted for a kind that does not take it."""
+    if not honours(kind, retail, kinds):
+        return []
+    if NET_PROFILE in env:
+        return [f'net profile: {NET_PROFILE} from e2e\'s environment kept (window tag {kind})']
+    env[NET_PROFILE] = NET_PROFILE_VALUE
+    return [f'net profile: {NET_PROFILE}={NET_PROFILE_VALUE} (window tag {kind}: a kind that takes the test profile)']
+
+
 def forget(pointer):
     """A restoring launch without an instance: the last launch's roots are not carried into it (the next
     --no-restore launch then carries this launch's). An instance's prepare(restore=True) removes its own."""
@@ -95,7 +111,8 @@ def apply(env, kind, retail, kinds, run_dir, creator_dir, restore, pointer, over
     return notes
 
 
-EXIT_MEANING = {73: 'user folder setup failed'}     # EnB-Next U3a: 'enb: user folder setup failed: <folder>: ...'
+EXIT_MEANING = {73: 'user folder setup failed',     # EnB-Next U3a: 'enb: user folder setup failed: <folder>: ...'
+                78: 'server URL refused (C-NET-9 (b))'}     # 'enb: server url refused: <reason>'
 
 
 def exit_report(code, stderr_text, where=None, not_captured=None, limit=600):

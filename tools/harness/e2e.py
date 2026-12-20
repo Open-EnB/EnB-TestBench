@@ -1410,6 +1410,11 @@ class Session:
                                     self.creator_dir, restore, self.roots_pointer,
                                     os.environ.get(userroots.OVERRIDE) or None):
             self.note(line)
+        # ENB_NET_PROFILE=test (contract C-NET-9, section 3): set for a kind that takes the test profile
+        # (clientrun.NET_PROFILE_KINDS, none yet), by the same window tag; a value the caller set is left alone
+        for line in userroots.net_profile(env, self.inst.window_tag, self.inst.retail, clientrun.NET_PROFILE_KINDS):
+            self.note(line)
+        self.net_profile = env.get(userroots.NET_PROFILE)       # the read-only run's check (readonly.check_run)
         # the roots this launch set (only the harness's own values), for the output-files record at close (C4)
         self.user_roots = (env.get('ENB_USER_ROOT'), env.get('ENB_TEMP_ROOT'))
         self.no_restore = not restore
@@ -2498,11 +2503,14 @@ class Session:
         self.ro_host_before = readonly.host_state()
         self.ro_before = readonly.snapshot(self.ro_snap_roots)
         self.note(f'read-only: the install snapshot: {len(self.ro_before)} entries ({time.time() - t:.1f} s)')
-        auth = os.path.join(self.inst.base, *readonly.AUTHLOGIN_REL.split('/'))
-        self.ro_entry = readonly.apply(self.inst.name, self.ro_protected, [auth], forbid=[readonly.shared_data()],
+        # C-PRC-8: release\\authlogin.log is allowed only for an instance that holds authlogin.dll; without it a write
+        # of the file is an instance write like any other
+        auth = readonly.allowed_files(self.inst.base, self.inst.dir)
+        self.ro_entry = readonly.apply(self.inst.name, self.ro_protected, auth, forbid=[readonly.shared_data()],
                                        log=self.note)
         self.note(f'read-only: denied: the data copy, release\\, Data\\ ({readonly.DENY_SPEC}); allowed: '
-                  f'{readonly.AUTHLOGIN_REL} (C-PRC-8)')
+                  + (f'{readonly.AUTHLOGIN_REL} (C-PRC-8)' if auth else
+                     'nothing (the instance holds no authlogin.dll, C-PRC-8)'))
 
     def _lift(self):
         """--read-only: the install's snapshot after the run (the client dead), then the deny lifted."""
@@ -2555,9 +2563,10 @@ class Session:
         after = getattr(self, 'ro_after', None)
         res = readonly.check_run(self.out, self.ro_before, after if after is not None else {},
                                  self.inst.dir, self.ro_probe_protected, user_root=self.user_roots[0],
-                                 ignore=['exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1]],
+                                 ignore=readonly.snapshot_ignore(self.inst.dir),
                                  host_before=getattr(self, 'ro_host_before', None),
-                                 host_after=getattr(self, 'ro_host_after', None))
+                                 host_after=getattr(self, 'ro_host_after', None),
+                                 test_profile=getattr(self, 'net_profile', None) == userroots.NET_PROFILE_VALUE)
         # C-PRC-8's exception: whether authlogin.dll wrote its log through the explicit allow ([size, mtime, sha256])
         res['authlogin_log'] = (after or {}).get('exe/' + readonly.AUTHLOGIN_REL.split('/', 1)[1])
         if after is None:
