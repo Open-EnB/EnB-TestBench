@@ -259,7 +259,12 @@ def control(ready, line):
     import socket
     with socket.create_connection((ready['address'], int(ready['control_port'])), timeout=5) as s:
         s.sendall(line.encode() + b'\n')
-        return s.recv(100).decode().strip()
+        try:
+            return s.recv(100).decode().strip()
+        except ConnectionResetError:
+            if line == 'quit':  # the server exits without answering: a reset is its answer
+                return ''
+            raise
 
 
 def cmd_build(_a):
@@ -276,7 +281,7 @@ def cmd_build(_a):
     print(EXE)
 
 
-def selftest_once(scenario, python=False, playback=False):
+def selftest_once(scenario, python=False, playback=False, serverinfo=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -289,7 +294,8 @@ def selftest_once(scenario, python=False, playback=False):
     try:
         if python:
             r = subprocess.run([sys.executable, os.path.join(HERE, 'selftest.py'), '--ready',
-                                os.path.join(out, 'testserver.ready')])
+                                os.path.join(out, 'testserver.ready')]
+                               + (['--serverinfo', serverinfo] if serverinfo else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
@@ -335,11 +341,28 @@ def make_synthetic_playback_scenario():
     return scn_path
 
 
+def oversize_serverinfo_check():
+    """A [ServerInfo] whose reply would pass 16 KiB (server interface 0.1, section 1) is a startup error."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, 'serverinfo_oversize.ini')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('[Scenario]\nName=oversize\n\n[ServerInfo]\nAnswer=1\nPanel.HELP=' + 'a' * 16400 + '\n')
+    r = subprocess.run([EXE, '--scenario', path, '--key', KEY], capture_output=True, text=True, timeout=30)
+    ok = r.returncode != 0 and 'over 16384' in r.stderr
+    print(('ok   ' if ok else 'FAIL: ') + 'oversized ServerInfo: the server refuses to start')
+    return 0 if ok else 1
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
         print('log:', os.path.join(out, 'testserver.log'))
-        return rc
+        # /ServerInfo answered, and with renewal off: their own scenarios (the HTTP side only)
+        for scenario, mode in (('serverinfo', 'full'), ('serverinfo_norenewal', 'norenewal')):
+            rc2, _ = selftest_once(scenario, python=True, serverinfo=mode)
+            rc = rc or rc2
+        return rc or oversize_serverinfo_check()
     scenario = make_synthetic_playback_scenario() if a.playback else a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
     rc1, out1 = selftest_once(scenario, playback=a.playback)

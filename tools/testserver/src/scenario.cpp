@@ -161,6 +161,33 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.account = ini.get_string("Account", "Name");
     s.password = ini.get_string("Account", "Password");
     s.ticket = ini.get_string("Account", "Ticket", s.ticket);
+    // [ServerInfo]: Answer=1 makes GET /ServerInfo answer with the section's other entries as its lines, in
+    // order (EnB-Next's server interface 0.1, section 3); Server and Features get a default when left out
+    s.server_info_answered = ini.get_int("ServerInfo", "Answer", 0) != 0;
+    if (s.server_info_answered) {
+        if (!ini.has_entry("ServerInfo", "Server")) {
+            s.server_info.emplace_back("Server", "EnB-TestBench-TestServer/1");
+        }
+        if (!ini.has_entry("ServerInfo", "Features")) {
+            s.server_info.emplace_back("Features", "post-auth");
+        }
+        for (std::size_t i = 0; i < ini.entry_count("ServerInfo"); ++i) {
+            const std::string name(ini.entry_name("ServerInfo", i));
+            if (name != "Answer") {
+                // the INI reader drops an entry with no value: "(empty)" stands for the empty value ("LKeyUrl=(empty)")
+                auto value = ini.get_string("ServerInfo", name);
+                s.server_info.emplace_back(name, value == "(empty)" ? std::string() : std::move(value));
+            }
+        }
+    }
+    std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
+    for (const auto &[k, v] : s.server_info) {
+        info_size += k.size() + 1 + v.size() + 2;
+    }
+    if (info_size > 16384) {
+        error = "ServerInfo: the reply would be " + std::to_string(info_size) + " bytes, over 16384";
+        return std::nullopt;
+    }
     s.version_status = ini.get_int("Global", "VersionStatus", 0);
     s.create_sector = ini.get_int("Create", "Sector", 0);
     s.create_sector_name = ini.get_string("Create", "SectorName");

@@ -58,6 +58,28 @@ server's address (and ports), and the account login reachable (authlogin.dll's H
 | 3 | client.exe after character select | EA-UDP (CORD) with `-PROTOCOL UDP`, else TCP | the galaxy entry's address in GLOBAL_AVATAR_LIST, `[MasterServer] Port` (3801) | MASTER_JOIN (0x35) -> SERVER_REDIRECT (0x36) to a sector; not needed for character select |
 | 4 | LKeyUrl (client.exe's WinINet, a full URL) | HTTP(S) | `auth.ini [General] LKeyUrl` | the session keep-alive `touchsession.jsp`, answered `Success` |
 
+The account server's other routes (EnB-Next's server interface 0.1, sections 3 to 5; the `GET /AuthLogin` and
+`GET .../touchsession.jsp` above are unchanged, retail uses them):
+
+| Route | Answer | Log lines (`auth#N`) |
+|---|---|---|
+| `GET <base>/ServerInfo` | Only when the scenario says `[ServerInfo] Answer=1`: `200 text/plain; charset=utf-8`, the section's other entries as `Key=Value` lines in file order. Without it: `404`, as before. | `<- GET /ServerInfo`, `-> 200 ServerInfo` (or `-> 404`) |
+| `POST <base>/AuthLogin` | A form body (`application/x-www-form-urlencoded`, `Content-Length` up to 16 KiB): the same answer as the GET (`Valid=TRUE` and the scenario's Ticket, or `Valid=FALSE` for a wrong account or password). | `<- POST <path> <key>=<value> ...`, the keys percent-decoded, lower-cased and sorted as the GET's line; `password`, `lkey` and `ticket` show `(not logged)`, and the answer is `-> 200 Valid=TRUE Ticket=(not logged)` (the GET still logs its ticket, as retail's references hold it) |
+| `POST <path>` of the renewal | Path: `.../touchsession.jsp`, or the path of the scenario's `LKeyUrl`. Body `lkey=<key>`: `Success` for a non-empty key, else `Failed`. | `<- POST <path> lkey=(not logged)`, `-> 200 Success` |
+
+`<base>` is any path the server URL carries (section 1): the three routes match by their last segment. A POST
+needs a `Content-Length` of 1 to 9 digits (repeats must agree; none means an empty body): malformed or conflicting
+is answered `400`, over 16384 `413`, and neither is dispatched; the body is read across as many segments as it
+takes. The ServerInfo reply is at most 16 KiB: a scenario over it does not start (`over 16384`).
+
+`[ServerInfo]` (a scenario section, default none): `Answer=1` turns the route on; `Server` and `Features` default
+to `EnB-TestBench-TestServer/1` and `post-auth`; every other entry (`GlobalServer`, `MasterPort`, `LKeyUrl`,
+`Panel.<NAME>`, `PanelSSO`, `PanelGrant`) is one reply line as written. An empty `LKeyUrl` (the client's renewal
+off) is written `LKeyUrl=(empty)`, because the INI reader drops an entry with no value. The scenarios
+`serverinfo.ini` (LKeyUrl at `/renew/touch`) and `serverinfo_norenewal.ini` are what `run.py selftest --python`
+checks besides the default one: ServerInfo answered and 404, POST login, POST renewal, empty LKeyUrl and the
+logged fields (no password or `lkey` value in the log).
+
 The global connection (EnB-Next `src/net/tcp_stream.*`, `src/crypto/rsa.*`; Net-7 `Net7SSL/Connection.cpp`,
 `WestwoodRSA.cpp`):
 
