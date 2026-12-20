@@ -1082,14 +1082,16 @@ frames: antprox's answers are not held to a frame.
 `<baselines>/tools/antprox`), `antprox` (live runs' proxy: `<antprox_dir>/antprox-rs.exe`, the
 Rust port 1.2.0.0), `antprox_replay` (replay runs' proxy until antprox-rs can replay: `<antprox_dir>/antprox.exe`, C# 1.1.0), `antreplay` (the replay server antprox `/REPLAY` starts: `<antprox_dir>/antreplay.exe`, C#
 1.1.0; antprox looks for it beside itself, so clientrun.py passes `/REPLAYEXE:` only when it is elsewhere; without
-the folder both fall back to AntaresProxy-Rust's `target\release` and AntaresProxy's `releases\antprox-1.1.0-win-x64`,
-and machine.py's printout says so), `net7_bin`,
-`baselines` (the store's checkout), `captures` (AntaresProxy's), `recordings` (the folder antprox `/REPLAY` reads,
+the folder `antprox` and `antprox_replay` fall back to AntaresProxy-Rust's `target\release` and `antreplay` to the same
+store path, and machine.py's printout says so), `net7_bin`,
+`baselines` (the store's checkout), `n7trace` (the build that decodes a capture for `tools/testserver/replay_from_trace.py`
+and `world_from_trace.py`: `<baselines>/tools/n7trace/n7trace.exe`, the retired C# AntaresProxy's build, needs the .NET 10
+runtime; `N7TRACE` names another; an old `captures` key in a machine.json is read and ignored), `recordings` (the folder antprox `/REPLAY` reads,
 `/RECORDINGS:`; default `<baselines>/inputs/captures`, the store's copy of the replay set: clientrun.py passes it
 when the folder exists, else antprox's own default `%LOCALAPPDATA%\AntaresProxy\recordings`), and `label` (this
 machine's name in the store, default a slug of the GPU's name). Each key: its environment variable
 (`ENB_CLIENT_DATA`, `ENB_EA_DATA`, `ENB_RETAIL_INSTALL`, `ENB_ANTPROX_DIR`, `ANTPROX_EXE` (it also overrides `antprox_replay`), `ENB_ANTPROX_REPLAY`, `ENB_ANTREPLAY`, `ENB_NET7_BIN`,
-`ENB_BASELINES`, `ENB_CAPTURES`, `ENB_RECORDINGS`, `ENB_MACHINE_LABEL`), else the config file (`ENB_MACHINE`, else `~/.enb/machine.json`; `machine.example.json`;
+`ENB_BASELINES`, `N7TRACE`, `ENB_RECORDINGS`, `ENB_MACHINE_LABEL`), else the config file (`ENB_MACHINE`, else `~/.enb/machine.json`; `machine.example.json`;
 relative paths are relative to the file), else a default beside the main checkout (a worktree's `.git` file is
 followed to it). `python tools/harness/machine.py` prints each resolved path, its source and whether it exists.
 clientrun.py, e2e.py and run_reference.py take their paths from it. (`tools/re/roots.py` still names the
@@ -1403,13 +1405,13 @@ The new runs are then copied into the store beside the old ones (or replace them
 reference keeps its name. Tests: `tools/test_baseline.py` AudioValues.
 
 **The run inputs** (`<store>/inputs/`, captured 2026-11-24): `captures/` the replay set (the ten /REPLAY
-entries of nine recordings, each `.pcapng` with its recorder `.json`, as in AntaresProxy's `captures/`; Git LFS),
+entries of nine recordings, each `.pcapng` with its recorder `.json`; Git LFS),
 `records/<YYYYMMDD-HHMMSS>/` the tracks of the e2e record sessions the scenarios came from (`recorded.txt`,
 `track.txt`, `camera.txt`; local start time), `db/` the database state (`account1.sql`, `avatar6.sql` ...
 `avatar8.sql`, `content/` and a README: how to bring a stock Net-7 database to it). `inputs/manifest.json`: each
 file's SHA-256 and size; for a capture its replay ids (`REPLAY_IDS` in baseline.py: from the scenarios, else the
 numbering rule) and the scenarios that `/play` it; for a track the scenarios that cite its record folder; one
-hash per set (`sets.captures.sha256` is the recordings folder's identity in a replay run's manifest). `inputs`
+hash per set (`sets.captures.sha256` is the recordings folder's identity in a replay run's manifest). `positions/` holds the four live Net-7 flights of 2026-11-16 through the C# proxy (a session log and a flight trace each); `--write` keeps each file's hand-written `recorded`, `proxy`, `mode` and `holds` fields from the manifest it rewrites. `inputs`
 checks every file against it (so does `verify`); `--write` rewrites it from the files; `--save-db` dumps account
 1's row and every avatar of it (all 23 `net7_user` tables keyed by `avatar_id`: e2e.py `DB_AVATAR_TABLES`) as
 delete-then-insert scripts that also create the rows on a stock database; `--apply-db` restores them.
