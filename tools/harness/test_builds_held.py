@@ -73,6 +73,76 @@ class Held(unittest.TestCase):
             self.install(folder)
         self.assertIn('SHA256SUMS', str(e.exception))
 
+    def test_a_legacy_stale_line_is_no_record(self):
+        folder, sha = self.held(legacy=True)
+        with open(os.path.join(folder, 'README.txt'), 'w') as f:
+            f.write(f'd3d8        {sha[:16]}  sources {self.srcs[:16]}  STALE\n')
+        with self.assertRaises(SystemExit) as e:
+            self.install(folder)
+        self.assertIn('no record', str(e.exception))
+
+    def test_a_short_prefix_is_no_record(self):
+        folder, sha = self.held()
+        with open(os.path.join(folder, 'builds.json'), 'w') as f:
+            json.dump({'d3d8': {'sha256': sha[:4], 'sources_sha256': self.srcs}}, f)
+        with self.assertRaises(SystemExit) as e:
+            self.install(folder)
+        self.assertIn('no record', str(e.exception))
+
+    def test_an_unknown_or_absent_key_refuses_everything(self):
+        folder, _ = self.held()
+        for only in ({'d3d8', 'bogus'}, {'d3d8', 'testserver'}):
+            with self.subTest(only=only), self.assertRaises(SystemExit):
+                builds.install_held(folder, only=only, root=self.root, tgts=dict(self.tgts, testserver=(self.t('ts.exe'), None)),
+                                    tree={'testserver': {}})
+        with open(self.tgts['d3d8'][0], 'rb') as f:
+            self.assertEqual(f.read(), b'old proxy')
+
+    def ts_folder(self, enb_next):
+        folder = self.t('held', 'ts')
+        write(os.path.join(folder, 'testserver.exe'), b'server')
+        sha = builds.sha256_file(os.path.join(folder, 'testserver.exe'))
+        write(os.path.join(folder, 'SHA256SUMS'), f'{sha} *testserver.exe\n'.encode())
+        rec = {'sha256': sha, 'sources_sha256': 'a' * 64}
+        if enb_next:
+            rec['enb_next'] = enb_next
+        write(os.path.join(folder, 'builds.json'), json.dumps({'testserver': rec}).encode())
+        return folder, sha
+
+    def test_the_test_server_needs_the_same_clean_enb_next(self):
+        tgts = {'testserver': (self.t('ts', 'testserver.exe'), None)}
+        stamp = self.t('ts', 'testserver.sources.json')
+        for rec_commit, tree_commit, ok in (('abc', 'abc', True), ('abc', 'def', False),
+                                            ('abc-dirty', 'abc-dirty', False), (None, None, False)):
+            with self.subTest(rec=rec_commit, tree=tree_commit):
+                shutil.rmtree(self.t('held'), ignore_errors=True)
+                folder, sha = self.ts_folder(rec_commit)
+                tree = {'testserver': {'sources_sha256': 'a' * 64, 'enb_next': tree_commit}}
+                run = lambda: builds.install_held(folder, only={'testserver'}, root=self.root, tgts=tgts,  # noqa: E731
+                                                  tree=tree, stamp=stamp)
+                if ok:
+                    run()
+                    with open(stamp, encoding='utf-8') as f:
+                        self.assertEqual(json.load(f), dict(tree['testserver'], exe_sha256=sha))
+                else:
+                    self.assertRaises(SystemExit, run)
+
+    def test_a_legacy_test_server_is_left_alone_unless_named(self):
+        folder, _ = self.held(legacy=True)
+        write(os.path.join(folder, 'testserver.exe'), b'server')
+        tgts = dict(self.tgts, testserver=(self.t('ts', 'testserver.exe'), None))
+        lines = builds.install_held(folder, root=self.root, tgts=tgts, tree={'testserver': {}}, stamp=self.t('st.json'))
+        self.assertTrue(any('testserver: left as it is' in line for line in lines))
+        self.assertFalse(os.path.exists(self.t('ts', 'testserver.exe')))
+
+    def test_hold_refuses_a_dirty_or_unknown_enb_next(self):
+        write(self.t('ts.exe'), b'server')
+        tgts = {'testserver': (self.t('ts.exe'), None)}
+        for commit in (None, 'abc-dirty'):
+            b = {'testserver': {'sha256': 'x', 'sources_sha256': 'y', 'enb_next': commit, 'stale': []}}
+            with self.subTest(commit=commit), self.assertRaises(SystemExit):
+                builds.hold('h3', root=self.root, builds=b, tgts=tgts)
+
     def test_hold_refuses_stale_and_records_current(self):
         stale_builds = {'d3d8': {'sha256': 'x', 'sources_sha256': 'y', 'stale': ['why']}}
         with self.assertRaises(SystemExit):

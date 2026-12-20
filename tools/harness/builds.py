@@ -153,7 +153,9 @@ def contract():
 # ---------------------------------------------------------------- held builds (the builds are not reproducible)
 HELD = os.path.join(ROOT, 'tools', 'held')
 HELD_FILES = {'d3d8': 'd3d8.dll', 'mss32log': 'mss32.dll', 'testserver': 'testserver.exe'}
-_LEGACY = re.compile(r'^(d3d8|mss32log|testserver)\s+([0-9a-f]{16})\s+sources ([0-9a-f]{16})', re.M)
+# a builds.py line of a build that was current (a STALE line names the tree's sources, not the build's)
+_LEGACY = re.compile(r'^(d3d8|mss32log|testserver)\s+([0-9a-f]{16})\s+sources ([0-9a-f]{16})\s+current\s*$', re.M)
+_HEX = re.compile(r'^[0-9a-f]{16}(?:[0-9a-f]{48})?$')
 
 
 def targets():
@@ -191,7 +193,13 @@ def _sums(folder):
 
 
 def _same(full, recorded):
-    return bool(full and recorded) and full.startswith(recorded)
+    """FULL (a SHA-256) is the one RECORDED names: all 64 digits (builds.json) or the 16 builds.py prints."""
+    return bool(full and isinstance(recorded, str) and _HEX.match(recorded)) and full.startswith(recorded)
+
+
+def _enb_next_ok(commit):
+    """A test server build is verifiable later only with a clean EnB-Next commit recorded."""
+    return bool(commit) and not str(commit).endswith('-dirty')
 
 
 def hold(name, root=HELD, builds=None, tgts=None):
@@ -203,6 +211,9 @@ def hold(name, root=HELD, builds=None, tgts=None):
         raise SystemExit(f'builds hold: {folder} exists')
     if stale(builds):
         raise SystemExit('builds hold: a build is stale; hold only current builds:\n  ' + '\n  '.join(stale(builds)))
+    if 'testserver' in tgts and not _enb_next_ok(builds['testserver'].get('enb_next')):
+        raise SystemExit('builds hold: the test server is built on an EnB-Next that is missing or dirty '
+                         f'({builds["testserver"].get("enb_next")}): it could not be verified later')
     os.makedirs(folder)
     sums, record = [], {}
     for key, (path, _) in tgts.items():
@@ -217,16 +228,22 @@ def hold(name, root=HELD, builds=None, tgts=None):
     return folder
 
 
-def install_held(folder, only=None, root=HELD, tgts=None, tree=None):
+def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None):
     """Install a held folder's builds in place of the tree's, so builds.py reads them current: only when each file
     matches SHA256SUMS and its record, and was built from the tree's sources as they are now. Every check runs
     before anything is copied; the builds replaced go to ROOT/replaced-<time>. Returns the lines to print."""
     tgts = tgts or targets()
     tree = tree or {'d3d8': None, 'mss32log': None, 'testserver': testserver_sources()}
+    stamp = stamp or TESTSERVER_STAMP
     record, sums = held_record(folder), _sums(folder)
     if sums is None:
         raise SystemExit(f'builds install-held: no SHA256SUMS in {folder}')
     plan, problems, notes = [], [], []
+    for key in sorted(only or ()):
+        if key not in tgts:
+            problems.append(f'{key}: not a held build (one of {", ".join(tgts)})')
+        elif not os.path.isfile(os.path.join(folder, HELD_FILES[key])):
+            problems.append(f'{key}: no {HELD_FILES[key]} in {folder}')
     for key, (path, sources) in tgts.items():
         if only and key not in only:
             continue
@@ -246,8 +263,10 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None):
         elif not _same(current, rec.get('sources_sha256')):
             problems.append(f'{key}: held build is of sources {rec.get("sources_sha256", "?")[:16]}, '
                             f'the tree\'s are {current[:16]}: rebuild instead')
-        elif sources is None and rec.get('enb_next') != tree['testserver'].get('enb_next'):
-            problems.append(f'{key}: no EnB-Next commit recorded, or another than the submodule\'s')
+        elif sources is None and not (_enb_next_ok(rec.get('enb_next'))
+                                      and rec.get('enb_next') == tree['testserver'].get('enb_next')):
+            problems.append(f'{key}: no clean EnB-Next commit recorded ({rec.get("enb_next")}), or another than the '
+                            f'submodule\'s ({tree["testserver"].get("enb_next")})')
         else:
             plan.append((key, held, path, sources))
     if problems:
@@ -265,8 +284,8 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None):
         for s in sources or ():
             shutil.copy2(s, os.path.join(os.path.dirname(path), os.path.basename(s)))
         if sources is None:
-            os.makedirs(os.path.dirname(TESTSERVER_STAMP), exist_ok=True)
-            with open(TESTSERVER_STAMP, 'w', encoding='utf-8', newline='\n') as f:
+            os.makedirs(os.path.dirname(stamp), exist_ok=True)
+            with open(stamp, 'w', encoding='utf-8', newline='\n') as f:
                 json.dump(dict(tree['testserver'], exe_sha256=sha256_file(path)), f, indent=1)
         lines.append(f'{key}: installed {sha256_file(path)[:16]} from {folder}')
     if os.path.isdir(backup):
@@ -278,13 +297,18 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None):
 
 
 def main():
-    if sys.argv[1:2] == ['hold'] and len(sys.argv) == 3:
-        print(f'builds hold: {hold(sys.argv[2])}')
+    cmd, args = sys.argv[1:2], sys.argv[2:]
+    if cmd == ['hold']:
+        if len(args) != 1:
+            raise SystemExit('usage: builds.py hold NAME')
+        print(f'builds hold: {hold(args[0])}')
         return 0
-    if sys.argv[1:2] == ['install-held'] and len(sys.argv) in (3, 4):
-        only = set(sys.argv[3].split(',')) if len(sys.argv) == 4 else None
-        print('\n'.join(install_held(sys.argv[2], only)))
-        sys.argv[1:] = []
+    if cmd == ['install-held']:
+        if len(args) not in (1, 2):
+            raise SystemExit('usage: builds.py install-held DIR [d3d8,mss32log,testserver]')
+        print('\n'.join(install_held(args[0], set(args[1].split(',')) if len(args) == 2 else None)))
+    elif cmd:
+        raise SystemExit(f'usage: builds.py [hold NAME | install-held DIR [KEYS]] (not {cmd[0]})')
     builds = all_builds()
     for name, b in builds.items():
         print(f'{name:11} {(b["sha256"] or "-")[:16]}  sources {(b["sources_sha256"] or "-")[:16]}  '

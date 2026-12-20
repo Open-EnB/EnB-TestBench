@@ -55,12 +55,12 @@ front of the command; each run folder then holds `state.jsonl`. Check and compar
 
 ```
 python tools/harness/statelog.py check <run>/state.jsonl --clock <run>/detclock_frames.txt
-python tools/harness/statelog.py compare <runA>/state.jsonl <runB>/state.jsonl [--to N]
+python tools/harness/statelog.py compare <runA>/state.jsonl <runB>/state.jsonl --e2e <runA>/e2e.log <runB>/e2e.log
 ```
 
-Two runs can end one frame apart (the client logs a last frame as it exits): `compare` then says NOT COMPARABLE with
-`1 frames in A only` at the end. Compare again with `--to` the shorter run's last frame and report both lines; any
-other NOT COMPARABLE is a FAIL.
+`--e2e` pairs the frames per scenario and stops at the last scenario's end, so the frames a client logs as it exits
+(runs end a frame or more apart) are reported as not compared, not as a difference. Report its last line; a NOT
+COMPARABLE is a FAIL.
 
 **The test server's message logs:** `python tools/testserver/logcmp.py RUN_A RUN_B` (each run picks its own loopback
 address, which it masks; never `cmp` the files).
