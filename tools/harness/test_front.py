@@ -1,0 +1,307 @@
+"""Tests of front.py (e2e --front antprox: antprox 1.3.0's /NOCLIENT in front of the test server, RS56) and its wiring:
+the Listening-line parser, antprox's command line, the client's detnet environment, tools/testserver/run.py's start
+with a front, and e2e's default server (RS55: no /REPLAY any more). No antprox, test server or client runs: Popen is
+mocked."""
+import argparse
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import front  # noqa: E402
+
+# the line as antprox-rs 1.3.0 (c160b0b) prints it, behind its log prefix
+REAL = ('20/12/26 13:31:43.191 Listening (no client): address=127.150.1.2 global=50466 master=49322 sector=49323 '
+        'front=none')
+READY = {'address': '127.150.1.2', 'auth_port': '3800', 'global_port': '3805', 'master_port': '3801',
+         'sector_port': '3500', 'control_port': '3899'}
+
+
+class ParseTest(unittest.TestCase):
+    def test_the_real_line(self):
+        self.assertEqual(front.parse_listening('Logging to x\n' + REAL + '\n'),
+                         {'address': '127.150.1.2', 'global': 50466, 'master': 49322, 'sector': 49323,
+                          'front': None})
+
+    def test_bare_line_none_ports_and_front_url(self):
+        got = front.parse_listening('Listening (no client): address=127.0.0.1 global=55634 master=none sector=none '
+                                    'front=http://127.0.0.1:8080/\n')
+        self.assertEqual(got, {'address': '127.0.0.1', 'global': 55634, 'master': None, 'sector': None,
+                               'front': 'http://127.0.0.1:8080/'})
+
+    def test_not_there_yet(self):
+        self.assertIsNone(front.parse_listening(''))
+        self.assertIsNone(front.parse_listening(None))
+        self.assertIsNone(front.parse_listening('Listening for the client\'s Global on 127.0.0.1:1 (WestwoodTcp)\n'
+                                                'Listening (no client): address=127.0.0.1 global='))
+
+    def test_the_first_line_counts(self):
+        two = REAL + '\n' + REAL.replace('50466', '1')
+        self.assertEqual(front.parse_listening(two)['global'], 50466)
+
+    def test_spec(self):
+        self.assertIsNone(front.parse_spec('antprox'))
+        self.assertEqual(front.parse_spec('antprox:C:\\builds\\a.exe'), 'C:\\builds\\a.exe')
+        for bad in ('', None, 'antprox:', 'proxy', 'proxy:x.exe', 'antprox-rs'):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                front.parse_spec(bad)
+
+
+class CommandTest(unittest.TestCase):
+    def test_command_line(self):
+        self.assertEqual(front.command('A.exe', READY, 'L', ['/NOPATCHES']),
+                         ['A.exe', '/PROFILE:original', '/NOCLIENT', '/SERVER:127.150.1.2', '/AUTHPORT:3800',
+                          '/AUTHHTTP', '/GPORT:3805', '/MPORT:3801', '/NOLINK', '/LOGDIR:L', '/BIND:127.150.1.2',
+                          '/NOPATCHES'])
+
+    def test_no_client_switches(self):
+        cmd = front.command('A.exe', READY, 'L')
+        for gone in ('/REPLAY', '/CLIENT:', '/RECORDINGS:', '/SETUPCHECK'):
+            self.assertFalse([c for c in cmd if c.startswith(gone)], gone)
+
+    def test_env_wiring(self):
+        env = {'DETNET_GLOBAL_PORT': '3805', 'KEEP': 'x'}
+        front.point_client(env, READY, front.parse_listening(REAL))
+        self.assertEqual(env, {'DETNET_SERVER': '127.150.1.2', 'DETNET_AUTH_PORT': '3800',
+                               'DETNET_GLOBAL_PORT': '50466', 'DETNET_MASTER_PORT': '49322', 'KEEP': 'x'})
+        self.assertNotIn('DETNET_CONTROL_PORT', env)        # the network gate's port is the server's own (run.py)
+
+    def test_an_unbound_port_stops_the_run(self):
+        with self.assertRaises(SystemExit):
+            front.point_client({}, READY, {'address': '127.0.0.1', 'global': None, 'master': 5, 'sector': 6,
+                                           'front': None})
+
+
+class FakeProc:
+    """A Popen that writes `says` to the stdout file it was given and ends after `exit_code` polls (None: runs)."""
+    made = []
+
+    def __init__(self, argv, says='', exit_code=None, **kw):
+        self.argv, self.kw, self.pid, self.exit_code = argv, kw, 4242, exit_code
+        kw['stdout'].write(says)
+        kw['stdout'].flush()
+        FakeProc.made.append(self)
+
+    def poll(self):
+        return self.exit_code
+
+
+class StartTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = self.tmp.name
+        FakeProc.made = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def popen(self, says, exit_code=None):
+        return mock.patch.object(front.subprocess, 'Popen',
+                                 lambda argv, **kw: FakeProc(argv, says, exit_code, **kw))
+
+    def test_starts_antprox_and_reads_the_line(self):
+        jobbed = []
+        with self.popen('Logging to x\n' + REAL + '\n'):
+            proc, lis = front.start('A.exe', READY, self.out, ['/X'], wait=2, to_job=jobbed.append)
+        self.assertEqual(lis['global'], 50466)
+        self.assertIs(proc.listening, lis)
+        self.assertEqual(proc.argv, front.command('A.exe', READY, os.path.join(self.out, 'antprox-logs'), ['/X']))
+        self.assertEqual(proc.kw['cwd'], self.out)
+        self.assertTrue(os.path.isdir(os.path.join(self.out, 'antprox-logs')))
+        with open(os.path.join(self.out, 'antprox.out')) as f:
+            self.assertIn('Listening (no client)', f.read())
+        self.assertEqual(jobbed, [proc])                    # in the harness's job: it dies with the run
+
+    def test_antprox_that_exits_is_a_clear_failure(self):
+        with self.popen('error: Unrecognized switch: /NOCLIENT\n', exit_code=2):
+            with self.assertRaises(SystemExit) as cm:
+                front.start('A.exe', READY, self.out, wait=2)
+        self.assertIn('exited with code 2', str(cm.exception))
+        self.assertIn('Unrecognized switch', str(cm.exception))
+
+    def test_silent_antprox_is_ended_by_pid(self):
+        with self.popen('Logging to x\n'), mock.patch.object(front.subprocess, 'run') as run:
+            with self.assertRaises(SystemExit) as cm:
+                front.start('A.exe', READY, self.out, wait=0.3)
+        self.assertIn('said nothing', str(cm.exception))
+        self.assertEqual(run.call_args[0][0], ['taskkill', '/F', '/T', '/PID', '4242'])
+
+    def test_a_server_off_loopback_is_refused_before_anything_starts(self):
+        with self.popen(REAL):
+            with self.assertRaises(SystemExit):
+                front.start('A.exe', dict(READY, address='10.0.0.5'), self.out)
+        self.assertEqual(FakeProc.made, [])
+
+    def test_stop_by_pid_only_while_it_runs(self):
+        with mock.patch.object(front.subprocess, 'run') as run:
+            front.stop(None)
+            with open(os.devnull, 'w') as nul:
+                front.stop(FakeProc(['a'], exit_code=0, stdout=nul))
+                self.assertFalse(run.called)
+                front.stop(FakeProc(['a'], stdout=nul))
+            self.assertEqual(run.call_args[0][0], ['taskkill', '/F', '/T', '/PID', '4242'])
+
+
+def load_testserver_run():
+    spec = importlib.util.spec_from_file_location('testserver_run_front_test',
+                                                  os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestServerStartTest(unittest.TestCase):
+    """tools/testserver/run.py start(): the same call with and without a front (clock layer on: the gate's port)."""
+
+    def run_start(self, front_fn=None):
+        try:
+            import clientrun  # noqa: F401
+            run = load_testserver_run()
+        except (ImportError, AttributeError, OSError):
+            self.skipTest('clientrun needs Windows')
+        server, client = mock.Mock(pid=11), mock.Mock(pid=22)
+        inst = mock.Mock(exe='C:\\x\\client.exe', dir='C:\\x', mutex_name=None, before_launch=None)
+        env = {'D3D8SHOT_CLOCK': 'virtual'}
+        calls = {}
+
+        def start_server(out, scenario, pace='wall', expect_client=False):
+            calls['expect_client'], calls['pace'] = expect_client, pace
+            return server, dict(READY)
+        with mock.patch.object(run, 'start_server', start_server), mock.patch.object(run, 'launch_client',
+                                                                                    return_value=client), \
+                mock.patch.object(run, 'control') as control, mock.patch('clientrun.to_job'), \
+                mock.patch('deskguard.launch_flags', return_value={}):
+            got = run.start(inst, 'out', env, [], 'replay', front=front_fn)
+        return got, server, env, calls, control
+
+    def test_without_a_front_nothing_changes(self):
+        (srv, pid, _), server, env, calls, control = self.run_start()
+        self.assertTrue(calls['expect_client'])
+        control.assert_called_once_with(READY, 'client 22')
+        self.assertEqual((env['DETNET_SERVER'], env['DETNET_GLOBAL_PORT'], env['DETNET_MASTER_PORT'],
+                          env['DETNET_AUTH_PORT'], env['DETNET_CONTROL_PORT']),
+                         ('127.150.1.2', '3805', '3801', '3800', '3899'))
+        self.assertIsNone(server.front)
+
+    def test_with_a_front_antprox_is_between_and_the_gate_is_direct(self):
+        proc = mock.Mock(pid=33)
+
+        def fn(ready, env):
+            front.point_client(env, ready, front.parse_listening(REAL))
+            return proc
+        (srv, pid, _), server, env, calls, control = self.run_start(fn)
+        self.assertFalse(calls['expect_client'])               # antprox's sockets and the client's login: two processes
+        self.assertEqual(calls['pace'], 'gate')
+        control.assert_not_called()                            # no client named: the server takes every connection
+        self.assertEqual(env['DETNET_SERVER'], '127.150.1.2')
+        self.assertEqual((env['DETNET_GLOBAL_PORT'], env['DETNET_MASTER_PORT']), ('50466', '49322'))
+        self.assertEqual(env['DETNET_AUTH_PORT'], '3800')      # the login direct
+        self.assertEqual(env['DETNET_CONTROL_PORT'], '3899')   # the gate direct: antprox never sees it
+        self.assertIs(server.front, proc)
+
+    def test_a_front_that_fails_ends_the_server(self):
+        def fn(ready, env):
+            raise SystemExit('no antprox')
+        with self.assertRaises(SystemExit):
+            self.run_start(fn)
+
+
+class E2eServerTest(unittest.TestCase):
+    """e2e: the server a run gets (RS55) and --front's wiring."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import e2e
+        except (ImportError, AttributeError, OSError):
+            raise unittest.SkipTest('e2e needs Windows')
+        cls.e2e = e2e
+
+    def args(self, **kw):
+        base = dict(command='run', live=None, testserver=None, front=None, antprox_arg=None, net7bin='X',
+                    read_only=False)
+        base.update(kw)
+        return argparse.Namespace(**base)
+
+    def test_no_server_named_gets_the_replay_playback(self):
+        for command in ('run', 'record', 'retail'):
+            a = self.args(command=command)
+            self.assertIsNone(self.e2e.settle_server(a))
+            self.assertEqual(a.testserver, 'replay')
+
+    def test_a_named_server_and_live_are_left_alone(self):
+        a = self.args(testserver='station_karen')
+        self.assertIsNone(self.e2e.settle_server(a))
+        self.assertEqual(a.testserver, 'station_karen')
+        a = self.args(live='localhost')
+        self.assertIsNone(self.e2e.settle_server(a))
+        self.assertIsNone(a.testserver)
+
+    def test_read_only_still_names_its_server(self):
+        a = self.args(read_only=True)                          # readonly.refusal refuses it: 'needs --testserver'
+        self.assertIsNone(self.e2e.settle_server(a))
+        self.assertIsNone(a.testserver)
+
+    def test_list_and_check_start_nothing(self):
+        a = self.args(command='list')
+        self.assertIsNone(self.e2e.settle_server(a))
+        self.assertIsNone(a.testserver)
+
+    def test_front_needs_run_and_an_explicit_testserver(self):
+        for kw in (dict(front='antprox'), dict(front='antprox', testserver='replay', live='localhost'),
+                   dict(front='antprox', testserver='replay', command='retail'), dict(front='proxy',
+                                                                                      testserver='replay')):
+            self.assertTrue(self.e2e.settle_server(self.args(**kw)), kw)
+        self.assertIsNone(self.e2e.settle_server(self.args(front='antprox:C:\\a.exe', testserver='replay')))
+
+    def test_antprox_arg_only_where_antprox_runs(self):
+        self.assertTrue(self.e2e.settle_server(self.args(antprox_arg=['/X'])))
+        self.assertIsNone(self.e2e.settle_server(self.args(antprox_arg=['/X'], live='localhost')))
+        self.assertIsNone(self.e2e.settle_server(self.args(antprox_arg=['/X'], front='antprox',
+                                                           testserver='replay')))
+
+    def test_front_starter(self):
+        self.assertIsNone(self.e2e.front_starter(self.args(), 'out'))
+        proc = mock.Mock()
+        env = {}
+        a = self.args(front='antprox:C:\\b\\a.exe', antprox_arg=['/NOPATCHES'], testserver='replay')
+        with mock.patch.object(front, 'start', return_value=(proc, front.parse_listening(REAL))) as start:
+            got = self.e2e.front_starter(a, 'out')(dict(READY), env)
+        self.assertIs(got, proc)
+        self.assertEqual(start.call_args[0][:4], ('C:\\b\\a.exe', READY, 'out', ['/NOPATCHES']))
+        self.assertEqual((env['DETNET_SERVER'], env['DETNET_GLOBAL_PORT'], env['DETNET_MASTER_PORT'],
+                          env['DETNET_AUTH_PORT']), ('127.150.1.2', '50466', '49322', '3800'))
+
+    def test_front_starter_default_exe_is_the_machines_antprox(self):
+        import clientrun
+        a = self.args(front='antprox', testserver='replay')
+        with mock.patch.object(front, 'start', return_value=(mock.Mock(), front.parse_listening(REAL))) as start:
+            self.e2e.front_starter(a, 'out')(dict(READY), {})
+        self.assertEqual(start.call_args[0][0], clientrun.antprox_exe())
+
+
+class DetrunDefaultTest(unittest.TestCase):
+    def parse(self, *argv):
+        import detrun
+        return detrun.parse_args(list(argv))
+
+    def test_default_is_replay(self):
+        self.assertEqual(self.parse('login', '--retail', '0', '--ours', '1').testserver, 'replay')
+
+    def test_named_server_wins_and_live_is_left_alone(self):
+        self.assertEqual(self.parse('login', '--testserver', 'station_karen').testserver, 'station_karen')
+        self.assertIsNone(self.parse('login', '--', '--live', 'localhost').testserver)
+        self.assertIsNone(self.parse('login', '--e2e-arg=--live').testserver)
+
+    def test_command_carries_it(self):
+        import detrun
+        cmd = detrun.build_e2e_cmd(['login'], 'ours', 'out', 'inst', testserver=self.parse('login').testserver)
+        self.assertEqual(cmd[cmd.index('--testserver') + 1], 'replay')
+
+
+if __name__ == '__main__':
+    unittest.main()

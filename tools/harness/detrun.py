@@ -4,6 +4,9 @@
                                    [--exe PATH] [--instance NAME] [--tag TEXT] [--parallel N] [--no-lock]
                                    [--e2e-arg ARG ...] [-- E2E_ARGS...]
 
+Without --testserver (and no `--live` among the e2e switches) every run gets `--testserver replay`, the recorded
+playback: antprox 1.3.0 has no replay server of its own (RS55), and every stored baseline and gate names it already.
+
 Each run is one e2e.py session under the client lock (tools/harness/clientlock.py, the host-wide lock of
 C:/EnBDevelopment/EnB/.work/coord): serially (--parallel 1, the default) each run holds it alone; with --parallel N
 up to N runs go at once, each in one of the lock's slots, an instance of its own (NAME-LABEL) and a test server of its
@@ -42,6 +45,7 @@ import detswitches  # noqa: E402
 import machine  # noqa: E402
 
 E2E = os.path.join(HERE, 'e2e.py')
+DEFAULT_TESTSERVER = 'replay'       # e2e.DEFAULT_TESTSERVER (e2e is not imported here)
 BASELINE = os.path.join(HERE, 'baseline.py')
 DEFAULT_OUT_BASE = os.path.join(REPO, '.work', 'detrun')
 COORD_LOCK = r'C:\EnBDevelopment\EnB\.work\coord\clientlock.py'
@@ -370,7 +374,8 @@ def parse_args(argv=None):
                     help='the whole deterministic layer: what every detrun run has (the same flag as e2e.py --det)')
     ap.add_argument('--retail', type=int, default=None, help='number of retail runs (default 2 if neither flag given)')
     ap.add_argument('--ours', type=int, default=None, help='number of ours runs (default 1 if neither flag given)')
-    ap.add_argument('--testserver', metavar='SCN', help='passed through to e2e.py --testserver')
+    ap.add_argument('--testserver', metavar='SCN',
+                    help='passed through to e2e.py --testserver (default `replay`, unless e2e\'s --live is passed)')
     ap.add_argument('--out', metavar='DIR', help='root folder for this batch (default .work/detrun/<timestamp>)')
     ap.add_argument('--exe', metavar='PATH', help='ours client exe (default enb_root client-exact.exe)')
     ap.add_argument('--instance', default=None,
@@ -406,6 +411,8 @@ def parse_args(argv=None):
     if args.parallel < 1:
         ap.error('--parallel must be at least 1')
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
+    if not args.testserver and not any(a == '--live' or a.startswith('--live=') for a in args.extra_e2e):
+        args.testserver = DEFAULT_TESTSERVER        # what a run with no server named is, since antprox lost /REPLAY
     if args.read_only:
         if args.retail:
             raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '

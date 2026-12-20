@@ -34,6 +34,10 @@ the section you need.
 (for example `next-transitional-c70ae740`), `<set>` the scenarios: for the default set,
 `python tools/harness/e2e.py list` with the `ts_*` scenarios left out (26 scenarios).
 
+Every recipe names its server (`--testserver replay`, `live/NAME`). A run that names none gets `--testserver replay`
+(`detrun.py` and `e2e.py run`; antprox 1.3.0 has no replay server of its own, so no run starts antprox's `/REPLAY`);
+antprox starts only for `e2e.py --live` and the `--front antprox` experiment (README, "One proxy"), neither a gate.
+
 **Self-exactness of a build (G2; the swap rule):** three runs, each against the stored reference.
 
 ```
@@ -51,7 +55,7 @@ as it is, it is not a full comparison. A run without a GLOBAL_CONNECT is NOT COM
 python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default --client <ref> --split-at GLOBAL_CONNECT     # K = 1..3, last line each
 ```
 
-**Retail against itself (G1):** `--retail N --ours 0` and no `--exe`; verify each `<out>/retail-K` with `--set default`.
+**Retail against itself (G1):** `--retail N --ours 0`, `--testserver replay` and no `--exe`; verify each `<out>/retail-K` with `--set default`.
 
 **A live set (`sp_*`, `sb_*`, `ui_*`) on the test server:** one scenario at a time, its recorded conversation as the
 server (`live/NAME`, test-server.md section 12):

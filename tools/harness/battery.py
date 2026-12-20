@@ -9,7 +9,7 @@ machine.py's `baselines` names, so set ENB_BASELINES to a checkout of real-clock
     python tools/harness/battery.py verify TAG [--only NAME ...]     only the compares of an earlier battery
 
 Each set runs from the stored database state (`baseline.py inputs --apply-db`; Net7.exe restarted before the space
-sets, as they were captured), through machine.py's proxy (antprox-rs for live and replay runs, D322), with --audio and
+sets, as they were captured), through machine.py's proxy (antprox-rs for the live sets; the default set runs on the test server's replay, RS55), with --audio and
 a manifest. Everything goes to .work/e2e/TAG: per set NAME/ (e2e's --out), NAME.out (e2e's output),
 NAME.manifest.json, NAME.verify.txt (`baseline.py verify --run` against the stored retail runs) and battery.log, one
 line a step. The exact image (build/programs/client-exact/client-exact.exe) behaves as retail does (the terms dialog,

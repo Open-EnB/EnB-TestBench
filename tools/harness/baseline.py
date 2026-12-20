@@ -77,7 +77,8 @@ server's replays are built from it), records/<YYYYMMDD-HHMMSS>/ (e2e record's tr
 its avatars' restore scripts, content/ scripts; README.md there). inputs/manifest.json: every file's SHA-256 and size,
 the captures' replay ids and the scenarios that use them, a hash per set. `inputs` checks it (verify does too), with
 SET names lists their files; --write rewrites it; --save-db dumps the database state; --apply-db restores it.
-tools/antprox/ holds the proxy pair the live runs use (antprox-rs.exe, antreplay.exe; machine.py antprox_dir) with a
+tools/antprox/ holds the proxy the live runs use (antprox-rs.exe; machine.py antprox_dir; the store's older pins of
+antreplay.exe are checked against the manifest as before, no run starts it any more) with a
 manifest.json (version, SHA-256, size, source path and its repo's HEAD); `tools --add EXE` copies and records one;
 verify checks it.
 """
@@ -340,8 +341,8 @@ def scenario_files(name):
     return {os.path.relpath(p, ROOT).replace('\\', '/'): sha256_file(p) for p in paths if os.path.exists(p)}
 
 
-def antprox_used(live):
-    path = machine.get('antprox' if live else 'antprox_replay')     # clientrun.antprox_exe; ANTPROX_EXE overrides both
+def antprox_used():
+    path = machine.get('antprox')       # clientrun.antprox_exe; ANTPROX_EXE overrides it
     version = None
     try:                                # /DESCRIBE prints the options as JSON, with the version
         r = subprocess.run([path, '/DESCRIBE'], capture_output=True, text=True, timeout=20)
@@ -352,11 +353,11 @@ def antprox_used(live):
             'sha256': sha256_file(path) if os.path.exists(path) else None}
 
 
-def antreplay_used(live):
-    """The replay server antprox /REPLAY starts (a live run does not start it; recorded all the same)."""
-    rp = machine.get('antreplay')
-    return {'file': os.path.basename(rp), 'version': exe_version(rp), 'used': not live,
-            'sha256': sha256_file(rp) if os.path.exists(rp) else None}
+def antreplay_used():
+    """What the manifest's 'antreplay' says from antprox 1.3.0 on (RS55): no replay server is started, so 'not used'
+    (the keys of the older records, which named antreplay.exe, its version and SHA-256, are kept: a reader of either
+    sees the same shape; the stored manifests of earlier runs are not touched)."""
+    return {'file': None, 'version': None, 'used': False, 'sha256': None}
 
 
 def exe_version(path):
@@ -584,19 +585,13 @@ def capture_live(args):
         'machine': {'label': label, 'gpu': gpu and gpu['name'], 'driver': gpu and gpu['driver'],
                     'os': machine.os_version()},
         'proxy': {'d3d8_sha256': sha256_file(clientrun.PROXY) if os.path.exists(clientrun.PROXY) else None},
-        'antprox': antprox_used(bool(args.live)),
-        'antreplay': antreplay_used(bool(args.live)),
+        'antprox': antprox_used(),
+        'antreplay': antreplay_used(),
         'enb': git_state(),
         'testbench': git_state(ROOT),
         'server': dict({'mode': 'live', 'server': args.live}, **({'antprox_args': args.antprox_arg}
-                                                                 if args.antprox_arg else {}))
-        if args.live else {'mode': 'replay'},
+                                                                 if args.antprox_arg else {})),
     }
-    if not args.live:                   # the recordings antprox /REPLAY reads (clientrun.start_antprox)
-        recs = clientrun.recordings_folder()
-        common['server']['recordings'] = {'folder': recs, 'sha256': recs and folder_set_hash(recs),
-                                          'store_copy': bool(recs) and os.path.normcase(os.path.abspath(recs)) ==
-                                          os.path.normcase(os.path.join(store, INPUTS, 'captures'))}
     restore = bool(args.live) and not args.no_db_restore
     # a restart before each run: --restart / --no-restart, by default when a space scenario is in the list (their
     # MOBs, asteroids and spawned mobs stay in the server's memory across an in-place restore)

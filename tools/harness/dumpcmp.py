@@ -2,7 +2,7 @@
 
     python tools/harness/dumpcmp.py A B [--frame N]
 
-A and B are shot folders (clientrun.py replay ... with D3D8SHOT_DUMP=N in the environment) holding draws_NNNNN.bin and
+A and B are shot folders (a run with D3D8SHOT_DUMP=N in the environment) holding draws_NNNNN.bin and
 d3d8shot.log (the material and the enabled lights of each draw, Log_Lights). Prints the draw counts, then for each draw
 that differs the fields that differ: prims, stride, textures (size, format), render states (A vs B), stage states,
 material, lights (light numbers ignored, sorted).
