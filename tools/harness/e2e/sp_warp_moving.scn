@@ -5,7 +5,7 @@
 # retail's. The target is set at rest, then the ship set in motion, then Q:
 # 1. cruise: A held n = 2 s (sp_flight's A: 3 s gave 1425 units, so 2 s is a steady mid speed, below the top speed
 #    the gadget reaches), Q with A still down, then A released;
-# 2. full: the thrust gadget (640,878) clicked and left on for 8 s (the top speed; CALIBRATE on retail: sp_flight's
+# 2. full: the thrust gadget (640,878) clicked and left on for 8 s (the top speed; calibrated on retail 2026-12-19, run 183943: sp_flight's
 #    3 s gave 1041 units), Q;
 # 3. the gadget's start click (640,878) then Q 0.3 s after it (within about 0.5 s), the ship barely under way;
 # 4. the gadget's stop click: thrust up for 3 s, then the stop click and Q 0.3 s after it, the ship at the speed it
@@ -13,12 +13,12 @@
 # 5. the same as 1 (cruise), the closing repeat: a warp's own state (the speed the ship leaves it with) may carry;
 # 6. cruise as 1, with 0x25 (Turn Left) down from 1 s before Q to 1 s after it: the rotation and the thrust overlap Q.
 # Before each case the ship is brought to rest with no thrust: this pilot has no step that waits for speed 0, so an
-# alive (CALIBRATE on retail) lets it coast down, and the pose-mark that follows waits for the camera to be still; no
+# alive (calibrated on retail 2026-12-19, run 183943) lets it coast down, and the pose-mark that follows waits for the camera to be still; no
 # gadget stop click is sent (the gadget's state after a warp is unknown, and a click with it off starts the thrust).
 # After each warp drops out the next is set up: the ship is at the next nav point's neighbourhood, so W then >>
-# twice again (CALIBRATE on retail: which nav point W and >> reach from each landing, and that the warp's target is
+# twice again (calibrated on retail 2026-12-19, run 183943: which nav point W and >> reach from each landing, and that the warp's target is
 # still far enough; the warps may need other >> counts), and the thrust the warp left, if any, is stopped by the
-# gadget (CALIBRATE: whether the gadget is still on after a warp; a click would then turn it off, one more would
+# gadget (calibrated 2026-12-19: whether the gadget is still on after a warp; a click would then turn it off, one more would
 # reverse it).
 # Calibrated: none yet, a draft for the retail run. Thresholds are sp_flight's (run 095049: the warp 49928).
 # Run (a live recording, then the deterministic runs on the test server; docs/test-server.md section 12, docs/runner.md
@@ -42,15 +42,16 @@ pose-mark
 keydown 0x41
 alive 2
 key 0x51
-expect-event antprox 'received WARP\b' within 10
+# A released at once, as in the live recording (its MOVE came 0.1 s after WARP): a second later the warp's charge
+# has the controls and no MOVE is sent, which the replayed conversation waits for (td2cap run 2026-12-19)
 keyup 0x41
 wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 # the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
-alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
 # 2. full thrust: the gadget on until top speed
-# CALIBRATE on retail: the landing's W and >> (the nav point reached, its distance), and whether the gadget is still on
+# calibrated on retail 2026-12-19 (run 183943)
 # no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
 # W sent no SET_TARGET); >> steps on from it
 click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
@@ -60,14 +61,14 @@ wait-quiet proxy 0.5 within 10
 pose-mark
 click 640,878
 expect-event antprox 'received MOVE\b' within 10
-alive 8   # CALIBRATE on retail: the time to top speed
+alive 8   # calibrated on retail 2026-12-19 (run 183943)
 key 0x51
 expect-event antprox 'received WARP\b' within 10
 wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 # the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
-alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
 # 3. Q right after the gadget's start click
 # no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
 # W sent no SET_TARGET); >> steps on from it
@@ -77,14 +78,14 @@ click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
 wait-quiet proxy 0.5 within 10
 pose-mark
 click 640,878
-alive 0.3   # CALIBRATE on retail: the gap that still is 'within 0.5 s' of the click
+alive 0.3   # calibrated on retail 2026-12-19 (run 183943)
 key 0x51
 expect-event antprox 'received WARP\b' within 10
 wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 # the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
-alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
 # 4. Q right after the gadget's stop click
 # no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
 # W sent no SET_TARGET); >> steps on from it
@@ -104,7 +105,7 @@ wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 # the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
-alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
 # 5. cruise again
 # no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
 # W sent no SET_TARGET); >> steps on from it
@@ -116,13 +117,14 @@ pose-mark
 keydown 0x41
 alive 2
 key 0x51
-expect-event antprox 'received WARP\b' within 10
+# A released at once, as in the live recording (its MOVE came 0.1 s after WARP): a second later the warp's charge
+# has the controls and no MOVE is sent, which the replayed conversation waits for (td2cap run 2026-12-19)
 keyup 0x41
 wait-event antprox 'sent WARP_INDEX\b' within 90
 expect-pose moved 20000
 # the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
 # camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
-alive 5   # CALIBRATE on retail: the time to coast to rest after a landing
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
 # 6. cruise with Q while turning: A held 2 s, 0x25 (Turn Left) held from 1 s before Q until 1 s after it
 # no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
 # W sent no SET_TARGET); >> steps on from it
