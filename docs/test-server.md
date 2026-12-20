@@ -206,7 +206,7 @@ connection from that process only, by the owner of the loopback port in the syst
 
 A scenario's `[World]` names a world file (`File`, under `.work/`: recorded game data stays out of git), made on
 first use by `world_from_trace.py` from a recording in machine.py's recordings folder (`Capture`, decoded with
-AntaresProxy's `n7trace decode`) and one of its sector connections (`Channel`). On the client's LOGIN the sector
+the store's `n7trace decode`, `tools/n7trace/`) and one of its sector connections (`Channel`). On the client's LOGIN the sector
 sends the recorded server messages after the recorded LOGIN up to and with START; CLIENT_SET_TIME carries the
 client's own LOGIN `time_sent` (its 4 bytes after the ticket) and the recorded server clock, so every recorded time
 in what follows stays consistent; REQUEST_TIME is answered on that clock plus TestClock's milliseconds since LOGIN;
