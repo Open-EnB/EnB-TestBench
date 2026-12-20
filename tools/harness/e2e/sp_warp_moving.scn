@@ -1,0 +1,144 @@
+# Space (live server): warps from motion. Elanor logs in at rest in Jupiter (_login_space). Six warps, each to a
+# far nav point, the ship moving when Q is pressed; the packet the client sends (WARP) and what the server does
+# (WARP_INDEX when the ship drops out) are compared with retail's. Before the first case W targets the nearest nav
+# point and the target panel's >> steps on twice (Nav Group Shrine, 54.95k, as sp_flight); after each landing only
+# >> twice: W then would send nothing, the nav point arrived at being the target already (run 183337).
+# 1. cruise: A held n = 2 s (sp_flight's A: 3 s gave 1425 units; 2 s is a steady mid speed), Q, A released at once;
+# 2. full: the gadget (640,878) clicked and left on for 8 s (the top speed), Q;
+# 3. the gadget's start click, Q 0.3 s after it, the ship barely under way;
+# 4. thrust up 3 s, the gadget's stop click, Q 0.3 s after it;
+# 5. the same as 1, the closing repeat: a warp's own state (the speed the ship leaves it with) may carry;
+# 6. cruise as 1 (A held 2 s before Q), with 0x25 (Turn Left) down from 1 s before Q; both released 1 s after Q.
+# A key released 0.1 s after Q still sends its packet (MOVE); one released a second later sends none, the warp's
+# charge having the controls: so cases 1 and 5 release A at once (the replayed conversation waits for that MOVE),
+# and case 6's rotation is rotation up to Q. Retail brings the ship to rest during the charge in every case.
+# Before each case the ship is at rest with no thrust: no step waits for speed 0, so an alive 5 lets it coast down
+# and the pose-mark that follows waits for the camera to be still; no gadget click is sent after a landing (a
+# click with the thrust off would start it).
+# Calibrated on retail 2026-12-19 (runs 183337, 183943): six warps, the ship at rest before every case's thrust.
+# Thresholds are sp_flight's (run 095049: the warp 49928).
+# Run (a live recording, then the deterministic runs on the test server; docs/test-server.md section 12, docs/runner.md
+# 'A live set'; it moves Elanor, the snapshot puts her back; ENB_STATE_LOG=1-1000000 in front of the first and third):
+#   e2e.py --live --retail --db-snapshot 7 --instance warpm --antprox-arg=/DUMP:0000,0001,...,00ed run sp_warp_moving
+#   python tools/testserver/conv_from_antprox.py ANTPROX_LOG --out .work/testserver/conv/sp_warp_moving.conv
+#   python tools/harness/detrun.py sp_warp_moving --det --retail 2 --ours 0 --testserver live/sp_warp_moving --parallel 2 --out OUT
+# (/DUMP: every game opcode 0000..00ed, written out in full.) antprox runs in its default /POSITIONS mode, which is
+# authoritative; the recording names its antprox build and the mode in its log's first lines: check them there.
+# Recorded and captured 2026-12-19 with antprox-rs 1.2.1.0 (the store's, f123b25c).
+name: space warps from motion: cruise, full thrust, Q at a thrust start and stop
+timeout: 1100
+include _login_space
+# 1. cruise: A held 2 s
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+keydown 0x41
+alive 2
+key 0x51
+# A released at once, as in the live recording (its MOVE came 0.1 s after WARP): a second later the warp's charge
+# has the controls and no MOVE is sent, which the replayed conversation waits for (td2cap run 2026-12-19)
+keyup 0x41
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
+# camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
+# 2. full thrust: the gadget on until top speed
+# calibrated on retail 2026-12-19 (run 183943)
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+alive 8   # calibrated on retail 2026-12-19 (run 183943)
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
+# camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
+# 3. Q right after the gadget's start click
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+click 640,878
+alive 0.3   # calibrated on retail 2026-12-19 (run 183943)
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
+# camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
+# 4. Q right after the gadget's stop click
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+click 640,878
+expect-event antprox 'received MOVE\b' within 10
+alive 3
+click 640,878
+alive 0.3
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
+# camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
+# 5. cruise again
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+keydown 0x41
+alive 2
+key 0x51
+# A released at once, as in the live recording (its MOVE came 0.1 s after WARP): a second later the warp's charge
+# has the controls and no MOVE is sent, which the replayed conversation waits for (td2cap run 2026-12-19)
+keyup 0x41
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+# the next case's start state: at rest, no thrust (no step waits for speed 0: alive, then pose-mark waits for the
+# camera to be still, 3 s at most; no gadget click, which would start the thrust if it is off)
+alive 5   # calibrated on retail 2026-12-19 (run 183943)
+# 6. cruise with Q while turning: A held 2 s, 0x25 (Turn Left) held from 1 s before Q until 1 s after it
+# no W after a landing: the nearest nav point is the one arrived at, already the target (run 183337:
+# W sent no SET_TARGET); >> steps on from it
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+pose-mark
+keydown 0x41
+alive 1
+keydown 0x25
+alive 1
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+alive 1
+keyup 0x25
+keyup 0x41
+wait-event antprox 'sent WARP_INDEX\b' within 90
+expect-pose moved 20000
+expect-no CRASH
