@@ -28,9 +28,9 @@ struct Scenario {
     std::string auth_answer;
     std::int32_t auth_code = 1;                         // [AuthLogin] Code= (valid_false_code)
     std::string auth_message = "Login failed";          // [AuthLogin] Message= (valid_false_code)
-    std::int32_t auth_reason_code = 3;                  // [AuthLogin] ReasonCode= (valid_false_reason)
-    std::string auth_reason_text = "Account suspended"; // [AuthLogin] ReasonText= (valid_false_reason)
-    std::string auth_reason_url = "https://example.invalid/help"; // [AuthLogin] ReasonUrl= (valid_false_reason)
+    std::int32_t auth_reason_code = 1;                  // [AuthLogin] ReasonCode= (valid_false_reason)
+    std::string auth_reason_text = "Login refused"; // [AuthLogin] ReasonText= (valid_false_reason)
+    std::string auth_reason_url = "https://example.invalid/"; // [AuthLogin] ReasonUrl= (valid_false_reason)
     std::string auth_location = "/elsewhere/AuthLogin"; // [AuthLogin] Location= (redirect302)
     bool raw_auth_request = false;                      // [Log] RawAuthRequest=1: the request's line and headers, as received
     std::vector<std::pair<std::string, std::string>> server_info; // its lines, in order ("LKeyUrl" may be empty)

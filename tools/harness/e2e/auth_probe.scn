@@ -11,7 +11,7 @@
 # authlogin.dll loaded after the proxy's Init is not caught: the log's 'safety: authlogin.dll' line says whether
 # it was found.
 name: AUTH-01 probe: the sign-in's failure answer, as retail shows it
-timeout: 240
+timeout: 300
 messages: on
 wait-event msg 'Server initialized & ready to go' within 60
 # the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)

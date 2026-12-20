@@ -195,8 +195,8 @@ connection from that process only, by the owner of the loopback port in the syst
   (the reply bytes and log lines are the same as before). Values: `valid_false` (200, `Valid=FALSE`);
   `valid_false_code` (that, then `Code=<[AuthLogin] Code, default 1>` and `Message=<[AuthLogin] Message, default
   "Login failed">`); `valid_false_reason` (200, body lines `Valid=FALSE`, `reasoncode=<[AuthLogin] ReasonCode,
-  default 3>`, `reasontext=<ReasonText, default "Account suspended">` and `reasonurl=<ReasonUrl, default
-  "https://example.invalid/help">`, in that order, each ending `\r\n`; scenario `auth_valid_false_reason.ini`); `http500` (500, empty body); `no_valid` (200, body `Ticket=x`, no `Valid` key); `refuse` (the auth
+  default 1>`, `reasontext=<ReasonText, default "Login refused">` and `reasonurl=<ReasonUrl, default
+  "https://example.invalid/">`; the scenario overrides all three, in that order, each ending `\r\n`; scenario `auth_valid_false_reason.ini`); `http500` (500, empty body); `no_valid` (200, body `Ticket=x`, no `Valid` key); `refuse` (the auth
   port is not listened on: the connect is refused; the other listeners start as usual); `hang` (the request is read,
   never answered, the connection kept open; when the client closes it the log says `closed by the client after N ms
   of the server's clock, unanswered`, N on the server's clock: real time under `--pace wall`); `redirect302` (302,
