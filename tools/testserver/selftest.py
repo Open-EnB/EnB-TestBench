@@ -422,6 +422,11 @@ def panel_checks(addr, port, cfg, pairs, log_path):
     check(status == 200 and 'panel rnw' in body, 'GET /panel/rnw on 127.0.0.1:<panel_port>: the page that names the panel')
     status, body = http('127.0.0.1', panel, '/panel/anything')
     check(status == 200 and 'panel anything' in body, 'any /panel/NAME is served, as on the auth port')
+    # a panel name that is another route's last segment is still a page, never that route's answer
+    for name in ('serverinfo', 'authlogin', 'touchsession.jsp'):
+        status, body = http('127.0.0.1', panel, f'/panel/{name}?lkey=session-key-value')
+        check(status == 200 and f'panel {name}' in body and 'Features=' not in body and 'Valid=' not in body and 'Success' not in body,
+              f'GET /panel/{name} on the panel listener: the panel page for "{name}", not that route\'s answer')
     for what, args in (('GET /AuthLogin', ('/AuthLogin?username=tester&password=secret-pw-value&serviceID=2184&version=2.5',)),
                        ('POST /AuthLogin', ('/AuthLogin', {'username': 'tester', 'password': 'secret-pw-value'})),
                        ('GET /ServerInfo', ('/ServerInfo',)),
@@ -446,6 +451,7 @@ def panel_checks(addr, port, cfg, pairs, log_path):
     check(any(' <- GET /AuthLogin' in l for l in mine) and answers.count('404') == 6 and
           all(a == '404' or a.startswith('200 panel ') for a in answers) and 'secret-pw-value' not in '\n'.join(log),
           'log: a refused request is "<- GET /AuthLogin" and "-> 404" on panel#N, no answer but 404 or a panel page, no secret')
+    check(any(' panel#' in l and l.endswith(' -> 200 panel serverinfo') for l in log), 'log: /panel/serverinfo is "200 panel serverinfo" on panel#N')
     check(not any('never-logged-value' in l for l in log), 'the panel page is logged by its path only, with no query')
 
 

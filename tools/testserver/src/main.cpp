@@ -856,6 +856,17 @@ private:
         return {};
     }
 
+    // A panel's page (GET <anything>/panel/NAME): the same fixed page on the auth port and on the panel listener
+    std::string panel_page(TextConnection &h, const std::string &path, const std::string &lower) {
+        const auto name = lower.substr(lower.rfind('/') + 1); // /panel/help: the route's last segment; the query is not logged
+        log_.message(h.name, "<-", "GET " + path);
+        log_.message(h.name, "->", "200 panel " + name);
+        const std::string page = "<html><head><title>EnB-TestBench panel " + name + "</title></head><body style=\"background:#123;"
+                                 "color:#eee;font:16px sans-serif\">EnB-TestBench test server: panel " + name + "</body></html>";
+        return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
+               std::to_string(page.size()) + "\r\nConnection: close\r\n\r\n" + page;
+    }
+
     std::string respond_http(TextConnection &h, const std::string &head, const std::string &body_in) {
         const auto line_end = head.find("\r\n");
         const std::string line = head.substr(0, line_end);
@@ -870,11 +881,12 @@ private:
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
         if (h.panel) { // the panel listener serves the pages and nothing else: no sign-in, no ServerInfo, no renewal
-            if (!(method == "GET" && lower.find("/panel/") != std::string::npos)) {
-                log_.message(h.name, "<-", method + " " + path);
-                log_.message(h.name, "->", "404");
-                return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            if (method == "GET" && lower.find("/panel/") != std::string::npos) {
+                return panel_page(h, path, lower); // answered here, never handed to the other routes (/panel/serverinfo is a page)
             }
+            log_.message(h.name, "<-", method + " " + path);
+            log_.message(h.name, "->", "404");
+            return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         }
         const bool auth_path = (method == "GET" && lower == "/authlogin") || (method == "POST" && lower.ends_with("/authlogin"));
         if (auth_path && scenario_.raw_auth_request) { // [Log] RawAuthRequest=1
@@ -992,13 +1004,7 @@ private:
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         }
         if (method == "GET" && scenario_.server_info_answered && lower.find("/panel/") != std::string::npos) { // a panel's page
-            const auto name = lower.substr(lower.rfind('/') + 1); // /panel/help: the route's last segment; the query is not logged
-            log_.message(h.name, "<-", "GET " + path);
-            log_.message(h.name, "->", "200 panel " + name);
-            const std::string page = "<html><head><title>EnB-TestBench panel " + name + "</title></head><body style=\"background:#123;"
-                                     "color:#eee;font:16px sans-serif\">EnB-TestBench test server: panel " + name + "</body></html>";
-            return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
-                   std::to_string(page.size()) + "\r\nConnection: close\r\n\r\n" + page;
+            return panel_page(h, path, lower);
         }
         if (method == "GET" && lower.size() >= 17 && lower.ends_with("/touchsession.jsp")) {
             log_.message(h.name, "<-", "GET " + path);

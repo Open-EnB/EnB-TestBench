@@ -244,7 +244,8 @@ the client's account login are two processes; the guard knows one), then `fn(rea
   panel route `http://@SERVER@/panel/rnw` is unreachable from the panel (found in G3's first real runs). A scenario that uses
   `@PANELHOST@` makes the server open a listener on 127.0.0.1 at an OS-picked port (`panel_port=` in the ready file), which
   serves the same `GET <anything>/panel/NAME` pages and **nothing else**: any other request (`/AuthLogin`, `/ServerInfo`,
-  the renewal) is `404`, no sign-in or ServerInfo is ever answered there. The connection is `panel#N` in the log (`panel#1
+  the renewal) is `404`, no sign-in or ServerInfo is ever answered there. A path under `/panel/` is always the page, whatever
+  its last segment (`GET /panel/serverinfo` is the page for "serverinfo", not the ServerInfo reply). The connection is `panel#N` in the log (`panel#1
   <- GET /panel/rnw`, `panel#1 -> 200 panel rnw`, `panel#2 <- GET /AuthLogin`, `panel#2 -> 404`), so a reader can tell it
   from `auth#N`; `wait-event antprox 'received GET /panel/rnw'` matches both. The client guard (section 3) does not apply to
   it: the page's reader is WebView2's network process, not the client, and it can only fetch these fixed pages. A scenario
