@@ -15,6 +15,7 @@ import tempfile
 import types
 import ctypes
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -811,6 +812,14 @@ class TestTestProfile(unittest.TestCase):
                                       host_before=host, host_after=host, **kw)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_the_check_reads_detnet_log_once(self):
+        # the evidence and the opens come from one read: a second read that failed must not turn into "not opened"
+        text = 'detnet: hooks installed\nnetwork.ini served from memory\n'
+        with mock.patch.object(readonly, '_lines', side_effect=AssertionError('detnet.log read twice')):
+            got = readonly.detnet_served('nowhere', (), True, text)
+        self.assertEqual(got['network.ini'], False)
+        self.assertIsNone(readonly.detnet_evidence('nowhere', text))
 
     def test_detnet_served_under_the_test_profile(self):
         tmp = tempfile.mkdtemp(prefix='ro-dn-')

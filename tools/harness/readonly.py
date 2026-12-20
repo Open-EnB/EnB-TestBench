@@ -1021,16 +1021,26 @@ def snapshot_ignore(exe_dir):
     return ['exe/' + AUTHLOGIN_REL.split('/', 1)[1]] if holds_authlogin(exe_dir) else []
 
 
-def detnet_evidence(out_dir):
-    """Why detnet.log cannot show that a file was not opened, or None when it can (the test profile's check, which
-    reads an absence). detnet.log must be readable, hold detnet.c's `detnet: hooks installed` line and not its
-    `the ini files are read as they are` line (the program lacks the file imports: opens go unseen)."""
+def read_detnet(out_dir):
+    """(text, why): detnet.log read once, or (None, why it could not be). The test profile's check reads it only
+    through this, so the evidence and the opens come from the same read."""
     p = os.path.join(out_dir, 'detnet.log')
     try:
         with open(p, encoding='utf-8', errors='replace') as f:
-            text = f.read()
+            return f.read(), None
     except OSError as e:
-        return f'detnet.log unreadable ({e.__class__.__name__})'
+        return None, f'detnet.log unreadable ({e.__class__.__name__})'
+
+
+def detnet_evidence(out_dir, text=None):
+    """Why detnet.log cannot show that a file was not opened, or None when it can (the test profile's check, which
+    reads an absence). detnet.log must be readable, hold detnet.c's `detnet: hooks installed` line and not its
+    `the ini files are read as they are` line (the program lacks the file imports: opens go unseen). text: the log
+    as read_detnet read it (read here when not given)."""
+    if text is None:
+        text, why = read_detnet(out_dir)
+        if why:
+            return why
     if not text.strip():
         return 'detnet.log empty'
     low = text.lower()
@@ -1041,7 +1051,7 @@ def detnet_evidence(out_dir):
     return None
 
 
-def detnet_served(out_dir, other_lines=(), test_profile=False):
+def detnet_served(out_dir, other_lines=(), test_profile=False, text=None):
     """{'network.ini', 'auth.ini': True when detnet.log shows it served from memory (contract C-PRC-11), None when it
     was never opened (no line of other_lines, the probe and event lines, names it: the client read no such file, as
     at an idle login page for auth.ini), False when it was opened but not served}. network.ini is read at every start:
@@ -1051,7 +1061,7 @@ def detnet_served(out_dir, other_lines=(), test_profile=False):
     detnet.log that names the file is evidence of an open, whatever it says (detnet.c prints the name only when it
     served the file from memory, or when it found no free slot and the real file is read), and so is a line of
     other_lines. That detnet.log is itself evidence is checked by detnet_evidence."""
-    dlines = _lines(os.path.join(out_dir, 'detnet.log'))
+    dlines = text.splitlines() if text is not None else _lines(os.path.join(out_dir, 'detnet.log'))
     got = {m.group(1).lower() + '.ini' for l in dlines if (m := _SERVED.search(l))}
     out = {}
     for n in ('network.ini', 'auth.ini'):
@@ -1095,11 +1105,13 @@ def check_run(out_dir, before, after, exe_dir, protected, user_root=None, ignore
         not_checked.append('no CreateFile probe line')
     if not os.path.exists(stderr):
         not_checked.append('client-stderr.txt missing')
+    dtext = None
     if test_profile:        # an absence is no evidence without a detnet.log that could have shown the open: fail closed
-        why = detnet_evidence(out_dir)
+        dtext, why = read_detnet(out_dir)       # read once: the evidence and the opens come from the same text
+        why = why or detnet_evidence(out_dir, dtext)
         if why:
             not_checked.append(f'test profile: no evidence that network.ini and auth.ini were not opened ({why})')
-    served = detnet_served(out_dir, events + probes, test_profile)
+    served = detnet_served(out_dir, events + probes, test_profile, dtext if dtext is not None else None)
     res = {
         'snapshot_entries': len(before or {}),
         'snapshot_diff': [f'{k} {w}' for k, w in snapshot_diff(before or {}, after or {}, ignore)],
