@@ -243,12 +243,18 @@ transitional client: put it in e2e's environment (a value already there is left 
 | `ts_lkey_hard` | `lkey_hard` | no sector change after the early one: the touch goes out by itself at 115 min | the same with `lkey_hard`, `--case hard` |
 | `ts_lkey_retry` | `lkey_retry` (`FailFirst=1`) | the 91 min touch is answered Failed; the group at 104.5 min (13 to 15 min after it: touchcheck requires the gap) sends nothing; the one at 107 min sends the retry (Success) | the same with `lkey_retry`, `--case retry` |
 | `ts_lkey_hard_retry` | `lkey_hard_retry` (`FailFirst=1`) | the 115 min touch is Failed; the group at 118 min sends nothing; the retry follows by itself at 130 min | the same with `lkey_hard_retry`, `--case hard_retry` |
-| `ts_panels_rnw`, `_support`, `_bug`, `_help`, `_credits` | `panels_mixed` | the panel's window opens from its trigger and closes with its close box; RNW asks the test server for `GET /panel/rnw`, the others ask for no page; shots `panels_NAME_open` / `_closed` (what the view says and where it sits are `panelrect.py`'s, below) | one session: `e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits`; retail's rectangles and shots: the same with `--retail --panels` (its `panels.jsonl`); then `panelrect.py check --require RNW,SUPPORT,BUG,HELP,CREDITS`, `content` and `relate` |
+| `ts_panels_rnw`, `_support`, `_bug`, `_help`, `_credits` | `panels_mixed` | the panel's window opens from its trigger and closes with its close box; RNW asks the test server for `GET /panel/rnw`, the others ask for no page; shots `panels_NAME_open` / `_closed` (what the view says and where it sits are `panelrect.py`'s, below) | one session: `e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits`; retail's rectangles and shots: the same with `--retail --panels` (its `panels.jsonl`); then `panelrect.py check`, `content` (both default to requiring the five) and `relate` |
 
 The renewal's clock: the test server's clock is the client's virtual clock under `--det` (`--pace gate`), and the server
 scenario's `[Clock] Marks=` makes it log `clock mark MS` at each figure, so the scenarios wait on virtual time by events and a
 real second is not a unit (`docs/test-server.md` section 4). The client counts the deadlines from its settings store's creation at
-start-up, so each fires a few virtual seconds after its figure. Every case brackets its figure (a group just before it that must send nothing, one just after that must send the touch), and the groups must END before the figure they stay under (about a minute of virtual time each: `/play 1` to `/stop`). `touchcheck.py`'s windows are frame-exact in principle and **provisional** until the first run: `--sector-slack-ms 30000` (a touch riding a sector change: the scenario queues its input 60 frames after the mark, then `alive 1`, a few keys and the hand-off, about 5 s), `--start-ms 20000` (a deadline counts from the settings store's creation at start-up) and `--poll-ms 1000` (a touch due by the clock goes out at the next poll, a frame); the first calibration run replaces them with what it shows. Idling costs real time: plain `virtual` paces to the wall clock
+start-up, so each fires a few virtual seconds after its figure. Every case brackets its figure (a group just before it that must send nothing, one just after that must send the touch), and the groups must END before the figure they stay under (about a minute of virtual time each: `/play 1` to `/stop`). `touchcheck.py`'s windows are frame-exact in principle and **provisional** until the first run: `--sector-slack-ms 30000` (a touch riding a sector change: the scenario queues its input 60 frames after the mark, then `alive 1`, a few keys and the hand-off, about 5 s), `--start-ms 20000` (a deadline counts from the settings store's creation at start-up) and `--poll-ms 1000` (a touch due by the clock goes out at the next poll, a frame); the first calibration run replaces them with what it shows.
+**The soft figures are bracketed only to about ±1–2 min today** (groups at 88.5 and 91 min for the 90 min deadline; 104.5 and 107 min
+around the retry's 15 min, about 13.5 min after the failure): a group is about a minute long and must end before its figure.
+`touchcheck.py` reads the marks from the log, prints "soft figures bracketed to -a/+b min, provisional until calibrated" (and "soft
+retry ...") on its verdict line, and `--max-bracket-min` (3) refuses a looser one. After the calibration run the groups move to about
+30 s either side: 89.5 and 90.5 min, and t1 + 14.5 and t1 + 15.5 min (about 105.6 and 106.6 min); that is an edit of the server
+scenario's `[Clock] Marks=` and of the scenario's `wait-event ... 'clock mark MS'` lines, not of code. Idling costs real time: plain `virtual` paces to the wall clock
 (90 to 132 minutes), `virtual-fast` does not (about 2.5 virtual minutes a real one on a movie-idle run, `docs/determinism-census.md`
 "One-shot workers"; the lkey check was never reached by a scenario before these), and `--det` leaves a `D3D8SHOT_CLOCK` already in
 the environment alone (`detswitches.turn_on`). A client that polls the renewal only in the game task does so inside the world,
@@ -260,14 +266,21 @@ has no use for that route (its URLs are compiled in); `--panels` is how retail's
 transitional client logs no rectangle (no browser engine call), so WB-02 is the pixels: `panelrect.py check --retail RUN --size
 1280x1024 RNW=OPEN.png,CLOSED.png ...` takes retail's rectangle from `panels.jsonl` and requires, for every panel of `--require` (the five), retail's own pair of shots
 (`--retail-shots`; without them or without a panel the verdict is NOT COMPARABLE, never a pass), that at least `--min-coverage`
-(0.9) of the rectangle differs between our open and closed shots of one scene, and that the box of what ours changed inside it,
-plus what ours changed outside it that retail did not (retail's own changes outside its rectangle are the game's window frame,
-the same in both), has each of its four edges within `--tolerance` (4) pixels of retail's rectangle; both figures are
-**provisional** until calibrated. `panelrect.py content` is WB-01's "what it says": no log or state field the harness reads
-carries the panel's text (the client writes its ServerInfo "ignored" lines to the debugger only), so BUG, HELP, the refused SUPPORT
-route ("This page is not available on this server.") and CREDITS (the local credits view) are compared with **stored reference
-crops** of retail's rectangle, `REFDIR/not_available_WxH.png` and `credits_WxH.png`, made by `panelrect.py crop` from a shot the
-owner has accepted; without them the verdict is NOT COMPARABLE (none are stored yet). No evidence of SUPPORT's refusal exists
+(0.9) of the rectangle differs between our open and closed shots, that in a band around the rectangle (`--frame-band`, default
+measured from how far retail's own changes reach beyond it: the window frame, the game's own and the same in both) what ours
+changed matches what retail changed, each pixel within `--tolerance` (4) of one of the other's in both directions (a shifted or
+missing frame fails; what ours changes beyond the band is out of place, what retail changes there is not compared), and that the
+box of ours' changes inside the rectangle plus its unmatched ones outside has each of its four edges within the tolerance of retail's
+rectangle. Coverage and edges assume the window leaves its browser box open to the scene behind it (the first run shows whether it
+does). All three figures are **provisional** until calibrated. `--require` defaults to the G3 set (RNW, SUPPORT, BUG, HELP, CREDITS);
+an explicit subset prints `NOT G3: subset` on the verdict line. `panelrect.py content` is WB-01's "what it says": no log or state field the harness reads
+carries the panel's text (the client writes its ServerInfo "ignored" lines to the debugger only), so BUG and HELP
+("This page is not available on this server."), the refused SUPPORT route (EnB-Next's route_blocked view: a different reason line
+under the headline, "This page is not on this machine, and the test profile allows only pages that are."), CREDITS (the local
+credits view) and RNW (the test server's fixed page at `/panel/rnw`) are compared with **stored reference crops** of retail's whole
+rectangle, so the reason line is in them and not only the headline: `REFDIR/not_available_WxH.png` (BUG, HELP),
+`route_blocked_WxH.png` (SUPPORT: a match on the generic crop fails it), `credits_WxH.png` and `rnw_page_WxH.png`, made by `panelrect.py crop` from a shot the owner has accepted, after checking in the full shot that the
+view sits where retail's does (a crop cannot show that); without them the verdict is NOT COMPARABLE (none are stored yet). No evidence of SUPPORT's refusal exists
 beyond that view and the server's log having no request for it: a log line a run keeps is EnB-Next's to add; `relate --rect NAME --same A=SHOT,B=SHOT` / `--differ ...` compare the panel pixels of two
 shots (no route against no route equal, against the credits view different). **Not covered:** PIT (its trigger is a starbase
 web terminal no scenario has a gadget for), panel passes (SSO), and a resolution other than the run's (`e2e.py` has no resolution

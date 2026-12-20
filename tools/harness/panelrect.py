@@ -9,27 +9,41 @@ its shots: the one with the panel open and the one after it closed, taken in one
         each panel's rectangle in retail's run (the first CreateBrowser of each name); exit 1 when one name was given
         two rectangles, 2 when there is none
 
-    python tools/harness/panelrect.py check --retail RETAIL_RUN --size WxH --require RNW,SUPPORT,BUG,HELP,CREDITS
+    python tools/harness/panelrect.py check --retail RETAIL_RUN --size WxH [--require NAMES] [--frame-band N]
             --retail-shots NAME=OPEN,CLOSED ... --ours NAME=OPEN,CLOSED ...
         WB-02. OPEN and CLOSED are the two shots of that panel (.bmp or .png), retail's and ours. The game's own window
-        frame is the same in both clients, so what retail changed OUTSIDE its rectangle is the frame; what ours changed
-        outside retail's rectangle and not in that set is ours drawing out of its place. Per panel:
+        frame is the same in both clients: what retail changed around its rectangle is the frame. Per panel:
           coverage     at least --min-coverage of retail's rectangle differs between our two shots (the view fills it)
-          edges        the box of ours' changes inside the rectangle plus those extra pixels has each of its four edges
-                       within --tolerance pixels of retail's rectangle itself (x, y, x + w - 1, y + h - 1)
-        Both are required for a G3 judgment, so retail's shots and rectangle are too: without them, or without a panel
-        of --require (the G3 set is the five that have a scenario; PIT's trigger is not covered), the verdict is
-        NOT COMPARABLE, never a pass. --min-coverage (0.9) and --tolerance (4) are PROVISIONAL: they are what a first
-        calibration run is to replace with what the views really fill.
+          outside      in a band around the rectangle (--frame-band pixels; default: how far retail's own changes reach
+                       beyond its rectangle, measured per panel: PROVISIONAL) what ours changed must match what retail
+                       changed there, both ways, each pixel within --tolerance pixels of one of the other's: a shifted
+                       window or frame fails, so does a frame ours lacks. What retail changed beyond the band is not
+                       compared; anything ours changed beyond it is out of place
+          edges        the box of ours' changes inside the rectangle, plus what ours changed outside it that retail's
+                       frame does not account for, has each of its four edges within --tolerance of retail's rectangle
+                       itself (x, y, x + w - 1, y + h - 1)
+        Coverage and edges assume the window leaves its browser box (the rectangle) open to the scene behind it, so that
+        an unfilled view shows as unchanged pixels there: the first run shows whether it does; if the window has a
+        backdrop inside the rectangle they are vacuous and the content crops (below) are the judge.
+        All are required for a G3 judgment, so retail's shots and rectangle are too: without them, or without a panel of
+        --require (default: the G3 set RNW,SUPPORT,BUG,HELP,CREDITS, the five that have a scenario; PIT's trigger is not
+        covered), the verdict is NOT COMPARABLE, never a pass. An explicit --require that leaves one out prints
+        `NOT G3: subset` on the verdict line. --min-coverage (0.9), --tolerance (4) and the measured band are PROVISIONAL:
+        a first calibration run replaces them with what the views really fill.
 
-    python tools/harness/panelrect.py content --retail RETAIL_RUN --size WxH --refs DIR --ours NAME=SHOT ...
-        WB-01, what the view says. A panel with no route (BUG, HELP) and the one whose route was refused (SUPPORT, a host
-        that is not loopback under the test profile) show "This page is not available on this server."; CREDITS with
-        no route shows the local credits view. The harness has no text of either: the client writes its ServerInfo
+    python tools/harness/panelrect.py content --retail RETAIL_RUN --size WxH --refs DIR [--require NAMES] --ours NAME=SHOT ...
+        WB-01, what the view says. A panel with no route (BUG, HELP) shows "This page is not available on this
+        server."; the one whose route was refused (SUPPORT, a host that is not loopback under the test profile) shows EnB-Next's
+        route_blocked view, another reason line under it ("This page is not on this machine, and the test profile allows only
+        pages that are."), so it has a reference of its own and a match on the generic one must not pass it; CREDITS with
+        no route shows the local credits view; RNW, routed to the test server, shows its fixed page (`GET /panel/rnw`: a
+        title and one line, the server's own). The harness has no text of any: the client writes its ServerInfo
         "ignored" lines to the debugger only (transitional/app/common/account_client.cpp: Log -> Vfs_Diagnostic), and the
         state log names no panel. So the view is compared with a STORED REFERENCE CROP of its rectangle,
-        DIR/not_available_WxH.png and DIR/credits_WxH.png (the crop of retail's rectangle, w x h, of a shot the owner
-        has looked at and accepted: make it with `crop`). Without the file: NOT COMPARABLE, with the name to store. At
+        DIR/not_available_WxH.png (BUG, HELP), DIR/route_blocked_WxH.png (SUPPORT), DIR/credits_WxH.png and
+        DIR/rnw_page_WxH.png (each the crop of retail's rectangle, w x h, WHOLE: the reason line under the headline is in it,
+        of a shot the owner has looked at and accepted: make it with `crop`; the owner also checks that the view sits
+        where retail's does in the full shot, a crop cannot show that). `--require` is as for check. Without the file: NOT COMPARABLE, with the name to store. At
         most --max-differ (0.0) of the crop's pixels may differ by more than --threshold. No evidence of the refusal
         itself exists beyond this view and the absence of a request at the test server (the scenario's expect-no): a
         client log line a run keeps is EnB-Next's to add.
@@ -61,7 +75,7 @@ sys.path.insert(0, HERE)
 PANELS = 'panels.jsonl'
 NAMES = ('RNW', 'SUPPORT', 'BUG', 'PIT', 'CREDITS', 'HELP', 'PRIVACY', 'HTMLDIALOG')
 G3_SET = ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')      # PIT: its trigger (a starbase web terminal) is not covered
-KINDS = {'BUG': 'not_available', 'HELP': 'not_available', 'SUPPORT': 'not_available', 'CREDITS': 'credits'}
+KINDS = {'BUG': 'not_available', 'HELP': 'not_available', 'SUPPORT': 'route_blocked', 'CREDITS': 'credits', 'RNW': 'rnw_page'}
 PROVISIONAL = 'thresholds provisional until calibrated on the first real run'
 
 
@@ -137,16 +151,101 @@ def box_of(pixels):
     return (min(min(xs) for xs in pixels.values()), ys[0], max(max(xs) for xs in pixels.values()), ys[-1])
 
 
-def own_pixels(ours, retail, rect):
-    """What ours changed inside retail's rectangle, and outside it what retail did not change (the game's frame)."""
-    rx, ry, rw, rh = rect
-    out = {}
-    for y, xs in ours.items():
-        inside_rows = ry <= y < ry + rh
-        keep = {x for x in xs if (inside_rows and rx <= x < rx + rw) or x not in retail.get(y, ())}
-        if keep:
-            out[y] = keep
+def intervals(xs):
+    """Sorted x values -> merged inclusive intervals [(a, b), ...]."""
+    out = []
+    for x in sorted(xs):
+        if out and x <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], x)
+        else:
+            out.append((x, x))
     return out
+
+
+def merge(iv):
+    out = []
+    for a, b in sorted(iv):
+        if out and a <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def clip(iv, lo, hi):
+    return [(max(a, lo), min(b, hi)) for a, b in iv if b >= lo and a <= hi]
+
+
+def minus(iv, cut):
+    """iv without cut (both merged, sorted)."""
+    out = []
+    for a, b in iv:
+        for c, d in cut:
+            if d < a or c > b:
+                continue
+            if c > a:
+                out.append((a, c - 1))
+            a = d + 1
+            if a > b:
+                break
+        if a <= b:
+            out.append((a, b))
+    return out
+
+
+def dilate(rows, tol, height):
+    """{y: intervals} grown by tol pixels in every direction (Chebyshev), clipped to the image's rows."""
+    out = {}
+    for y in range(height):
+        iv = []
+        for dy in range(-tol, tol + 1):
+            for a, b in rows.get(y + dy, ()):
+                iv.append((a - tol, b + tol))
+        if iv:
+            out[y] = merge(iv)
+    return out
+
+
+def count(rows):
+    return sum(b - a + 1 for iv in rows.values() for a, b in iv)
+
+
+def split(pixels, rect, band):
+    """{y: xs} -> (inside the rectangle, in the band around it, beyond the band), each {y: intervals}."""
+    rx, ry, rw, rh = rect
+    inside, around, far = {}, {}, {}
+    for y, xs in pixels.items():
+        iv = intervals(xs)
+        outer = iv
+        if ry <= y < ry + rh:
+            got = clip(iv, rx, rx + rw - 1)
+            if got:
+                inside[y] = got
+            outer = minus(iv, [(rx, rx + rw - 1)])
+        near = clip(outer, rx - band, rx + rw - 1 + band) if ry - band <= y < ry + rh + band else []
+        if near:
+            around[y] = near
+        rest = minus(outer, near)
+        if rest:
+            far[y] = rest
+    return inside, around, far
+
+
+def box_of_intervals(*groups):
+    """(x0, y0, x1, y1) of {y: intervals} groups together, or None."""
+    pts = [(y, iv[0][0], iv[-1][1]) for g in groups for y, iv in g.items() if iv]
+    if not pts:
+        return None
+    return (min(p[1] for p in pts), min(p[0] for p in pts), max(p[2] for p in pts), max(p[0] for p in pts))
+
+
+def measured_band(retail_changed, rect):
+    """How far retail's own changes reach beyond its rectangle (its frame's width), 0 when they stay inside it."""
+    box = box_of(retail_changed)
+    if box is None:
+        return 0
+    rx, ry, rw, rh = rect
+    return max(0, rx - box[0], ry - box[1], box[2] - (rx + rw - 1), box[3] - (ry + rh - 1))
 
 
 def coverage(img_a, img_b, rect, threshold=8):
@@ -200,9 +299,13 @@ def pairs_by_name(specs):
     return out
 
 
-def check(retail_run, size, ours, retail_shots, require=(), min_coverage=0.9, threshold=8, tolerance=4):
+def subset_note(require):
+    return '' if set(n.upper() for n in require) >= set(G3_SET) else '; NOT G3: subset'
+
+
+def check(retail_run, size, ours, retail_shots, require=None, min_coverage=0.9, threshold=8, tolerance=4, frame_band=None):
     """-> (lines, code): one line per panel and check, then the verdict. Without retail's rectangle and shots for a
-    panel, or a panel of `require`, NOT COMPARABLE."""
+    panel, or a panel of `require` (default the G3 set), NOT COMPARABLE."""
     lines, bad = [], 0
     rects, conflicts = retail_rects(retail_run)
     if not rects:
@@ -211,7 +314,7 @@ def check(retail_run, size, ours, retail_shots, require=(), min_coverage=0.9, th
         mine, theirs = pairs_by_name(ours), pairs_by_name(retail_shots)
     except ValueError as e:
         return [f'NOT COMPARABLE: {e}'], 2
-    wanted = [n.upper() for n in require]
+    wanted = [n.upper() for n in (G3_SET if require is None else require)]
     for n in wanted:
         if n not in mine:
             return [f'NOT COMPARABLE: --require {n}, and --ours has no shots of it'], 2
@@ -221,30 +324,46 @@ def check(retail_run, size, ours, retail_shots, require=(), min_coverage=0.9, th
         if name not in rects:
             return [f"NOT COMPARABLE: {name}: retail's run has no rectangle for it"], 2
         if name not in theirs:
-            return [f"NOT COMPARABLE: {name}: no --retail-shots for it (the edges are judged against retail's own frame)"], 2
+            return [f"NOT COMPARABLE: {name}: no --retail-shots for it (the frame is judged against retail's own)"], 2
     for c in conflicts:
         lines.append(f'FAIL retail gave one panel two rectangles: {c}')
         bad += 1
     try:
         for name, (o, c) in mine.items():
+            rect = rects[name]
             img_o, img_c = load(o, size), load(c, size)
-            share = coverage(img_o, img_c, rects[name], threshold)
+            share = coverage(img_o, img_c, rect, threshold)
             ok = share >= min_coverage
-            lines.append(f'{"ok  " if ok else "FAIL"} {name} coverage {share:.3f} of retail\'s {rects[name]} (at least {min_coverage:g})')
+            lines.append(f'{"ok  " if ok else "FAIL"} {name} coverage {share:.3f} of retail\'s {rect} (at least {min_coverage:g})')
             bad += not ok
+            ours_changed = changed_pixels(img_o, img_c, threshold)
             retail_changed = changed_pixels(load(theirs[name][0], size), load(theirs[name][1], size), threshold)
-            box = box_of(own_pixels(changed_pixels(img_o, img_c, threshold), retail_changed, rects[name]))
+            band = measured_band(retail_changed, rect) if frame_band is None else frame_band
+            o_in, o_around, o_far = split(ours_changed, rect, band)
+            _, r_around, _ = split(retail_changed, rect, band)
+            grown_retail, grown_ours = dilate(r_around, tolerance, size[1]), dilate(o_around, tolerance, size[1])
+            extra = {y: left for y, iv in o_around.items() for left in [minus(iv, grown_retail.get(y, []))] if left}
+            missing = {y: left for y, iv in r_around.items() for left in [minus(iv, grown_ours.get(y, []))] if left}
+            n_extra, n_missing, n_far = count(extra), count(missing), count(o_far)
+            ok = not (n_extra or n_missing or n_far)
+            how = "measured from retail's frame" if frame_band is None else 'given'
+            lines.append(f'{"ok  " if ok else "FAIL"} {name} outside the rectangle, in a band of {band} px ({how}, provisional): '
+                         f"ours has {n_extra} px that retail's frame does not, retail's has {n_missing} that ours does not "
+                         f'(each matched within {tolerance}), {n_far} px of ours lie beyond the band')
+            bad += not ok
+            box = box_of_intervals(o_in, extra, o_far)
             if box is None:
                 lines.append(f'FAIL {name} edges: ours changed nothing')
                 bad += 1
                 continue
-            ok, want = edges_within(box, rects[name], tolerance)
+            ok, want = edges_within(box, rect, tolerance)
             lines.append(f'{"ok  " if ok else "FAIL"} {name} edges: ours {box}, retail\'s rectangle {want} (each edge within {tolerance})')
             bad += not ok
     except (OSError, ValueError) as e:
         lines.append(f'NOT COMPARABLE: {e}')
         return lines, 2
-    lines.append(f'{"PASS" if not bad else "FAIL"}: {len(mine)} panel(s), {bad} check(s) failed ({PROVISIONAL})')
+    lines.append(f'{"PASS" if not bad else "FAIL"}: {len(mine)} panel(s), {bad} check(s) failed ({PROVISIONAL})'
+                 + (subset_note(wanted) if require is not None else ''))
     return lines, 1 if bad else 0
 
 
@@ -254,14 +373,19 @@ def crop(img, rect):
     return [img[3][r][x * 3:(x + w) * 3] for r in range(y, y + h)]
 
 
-def content(retail_run, size, refs, ours, threshold=8, max_differ=0.0):
-    """A panel's view against its stored reference crop: DIR/KIND_WxH.png, KIND not_available or credits."""
+def content(retail_run, size, refs, ours, threshold=8, max_differ=0.0, require=None):
+    """A panel's view against its stored reference crop: DIR/KIND_WxH.png, KIND not_available, route_blocked, credits or rnw_page."""
     rects, _ = retail_rects(retail_run)
     lines, bad = [], 0
     if not rects:
         return ["NOT COMPARABLE: no CreateBrowser in retail's panels.jsonl (run retail with --panels)"], 2
     if not ours:
         return ['NOTHING COMPARED: no --ours NAME=SHOT'], 2
+    wanted = [n.upper() for n in (G3_SET if require is None else require)]
+    given = {spec.split('=', 1)[0].upper() for spec in ours}
+    for n in wanted:
+        if n not in given:
+            return [f'NOT COMPARABLE: --require {n}, and --ours has no shot of it'], 2
     try:
         for spec in ours:
             m = re.fullmatch(r'([A-Za-z]+)=(.+)', spec)
@@ -288,7 +412,7 @@ def content(retail_run, size, refs, ours, threshold=8, max_differ=0.0):
             bad += not ok
     except (OSError, ValueError) as e:
         return lines + [f'NOT COMPARABLE: {e}'], 2
-    lines.append(f'{"PASS" if not bad else "FAIL"}: {bad} check(s) failed')
+    lines.append(f'{"PASS" if not bad else "FAIL"}: {bad} check(s) failed' + (subset_note(wanted) if require is not None else ''))
     return lines, 1 if bad else 0
 
 
@@ -327,7 +451,8 @@ def main(argv=None):
     c.add_argument('--min-coverage', type=float, default=0.9)
     c.add_argument('--threshold', type=int, default=8)
     c.add_argument('--tolerance', type=int, default=4)
-    c.add_argument('--require', default='', help='comma separated panel names that must be judged (the G3 set: %s)' % ','.join(G3_SET))
+    c.add_argument('--require', default=None, help='comma separated panel names that must be judged (default: the G3 set %s)' % ','.join(G3_SET))
+    c.add_argument('--frame-band', type=int, default=None, help='pixels around the rectangle where the frame is compared (default: measured from retail, provisional)')
     c.add_argument('--retail-shots', nargs='*', default=[], metavar='NAME=OPEN,CLOSED')
     c.add_argument('--ours', nargs='*', default=[], metavar='NAME=OPEN,CLOSED')
     k = sub.add_parser('content')
@@ -336,6 +461,7 @@ def main(argv=None):
     k.add_argument('--refs', required=True)
     k.add_argument('--threshold', type=int, default=8)
     k.add_argument('--max-differ', type=float, default=0.0)
+    k.add_argument('--require', default=None, help='comma separated panel names that must be judged (default: the G3 set)')
     k.add_argument('--ours', nargs='*', default=[], metavar='NAME=SHOT')
     p = sub.add_parser('crop')
     p.add_argument('shot')
@@ -380,10 +506,11 @@ def main(argv=None):
         print(f'panelrect: {ex}')
         return 2
     if a.cmd == 'check':
-        require = [n for n in a.require.split(',') if n]
-        lines, code = check(a.retail, size, a.ours, a.retail_shots, require, a.min_coverage, a.threshold, a.tolerance)
+        require = None if a.require is None else [n for n in a.require.split(',') if n]
+        lines, code = check(a.retail, size, a.ours, a.retail_shots, require, a.min_coverage, a.threshold, a.tolerance, a.frame_band)
     elif a.cmd == 'content':
-        lines, code = content(a.retail, size, a.refs, a.ours, a.threshold, a.max_differ)
+        require = None if a.require is None else [n for n in a.require.split(',') if n]
+        lines, code = content(a.retail, size, a.refs, a.ours, a.threshold, a.max_differ, require)
     else:
         lines, code = relate(a.retail, size, a.rect.upper(), a.same, a.differ, a.min_coverage, a.threshold)
     print('\n'.join(lines))

@@ -110,7 +110,7 @@ class ServerScenarioTest(unittest.TestCase):
             text = FilesTest.text(f'ts_lkey_{k}')
             for m in marks:
                 self.assertIn(f"'clock mark {m}'", text, k)
-            self.assertEqual(marks, [int(x) for x in touchcheck.CASES[k]['marks']], k)
+            self.assertEqual(len(marks), touchcheck.CASES[k]['marks'], k)
 
     def test_touch_pattern_matches_both_clients(self):
         touch = re.compile(r"received (GET|POST) \S*touchsession\.jsp")
@@ -206,7 +206,24 @@ class TouchcheckTest(unittest.TestCase):
 
     def test_marks_are_the_server_scenarios(self):
         for case, events in self.GOOD.items():
-            self.assertEqual([e[2] for e in events if e[0] == 'mark'], touchcheck.CASES[case]['marks'], case)
+            ini = [int(m) for l in ini_lines(f'lkey_{case}') if l.startswith('Marks=') for m in l[6:].split(',')]
+            self.assertEqual([e[2] for e in events if e[0] == 'mark'], ini, case)
+            self.assertEqual(len(ini), touchcheck.CASES[case]['marks'], case)
+
+    def test_the_brackets_are_reported_and_a_looser_one_refused(self):
+        for case in ('soft', 'retry'):
+            lines, code = judge([(e[0], int(e[1])) + tuple(e[2:]) for e in self.GOOD[case]], case)
+            self.assertEqual(code, 0, lines)
+            self.assertRegex(lines[-1], r'figures bracketed to -\d\.\d/\+\d\.\d min, provisional')
+        loose = [('mark', 80 * M, 4800000)] + [(e[0], int(e[1])) + tuple(e[2:]) for e in self.GOOD['soft'][1:]]
+        self.assertEqual(judge(loose, 'soft')[1], 1)
+        lines, code = judge([(e[0], int(e[1])) + tuple(e[2:]) for e in self.GOOD['soft']], 'soft', max_bracket_min=1.0)
+        self.assertEqual(code, 1, lines)        # -1.5 min is looser than 1
+        tight = [('mark', int(89.5 * M), 5370000), ('mark', int(90.5 * M), 5430000), ('touch', int(90.5 * M) + 4000, 'POST', 'Success'),
+                 ('mark', 117 * M, 7020000)]
+        lines, code = judge(tight, 'soft', max_bracket_min=1.0)
+        self.assertEqual(code, 0, lines)        # the calibrated figures: a scenario edit, no code
+        self.assertIn('-0.5/+0.5', lines[-1])
 
     def test_good_runs_pass_in_both_formats(self):
         for case, events in self.GOOD.items():
@@ -289,6 +306,9 @@ def put(rows, x, y, w, h, colour):
     return rows
 
 
+G3 = ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')
+
+
 class PanelrectTest(unittest.TestCase):
     W, H = 64, 48
     RECT = (10, 10, 30, 20)
@@ -341,75 +361,116 @@ class PanelrectTest(unittest.TestCase):
 
     def scene(self):
         closed = solid(self.W, self.H, (10, 10, 10))
-        frame = put(closed, 6, 6, 38, 28, (90, 90, 90))                 # the game's window, the same in both clients
+        # the game's window, the same in both clients; its browser box (the rectangle) is open to the scene behind it
+        frame = put(put(closed, 6, 6, 38, 28, (90, 90, 90)), 10, 10, 30, 20, (10, 10, 10))
         return closed, frame
 
     def test_check_passes_and_each_failure_is_caught(self):
         with tempfile.TemporaryDirectory() as d:
             self.panels(d)
             closed, frame = self.scene()
-            closed_p, frame_p = self.png(d, 'closed.png', closed), self.png(d, 'frame.png', frame)
-            retail_open = self.png(d, 'r_open.png', put(frame, 10, 10, 30, 20, (20, 40, 60)))
-            theirs = [f'{n}={retail_open},{closed_p}' for n in ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')]
-            # our open shot is the frame and the view; our closed shot is the frame's scene without the view
-            # (the window is open in both of ours: the pair differs only by the view), retail's pair includes the frame
-            ours_open = self.png(d, 'o_open.png', put(frame, 10, 10, 30, 20, (200, 200, 200)))
-            ours = [f'{n}={ours_open},{frame_p}' for n in ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')]
+            closed_p = self.png(d, 'closed.png', closed)
             size = (self.W, self.H)
-            ok = panelrect.check(d, size, ours, theirs, self.G3.split(','))
+            retail_open = self.png(d, 'r_open.png', put(frame, 10, 10, 30, 20, (20, 40, 60)))
+            theirs = [f'{n}={retail_open},{closed_p}' for n in G3]
+
+            def mine(rows, names=G3):
+                path = self.png(d, 'o.png', rows)
+                return [f'{n}={path},{closed_p}' for n in names]
+            view = put(frame, 10, 10, 30, 20, (200, 200, 200))
+            ok = panelrect.check(d, size, mine(view), theirs)                       # default --require: the G3 set
             self.assertEqual(ok[1], 0, ok[0])
             self.assertIn('provisional', ok[0][-1])
-            half = self.png(d, 'half.png', put(frame, 10, 10, 30, 10, (200, 200, 200)))
-            res = panelrect.check(d, size, [f'BUG={half},{frame_p}'], theirs)
+            self.assertNotIn('NOT G3', ok[0][-1])
+            self.assertTrue(any('band of 4 px (measured' in l for l in ok[0]), ok[0])
+            sub = panelrect.check(d, size, mine(view, ('BUG',)), theirs, ['BUG'])
+            self.assertEqual(sub[1], 0, sub[0])
+            self.assertTrue(sub[0][-1].endswith('NOT G3: subset'), sub[0])
+            self.assertNotIn('NOT G3', panelrect.check(d, size, mine(view), theirs, list(G3))[0][-1])
+            half = panelrect.check(d, size, mine(put(frame, 10, 10, 30, 10, (200, 200, 200)), ('BUG',)), theirs, ['BUG'])
+            self.assertEqual(half[1], 1, half[0])
+            self.assertTrue(any('coverage 0.5' in l and l.startswith('FAIL') for l in half[0]), half[0])
+            self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in half[0]), half[0])
+            wide = put(view, 0, 0, 64, 4, (200, 200, 200))                          # drawn beyond the band
+            res = panelrect.check(d, size, mine(wide, ('RNW',)), theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
-            self.assertTrue(any('coverage 0.5' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            self.assertTrue(any('outside' in l and l.startswith('FAIL') and '256 px of ours lie beyond' in l for l in res[0]), res[0])
             self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in res[0]), res[0])
-            wide = self.png(d, 'wide.png', put(put(frame, 10, 10, 30, 20, (200, 200, 200)), 0, 0, 64, 4, (200, 200, 200)))
-            res = panelrect.check(d, size, [f'RNW={wide},{frame_p}'], theirs)
+            moved = put(put(closed, 12, 6, 38, 28, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200))   # the frame six pixels right
+            res = panelrect.check(d, size, mine(moved, ('RNW',)), theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
-            self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in res[0]), res[0])
-            shifted = self.png(d, 'shift.png', put(frame, 16, 10, 30, 20, (200, 200, 200)))     # six pixels to the right
-            res = panelrect.check(d, size, [f'RNW={shifted},{frame_p}'], theirs)
+            self.assertTrue(any('outside' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            bare = put(closed, 10, 10, 30, 20, (200, 200, 200))                     # no frame at all
+            res = panelrect.check(d, size, mine(bare, ('RNW',)), theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
+            self.assertTrue(any('outside' in l and l.startswith('FAIL') and "retail's has" in l for l in res[0]), res[0])
+            shifted = put(frame, 16, 10, 30, 20, (200, 200, 200))                   # the view six pixels right
+            self.assertEqual(panelrect.check(d, size, mine(shifted, ('RNW',)), theirs, ['RNW'])[1], 1)
+            # retail changed something far from its window: with the band given it is not compared, measured it is the band
+            far = self.png(d, 'r_far.png', put(put(frame, 10, 10, 30, 20, (20, 40, 60)), 56, 40, 6, 6, (255, 0, 0)))
+            theirs_far = [f'RNW={far},{closed_p}']
+            self.assertEqual(panelrect.check(d, size, mine(view, ('RNW',)), theirs_far, ['RNW'], frame_band=4)[1], 0)
+            self.assertEqual(panelrect.check(d, size, mine(view, ('RNW',)), theirs_far, ['RNW'])[1], 1)
 
     def test_check_is_not_comparable_without_its_evidence(self):
         with tempfile.TemporaryDirectory() as d:
             self.panels(d, names=('RNW', 'BUG'))
             closed, frame = self.scene()
-            closed_p, frame_p = self.png(d, 'closed.png', closed), self.png(d, 'frame.png', frame)
+            closed_p = self.png(d, 'closed.png', closed)
             r_open = self.png(d, 'r_open.png', put(frame, 10, 10, 30, 20, (20, 40, 60)))
             o_open = self.png(d, 'o_open.png', put(frame, 10, 10, 30, 20, (200, 200, 200)))
             size = (self.W, self.H)
-            good = [f'RNW={o_open},{frame_p}']
-            self.assertEqual(panelrect.check(d, size, good, [f'RNW={r_open},{closed_p}'])[1], 0)
-            self.assertEqual(panelrect.check(d, size, good, [])[1], 2)                       # no retail shots: no judgment
-            self.assertEqual(panelrect.check(d, size, good, [f'RNW={r_open},{closed_p}'], ['RNW', 'BUG'])[1], 2)   # a panel missing
-            self.assertEqual(panelrect.check(d, size, [f'PIT={o_open},{frame_p}'], [f'PIT={r_open},{closed_p}'])[1], 2)  # no rectangle
-            self.assertEqual(panelrect.check(d, (32, 32), good, [f'RNW={r_open},{closed_p}'])[1], 2)                    # another size
-            self.assertEqual(panelrect.check(d, size, [], [])[1], 2)
-            self.assertEqual(panelrect.check(os.path.join(d, 'none'), size, good, [f'RNW={r_open},{closed_p}'])[1], 2)
+            good, retail = [f'RNW={o_open},{closed_p}'], [f'RNW={r_open},{closed_p}']
+            self.assertEqual(panelrect.check(d, size, good, retail, ['RNW'])[1], 0)
+            self.assertEqual(panelrect.check(d, size, good, retail)[1], 2)                 # the default is the G3 set: four missing
+            self.assertEqual(panelrect.check(d, size, good, [], ['RNW'])[1], 2)             # no retail shots: no judgment
+            self.assertEqual(panelrect.check(d, size, good, retail, ['RNW', 'BUG'])[1], 2)  # a required panel missing
+            self.assertEqual(panelrect.check(d, size, [f'PIT={o_open},{closed_p}'], [f'PIT={r_open},{closed_p}'], ['PIT'])[1], 2)  # no rectangle
+            self.assertEqual(panelrect.check(d, (32, 32), good, retail, ['RNW'])[1], 2)     # another size
+            self.assertEqual(panelrect.check(d, size, [], [], [])[1], 2)
+            self.assertEqual(panelrect.check(os.path.join(d, 'none'), size, good, retail, ['RNW'])[1], 2)
             self.assertEqual(panelrect.check(d, size, ['NOPE=a,b'], [])[1], 2)
 
     def test_content_needs_its_stored_reference(self):
         with tempfile.TemporaryDirectory() as d:
             self.panels(d)
             closed, frame = self.scene()
-            shot = put(frame, 10, 10, 30, 20, (200, 200, 200))
-            shot_p = self.png(d, 'shot.png', shot)
+            shot_p = self.png(d, 'shot.png', put(frame, 10, 10, 30, 20, (200, 200, 200)))
             size = (self.W, self.H)
             refs = os.path.join(d, 'refs')
             os.makedirs(refs)
-            res = panelrect.content(d, size, refs, [f'BUG={shot_p}'])
+            res = panelrect.content(d, size, refs, [f'BUG={shot_p}'], require=['BUG'])
             self.assertEqual(res[1], 2, res[0])
             self.assertIn('not_available_64x48.png', res[0][-1])
-            self.assertEqual(panelrect.main(['crop', shot_p, '--rect', '10,10,30,20', '--out', os.path.join(refs, 'not_available_64x48.png')]), 0)
-            res = panelrect.content(d, size, refs, [f'BUG={shot_p}', f'HELP={shot_p}', f'SUPPORT={shot_p}'])
+            for kind in ('not_available', 'credits', 'rnw_page'):
+                self.assertEqual(panelrect.main(['crop', shot_p, '--rect', '10,10,30,20', '--out', os.path.join(refs, f'{kind}_64x48.png')]), 0)
+                if kind == 'not_available':
+                    res = panelrect.content(d, size, refs, [f'BUG={shot_p}', f'HELP={shot_p}'], require=['BUG', 'HELP'])
+                    self.assertEqual(res[1], 0, res[0])
+                    self.assertTrue(res[0][-1].endswith('NOT G3: subset'), res[0])
+                    # SUPPORT's refused route is the route_blocked view: the generic crop is not its reference
+                    res = panelrect.content(d, size, refs, [f'SUPPORT={shot_p}'], require=['SUPPORT'])
+                    self.assertEqual(res[1], 2, res[0])
+                    self.assertIn('route_blocked_64x48.png', res[0][-1])
+                    self.assertEqual(panelrect.content(d, size, refs, [f'CREDITS={shot_p}'], require=['CREDITS'])[1], 2)   # not stored yet
+                    self.assertEqual(panelrect.content(d, size, refs, [f'RNW={shot_p}'], require=['RNW'])[1], 2)           # not stored yet
+            # the route_blocked view differs from the generic one in its reason line only: a match on the generic crop fails
+            reason = put(frame, 12, 22, 20, 3, (180, 180, 60))
+            blocked_p = self.png(d, 'blocked.png', put(put(frame, 10, 10, 30, 20, (200, 200, 200)), 12, 22, 20, 3, (180, 180, 60)))
+            self.assertEqual(panelrect.main(['crop', blocked_p, '--rect', '10,10,30,20', '--out', os.path.join(refs, 'route_blocked_64x48.png')]), 0)
+            self.assertEqual(panelrect.content(d, size, refs, [f'SUPPORT={blocked_p}'], require=['SUPPORT'])[1], 0)
+            res = panelrect.content(d, size, refs, [f'SUPPORT={shot_p}'], require=['SUPPORT'])          # the generic view: not a pass
+            self.assertEqual(res[1], 1, res[0])
+            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={blocked_p}'], require=['BUG'])[1], 1)   # and the other way round
+            allshots = [f'{n}={blocked_p if n == "SUPPORT" else shot_p}' for n in G3]
+            res = panelrect.content(d, size, refs, allshots)                           # default --require: the G3 set
             self.assertEqual(res[1], 0, res[0])
+            self.assertNotIn('NOT G3', res[0][-1])
+            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={shot_p}'])[1], 2)     # the default needs all five
             other = self.png(d, 'other.png', put(frame, 10, 10, 30, 20, (30, 90, 30)))
-            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={other}'])[1], 1)
-            self.assertEqual(panelrect.content(d, size, refs, [f'CREDITS={shot_p}'])[1], 2)       # credits_64x48.png not stored
-            self.assertEqual(panelrect.content(d, size, refs, [f'RNW={shot_p}'])[1], 2)           # no kind: a page, not a view
-            self.assertEqual(panelrect.content(d, size, refs, [])[1], 2)
+            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={other}'], require=['BUG'])[1], 1)
+            self.assertEqual(panelrect.content(d, size, refs, [f'PIT={shot_p}'], require=[])[1], 2)   # PIT: no kind
+            self.assertEqual(panelrect.content(d, size, refs, [], require=[])[1], 2)
             self.assertEqual(panelrect.main(['crop', shot_p, '--rect', '60,10,30,20', '--out', os.path.join(d, 'x.png')]), 2)
 
     def test_relate_same_differ_and_nothing(self):

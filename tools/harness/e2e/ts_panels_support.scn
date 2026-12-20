@@ -1,6 +1,6 @@
 name: WB-01 driven: the SUPPORT panel opens from its real trigger (Help tab -> Get Help -> billing (UIPopupBrowserClass 1 'SUPPORT')) and its close box closes it (refused)
 # test-plan WB-01 and WB-02, gate G3. EnB-Next's transitional client under its test profile, the panel service (EnB-Next
-# phase-3-b2-panel-service.md): panels_mixed.ini gives it a route that is not on loopback (Panel.SUPPORT=https://example.invalid/...): under the test profile that is an invalid value (C-NET-9 (a)), the panel is unavailable and nothing is requested.
+# phase-3-b2-panel-service.md): panels_mixed.ini gives it a route that is not on loopback (Panel.SUPPORT=https://example.invalid/...): under the test profile that is an invalid value (C-NET-9 (a)), the panel shows the route_blocked view (a reason line of its own under the headline) and nothing is requested.
 # Asserted here: the pop-up browser's window opens (its fc_jweb01.ini is loaded, as browser_*.scn asserts), the route's page is asked
 # for from the test server (testserver.log: `received GET /panel/NAME`, nothing else is) or no page is, the close box closes the
 # window, and the game takes input after. What the panel DRAWS is the shots', judged by tools/harness/panelrect.py (WB-02):
@@ -9,17 +9,21 @@ name: WB-01 driven: the SUPPORT panel opens from its real trigger (Help tab -> G
 # Run by the coordinator, the five scenarios in one session (the server scenario is one for all five):
 #   e2e.py --det --testserver panels_mixed --instance NAME run ts_panels_rnw ts_panels_support ts_panels_bug ts_panels_help ts_panels_credits
 #   e2e.py --retail --panels --testserver panels_mixed --instance RNAME run (the same names)     # retail's rectangles
-#   python tools/harness/panelrect.py check --retail RETAIL_RUN --size 1280x1024 --require RNW,SUPPORT,BUG,HELP,CREDITS
+#   python tools/harness/panelrect.py check --retail RETAIL_RUN --size 1280x1024 (default --require: the five)
 #       --retail-shots RNW=R_OPEN.png,R_CLOSED.png ... --ours RNW=OPEN.png,CLOSED.png ...     (WB-02: where; thresholds provisional)
-#   python tools/harness/panelrect.py content --retail RETAIL_RUN --size 1280x1024 --refs REFDIR --ours BUG=OPEN.png SUPPORT=... HELP=... CREDITS=...
-#       (WB-01: what it says: "This page is not available on this server." for BUG, HELP and the refused SUPPORT route, the
-#       local credits view for CREDITS; NOT COMPARABLE until the stored reference crops exist, REFDIR/not_available_1280x1024.png and
-#       credits_1280x1024.png, which the owner accepts: no client log or state field the harness reads carries the text, and
+#   python tools/harness/panelrect.py content --retail RETAIL_RUN --size 1280x1024 --refs REFDIR --ours RNW=OPEN.png BUG=... SUPPORT=... HELP=... CREDITS=...
+#       (WB-01: what it says: "This page is not available on this server." for BUG and HELP, the
+#       local credits view for CREDITS, the test server's fixed page for RNW, and for SUPPORT's refused
+#       route EnB-Next's route_blocked view ("This page is not on this machine, and the test profile allows only pages that are."
+#       under the headline: its crop covers the reason line too, and a match on the generic one fails it); NOT COMPARABLE until the
+#       stored reference crops exist, REFDIR/not_available_1280x1024.png (BUG, HELP), route_blocked_1280x1024.png (SUPPORT),
+#       credits_1280x1024.png and rnw_page_1280x1024.png, which the owner accepts after checking
+#       the view sits where retail's does: no client log or state field the harness reads carries the text, and
 #       SUPPORT's refusal has no log line a run keeps (the client writes it to the debugger only): the view and the server's
 #       lack of a request are all the evidence)
 #   python tools/harness/panelrect.py relate --retail RETAIL_RUN --size 1280x1024 --rect BUG --same BUG=BUG_OPEN.png,HELP=HELP_OPEN.png
-#       (no route shows one view: BUG against HELP; SUPPORT, whose route is refused, is the contract's reading of the same view,
-#       C-NET-9 (a); the B2 note's route_blocked view, with a Copy link, would differ: report it) --differ BUG=...,CREDITS=...
+#       (no route shows one view: BUG against HELP; SUPPORT's refused route shows EnB-Next's route_blocked view, whose reason line
+#       differs: --differ BUG=...,SUPPORT=...; and BUG against CREDITS) --differ BUG=...,CREDITS=...
 # One resolution a run (e2e has no resolution selector yet, RD-04): the rectangle "per resolution" is one such pair of runs each.
 timeout: 400
 include _login

@@ -17,6 +17,8 @@ name: AUTH-04 driven: the soft touch at 90 min rides a sector change: none at 88
 # then the judge, from the run folder (the schedule's times are the log's, the scenario cannot read them):
 #   python tools/testserver/touchcheck.py RUN_DIR --case soft
 # Retail: the same two commands with --retail (its touch is the GET; touchcheck reads either).
+# The marks are this scenario's and the server scenario's (the ini's [Clock] Marks, the wait-event lines below); touchcheck reads them
+# from the log, so moving a group is a scenario edit (touchcheck.py's docstring: after calibration to about 30 s either side).
 timeout: 9000
 include _login
 # a sector change group in the first minutes: no touch: /play 1 hands the client off to the recording's first sector (Leave_Sector), the recording

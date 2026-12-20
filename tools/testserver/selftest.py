@@ -387,15 +387,20 @@ def renewal_checks(addr, port, cfg, log_path):
           'FailFirst=2: the first two keyed touches (GET and POST share the count) answer Failed, the later ones Success')
     status, body = http(addr, port, '/renew/touch', {'lkey': ''})
     check(status == 200 and not body.startswith('Success'), 'an empty lkey is still Failed, and is not counted')
-    check(control(cfg, 'sync 999') == 't=999', 'sync 999: the clock is at 999')
-    check(control(cfg, 'sync 1000') == 't=1000', 'sync 1000')
-    check(control(cfg, 'sync 6000') == 't=6000', 'sync 6000 (past the second mark)')
-    check(control(cfg, 'sync 6000') == 't=6000', 'sync 6000 again')
+    # the server runs --pace wall here, so its clock may be past T by the host's own ms: at least T, never less
+    def synced(t):
+        return int(control(cfg, f'sync {t}').split('=')[1].split()[0])
+    check(synced(500) >= 500, 'sync 500: the clock is at 500 or a little more')
+    log_now = open(log_path, encoding='utf-8', errors='replace').read()
+    check('clock mark' not in log_now, 'no clock mark before the clock reaches the first (1000 ms)')
+    check(synced(1000) >= 1000, 'sync 1000')
+    check(synced(6000) >= 6000, 'sync 6000 (past the second mark)')
+    check(synced(6000) >= 6000, 'sync 6000 again')
     log = open(log_path, encoding='utf-8', errors='replace').read()
     marks = [l.split(' ', 2)[2] for l in log.replace('\r\n', '\n').split('\n') if 'clock mark' in l]
     check([m.split('clock mark ')[1] for m in marks] == ['1000', '5000'], 'each clock mark is logged once, in order, when reached')
     first = next(l for l in log.split('\n') if 'clock mark 1000' in l)
-    check(first.startswith('t=1000 '), 'the mark 1000 is logged at t=1000')
+    check(int(first.split()[0][2:]) >= 1000, 'the mark 1000 is logged at t=1000 or later')
     check('never-logged-value' not in log and 'GET /panel/help' in log and '200 panel help' in log,
           'the panel page is logged by its path only, with no query')
 
