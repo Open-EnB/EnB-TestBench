@@ -1,0 +1,27 @@
+# AUTH-01 probe: what retail shows when the sign-in's answer fails (the test server's failure answers,
+# tools/testserver/scenarios/auth_*.ini, docs/test-server.md section 4). Types the test account's name and password
+# on the login screen, presses login, waits for the client's reaction and takes one shot. One run per answer:
+#   python tools/harness/e2e.py --retail --testserver auth_<answer> --instance auth run auth_probe
+# with <answer> one of valid_false, valid_false_code, http500, no_valid, refuse, hang, redirect302.
+# No pass condition and no expected-fail: each answer fails differently, so the run only records (expected-fail
+# would be XPASS, a failed run, for an answer that ends cleanly). The text retail shows is in the run folder:
+# d3d8shot.log's 'MessageBoxA(...) from authlogin.dll' / 'MessageBoxW' / 'DialogBoxParamA' lines (the proxy answers
+# them IDOK and shows nothing, D69; patched in the exe and in authlogin.dll, d3d8shot.c Hook_Safety),
+# testserver.log's request and answer lines, and the shot (the login screen's own text, if any). A box raised by
+# authlogin.dll loaded after the proxy's Init is not caught: the log's 'safety: authlogin.dll' line says whether
+# it was found.
+name: AUTH-01 probe: the sign-in's failure answer, as retail shows it
+timeout: 240
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+# the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)
+click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+click gadget login.username
+text tester
+click gadget login.password
+text secret
+click gadget login.ok
+# the client's reaction (a box, a message on the screen, a retry, nothing: the hang answer) takes up to 60 s
+alive 60
+shot auth_probe
