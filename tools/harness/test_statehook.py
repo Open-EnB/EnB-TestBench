@@ -211,12 +211,19 @@ class Derive(unittest.TestCase):
 
 
     def test_clientrun_applies_the_hook_on_a_live_state_log(self):
-        # outside the virtual clock, a run with ENB_STATE_LOG still gets the retail hook's file (TB3's live state log)
-        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clientrun.py'), encoding='utf-8').read()
+        # outside the virtual clock, a run with ENB_STATE_LOG gets the hook's file (TB3's live state log); none without
+        import clientrun
+        with mock.patch.object(statehook, 'apply', return_value='state hook: on') as ap:
+            env = {'ENB_STATE_LOG': '1-100'}
+            self.assertEqual(clientrun.live_state_hook(env, 'x.exe'), 'state hook: on')
+            ap.assert_called_once_with(env, 'x.exe')
+            ap.reset_mock()
+            self.assertIsNone(clientrun.live_state_hook({}, 'x.exe'))
+            self.assertIsNone(clientrun.live_state_hook({'ENB_STATE_LOG': ''}, 'x.exe'))
+            ap.assert_not_called()
+        src = open(clientrun.__file__, encoding='utf-8').read()     # and the run calls it when the clock is not virtual
         i = src.index('self.det_switches = detswitches.apply(env, self.src_exe)')
-        tail = src[i:i + 800]
-        self.assertIn("elif env.get('ENB_STATE_LOG'):", tail)
-        self.assertIn('statehook.apply(env, self.src_exe)', tail)
+        self.assertIn('line = live_state_hook(env, self.src_exe)', src[i:i + 300])
 
 class Real(unittest.TestCase):
     """The derivation on this machine's retail and client-exact, when both are there."""
