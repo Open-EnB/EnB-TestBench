@@ -859,6 +859,10 @@ private:
     // A panel's page (GET <anything>/panel/NAME): the same fixed page on the auth port and on the panel listener
     std::string panel_page(TextConnection &h, const std::string &path, const std::string &lower) {
         const auto name = lower.substr(lower.rfind('/') + 1); // /panel/help: the route's last segment; the query is not logged
+        std::string safe; // the name as HTML text: a path's raw characters never become markup
+        for (const char c : name) {
+            safe += c == '&' ? "&amp;" : c == '<' ? "&lt;" : c == '>' ? "&gt;" : c == '"' ? "&quot;" : std::string(1, c);
+        }
         log_.message(h.name, "<-", "GET " + path);
         log_.message(h.name, "->", "200 panel " + name);
         // a static reference page (owner-accepted crops, panelrect content): no script, animation, time or external request,
@@ -868,16 +872,18 @@ private:
             bars += std::string("<td style=\"width:40px;height:24px;background:") + c + "\"></td>";
         }
         const std::string page =
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>EnB-TestBench panel " + name + "</title></head>"
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>EnB-TestBench panel " + safe + "</title></head>"
             "<body style=\"margin:12px;background:#123;color:#eee;font:16px Arial,sans-serif\">"
-            "<div style=\"font-size:20px;font-weight:bold\">EnB-TestBench test server: panel " + name + "</div>"
+            "<div style=\"font-size:20px;font-weight:bold\">EnB-TestBench test server: panel " + safe + "</div>"
             "<table style=\"border-collapse:collapse;margin:10px 0\"><tr>" + bars + "</tr></table>"
             "<div>"
             "<span style=\"display:inline-block;width:90px;height:40px;border:2px solid #eee;margin-right:8px\"></span>"
             "<span style=\"display:inline-block;width:90px;height:40px;border:2px solid #f58231;margin-right:8px\"></span>"
             "<span style=\"display:inline-block;width:90px;height:40px;border:2px solid #46f0f0\"></span></div>"
-            "<div style=\"margin:10px 0\"><input type=\"text\" value=\"EnB-TestBench\" readonly "
-            "style=\"font:16px Arial,sans-serif;width:200px\"> <a href=\"#\" style=\"color:#9cf\">a link</a></div>"
+            // a field and a link drawn as plain styled text: nothing focusable, selectable or hover-styled
+            "<div style=\"margin:10px 0\"><span style=\"display:inline-block;width:200px;padding:2px 4px;background:#fff;"
+            "color:#000;border:1px solid #888\">EnB-TestBench</span> <span style=\"color:#9cf;text-decoration:underline\">"
+            "a link</span></div>"
             "<div>0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz</div>"
             "</body></html>";
         return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
