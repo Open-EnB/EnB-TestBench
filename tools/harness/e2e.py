@@ -1457,6 +1457,12 @@ class Session:
         self.no_restore = not restore
         if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
             detswitches.turn_on(env)
+        # ENB_BACKBUFFER, ENB_GPU_ADAPTER (contract 1.8 C-HST-1, C-HST-6, C-PRC-8, TB-1): default ENB_BACKBUFFER to
+        # 1280x1024 for USER_ROOT_KINDS under --det (preserving caller values), pass through ENB_GPU_ADAPTER if set,
+        # and strip both for retail / client-exact.
+        for line in userroots.display_config(env, self.inst.window_tag, self.inst.retail, clientrun.USER_ROOT_KINDS,
+                                             det=bool(getattr(args, 'det', False)) or detswitches.virtual(env)):
+            self.note(line)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
         self.record = bool(getattr(args, 'record', False))
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end

@@ -614,6 +614,8 @@ class Inst:
         elif self.tag_given is not None:     # --tag "": none; an unknown exe keeps one set by hand
             env.pop('D3D8SHOT_TITLE_TAG', None)
         self.det_switches = None
+        import userroots
+        userroots.display_config(env, title, self.retail, USER_ROOT_KINDS, det=detswitches.virtual(env))
         if detswitches.virtual(env):
             # the virtual clock's wall time is UTC, but the client's CRT reads its time zone (__tzset) before
             # d3d8.dll and the layer load: without TZ, time() would run the host's bias ahead of ftime() and CORD's

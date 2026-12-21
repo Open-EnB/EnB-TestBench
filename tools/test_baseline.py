@@ -2734,6 +2734,55 @@ class VirtualClock(unittest.TestCase):
             rc, out = self._compare(a, run)
             self.assertEqual(rc, 0, out)
 
+    def test_stored_manifest_records_client_ini_when_present_and_omits_when_absent(self):
+        """TB-1 (contract 1.8 C-PRC-8): settings/client.ini from ENB_USER_ROOT is recorded under settings['client_ini']
+        with hash, bytes, text and parsed sections when present, and omitted cleanly when absent."""
+        a = self._run('ci', scenarios=(('_det_idle', {'frame_end': 600}),), frames=(30,), scheduled=(('login', 390),))
+        open(os.path.join(a, 'events.log'), 'w').close()
+        store = os.path.join(self.tmp.name, 'store-ci')
+        common = {'exe_sha256': '0' * 64, 'data': {}, 'registry': {}, 'machine': {}, 'proxy': {}, 'antprox': {},
+                  'enb': {}, 'server': {}, 'method': 'det', 'contract': {}, 'builds': {}}
+        res = baseline.read_json(os.path.join(a, 'result-_det_idle.json'))
+
+        # Absent: omitted from settings (preserving existing manifest compatibility)
+        self.assertIsNone(baseline.client_ini_settings(a))
+        dest_absent = baseline.store_run(store, 'retail-00000000', 'box', '_det_idle', a, res, 0,
+                                         common, {}, None, lambda s: None)
+        man_absent = baseline.read_json(os.path.join(dest_absent, 'manifest.json'))
+        self.assertNotIn('client_ini', man_absent['settings'])
+
+        # Present under RUN\user\settings\client.ini: recorded with sha256, bytes, text and parsed sections
+        ini_text = '[Display]\nWidth=1280\nHeight=1024\nWindowMode=windowed\n\n[Sound]\nVolume=100\n'
+        ini_path = os.path.join(a, 'user', 'settings', 'client.ini')
+        os.makedirs(os.path.dirname(ini_path), exist_ok=True)
+        with open(ini_path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(ini_text)
+        dest_present = baseline.store_run(store, 'next-transitional-00000000', 'box', '_det_idle', a, res, 1,
+                                          common, {}, None, lambda s: None)
+        man_present = baseline.read_json(os.path.join(dest_present, 'manifest.json'))
+        cini = man_present['settings']['client_ini']
+        self.assertEqual(cini['sha256'], baseline.sha256_file(ini_path))
+        self.assertEqual(cini['bytes'], os.path.getsize(ini_path))
+        self.assertEqual(cini['text'], ini_text)
+        self.assertEqual(cini['parsed'], {'Display': {'Width': '1280', 'Height': '1024', 'WindowMode': 'windowed'},
+                                          'Sound': {'Volume': '100'}})
+
+        # Explicit user_root argument overrides RUN\user and handles malformed INI gracefully
+        alt_root = os.path.join(self.tmp.name, 'alt-user')
+        alt_ini = os.path.join(alt_root, 'settings', 'client.ini')
+        os.makedirs(os.path.dirname(alt_ini), exist_ok=True)
+        with open(alt_ini, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('not a section header\n')
+        got_alt = baseline.client_ini_settings(a, user_root=alt_root)
+        self.assertEqual(got_alt['sha256'], baseline.sha256_file(alt_ini))
+        self.assertEqual(got_alt['text'], 'not a section header\n')
+        self.assertIsNone(got_alt['parsed'])
+
+        # Both manifests still compare cleanly
+        for run in (dest_absent, dest_present):
+            rc, out = self._compare(a, run)
+            self.assertEqual(rc, 0, out)
+
 
 class DetStore(unittest.TestCase):
     """A --det store: exact.json in place of noise.json; verify --run compares exactly or says NOT COMPARABLE."""

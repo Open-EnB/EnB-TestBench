@@ -851,6 +851,26 @@ class TestTestProfile(unittest.TestCase):
             self.assertIn('test profile', line)
             self.assertNotIn('served from memory', line.split('test profile')[1].split('|')[0])
 
+    def test_negative_load_event_naming_ini_fails(self):
+        """A binding (b) load: line in events.log naming network.ini or auth.ini also fails under test_profile=True."""
+        for name in ('network.ini', 'auth.ini'):
+            tmp = tempfile.mkdtemp(prefix='ro-tp-ev-')
+            try:
+                write(os.path.join(tmp, 'client-stderr.txt'), b'')
+                write(os.path.join(tmp, 'detnet.log'), self.HOOKS)
+                write(os.path.join(tmp, 'events.log'), f'   1.0 proxy   load: data:client\\ini\\{name} = ok\n'.encode())
+                write(os.path.join(tmp, 'd3d8shot.log'), b' 1 CreateFileA("x.mix", R, disposition 3) = ok\n')
+                write(os.path.join(tmp, 'outfiles.json'), json.dumps(
+                    {'instance_read': True, 'files': [], 'deleted': []}).encode())
+                snap = {'exe/client.exe': [1, 1, 'a']}
+                host = {'my_games': False, 'localappdata': False, 'virtualstore': {}}
+                res = readonly.check_run(tmp, snap, dict(snap), r'C:\i\release', [r'C:\i\release'],
+                                         host_before=host, host_after=host, test_profile=True)
+                self.assertFalse(res['pass'], name)
+                self.assertIs(res['detnet'][name], False)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
     def test_no_free_slot_names_the_real_file_read(self):
         """detnet.c's other line that names a file: the real one is read (no free slot): opened, so FAIL."""
         for name in ('network.ini', 'auth.ini'):

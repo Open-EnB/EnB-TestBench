@@ -384,6 +384,36 @@ class WindowTagTest(unittest.TestCase):
         self.assertIsNone(env_of(other))
         self.assertEqual(env_of(other, env={'D3D8SHOT_TITLE_TAG': 'by hand'}), 'by hand')
 
+    def test_use_proxy_display_env_defaults_and_strips_retail(self):
+        proxy = self.path('proxy', 'd3d8.dll')
+        _touch(proxy, b'PROXY')
+        exact = self.path('x', 'client-exact.exe')
+        trans = self.path('EnB-Next', 'build', 'transitional', 'enb_transitional_client.exe')
+        _touch(exact, b'MZ')
+        _touch(trans, b'MZ')
+
+        def run_proxy(exe, env, retail=False):
+            inst = self.cp.Inst('w3', exe=exe, retail=retail)
+            inst.dir = self.path('run3')
+            os.makedirs(inst.dir, exist_ok=True)
+            env = dict(env)
+            with mock.patch.object(self.cp, 'PROXY', proxy), \
+                 mock.patch.object(self.cp.detswitches, 'apply', return_value='det: stub'):
+                inst.use_proxy(env, self.tmp.name)
+            return env
+
+        # next-transitional under virtual clock gets ENB_BACKBUFFER=1280x1024 default, keeps caller override & adapter
+        e = run_proxy(trans, {'D3D8SHOT_CLOCK': 'virtual'})
+        self.assertEqual(e.get('ENB_BACKBUFFER'), '1280x1024')
+        self.assertNotIn('ENB_GPU_ADAPTER', e)
+        e2 = run_proxy(trans, {'D3D8SHOT_CLOCK': 'virtual', 'ENB_BACKBUFFER': '1024x768', 'ENB_GPU_ADAPTER': '1'})
+        self.assertEqual(e2.get('ENB_BACKBUFFER'), '1024x768')
+        self.assertEqual(e2.get('ENB_GPU_ADAPTER'), '1')
+        # client-exact / retail strips both and never defaults
+        e3 = run_proxy(exact, {'D3D8SHOT_CLOCK': 'virtual', 'ENB_BACKBUFFER': '1024x768', 'ENB_GPU_ADAPTER': '0'})
+        self.assertNotIn('ENB_BACKBUFFER', e3)
+        self.assertNotIn('ENB_GPU_ADAPTER', e3)
+
 
 if __name__ == '__main__':
     unittest.main()
