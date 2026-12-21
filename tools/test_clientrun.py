@@ -415,5 +415,99 @@ class WindowTagTest(unittest.TestCase):
         self.assertNotIn('ENB_GPU_ADAPTER', e3)
 
 
+class NativeBindingTest(unittest.TestCase):
+    """TB-3: clientrun.Inst.use_native() copies no proxy DLLs, cleans leftover proxies, skips detswitches, sets
+    native env keys, and refuses retail / client-exact."""
+
+    def setUp(self):
+        try:
+            import clientrun
+        except (ImportError, AttributeError, OSError):
+            self.skipTest('clientrun needs Windows')
+        self.cp = clientrun
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, 'ClientPOC')
+        self.rel = os.path.join(self.root, 'release')
+        self.data = os.path.join(self.root, 'Data')
+        os.makedirs(self.rel, exist_ok=True)
+        os.makedirs(self.data, exist_ok=True)
+        _touch(os.path.join(self.rel, 'Mss32.dll'), b'REAL_MSS32')
+        self.retail = os.path.join(self.tmp.name, 'retail', 'client.exe')
+        _touch(self.retail, b'MZ_RETAIL')
+        self.trans = os.path.join(self.tmp.name, 'EnB-Next', 'build', 'transitional', 'enb_transitional_client.exe')
+        _touch(self.trans, b'MZ_TRANS')
+        self.portable = os.path.join(self.tmp.name, 'EnB-Next', 'build', 'portable', 'Release', 'enb_client.exe')
+        _touch(self.portable, b'MZ_PORTABLE')
+        self.exact = os.path.join(self.tmp.name, 'EnB', 'build', 'programs', 'client-exact', 'client-exact.exe')
+        _touch(self.exact, b'MZ_EXACT')
+        self.audio_proxy = os.path.join(self.tmp.name, 'build', 'mss32log', 'mss32.dll')
+        _touch(self.audio_proxy, b'PROXY_MSS32')
+        for p in (
+            mock.patch.object(clientrun, 'CLIENT_DATA_ROOT', self.root),
+            mock.patch.object(clientrun, 'RELEASE', self.rel),
+            mock.patch.object(clientrun, 'RETAIL', self.retail),
+            mock.patch.object(clientrun, 'RETAIL_SHA', clientrun._sha256_file(self.retail)[:8]),
+            mock.patch.object(clientrun, 'AUDIO_PROXY', self.audio_proxy),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_use_native_copies_no_proxies_cleans_leftovers_and_sets_env(self):
+        inst = self.cp.Inst('nat1', exe=self.portable)
+        os.makedirs(inst.dir, exist_ok=True)
+        # Leftover proxies from a prior shim run must be cleaned / restored
+        _touch(os.path.join(inst.dir, 'd3d8.dll'), b'LEFTOVER_D3D8')
+        _touch(os.path.join(inst.dir, 'Mss32.dll'), b'PROXY_MSS32')
+        _touch(os.path.join(inst.dir, 'mss32r.dll'), b'REAL_MSS32')
+
+        out = os.path.join(self.tmp.name, 'out')
+        os.makedirs(out, exist_ok=True)
+        env = {'D3D8SHOT_CLOCK': 'virtual', 'D3D8SHOT_MSGPORT': '23456', 'D3D8SHOT_MSGWAIT': '30000',
+               'ENB_GPU_ADAPTER': '1'}
+        with mock.patch.object(self.cp.detswitches, 'apply') as spy_det, \
+             mock.patch.object(self.cp, 'live_state_hook') as spy_live:
+            ret = inst.use_native(env, out, input=True, tag=True)
+
+        self.assertIsNone(ret)
+        spy_det.assert_not_called()
+        spy_live.assert_not_called()
+        self.assertIsNone(inst.det_switches)
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'd3d8.dll')))
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'mss32r.dll')))
+        self.assertEqual(_read(os.path.join(inst.dir, 'Mss32.dll')), b'REAL_MSS32')
+        self.assertEqual(env['D3D8SHOT_DIR'], out)
+        self.assertEqual(env['TZ'], 'UTC0')
+        self.assertEqual(env['ENB_DATA_ROOT'], os.path.abspath(os.path.join(inst.base, 'Data')))
+        self.assertEqual(env['ENB_BACKBUFFER'], '1280x1024')
+        self.assertEqual(env['ENB_GPU_ADAPTER'], '1')
+        self.assertEqual(env['D3D8SHOT_INPUT'], '1')
+        self.assertEqual(env['D3D8SHOT_INPUT_TAG'], '1')
+        self.assertEqual(env['D3D8SHOT_DESKTOP'], 'off')
+        self.assertEqual(env['D3D8SHOT_TITLE_TAG'], 'next-portable')
+        # Never strips D3D8SHOT_MSGPORT / D3D8SHOT_MSGWAIT
+        self.assertEqual(env['D3D8SHOT_MSGPORT'], '23456')
+        self.assertEqual(env['D3D8SHOT_MSGWAIT'], '30000')
+
+    def test_use_native_restores_orphan_mss32_proxy_without_mss32r(self):
+        inst = self.cp.Inst('nat2', exe=self.trans)
+        os.makedirs(inst.dir, exist_ok=True)
+        _touch(os.path.join(inst.dir, 'Mss32.dll'), b'PROXY_MSS32')
+        env = {'ENB_DATA_ROOT': r'C:\custom\Data', 'ENB_BACKBUFFER': '800x600', 'TZ': 'PST8PDT'}
+        inst.use_native(env, self.tmp.name)
+        self.assertEqual(_read(os.path.join(inst.dir, 'Mss32.dll')), b'REAL_MSS32')
+        # Caller values respected
+        self.assertEqual(env['ENB_DATA_ROOT'], r'C:\custom\Data')
+        self.assertEqual(env['ENB_BACKBUFFER'], '800x600')
+        self.assertEqual(env['TZ'], 'PST8PDT')
+
+    def test_use_native_refused_for_retail_and_client_exact(self):
+        for kw in (dict(retail=True), dict(exe=self.exact), dict(exe=self.retail)):
+            inst = self.cp.Inst('natref', **kw)
+            os.makedirs(inst.dir, exist_ok=True)
+            with self.assertRaises(SystemExit):
+                inst.use_native({}, self.tmp.name)
+
+
 if __name__ == '__main__':
     unittest.main()

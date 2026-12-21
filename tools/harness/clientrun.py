@@ -640,6 +640,52 @@ class Inst:
             env['D3D8SHOT_CURSOR'] = 'off'
         return proxy
 
+    def use_native(self, env, out, input=False, tag=False):
+        """Native binding (contract 1.8 C-ACT-2, C-PRC-8, C-CLK-6, TB-3): copies NO proxy DLLs (d3d8.dll / mss32.dll),
+        removes any leftover proxy DLLs from the instance so -HARNESS and shim proxies are never mixed in one process,
+        and sets the native harness environment keys without detswitches.apply or live_state_hook. Refused for retail
+        and client-exact. Returns None (no proxy path to remove at close)."""
+        import userroots
+        if userroots._is_retail_kind(self.window_tag, self.retail) or runs_as_retail(self.src_exe):
+            raise SystemExit('clientrun: native binding refused for retail / client-exact (shim-only binaries)')
+        proxy = os.path.join(self.dir, 'd3d8.dll')
+        if os.path.exists(proxy):
+            if self.dir == RELEASE:
+                raise SystemExit(f'{proxy} exists in shared release folder: cannot run native binding beside d3d8.dll')
+            _remove_file(proxy)
+        mss32r = os.path.join(self.dir, 'mss32r.dll')
+        mss32 = os.path.join(self.dir, 'Mss32.dll')
+        src_mss = os.path.join(self.source, 'Mss32.dll')
+        if os.path.exists(mss32r):
+            if os.path.isfile(src_mss):
+                shutil.copy2(src_mss, mss32)
+                _remove_file(mss32r)
+            else:
+                os.replace(mss32r, mss32)
+        elif os.path.isfile(AUDIO_PROXY) and os.path.isfile(mss32) and _sha256_file(mss32) == _sha256_file(AUDIO_PROXY):
+            if os.path.isfile(src_mss):
+                shutil.copy2(src_mss, mss32)
+            else:
+                _remove_file(mss32)
+        env['D3D8SHOT_DIR'] = out
+        title = self.window_tag
+        if title:
+            env['D3D8SHOT_TITLE_TAG'] = title
+        elif self.tag_given is not None:
+            env.pop('D3D8SHOT_TITLE_TAG', None)
+        self.det_switches = None
+        env.setdefault('TZ', 'UTC0')
+        data_dir = (os.path.join(self.base, 'Data') if self.base
+                    else (self.data_root or os.path.join(os.path.dirname(self.source), 'Data')))
+        env.setdefault('ENB_DATA_ROOT', os.path.abspath(data_dir))
+        userroots.display_config(env, title, self.retail, USER_ROOT_KINDS, det=detswitches.virtual(env), native=True)
+        if input:
+            env['D3D8SHOT_INPUT'] = '1'
+            if tag:
+                env['D3D8SHOT_INPUT_TAG'] = '1'
+                env.setdefault('D3D8SHOT_DESKTOP', 'off')
+        return None
+
     def use_audio_log(self, env, log):
         """The mss32log proxy (test-plan C2, tools/harness/mss32log.c, built by audiolog.py build): the source's
         Mss32.dll copied beside the exe as mss32r.dll, the proxy over Mss32.dll, MSS32LOG_FILE=log (log None: the

@@ -53,13 +53,13 @@ def _is_retail_kind(kind, retail):
         isinstance(kind, str) and kind.startswith('retail-'))
 
 
-def display_config(env, kind, retail, kinds, det=False):
-    """Configures ENB_BACKBUFFER and ENB_GPU_ADAPTER in env (C-HST-1, C-HST-6, C-PRC-8, TB-1); returns notes for
+def display_config(env, kind, retail, kinds, det=False, native=False):
+    """Configures ENB_BACKBUFFER and ENB_GPU_ADAPTER in env (C-HST-1, C-HST-6, C-PRC-8, TB-1, TB-3); returns notes for
     e2e.log.
     - Retail / client-exact: never set; any inherited ENB_BACKBUFFER or ENB_GPU_ADAPTER is stripped (keeping retail's
       launch environment unchanged).
-    - USER_ROOT_KINDS under --det: defaults ENB_BACKBUFFER to 1280x1024 when not already set in env; preserves an
-      explicit caller value.
+    - Native binding, or USER_ROOT_KINDS under --det: defaults ENB_BACKBUFFER to 1280x1024 when not already set in env;
+      preserves an explicit caller value.
     - Non-retail launches: preserves ENB_BACKBUFFER and ENB_GPU_ADAPTER when set by the caller."""
     if _is_retail_kind(kind, retail):
         inherited = [v for v in DISPLAY_VARS if v in env]
@@ -71,24 +71,26 @@ def display_config(env, kind, retail, kinds, det=False):
     notes = []
     if BACKBUFFER in env:
         notes.append(f'display: {BACKBUFFER} from e2e\'s environment kept (window tag {kind or "none"})')
-    elif det and honours(kind, retail, kinds):
+    elif native or (det and honours(kind, retail, kinds)):
         env[BACKBUFFER] = DEFAULT_BACKBUFFER
-        notes.append(f'display: {BACKBUFFER}={DEFAULT_BACKBUFFER} (window tag {kind}: --det default)')
+        why = 'native default' if native else '--det default'
+        notes.append(f'display: {BACKBUFFER}={DEFAULT_BACKBUFFER} (window tag {kind or "none"}: {why})')
     if GPU_ADAPTER in env:
         notes.append(f'display: {GPU_ADAPTER} from e2e\'s environment kept (window tag {kind or "none"})')
     return notes
 
 
-def net_profile(env, kind, retail, kinds):
-    """Sets ENB_NET_PROFILE=test in env, the client's environment, for a client of a kind listed in kinds (never a
-    retail run, as for the roots); the lines to note in e2e.log. A value already in env is the caller's and is left
-    alone, whatever the kind; nothing is noted for a kind that does not take it."""
-    if not honours(kind, retail, kinds):
+def net_profile(env, kind, retail, kinds, native=False):
+    """Sets ENB_NET_PROFILE=test in env, the client's environment, for a client of a kind listed in kinds or under the
+    native binding (never a retail run, as for the roots); the lines to note in e2e.log. A value already in env is the
+    caller's and is left alone, whatever the kind; nothing is noted for a kind that does not take it."""
+    if not (honours(kind, retail, kinds) or (native and not _is_retail_kind(kind, retail))):
         return []
     if NET_PROFILE in env:
-        return [f'net profile: {NET_PROFILE} from e2e\'s environment kept (window tag {kind})']
+        return [f'net profile: {NET_PROFILE} from e2e\'s environment kept (window tag {kind or "none"})']
     env[NET_PROFILE] = NET_PROFILE_VALUE
-    return [f'net profile: {NET_PROFILE}={NET_PROFILE_VALUE} (window tag {kind}: a kind that takes the test profile)']
+    why = 'native binding' if native and not honours(kind, retail, kinds) else 'a kind that takes the test profile'
+    return [f'net profile: {NET_PROFILE}={NET_PROFILE_VALUE} (window tag {kind or "none"}: {why})']
 
 
 def forget(pointer):
@@ -111,11 +113,11 @@ def _carried(pointer):
     return None
 
 
-def apply(env, kind, retail, kinds, run_dir, creator_dir, restore, pointer, override=None):
+def apply(env, kind, retail, kinds, run_dir, creator_dir, restore, pointer, override=None, native=False):
     """Sets (or strips) the roots in env, the client's environment, for one launch; the lines to note in e2e.log.
     Only the values e2e sets are written into a line: an inherited variable is named, never its value."""
     inherited = [v for v in VARS if v in env]
-    if not honours(kind, retail, kinds):
+    if not (honours(kind, retail, kinds) or (native and not _is_retail_kind(kind, retail))):
         for v in inherited:
             del env[v]
         notes = [f'user roots: not set (window tag {kind or "none"}{", retail" if retail else ""}: not a kind that '
