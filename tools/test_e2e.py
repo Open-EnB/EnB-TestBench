@@ -1251,5 +1251,216 @@ class DefaultSetTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(e2e.SCN, '_auth_probe.scn')))
 
 
+class NativeBindingE2eTest(unittest.TestCase):
+    """TB-3: e2e.py --binding native|shim CLI flag, Session launch behaviour, manifest/result recording,
+    _det_idle_nomovie ENB_NO_MOVIE=1, and retail/client-exact refusal."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, 'ClientPOC')
+        self.rel = os.path.join(self.root, 'release')
+        self.data = os.path.join(self.root, 'Data')
+        os.makedirs(os.path.join(self.data, 'client', 'ini'), exist_ok=True)
+        os.makedirs(os.path.join(self.data, 'client', 'output'), exist_ok=True)
+        os.makedirs(self.rel, exist_ok=True)
+        with open(os.path.join(self.rel, 'Mss32.dll'), 'wb') as f:
+            f.write(b'REAL_MSS')
+        self.portable = os.path.join(self.tmp.name, 'EnB-Next', 'build', 'portable', 'Release', 'enb_client.exe')
+        os.makedirs(os.path.dirname(self.portable), exist_ok=True)
+        with open(self.portable, 'wb') as f:
+            f.write(b'MZ_PORTABLE')
+        self.trans = os.path.join(self.tmp.name, 'EnB-Next', 'build', 'transitional', 'enb_transitional_client.exe')
+        os.makedirs(os.path.dirname(self.trans), exist_ok=True)
+        with open(self.trans, 'wb') as f:
+            f.write(b'MZ_TRANS')
+        self.exact = os.path.join(self.tmp.name, 'EnB', 'build', 'programs', 'client-exact', 'client-exact.exe')
+        os.makedirs(os.path.dirname(self.exact), exist_ok=True)
+        with open(self.exact, 'wb') as f:
+            f.write(b'MZ_EXACT')
+        self.proxy = os.path.join(self.tmp.name, 'build', 'd3d8shot', 'd3d8.dll')
+        os.makedirs(os.path.dirname(self.proxy), exist_ok=True)
+        with open(self.proxy, 'wb') as f:
+            f.write(b'PROXY_D3D8')
+
+    def _run_session_capture(self, exe, binding='native', scenarios=None, det=True, audio=False,
+                             testserver='replay', messages=False):
+        import types
+        import clientrun
+        import framesched
+        captured = {}
+
+        class FakeProc:
+            pid = 9999
+            client = None
+            front = None
+            def poll(self):
+                return None
+
+        def fake_ts_start(inst, out, env, client_args, scenario, stderr=None, front=None):
+            captured['inst'] = inst
+            captured['out'] = out
+            captured['env'] = dict(env)
+            captured['client_args'] = list(client_args)
+            captured['scenario'] = scenario
+            return FakeProc(), 0, 0.0
+
+        fake_ts_mod = types.ModuleType('testserver_run')
+        fake_ts_mod.start = fake_ts_start
+
+        class FakeSpec:
+            class loader:
+                @staticmethod
+                def exec_module(mod):
+                    mod.start = fake_ts_start
+
+        out_root = os.path.join(self.tmp.name, 'e2e_out')
+        os.makedirs(out_root, exist_ok=True)
+        args = types.SimpleNamespace(
+            instance='tb3unit', exe=exe, retail=False, tag=None, read_only=False,
+            no_restore=False, det=det, audio=audio, record=False, messages=messages,
+            testserver=testserver, live=None, front=None, panels=False, panel_redirect=None,
+            camera_track=False, binding=binding,
+        )
+        scs = scenarios or [{'name': '_det_idle', 'messages': True, 'timeout': 60, 'frames': [30, 60]}]
+        clean_env = {k: v for k, v in os.environ.items()
+                     if not k.startswith(('D3D8SHOT_', 'ENB_', 'DETNET_', 'MSS32LOG_')) and k != 'TZ'}
+
+        orig_sched = framesched.Schedule
+        sched_calls = []
+        def spy_sched(*a, **kw):
+            sched_calls.append((a, kw))
+            return orig_sched(*a, **kw)
+
+        with mock.patch.dict(os.environ, clean_env, clear=True), \
+             mock.patch.object(e2e, 'OUT', out_root), \
+             mock.patch.object(clientrun, 'CLIENT_DATA_ROOT', self.root), \
+             mock.patch.object(clientrun, 'RELEASE', self.rel), \
+             mock.patch.object(clientrun, 'PROXY', self.proxy), \
+             mock.patch.object(clientrun.Inst, '_own_mutex', lambda self: None), \
+             mock.patch.object(clientrun.Inst, 'use_proxy', autospec=True,
+                               side_effect=clientrun.Inst.use_proxy) as spy_proxy, \
+             mock.patch.object(clientrun.Inst, 'use_native', autospec=True,
+                               side_effect=clientrun.Inst.use_native) as spy_native, \
+             mock.patch.object(clientrun.Inst, 'use_audio_log') as spy_audio, \
+             mock.patch.object(clientrun.detswitches, 'apply', return_value='det: stub') as spy_det, \
+             mock.patch.object(e2e.framesched, 'Schedule', side_effect=spy_sched), \
+             mock.patch('importlib.util.spec_from_file_location', return_value=FakeSpec()), \
+             mock.patch('importlib.util.module_from_spec', return_value=fake_ts_mod):
+            sess = e2e.Session(args, scs)
+            try:
+                captured['binding'] = sess.binding
+                captured['proxy'] = sess.proxy
+                captured['audio_proxy'] = sess.audio_proxy
+                captured['sched'] = sess.sched
+                captured['sched_calls'] = sched_calls
+                captured['spy_proxy'] = spy_proxy
+                captured['spy_native'] = spy_native
+                captured['spy_audio'] = spy_audio
+                captured['spy_det'] = spy_det
+                captured['d3d8_exists'] = os.path.exists(os.path.join(sess.inst.dir, 'd3d8.dll'))
+            finally:
+                sess.elog.close()
+                sess.ev.close()
+                sess.gate.close()
+                sess.camera.close()
+                if sess.sched:
+                    sess.sched.close()
+                if sess.proxy and os.path.exists(sess.proxy):
+                    os.remove(sess.proxy)
+                inst_dir = os.path.join(self.root, 'inst', 'tb3unit')
+                if os.path.exists(inst_dir):
+                    clientrun.remove_instance(inst_dir)
+        return captured
+
+    def test_native_session_launch_env_args_and_framemap(self):
+        c = self._run_session_capture(self.portable, binding='native', det=True, audio=True, testserver='replay')
+        self.assertEqual(c['binding'], 'native')
+        self.assertIsNone(c['proxy'])
+        self.assertFalse(c['audio_proxy'])
+        self.assertFalse(c['d3d8_exists'])
+        c['spy_native'].assert_called_once()
+        c['spy_proxy'].assert_not_called()
+        c['spy_audio'].assert_not_called()
+        c['spy_det'].assert_not_called()
+        # -HARNESS alongside -ENABLE_MESSAGES
+        self.assertIn('-HARNESS', c['client_args'])
+        self.assertIn('-ENABLE_MESSAGES', c['client_args'])
+        # file_backed=True Schedule -> <out>/framemap.bin
+        self.assertEqual(len(c['sched_calls']), 1)
+        self.assertTrue(c['sched_calls'][0][1].get('file_backed'))
+        env = c['env']
+        self.assertEqual(env['D3D8SHOT_FRAMEMAP'], os.path.abspath(os.path.join(c['out'], 'framemap.bin')))
+        self.assertEqual(env['TZ'], 'UTC0')
+        self.assertEqual(env['ENB_DATA_ROOT'], os.path.abspath(os.path.join(c['inst'].base, 'Data')))
+        self.assertEqual(env['ENB_USER_ROOT'], os.path.abspath(os.path.join(c['out'], 'user')))
+        self.assertEqual(env['ENB_TEMP_ROOT'], os.path.abspath(os.path.join(c['out'], 'temp')))
+        self.assertEqual(env['ENB_CREATOR_DIR'], os.path.abspath(os.path.join(c['out'], 'creator')))
+        self.assertEqual(env['ENB_BACKBUFFER'], '1280x1024')
+        self.assertEqual(env['ENB_NET_PROFILE'], 'test')
+        self.assertIn('D3D8SHOT_MSGPORT', env)
+        self.assertEqual(env['D3D8SHOT_MSGWAIT'], '30000')
+        # Standard v1 harness keys kept
+        for key in ('D3D8SHOT_CLOCK', 'D3D8SHOT_DIR', 'D3D8SHOT_STAMPS', 'D3D8SHOT_QUEUE', 'D3D8SHOT_FRAMEMAP',
+                    'D3D8SHOT_TRIGGER', 'D3D8SHOT_FRAMES', 'D3D8SHOT_MAX', 'D3D8SHOT_STABLE',
+                    'D3D8SHOT_INPUT', 'D3D8SHOT_INPUT_TAG', 'D3D8SHOT_DESKTOP', 'D3D8SHOT_TITLE_TAG'):
+            self.assertIn(key, env, key)
+        self.assertNotIn('ENB_NO_MOVIE', env)
+
+    def test_native_nomovie_scenario_sets_enb_no_movie(self):
+        scs = [{'name': '_det_idle_nomovie', 'messages': True, 'timeout': 120, 'frames': [30, 60]}]
+        c = self._run_session_capture(self.portable, binding='native', scenarios=scs)
+        self.assertEqual(c['env'].get('ENB_NO_MOVIE'), '1')
+        # Under shim, ENB_NO_MOVIE is NOT set
+        c_shim = self._run_session_capture(self.trans, binding='shim', scenarios=scs)
+        self.assertNotIn('ENB_NO_MOVIE', c_shim['env'])
+
+    def test_shim_session_unchanged(self):
+        c = self._run_session_capture(self.trans, binding='shim', det=True, audio=False, testserver='replay')
+        self.assertEqual(c['binding'], 'shim')
+        self.assertIsNotNone(c['proxy'])
+        self.assertTrue(c['d3d8_exists'])
+        c['spy_proxy'].assert_called_once()
+        c['spy_native'].assert_not_called()
+        c['spy_det'].assert_called_once()
+        self.assertNotIn('-HARNESS', c['client_args'])
+        self.assertIn('-ENABLE_MESSAGES', c['client_args'])
+        self.assertFalse(c['sched_calls'][0][1].get('file_backed'))
+
+    def test_main_refuses_native_for_retail_and_client_exact_and_records_manifest_binding(self):
+        import contextlib
+        import io
+        import json
+
+        for argv in (
+            ['--retail', '--instance', 'r1', '--binding', 'native', 'run', '_det_idle'],
+            ['--exe', self.exact, '--instance', 'e1', '--binding', 'native', 'run', '_det_idle'],
+            ['--binding', 'native', 'list'],
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = e2e.main(argv)
+            self.assertEqual(rc, 2, (argv, buf.getvalue()))
+            self.assertIn('--binding native', buf.getvalue())
+
+        # Manifest records 'binding' for both native and shim
+        for binding in ('native', 'shim'):
+            man = os.path.join(self.tmp.name, f'man-{binding}.json')
+            fake_res = [{'name': '_det_idle', 'passed': True, 'failure': None, 'expected_fail': None,
+                         'gen': [], 'gen_own': [], 'hand_own': [], 'human_dropped': 0, 'crash': [],
+                         'out': self.tmp.name, 'seconds': 1.0, 'window_tag': 'next-portable',
+                         'net_profile': 'test', 'binding': binding}]
+            buf = io.StringIO()
+            with mock.patch.object(e2e, 'run_all', return_value=fake_res), \
+                 contextlib.redirect_stdout(buf):
+                rc = e2e.main(['--exe', self.portable, '--binding', binding, '--keep',
+                               '--out', self.tmp.name, '--manifest', man, 'run', '_det_idle'])
+            self.assertEqual(rc, 0, buf.getvalue())
+            with open(man, encoding='utf-8') as f:
+                data = json.load(f)
+            self.assertEqual(data['binding'], binding)
+            self.assertEqual(data['scenarios'][0]['binding'], binding)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -92,13 +92,18 @@ def build_run_env(base_env):
     return env
 
 
-def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=(), front=None):
-    """Build the e2e.py command list for one run. front: e2e's --front value (detrun's --front with --experiment)."""
+def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=(), front=None,
+                  binding='shim'):
+    """Build the e2e.py command list for one run. front: e2e's --front value (detrun's --front with --experiment).
+    binding: 'shim' (default) or 'native' (forwarded to e2e.py for --ours runs only; retail runs are always 'shim')."""
     cmd = [sys.executable, E2E, '--instance', instance, '--det', '--audio', '--out', run_out]
     if kind == 'retail':
         cmd.append('--retail')
-    elif exe_path:
-        cmd.extend(['--exe', exe_path])
+    else:
+        if exe_path:
+            cmd.extend(['--exe', exe_path])
+        if binding == 'native':
+            cmd.extend(['--binding', 'native'])
     if testserver:
         cmd.extend(['--testserver', testserver])
     if front:
@@ -407,6 +412,9 @@ def parse_args(argv=None):
     ap.add_argument('--read-only', action='store_true',
                     help='e2e.py --read-only for every run (readonly.py, T4: the instance and its data copy denied to '
                          'writers; a client that honours the user roots, --testserver)')
+    ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
+                    help='harness-client binding for --ours runs: shim (default) or native (-HARNESS, no proxies; '
+                         'retail runs always use shim)')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
     args = ap.parse_args(raw)
@@ -438,6 +446,15 @@ def parse_args(argv=None):
             raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '
                              '--retail 0')
         args.extra_e2e.append('--read-only')
+    if args.binding == 'native':
+        if args.ours == 0:
+            raise SystemExit('detrun: --binding native refused with --ours 0 (retail runs are shim-only)')
+        import clientrun
+        import userroots
+        exe_path, _ = resolve_target('ours', exe=args.exe)
+        if clientrun.runs_as_retail(exe_path) or userroots._is_retail_kind(clientrun.window_tag(exe_path), False):
+            raise SystemExit(
+                f'detrun: --binding native refused for retail / client-exact ({exe_path} is a shim-only binary)')
     return args
 
 
@@ -448,14 +465,19 @@ def main(argv=None):
     lock_path = default_clientlock()
 
     builds = buildinfo.all_builds()
+    if args.retail == 0 and args.binding == 'native':
+        checked_builds = ({'testserver': builds['testserver']}
+                          if args.testserver and 'testserver' in builds else {})
+    else:
+        checked_builds = builds
     problems, exact, manifest = buildinfo.gate(
-        builds, args.reference, buildinfo.reference_manifests(args.reference) if args.reference else None)
+        checked_builds, args.reference, buildinfo.reference_manifests(args.reference) if args.reference else None)
     for key, ref in exact.items():
-        builds[key]['reference_exact'] = ref
+        checked_builds[key]['reference_exact'] = ref
     with open(os.path.join(out_dir, 'builds.json'), 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(dict(builds, contract=buildinfo.contract()), f, indent=1)
+        json.dump(dict(checked_builds, contract=buildinfo.contract()), f, indent=1)
     for key, ref in exact.items():
-        print(f'detrun: {key} {builds[key]["sha256"][:16]} reference-exact ({ref}, run {manifest}); its sources are not the tree\'s', flush=True)
+        print(f'detrun: {key} {checked_builds[key]["sha256"][:16]} reference-exact ({ref}, run {manifest}); its sources are not the tree\'s', flush=True)
     for why in problems:
         print(f'detrun: STALE BUILD: {why}', flush=True)
     if problems and not args.allow_stale:
@@ -472,6 +494,10 @@ def main(argv=None):
     barriers = {}
     for kind in ({k for _, k in runs}):
         exe_path, map_path = resolve_target(kind, exe=args.exe)
+        if kind == 'ours' and args.binding == 'native':
+            barriers[kind] = (exe_path, {}, False)
+            print(f'detrun: {kind} exe={exe_path} binding=native (no shim barriers)', flush=True)
+            continue
         b_env, cached = get_barrier_env(exe_path, map_path)
         barriers[kind] = (exe_path, b_env, cached)
         # the state hook's file too (statehook.py), before any run: parallel runs then all find it cached
@@ -503,6 +529,7 @@ def main(argv=None):
             args.scenarios, kind, run_out, run_instance(args.instance or default_instance(out_dir), label, args.parallel),
             exe_path=exe_path if kind == 'ours' else None,
             testserver=args.testserver, extra_args=args.extra_e2e, front=args.front,
+            binding=args.binding,
         )
         cmd = wrap_with_lock(e2e_cmd, f'detrun-{label}', lock_path if use_lock else None, wait_min=args.wait,
                              slot=args.parallel > 1)

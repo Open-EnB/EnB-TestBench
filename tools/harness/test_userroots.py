@@ -329,6 +329,30 @@ class DisplayConfigTest(unittest.TestCase):
             userroots.display_config(env2, kind, False, KINDS, det=True)
             self.assertEqual(env2, {'ENB_BACKBUFFER': '1280x720', 'ENB_GPU_ADAPTER': '0'})
 
+    def test_native_binding_sets_roots_display_and_net_profile_for_non_retail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for kind in ('next-portable', 'next-transitional', None):
+                out = os.path.join(tmp, f'run-{kind}')
+                creator = os.path.join(out, 'creator')
+                os.makedirs(creator, exist_ok=True)
+                env = {'D3D8SHOT_CREATOR_DIR': creator}
+                userroots.apply(env, kind, False, KINDS, out, creator, True, None, native=True)
+                self.assertEqual(env['ENB_USER_ROOT'], os.path.abspath(os.path.join(out, 'user')))
+                self.assertEqual(env['ENB_TEMP_ROOT'], os.path.abspath(os.path.join(out, 'temp')))
+                self.assertEqual(env['ENB_CREATOR_DIR'], os.path.abspath(creator))
+                userroots.display_config(env, kind, False, KINDS, det=False, native=True)
+                self.assertEqual(env['ENB_BACKBUFFER'], '1280x1024')
+                userroots.net_profile(env, kind, False, clientrun.NET_PROFILE_KINDS, native=True)
+                self.assertEqual(env['ENB_NET_PROFILE'], 'test')
+            # Retail and client-exact still stripped/refused even if native=True
+            for kind, retail in (('retail-net7', True), ('client-exact', True), ('client-exact', False)):
+                env = dict(INHERITED, ENB_BACKBUFFER='1024x768', ENB_GPU_ADAPTER='0')
+                userroots.apply(env, kind, retail, KINDS, tmp, tmp, True, None, native=True)
+                userroots.display_config(env, kind, retail, KINDS, det=True, native=True)
+                userroots.net_profile(env, kind, retail, clientrun.NET_PROFILE_KINDS, native=True)
+                for v in userroots.VARS + userroots.DISPLAY_VARS + (userroots.NET_PROFILE,):
+                    self.assertNotIn(v, env, (kind, retail, v))
+
 
 class ExitReportTest(unittest.TestCase):
     LINE = r'enb: user folder setup failed: C:\x\a-file\user: 183 Cannot create a file when that file already exists.'

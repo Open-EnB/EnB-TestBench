@@ -1377,6 +1377,7 @@ class Session:
                 self.out = f'{base}-{n}'
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
         self.retail = bool(getattr(args, 'retail', False))
+        self.binding = getattr(args, 'binding', 'shim') or 'shim'
         # --read-only (readonly.py, T4): the instance's junctions lead to its own data copy, denied with it
         self.read_only = bool(getattr(args, 'read_only', False))
         self.ro_entry = None
@@ -1389,6 +1390,10 @@ class Session:
             data_root = readonly.data_copy(args.instance)
         self.inst = clientrun.Inst(args.instance, args.exe, self.retail, tag=getattr(args, 'tag', None),
                                    data_root=data_root)
+        if self.binding == 'native' and (userroots._is_retail_kind(self.inst.window_tag, self.inst.retail)
+                                         or clientrun.runs_as_retail(self.inst.src_exe)):
+            self.elog.close()
+            raise SystemExit('e2e: --binding native refused for retail / client-exact (shim-only binaries)')
         if self.read_only:
             why = readonly.refusal(self.inst, args)
             if why:
@@ -1440,33 +1445,41 @@ class Session:
         env = dict(os.environ)
         env['D3D8SHOT_CREATOR_DIR'] = self.creator_dir
         # ENB_USER_ROOT, ENB_TEMP_ROOT, ENB_CREATOR_DIR (contract 1.4 C-PRC-8, section 3): set for a kind that
-        # honours them (clientrun.USER_ROOT_KINDS, by the window tag this launch gives), never passed to any other
+        # honours them (clientrun.USER_ROOT_KINDS, by the window tag this launch gives) or under --binding native,
+        # never passed to retail or client-exact
         env.pop(userroots.OVERRIDE, None)
         for line in userroots.apply(env, self.inst.window_tag, self.inst.retail, clientrun.USER_ROOT_KINDS, self.out,
                                     self.creator_dir, restore, self.roots_pointer,
-                                    os.environ.get(userroots.OVERRIDE) or None):
+                                    os.environ.get(userroots.OVERRIDE) or None,
+                                    native=(self.binding == 'native')):
             self.note(line)
         # ENB_NET_PROFILE=test (contract C-NET-9, section 3): set for a kind that takes the test profile
-        # (clientrun.NET_PROFILE_KINDS: EnB-Next's transitional client), by the same window tag; a value the caller
-        # set is left alone. The effective value goes into result-*.json and the --manifest ('net_profile')
-        for line in userroots.net_profile(env, self.inst.window_tag, self.inst.retail, clientrun.NET_PROFILE_KINDS):
+        # (clientrun.NET_PROFILE_KINDS: EnB-Next's transitional client), or under --binding native with --testserver;
+        # a value the caller set is left alone. The effective value goes into result-*.json and the --manifest ('net_profile')
+        native_net = self.binding == 'native' and bool(getattr(args, 'testserver', None))
+        for line in userroots.net_profile(env, self.inst.window_tag, self.inst.retail, clientrun.NET_PROFILE_KINDS,
+                                          native=native_net):
             self.note(line)
         self.net_profile = env.get(userroots.NET_PROFILE)       # the read-only run's check (readonly.check_run)
         # the roots this launch set (only the harness's own values), for the output-files record at close (C4)
         self.user_roots = (env.get('ENB_USER_ROOT'), env.get('ENB_TEMP_ROOT'))
         self.no_restore = not restore
-        if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches
+        if getattr(args, 'det', False):     # --det: the clock layer; use_proxy adds the exe's switches (shim only)
             detswitches.turn_on(env)
-        # ENB_BACKBUFFER, ENB_GPU_ADAPTER (contract 1.8 C-HST-1, C-HST-6, C-PRC-8, TB-1): default ENB_BACKBUFFER to
-        # 1280x1024 for USER_ROOT_KINDS under --det (preserving caller values), pass through ENB_GPU_ADAPTER if set,
-        # and strip both for retail / client-exact.
+        # ENB_BACKBUFFER, ENB_GPU_ADAPTER (contract 1.8 C-HST-1, C-HST-6, C-PRC-8, TB-1, TB-3): default ENB_BACKBUFFER to
+        # 1280x1024 for native or USER_ROOT_KINDS under --det (preserving caller values), pass through ENB_GPU_ADAPTER
+        # if set, and strip both for retail / client-exact.
         for line in userroots.display_config(env, self.inst.window_tag, self.inst.retail, clientrun.USER_ROOT_KINDS,
-                                             det=bool(getattr(args, 'det', False)) or detswitches.virtual(env)):
+                                             det=bool(getattr(args, 'det', False)) or detswitches.virtual(env),
+                                             native=(self.binding == 'native')):
             self.note(line)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
         self.record = bool(getattr(args, 'record', False))
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
-        self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
+        if self.binding == 'native':
+            self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
+        else:
+            self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
         self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
         self.window_tag = env.get('D3D8SHOT_TITLE_TAG') or None      # the title bar's build tag (clientrun.window_tag)
         if self.inst.det_switches:
@@ -1474,8 +1487,13 @@ class Session:
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
         self.audio = bool(getattr(args, 'audio', False)) or os.environ.get('ENB_E2E_AUDIO') == '1'
         import clientrun
-        self.audio_proxy, why = audio_proxy_wanted(self.audio, self.clock_virtual, self.inst.name,
-                                                   clientrun.AUDIO_PROXY)
+        if self.binding == 'native':
+            self.audio_proxy, why = False, None
+            if self.audio:
+                env['MSS32LOG_FILE'] = os.path.join(self.out, 'audio.jsonl')
+        else:
+            self.audio_proxy, why = audio_proxy_wanted(self.audio, self.clock_virtual, self.inst.name,
+                                                       clientrun.AUDIO_PROXY)
         if why:
             self.note(why)
         if self.audio_proxy:
@@ -1484,8 +1502,12 @@ class Session:
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
         if framesched.wanted(env) and not self.record:
-            self.sched = framesched.Schedule(self.out, env)
+            self.sched = framesched.Schedule(self.out, env, file_backed=(self.binding == 'native'))
             env.update(self.sched.env())
+        # T-CORE-0 (_det_idle_nomovie): skip the start-up movie natively under --binding native (C-ACT-2, section 14)
+        if self.binding == 'native' and any(sc['name'] == '_det_idle_nomovie' for sc in scs):
+            env.setdefault('ENB_NO_MOVIE', '1')
+            self.note(f'native: ENB_NO_MOVIE={env["ENB_NO_MOVIE"]} (T-CORE-0 _det_idle_nomovie)')
         self.shot_frames = {}           # shot NAME -> the newest frame before its step (expect-ink reads a newer one)
         # under the virtual clock the logs' ticks are virtual: a result bounds its scenario in frames (baseline.py)
         self.virtual = env.get('D3D8SHOT_CLOCK') in ('virtual', 'virtual-fast')
@@ -1525,8 +1547,8 @@ class Session:
         if self.audio:                  # the 'audio' source: named sounds' open / start / stop / end / close
             files['audio'] = os.path.join(self.out, 'audio.jsonl')
         self.note(f'session of {len(scs)}: {", ".join(sc["name"] for sc in scs)}; exe {self.inst.src_exe}, '
-                  f'instance {self.inst.name}, out {self.out}')
-        client_args = ['-ENABLE_MESSAGES'] if self.messages else []
+                  f'instance {self.inst.name}, binding {self.binding}, out {self.out}')
+        client_args = (['-HARNESS'] if self.binding == 'native' else []) + (['-ENABLE_MESSAGES'] if self.messages else [])
         if self.messages:
             self.note(f'message port {clientrun.message_port(env, self.out)} (msgport.txt: the client\'s)')
         if self.read_only:
@@ -2546,7 +2568,8 @@ class Session:
                    'out': self.out, 'seconds': round(ev.now() - t_start, 1),
                    'tick_start': tick_start, 'tick_input': tick_input, 'tick_end': gettickcount(),
                    'login_failed': fail is not None and first and not reached_own, 'window_tag': self.window_tag,
-                   'net_profile': getattr(self, 'net_profile', None)}
+                   'net_profile': getattr(self, 'net_profile', None),
+                   'binding': getattr(self, 'binding', 'shim')}
             if self.virtual:
                 res['clock'] = 'virtual'
                 if self.sched:
@@ -2714,7 +2737,7 @@ class Session:
         # the client's last camera publication, as the camera.txt the runs keep (baseline.py LOGS)
         self.camera.save(os.path.join(self.out, 'camera.txt'))
         self.camera.close()
-        while os.path.exists(self.proxy):
+        while self.proxy and os.path.exists(self.proxy):
             try:
                 os.remove(self.proxy)
             except PermissionError:
@@ -4099,6 +4122,9 @@ def main(argv=None):
     ap.add_argument('--panel-redirect', nargs=3, action='append', metavar=('MATCH', 'STATUS', 'LOCATION'),
                     help='--panels: the first request whose URL contains MATCH answered STATUS with Location: '
                          'LOCATION (repeatable)')
+    ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
+                    help='harness-client binding: shim (d3d8.dll/mss32.dll proxies, default) or native (-HARNESS, '
+                         'no proxy DLLs, file-backed framemap; contract 1.8 TB-3)')
     ap.add_argument('--camera-track', action='store_true',
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
@@ -4125,6 +4151,9 @@ def main(argv=None):
         return 2
     if args.read_only and args.retail:
         print('e2e: --read-only refused for retail: it writes in place by design (C-PRC-8)')
+        return 2
+    if args.binding == 'native' and args.command != 'run':
+        print('e2e: --binding native is for run')
         return 2
     if args.record:
         if args.retail and args.instance == 'e2e':
@@ -4174,6 +4203,12 @@ def main(argv=None):
     if os.path.basename(args.exe or '').lower() == 'client-exact.exe':
         args.retail = True                  # the exact image runs as retail is (D326)
     sys.path.insert(0, HERE)
+    if args.binding == 'native':
+        import clientrun
+        if args.retail or clientrun.runs_as_retail(args.exe) or userroots._is_retail_kind(
+                clientrun.window_tag(args.exe), args.retail):
+            print('e2e: --binding native refused for retail / client-exact (shim-only binaries)')
+            return 2
     if args.read_only:
         # refused before anything is lifted, copied or denied: retail, client-exact, another kind, no test server
         import clientrun
@@ -4227,11 +4262,13 @@ def main(argv=None):
     if args.manifest:
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
+                       'binding': args.binding,
                        'server': run_server(args), 'front': run_front(args, results),
                        'exe_dlls': RUN_EXE_DLLS, 'net_profile': run_net_profile(results),
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag'),
-                                      'net_profile': r.get('net_profile')}
+                                      'net_profile': r.get('net_profile'),
+                                      'binding': r.get('binding', args.binding)}
                                      for r in results]}, f, indent=1)
     print(f'e2e: {len(scs) - bad} of {len(scs)} as expected in {time.time() - t0:.0f} s; logs under {OUT}')
     if args.read_only:
