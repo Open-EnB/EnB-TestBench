@@ -457,6 +457,7 @@ static void Sh_Load(void)
 		if (sscanf(line, "pe %lx %lx", &stamp, &size) == 2) {
 			pe = stamp == nt->FileHeader.TimeDateStamp && size == nt->OptionalHeader.SizeOfImage;
 		} else if (sscanf(line, "S %399s %lx", name, &a) == 2) {
+			a = Rebase_Exe(a);
 			if (!strcmp(name, "KernelInstance")) ShKernel = a;
 			else if (!strcmp(name, "ActiveUI")) ShActiveUI = a;
 			else if (!strcmp(name, "LeftStuckOn")) ShLeftStuckOn = a;
@@ -471,7 +472,7 @@ static void Sh_Load(void)
 				if (!v || !s) { oom = 1; break; }
 				cap = c2;
 			}
-			ShVt[ShVtCount] = a;
+			ShVt[ShVtCount] = Rebase_Exe(a);
 			if (!(ShVtName[ShVtCount] = _strdup(name))) { oom = 1; break; }
 			ShVtCount++;
 		}

@@ -216,6 +216,9 @@ static void Ui_Request(void)
 		Log("frame %d: gadgets: bad request '%s'\n", Presented, line);
 		return;
 	}
+	kernel = Rebase_Exe(kernel);
+	loginvt = Rebase_Exe(loginvt);
+	clientvt = Rebase_Exe(clientvt);
 	for (i = 0; id[i]; i++) {
 		char c = id[i];
 		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) id[i] = '_';

@@ -1152,10 +1152,18 @@ caller's module from the moment it asked, so it is still named after an unload.
 detclock treats a call from a second module exactly as one from client.exe (detclock.c's header):
 - **Decisions.** Every decision is made by thread (main, loader, release) or by an exact return address, never by
   module. The one exception is Miles' own waits, which go by module name.
-- **The frame hash.** `detclock_frames.txt`'s hash names client.exe's callers by address (it is never relocated) and
-  any other module's by the module's identity (its name's FNV-1a) and the RVA, so a DLL relocated by ASLR or a clash
-  hashes the same in every run. Retail's DLLs hash differently from runs before 2026-12-17; no comparison reads the
-  hash (`verify --exact` does not read the file, and `detcensus.py frames` compares two runs of one proxy).
+- **The frame hash.** `detclock_frames.txt`'s hash names client.exe's callers by file VA (`ra - ExeDelta`, equal to
+  `ra` when un-relocated and identical across ASLR bases) and any other module's by the module's identity (its name's
+  FNV-1a) and the RVA, so a module relocated by ASLR or a clash hashes the same in every run. Retail's DLLs hash
+  differently from runs before 2026-12-17; no comparison reads the hash (`verify --exact` does not read the file, and
+  `detcensus.py frames` compares two runs of one proxy).
+- **ASLR rebasing for `client.exe` switches (#113).** `detclock.c` and `d3d8shot.c` compute `ExeDelta = loaded_exe_base
+  - disk_ImageBase` from `GetModuleHandleA(NULL)` and the exe's on-disk PE `OptionalHeader.ImageBase`, logging the
+  delta when nonzero, and rebase every `client.exe` virtual-address switch (`D3D8SHOT_BARRIER_LOADER`,
+  `D3D8SHOT_BARRIER_EXIT`, `D3D8SHOT_BARRIER_RELEASE`, `D3D8SHOT_CLOCK_NOADVANCE`, `D3D8SHOT_CLOCK_REBASE`,
+  `D3D8SHOT_CLOCK_LOADPRESENT`, `D3D8SHOT_LODTRACE_AT`, `D3D8SHOT_DRAWTAG_SKIN`, `D3D8SHOT_DRAWTRACE_PEEK`, and the
+  `D3D8SHOT_STATEHOOK` statics and vtables in `d3d8shot_state.c`). When `ExeDelta == 0` (non-ASLR retail, client-exact,
+  or `/DYNAMICBASE:NO` builds), every address is bit-identical to before.
 - **`relocated`** in `per_module` compares the module's base with the ImageBase in its file on disk. ASLR rewrites the
   in-memory header's to the random base, so the header in memory cannot tell.
 - **The real test.** `test_detclock_modules.py` runs `modprobe.exe` (`tools/harness/modprobe.c`), a D3D8 program
