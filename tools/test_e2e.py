@@ -183,6 +183,25 @@ class ParserTest(unittest.TestCase):
             sc = e2e.load(n)
             self.assertTrue(sc['steps'])
 
+    def test_det_idle_nomovie_scenario(self):
+        """T-CORE-0 (_det_idle_nomovie): named-only (excluded from default set) and parses cleanly."""
+        self.assertNotIn('_det_idle_nomovie', e2e.scenario_names())
+        self.assertNotIn('_det_idle_nomovie', e2e.scenario_names(live=True))
+        sc = e2e.load('_det_idle_nomovie')
+        self.assertTrue(sc['messages'])
+        self.assertTrue(sc['frames'])
+        ops = [s['op'] for s in sc['steps']]
+        self.assertEqual(ops, ['wait-event', 'wait-event', 'expect-no', 'alive'])
+        msg_step, load_step, nomovie_step, alive_step = sc['steps']
+        self.assertEqual(nomovie_step['source'], 'proxy')
+        self.assertRegex('load: eb_sizzle.bik = ok data:client\\movie\\eb_sizzle.bik 1 0', nomovie_step['pattern'])
+        self.assertEqual(msg_step['source'], 'msg')
+        self.assertTrue(msg_step['pattern'].search('Server initialized & ready to go'))
+        self.assertEqual(load_step['source'], 'proxy')
+        self.assertTrue(load_step['pattern'].search('load: fa_fe01a.ini = ok data:client\\ini\\fa_fe01a.ini 123 0123456789abcdef'))
+        self.assertFalse(load_step['pattern'].search('load: fa_fe01a.ini = missing'))
+        self.assertGreater(alive_step['seconds'], 0)
+
     def test_gadgets_file(self):
         d = tempfile.mkdtemp()
         p = os.path.join(d, 'g.txt')
