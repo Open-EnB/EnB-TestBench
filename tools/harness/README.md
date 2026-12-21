@@ -277,17 +277,25 @@ transitional client logs no rectangle (no browser engine call), so WB-02 is the 
 1280x1024 RNW=OPEN.png,CLOSED.png ...` takes retail's rectangle from `panels.jsonl` and requires, for every panel of `--require` (the five), retail's own pair of shots
 (`--retail-shots`; without them or without a panel the verdict is NOT COMPARABLE, never a pass), that at least `--min-coverage`
 (0.9) of the rectangle differs between our open and closed shots, and judges the window's own **frame region**, the ring
-around the rectangle (`--frame-band`, default the frame's width measured from retail: the columns and rows beside the rectangle
-that retail changed over at least half of a side; the game's title bar, border and close box, the same in both clients). Each
-client's open shot is compared with its OWN closed shot, and the two are at other frames, so the scene behind and below the window
-(a planet, the animated ship, the HUD) differs in both: what changed beyond the frame region is **scene**, excluded from both sides
-and counted on the `frame region` line (a count, not a judgment). In the region what ours changed must match what retail changed,
-each pixel within `--tolerance` (4) of one of the other's in both directions (a shifted or missing frame fails); retail's frame
-pixels must be the same in our open shot (`frame`: at most `--frame-differ` (0.0) of them may differ by more than `--threshold`:
-a view drawn beyond its box or the window must cross the frame and covers it, which shots alone cannot tell from the scene beside
-the window otherwise); and the box of ours' changes inside the rectangle plus its unmatched ones in the region has each of its
-four edges within the tolerance of retail's rectangle. Coverage and edges assume the window leaves its browser box open to the scene behind it (the first run shows whether it
-does). All of these figures are **provisional** until calibrated. `--require` defaults to the G3 set (RNW, SUPPORT, BUG, HELP, CREDITS);
+around the rectangle as wide on each side as the frame is there (`--frame-band`, or by default measured per side from retail: the
+columns and rows beside that side that retail changed over at least half of it, in an unbroken run, the widest over retail's panels
+with that rectangle; the title bar is far taller than the other sides). Each client's open shot is compared with its OWN closed shot,
+and the two are at other frames, so the scene behind and below the window (a planet, the animated ship, the HUD) differs in both:
+what changed beyond the frame region is **scene**, excluded from both sides and counted on the `frame region` line (a count, not a
+judgment). The frame itself animates a little where it is translucent: **unstable** pixels, those of the ring that differ between
+retail's open shot of this panel and its open shot of any other panel with the same rectangle (another frame of the same window;
+`--unstable-threshold`, default any difference), are dropped from retail's frame mask and from the ring comparison, and counted. So
+`--retail-shots` must give every retail panel of the run, not only the ones of `--ours`; without a second shot of the window, with
+a frame 0 px wide on a side, an empty mask, or more than `--max-unstable` (0.2) of retail's frame pixels unstable, the verdict is
+NOT COMPARABLE with the share printed (never a pass on '0 of 0'). In the region what ours changed must match what retail changed
+(stable pixels), each pixel within `--tolerance` (4) of one of the other's in both directions (a shifted or missing frame fails);
+retail's stable frame pixels must be the same in our open shot (`frame`: at most `--frame-differ` (0.0) of them may differ by more
+than `--threshold`: a view drawn over the frame fails); the window must not be bigger than retail's (`window size`: the same
+per-side rule applied to ours' changes may reach at most the tolerance beyond retail's width: a window or panel drawn bigger, its
+extra part in what would be scene, changes a whole side's length, a planet or the HUD beside it does not); and the box of ours'
+changes inside the rectangle plus its unmatched ones in the region has each of its four edges within the tolerance of retail's
+rectangle. Coverage and edges assume the window leaves its browser box open to the scene behind it (the first run shows whether it
+does). All of these figures are **provisional** until calibrated. The frame mask is what retail's open shot changed against its closed one: where the closed shot looks like the frame (the title bar of SUPPORT and BUG against the Help window behind it) those pixels are not in that panel's mask. `--require` defaults to the G3 set (RNW, SUPPORT, BUG, HELP, CREDITS);
 an explicit subset prints `NOT G3: subset` on the verdict line. `panelrect.py content` is WB-01's "what it says": no log or state field the harness reads
 carries the panel's text (the client writes its ServerInfo "ignored" lines to the debugger only), so BUG, HELP
 and SUPPORT ("This page is not available on this server."; SUPPORT's non-loopback route is dropped by EnB-Next's client while it

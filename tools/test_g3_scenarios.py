@@ -432,7 +432,7 @@ class PanelrectTest(unittest.TestCase):
             # retail: a ship far below the window (36 px) and a planet beside its left edge (partial, 6 rows) changed
             r_scene = put(put(retail_view, 56, 40, 6, 6, (255, 0, 0)), 2, 12, 3, 6, (0, 255, 0))
             r_open = self.png(d, 'r_open.png', r_scene)
-            theirs = [f'RNW={r_open},{closed_p}']
+            theirs = [f'RNW={r_open},{closed_p}', f'BUG={r_open},{closed_p}']      # a second retail shot of the window
             # ours: other scene changes (a taller ship, the HUD strip across the bottom), none of retail's
             o_open = self.png(d, 'o_open.png', put(put(view, 30, 38, 20, 8, (255, 128, 0)), 0, 44, 64, 4, (90, 90, 200)))
             res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], theirs, ['RNW'])
@@ -454,16 +454,72 @@ class PanelrectTest(unittest.TestCase):
             half = self.png(d, 'half.png', put(frame, 10, 10, 30, 10, (200, 200, 200)))
             res = panelrect.check(d, size, [f'RNW={half},{closed_p}'], theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
-            # a frame region change of ours that retail's frame does not account for (the frame drawn thicker) fails
-            thick = self.png(d, 'thick.png', put(put(closed, 6, 6, 38, 28, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
+            # a window drawn 2 px bigger on every side: the extra is beyond the ring, scene, and within the tolerance of the size
+            thick = self.png(d, 'thick.png', put(put(closed, 4, 4, 42, 32, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
             self.assertEqual(panelrect.check(d, size, [f'RNW={thick},{closed_p}'], theirs, ['RNW'])[1], 0)
-            tall = self.png(d, 'tall.png', put(put(closed, 6, 3, 38, 31, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
-            self.assertEqual(panelrect.check(d, size, [f'RNW={tall},{closed_p}'], theirs, ['RNW'])[1], 0)   # scene beyond the region
-            self.assertEqual(panelrect.check(d, size, [f'RNW={tall},{closed_p}'], theirs, ['RNW'], frame_band=7)[1], 1)  # frame band given wider
-            # the measured band: the frame's width, not the scene's reach
+            # a window much bigger than retail's, its extra part beyond the ring (so the ring matches): too large, on any side
+            for label, win in (('top', (6, 0, 38, 34)), ('bottom', (6, 6, 38, 40)), ('left', (0, 6, 44, 28)), ('right', (6, 6, 58, 28))):
+                tall = self.png(d, f'big_{label}.png', put(put(closed, *win, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
+                res = panelrect.check(d, size, [f'RNW={tall},{closed_p}'], theirs, ['RNW'])
+                self.assertEqual(res[1], 1, (label, res[0]))
+                self.assertTrue(any('window size' in l and l.startswith('FAIL') and f'{label} ' in l for l in res[0]), (label, res[0]))
+                self.assertFalse(any('frame region' in l and l.startswith('FAIL') for l in res[0]), (label, res[0]))   # the ring matched
+            # the measured frame width: the frame's, not the scene's reach
             changed = panelrect.changed_pixels(self.image(r_scene), self.image(closed))
             self.assertEqual(panelrect.measured_band(changed, self.RECT), 4)
+            self.assertEqual(panelrect.measured_sides(changed, self.RECT), (4, 4, 4, 4))
             self.assertEqual(panelrect.measured_band({}, self.RECT), 0)
+            # a title bar thicker than the other sides is measured per side
+            titled = put(closed, 6, 0, 38, 34, (90, 90, 90))
+            self.assertEqual(panelrect.measured_sides(panelrect.changed_pixels(self.image(titled), self.image(closed)), self.RECT), (10, 4, 4, 4))
+
+    def test_check_drops_the_frames_own_animation(self):
+        """Retail's frame pixels that differ between its shots of one window (at other frames) are animation: dropped from
+        the mask and the ring comparison, counted; too many of them is NOT COMPARABLE, never a judgment."""
+        with tempfile.TemporaryDirectory() as d:
+            self.panels(d)
+            closed, frame = self.scene()
+            closed_p = self.png(d, 'closed.png', closed)
+            size = (self.W, self.H)
+            view = put(frame, 10, 10, 30, 20, (200, 200, 200))
+            retail_view = put(frame, 10, 10, 30, 20, (20, 40, 60))
+            plain = self.png(d, 'r_plain.png', retail_view)
+            blip = self.png(d, 'r_blip.png', put(retail_view, 6, 12, 2, 2, (255, 0, 0)))        # 4 frame px moving by themselves
+            theirs = [f'RNW={blip},{closed_p}', f'BUG={plain},{closed_p}']
+            o_open = self.png(d, 'o_open.png', view)
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], theirs, ['RNW'])
+            self.assertEqual(res[1], 0, res[0])
+            self.assertTrue(any('4 of retail\'s 464 dropped as unstable' in l for l in res[0]), res[0])
+            self.assertTrue(any(' frame:' in l and '0 of retail\'s 460 stable frame px' in l for l in res[0]), res[0])
+            # told from one retail shot only: the same pair, the unstable pixels now count against ours
+            same = [f'RNW={blip},{closed_p}', f'BUG={blip},{closed_p}']
+            self.assertEqual(panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], same, ['RNW'])[1], 1)
+            # only a third of it stable is no judgment: the share is reported
+            busy = self.png(d, 'r_busy.png', put(retail_view, 6, 6, 38, 4, (255, 0, 0)))        # the whole top of the frame
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], [f'RNW={busy},{closed_p}', f'BUG={plain},{closed_p}'], ['RNW'])
+            self.assertEqual(res[1], 2, res[0])
+            self.assertIn('unstable', res[0][-1])
+            self.assertIn('0.328', res[0][-1])                                                   # 152 of 464
+            self.assertEqual(panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], [f'RNW={busy},{closed_p}', f'BUG={plain},{closed_p}'],
+                                             ['RNW'], max_unstable=0.4)[1], 0)
+            # a second retail shot of the window is needed to tell it
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], [f'RNW={plain},{closed_p}'], ['RNW'])
+            self.assertEqual(res[1], 2, res[0])
+            self.assertIn('second retail shot', res[0][-1])
+            # a frame 0 px wide (retail changed nothing beside the rectangle, or --frame-band 0): no judgment, not '0 of 0'
+            nobox = self.png(d, 'r_nobox.png', put(closed, 10, 10, 30, 20, (20, 40, 60)))
+            both = [f'RNW={nobox},{closed_p}', f'BUG={nobox},{closed_p}']
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], both, ['RNW'])
+            self.assertEqual(res[1], 2, res[0])
+            self.assertIn('0 px wide', res[0][-1])
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], [f'RNW={plain},{closed_p}', f'BUG={plain},{closed_p}'], ['RNW'], frame_band=0)
+            self.assertEqual(res[1], 2, res[0])
+            self.assertIn('0 px wide', res[0][-1])
+            # a whole frame unstable (every ring pixel differs between the shots): the mask is empty
+            everything = self.png(d, 'r_all2.png', put(put(closed, 6, 6, 38, 28, (255, 0, 0)), 10, 10, 30, 20, (20, 40, 60)))
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], [f'RNW={everything},{closed_p}', f'BUG={plain},{closed_p}'], ['RNW'])
+            self.assertEqual(res[1], 2, res[0])
+            self.assertIn('unstable', res[0][-1])
 
     def test_check_is_not_comparable_without_its_evidence(self):
         with tempfile.TemporaryDirectory() as d:
@@ -473,7 +529,7 @@ class PanelrectTest(unittest.TestCase):
             r_open = self.png(d, 'r_open.png', put(frame, 10, 10, 30, 20, (20, 40, 60)))
             o_open = self.png(d, 'o_open.png', put(frame, 10, 10, 30, 20, (200, 200, 200)))
             size = (self.W, self.H)
-            good, retail = [f'RNW={o_open},{closed_p}'], [f'RNW={r_open},{closed_p}']
+            good, retail = [f'RNW={o_open},{closed_p}'], [f'RNW={r_open},{closed_p}', f'BUG={r_open},{closed_p}']
             self.assertEqual(panelrect.check(d, size, good, retail, ['RNW'])[1], 0)
             self.assertEqual(panelrect.check(d, size, good, retail)[1], 2)                 # the default is the G3 set: four missing
             self.assertEqual(panelrect.check(d, size, good, [], ['RNW'])[1], 2)             # no retail shots: no judgment
