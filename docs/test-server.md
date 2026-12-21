@@ -283,11 +283,12 @@ the client's account login are two processes; the guard knows one), then `fn(rea
   `drop_sector_refuse`, `drop_sector_silent` (2), all `When=after` and for the self-tests; and one per drop point for
   the e2e probes `_ts_drop_global`, `_ts_drop_master` and `_ts_drop_sector` (`tools/harness/e2e/`, AUTH-02's client
   side: the client's expected handling, unchanged from retail, is in each scenario's header): `drop_global_connect`
-  (109 GLOBAL_CONNECT, `When=before`: a lost global connection quits the game), `drop_master_join` (53) and
-  `drop_sector_login` (2), both `When=before` (a dropped master or sector connection starts a new login task with the
-  account name and password kept in memory: a second sign-in, global connection and avatar list, all served as the
-  first). The probes assert only the server's log lines (the drop, `global#2 -> GLOBAL_AVATAR_LIST`) and the client's
-  observable behaviour, for the coordinator to calibrate on retail. 'Quit to Login' and 'Quit to Character Select' are
+  (109 GLOBAL_CONNECT, `When=before`), `drop_master_join` (53) and `drop_sector_login` (2), both `When=before`. The
+  probes were recalibrated to retail's recorded behaviour (2026-12-20, retail 249f8524 and EnB-Next b3-83a8804e8
+  identical step for step, #119): a global drop at GLOBAL_CONNECT sends nothing more and the client stays up (it
+  neither reconnects nor quits); a master drop gives `master#2`, MASTER_JOIN again, CLIENT_REDIRECT and the sector, with
+  no new sign-in; a sector drop gives `global#2` through VERSION_RESPONSE, with no new sign-in. The probes assert only
+  the server's log lines and the client's observable behaviour. 'Quit to Login' and 'Quit to Character Select' are
   the client's own and need no drop. Selftest: `run.py selftest --python` runs the three global ones
   (`selftest.py --drop`, and `global_connect` for the unanswered GLOBAL_CONNECT: the first ticket answered, then the EOF or the silence, the reconnect's whole login, a second
   ticket request not dropped, and the two log lines); `run.py selftest` (the C++ one, `testserver_selftest --drop`)

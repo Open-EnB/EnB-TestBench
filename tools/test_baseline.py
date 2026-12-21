@@ -2705,6 +2705,35 @@ class VirtualClock(unittest.TestCase):
         self.assertEqual(rc, 0, out.getvalue())
         self.assertIn('2 shots equal, 2 draw logs equal, audio equal (3 items)', out.getvalue())
 
+    def test_a_stored_manifest_records_the_net_profile_and_an_older_one_without_it_still_compares(self):
+        """The effective ENB_NET_PROFILE (e2e's result-*.json 'net_profile') is the stored manifest's `net_profile`: the
+        value, or null for a client that had none or a result that predates the field. A stored run whose manifest
+        lacks the key (an older reference) loads, verifies and compares as before."""
+        self.assertEqual(baseline.stored_net_profile([{'net_profile': 'test'}]), 'test')
+        self.assertEqual(baseline.stored_net_profile([{'net_profile': None}, {'net_profile': 'other'}]), 'other')
+        self.assertIsNone(baseline.stored_net_profile([{'net_profile': None}]))
+        self.assertIsNone(baseline.stored_net_profile([{}, None]))
+        a = self._run('a', scenarios=(('_det_idle', {'frame_end': 600}),), frames=(30,), scheduled=(('login', 390),))
+        open(os.path.join(a, 'events.log'), 'w').close()
+        store = os.path.join(self.tmp.name, 'store')
+        common = {'exe_sha256': '0' * 64, 'data': {}, 'registry': {}, 'machine': {}, 'proxy': {}, 'antprox': {},
+                  'enb': {}, 'server': {}, 'method': 'det', 'contract': {}, 'builds': {}}
+        res = baseline.read_json(os.path.join(a, 'result-_det_idle.json'))
+        dest = baseline.store_run(store, 'retail-00000000', 'box', '_det_idle', a, dict(res, net_profile='test'), 0,
+                                  common, {}, None, lambda s: None)
+        self.assertEqual(baseline.read_json(os.path.join(dest, 'manifest.json'))['net_profile'], 'test')
+        older = baseline.store_run(store, 'retail-00000000', 'box', '_det_idle', a,
+                                   {k: v for k, v in res.items() if k != 'net_profile'}, 1, common, {}, None,
+                                   lambda s: None)
+        man = baseline.read_json(os.path.join(older, 'manifest.json'))
+        self.assertIsNone(man['net_profile'])
+        del man['net_profile']                  # a manifest stored before the field existed
+        baseline.write_json(os.path.join(older, 'manifest.json'), man)
+        self.assertIsNone(baseline.read_json(os.path.join(older, 'manifest.json')).get('net_profile'))
+        for run in (dest, older):
+            rc, out = self._compare(a, run)
+            self.assertEqual(rc, 0, out)
+
 
 class DetStore(unittest.TestCase):
     """A --det store: exact.json in place of noise.json; verify --run compares exactly or says NOT COMPARABLE."""

@@ -204,6 +204,17 @@ class RunExeDllsTest(unittest.TestCase):
         self.assertEqual(e2e.RUN_EXE_DLLS, [])
 
 
+class RunNetProfileTest(unittest.TestCase):
+    def test_manifest_value(self):
+        """the --manifest's net_profile is the effective ENB_NET_PROFILE of the run: the value, or None"""
+        self.assertEqual(e2e.run_net_profile([{'name': 'a', 'net_profile': 'test'}, {'name': 'b', 'net_profile': 'test'}]),
+                         'test')
+        self.assertEqual(e2e.run_net_profile([{'name': 'a', 'net_profile': 'other'}]), 'other')
+        self.assertIsNone(e2e.run_net_profile([{'name': 'a', 'net_profile': None}]))
+        self.assertIsNone(e2e.run_net_profile([{'name': 'a'}]))      # a result from before the field
+        self.assertIsNone(e2e.run_net_profile([]))
+
+
 class EventsTest(unittest.TestCase):
     def test_tail_two_growing_files(self):
         d = tempfile.mkdtemp()
@@ -1053,7 +1064,8 @@ class GateRowsTest(unittest.TestCase):
 
 
 class WaitExitTest(unittest.TestCase):
-    """The step `wait-exit [code N] [within S]` (AUTH-02: a lost global connection quits the game): parsed, and its loop
+    """The step `wait-exit [code N] [within S]` (a scenario that ends with the client's quit; AUTH-02's drop probes at the
+    login do not: retail's client stays up, #119): parsed, and its loop
     (e2e.wait_exit) on a fake clock, client, server and watches. No existing step's behaviour is touched."""
 
     def parse(self, text):

@@ -1,5 +1,5 @@
 """What the state log's `ui.windows` shows after a server-log line (AUTH-02: after a dropped master or sector connection the
-client signs in again from memory, so the login screen does not come back). Opt-in post-run check; the scenario language
+client does not sign in again (retail's recorded behaviour, #119), so the login screen does not come back). Opt-in post-run check; the scenario language
 cannot read the state log, so the e2e probes `_ts_drop_master` and `_ts_drop_sector` name this command in their headers.
 
     python tools/harness/uiafter.py check RUN_DIR --after PATTERN [--until PATTERN] [--no-window TEXT]... [--window TEXT]...

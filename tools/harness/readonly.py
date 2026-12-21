@@ -1183,7 +1183,7 @@ def refusal(inst, args):
     if getattr(inst, 'ea', False):
         return 'refused with --ea'
     if not getattr(args, 'testserver', None):
-        return ('needs --testserver: under antprox (/REPLAY, --live) antprox starts the client and rewrites the '
+        return ('needs --testserver: under antprox (--live) antprox starts the client and rewrites the '
                 "instance's ini\\auth.ini at that start, so there is no point between the harness's last write and "
                 'the launch to deny at')
     if os.environ.get('ENB_E2E_USER_ROOT'):

@@ -102,7 +102,9 @@ The format (one step a line, '#' comments, shell-style quoting):
                                   NTSTATUS exit code (0xC0000000 and above) unless the scenario says expect-crash;
                                   `code N` requires exactly that exit code (an unknown one fails). When the server
                                   has ended too, it must have ended by its own quit (exit code 0), else it fails.
-                                  The exit code is in e2e.log (AUTH-02: a lost global connection quits the game)
+                                  The exit code is in e2e.log (a step for a scenario that ends with the client's quit,
+                                  as a lost global connection DURING PLAY does; AUTH-02's drop probes at the login
+                                  do not end so: retail's client stays up, #119)
     wait-since SOURCE PATTERN S   until S seconds after the newest SOURCE line matching PATTERN in this scenario (a
                                   wait-event's match counts): a shot at a fixed point of a playback, which antreplay
                                   plays at the recorded pace from the sector's LOGIN, whatever the client's load
@@ -1445,7 +1447,8 @@ class Session:
                                     os.environ.get(userroots.OVERRIDE) or None):
             self.note(line)
         # ENB_NET_PROFILE=test (contract C-NET-9, section 3): set for a kind that takes the test profile
-        # (clientrun.NET_PROFILE_KINDS, none yet), by the same window tag; a value the caller set is left alone
+        # (clientrun.NET_PROFILE_KINDS: EnB-Next's transitional client), by the same window tag; a value the caller
+        # set is left alone. The effective value goes into result-*.json and the --manifest ('net_profile')
         for line in userroots.net_profile(env, self.inst.window_tag, self.inst.retail, clientrun.NET_PROFILE_KINDS):
             self.note(line)
         self.net_profile = env.get(userroots.NET_PROFILE)       # the read-only run's check (readonly.check_run)
@@ -2536,7 +2539,8 @@ class Session:
                    'gen': gens, 'gen_own': own, 'hand_own': hand_own, 'human_dropped': seen['human'], 'crash': crash[:1],
                    'out': self.out, 'seconds': round(ev.now() - t_start, 1),
                    'tick_start': tick_start, 'tick_input': tick_input, 'tick_end': gettickcount(),
-                   'login_failed': fail is not None and first and not reached_own, 'window_tag': self.window_tag}
+                   'login_failed': fail is not None and first and not reached_own, 'window_tag': self.window_tag,
+                   'net_profile': getattr(self, 'net_profile', None)}
             if self.virtual:
                 res['clock'] = 'virtual'
                 if self.sched:
@@ -4000,6 +4004,16 @@ def run_server(args):
     return {'mode': 'live', 'server': args.live}
 
 
+def run_net_profile(results):
+    """The effective ENB_NET_PROFILE of a run, for its --manifest: the value the client's environment carried (the
+    harness's own 'test', or one the caller set), or None when it had none (retail, client-exact, a kind that does not
+    take it, no scenario ran). A run is one launch environment: the first result that has the key says."""
+    for r in results:
+        if 'net_profile' in r:
+            return r['net_profile']
+    return None
+
+
 def run_front(args, results):
     """The --manifest's `front` (front.record: exe, sha256, listening) of a --front run, else None."""
     for r in results:
@@ -4208,9 +4222,10 @@ def main(argv=None):
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
                        'server': run_server(args), 'front': run_front(args, results),
-                       'exe_dlls': RUN_EXE_DLLS,
+                       'exe_dlls': RUN_EXE_DLLS, 'net_profile': run_net_profile(results),
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
-                                      'failure': r.get('failure'), 'window_tag': r.get('window_tag')}
+                                      'failure': r.get('failure'), 'window_tag': r.get('window_tag'),
+                                      'net_profile': r.get('net_profile')}
                                      for r in results]}, f, indent=1)
     print(f'e2e: {len(scs) - bad} of {len(scs)} as expected in {time.time() - t0:.0f} s; logs under {OUT}')
     if args.read_only:

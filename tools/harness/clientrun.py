@@ -225,9 +225,11 @@ USER_ROOT_KINDS = ('next-transitional',)
 
 # The client kinds (window_tag's names) that take the test profile, ENB_NET_PROFILE=test (contract C-NET-9, section 3;
 # docs/test-status.md section 1): e2e sets it only for these (userroots.net_profile), decided by kind before launch,
-# never for retail or client-exact. Empty today: EnB-Next's transitional client takes it from its Phase 3 step A2, and
-# the kind is added here then (docs/test-status.md records the list).
-NET_PROFILE_KINDS = ()
+# never for retail or client-exact. EnB-Next's transitional client takes it from its Phase 3 step A2 (contract 1.7:
+# every --testserver run of it), so its kind is listed; next-portable is not (docs/test-status.md records the list). A
+# value in e2e's own environment wins (userroots.net_profile), and the effective value is recorded in the run's
+# --manifest and in a stored run's manifest (`net_profile`).
+NET_PROFILE_KINDS = ('next-transitional',)
 
 
 def window_tag(exe, ea=False):
