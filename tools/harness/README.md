@@ -276,23 +276,36 @@ has no use for that route (its URLs are compiled in); `--panels` is how retail's
 transitional client logs no rectangle (no browser engine call), so WB-02 is the pixels: `panelrect.py check --retail RUN --size
 1280x1024 RNW=OPEN.png,CLOSED.png ...` takes retail's rectangle from `panels.jsonl` and requires, for every panel of `--require` (the five), retail's own pair of shots
 (`--retail-shots`; without them or without a panel the verdict is NOT COMPARABLE, never a pass), that at least `--min-coverage`
-(0.9) of the rectangle differs between our open and closed shots, that in a band around the rectangle (`--frame-band`, default
-measured from how far retail's own changes reach beyond it: the window frame, the game's own and the same in both) what ours
-changed matches what retail changed, each pixel within `--tolerance` (4) of one of the other's in both directions (a shifted or
-missing frame fails; what ours changes beyond the band is out of place, what retail changes there is not compared), and that the
-box of ours' changes inside the rectangle plus its unmatched ones outside has each of its four edges within the tolerance of retail's
+(0.9) of the rectangle differs between our open and closed shots, and judges the window's own **frame region**, the ring
+around the rectangle as wide on each side as the frame is there (`--frame-band`, or by default measured per side from retail: the
+columns and rows beside that side that retail changed over at least half of it, in an unbroken run, the widest over retail's panels
+with that rectangle; the title bar is far taller than the other sides). Each client's open shot is compared with its OWN closed shot,
+and the two are at other frames, so the scene behind and below the window (a planet, the animated ship, the HUD) differs in both:
+what changed beyond the frame region is **scene**, excluded from both sides and counted on the `frame region` line (a count, not a
+judgment). The frame itself animates a little where it is translucent: **unstable** pixels, those of the ring that differ between
+retail's open shot of this panel and its open shot of any other panel with the same rectangle (another frame of the same window;
+`--unstable-threshold`, default any difference), are dropped from retail's frame mask and from the ring comparison, and counted. So
+`--retail-shots` must give every retail panel of the run, not only the ones of `--ours`; without a second shot of the window, with
+a frame 0 px wide on a side, an empty mask, or more than `--max-unstable` (0.2) of retail's frame pixels unstable, the verdict is
+NOT COMPARABLE with the share printed (never a pass on '0 of 0'). In the region what ours changed must match what retail changed
+(stable pixels), each pixel within `--tolerance` (4) of one of the other's in both directions (a shifted or missing frame fails);
+retail's stable frame pixels must be the same in our open shot (`frame`: at most `--frame-differ` (0.0) of them may differ by more
+than `--threshold`: a view drawn over the frame fails); the window must not be bigger than retail's (`window size`: the same
+per-side rule applied to ours' changes may reach at most the tolerance beyond retail's width: a window or panel drawn bigger, its
+extra part in what would be scene, changes a whole side's length, a planet or the HUD beside it does not); and the box of ours'
+changes inside the rectangle plus its unmatched ones in the region has each of its four edges within the tolerance of retail's
 rectangle. Coverage and edges assume the window leaves its browser box open to the scene behind it (the first run shows whether it
-does). All three figures are **provisional** until calibrated. `--require` defaults to the G3 set (RNW, SUPPORT, BUG, HELP, CREDITS);
+does). All of these figures are **provisional** until calibrated. The frame mask is what retail's open shot changed against its closed one: where the closed shot looks like the frame (the title bar of SUPPORT and BUG against the Help window behind it) those pixels are not in that panel's mask. `--require` defaults to the G3 set (RNW, SUPPORT, BUG, HELP, CREDITS);
 an explicit subset prints `NOT G3: subset` on the verdict line. `panelrect.py content` is WB-01's "what it says": no log or state field the harness reads
-carries the panel's text (the client writes its ServerInfo "ignored" lines to the debugger only), so BUG and HELP
-("This page is not available on this server."), the refused SUPPORT route (EnB-Next's route_blocked view: a different reason line
-under the headline, "This page is not on this machine, and the test profile allows only pages that are."), CREDITS (the local
-credits view) and RNW (the test server's fixed page at `/panel/rnw`) are compared with **stored reference crops** of retail's whole
-rectangle, so the reason line is in them and not only the headline: `REFDIR/not_available_WxH.png` (BUG, HELP),
-`route_blocked_WxH.png` (SUPPORT: a match on the generic crop fails it), `credits_WxH.png` and `rnw_page_WxH.png`, made by `panelrect.py crop` from a shot the owner has accepted, after checking in the full shot that the
-view sits where retail's does (a crop cannot show that); without them the verdict is NOT COMPARABLE (none are stored yet). No evidence of SUPPORT's refusal exists
-beyond that view and the server's log having no request for it: a log line a run keeps is EnB-Next's to add; `relate --rect NAME --same A=SHOT,B=SHOT` / `--differ ...` compare the panel pixels of two
-shots (no route against no route equal, against the credits view different). **Not covered:** PIT (its trigger is a starbase
+carries the panel's text (the client writes its ServerInfo "ignored" lines to the debugger only), so BUG, HELP
+and SUPPORT ("This page is not available on this server."; SUPPORT's non-loopback route is dropped by EnB-Next's client while it
+reads ServerInfo (account layer, debugger-only log), so the panel's own route_blocked view is never reached in the game and the
+view is the ordinary no-route one), CREDITS (the local credits view) and RNW (the test server's fixed page at `/panel/rnw`) are compared with **stored reference crops** of retail's whole
+rectangle, so the reason line is in them and not only the headline: `REFDIR/not_available_WxH.png` (BUG, HELP, SUPPORT), `credits_WxH.png` and `rnw_page_WxH.png`, made by `panelrect.py crop` from a shot the owner has accepted, after checking in the full shot that the
+view sits where retail's does (a crop cannot show that); without them the verdict is NOT COMPARABLE (none are stored yet). SUPPORT's refusal is: refused at ServerInfo,
+shown as no route; not separately evidenced (beyond that view and the server's log having no request for it; a log line a run
+keeps, `ENB_DIAG_LOG`, is EnB-Next's to add, contract 1.8 backlog); `relate --rect NAME --same A=SHOT,B=SHOT` / `--differ ...` compare the panel pixels of two
+shots (no route against no route equal, SUPPORT included; against the credits view different). **Not covered:** PIT (its trigger is a starbase
 web terminal no scenario has a gadget for), panel passes (SSO), and a resolution other than the run's (`e2e.py` has no resolution
 selector until RD-04: one pair of runs per resolution). Unit tests: `python -m unittest tools/test_g3_scenarios.py`.
 
