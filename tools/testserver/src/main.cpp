@@ -861,8 +861,25 @@ private:
         const auto name = lower.substr(lower.rfind('/') + 1); // /panel/help: the route's last segment; the query is not logged
         log_.message(h.name, "<-", "GET " + path);
         log_.message(h.name, "->", "200 panel " + name);
-        const std::string page = "<html><head><title>EnB-TestBench panel " + name + "</title></head><body style=\"background:#123;"
-                                 "color:#eee;font:16px sans-serif\">EnB-TestBench test server: panel " + name + "</body></html>";
+        // a static reference page (owner-accepted crops, panelrect content): no script, animation, time or external request,
+        // and nothing from the request but the route's name, so every load of one route draws the same pixels
+        std::string bars;
+        for (const char *c : {"#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0", "#f032e6"}) {
+            bars += std::string("<td style=\"width:40px;height:24px;background:") + c + "\"></td>";
+        }
+        const std::string page =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>EnB-TestBench panel " + name + "</title></head>"
+            "<body style=\"margin:12px;background:#123;color:#eee;font:16px Arial,sans-serif\">"
+            "<div style=\"font-size:20px;font-weight:bold\">EnB-TestBench test server: panel " + name + "</div>"
+            "<table style=\"border-collapse:collapse;margin:10px 0\"><tr>" + bars + "</tr></table>"
+            "<div>"
+            "<span style=\"display:inline-block;width:90px;height:40px;border:2px solid #eee;margin-right:8px\"></span>"
+            "<span style=\"display:inline-block;width:90px;height:40px;border:2px solid #f58231;margin-right:8px\"></span>"
+            "<span style=\"display:inline-block;width:90px;height:40px;border:2px solid #46f0f0\"></span></div>"
+            "<div style=\"margin:10px 0\"><input type=\"text\" value=\"EnB-TestBench\" readonly "
+            "style=\"font:16px Arial,sans-serif;width:200px\"> <a href=\"#\" style=\"color:#9cf\">a link</a></div>"
+            "<div>0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz</div>"
+            "</body></html>";
         return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
                std::to_string(page.size()) + "\r\nConnection: close\r\n\r\n" + page;
     }
