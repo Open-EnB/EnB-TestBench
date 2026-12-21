@@ -3908,6 +3908,17 @@ def _load_run_exact(run_arg, cut=None):
             audio_by_cut[c] = amap
         e2e_cut = 'input' if sess_cuts and all(x == 'input' for x in sess_cuts) else 'end'
     scenarios, folders = {}, {}
+    contract_cache, contract_errors = {}, []
+
+    def _get_contract(d):
+        if d not in contract_cache:
+            try:
+                contract_cache[d] = (read_contract(d), None)
+            except ContractError as e:
+                contract_cache[d] = (None, str(e))
+                contract_errors.append(str(e))
+        return contract_cache[d]
+
     for name in sorted(results, key=lambda n: order.index(n) if n in order else 1 << 20):
         own_dir = next((x for x in dirs if os.path.isfile(os.path.join(x, f'result-{name}.json'))),
                        dirs[0] if dirs else None)
@@ -3931,6 +3942,13 @@ def _load_run_exact(run_arg, cut=None):
         folders.setdefault(own_dir, []).append(name)
         has_ev = bool(own_dir and os.path.isfile(os.path.join(own_dir, 'events.log')))
         stamp_dir = dirs[0] if man is not None and dirs else own_dir     # the session's event log
+        c_obj, c_err = _get_contract(stamp_dir) if stamp_dir else (None, None)
+        state_path = os.path.join(stamp_dir, 'state.jsonl') if stamp_dir else None
+        e2e_path = os.path.join(stamp_dir, 'e2e.log') if stamp_dir else None
+        has_server_log = bool(stamp_dir and (
+            os.path.isfile(os.path.join(stamp_dir, 'testserver.log'))
+            or os.path.isfile(os.path.join(stamp_dir, 'antprox.out'))
+        ))
         scenarios[name] = {
             'verdict': e2e.verdict(results[name]),
             'crash': crash_record(results[name]),
@@ -3943,7 +3961,15 @@ def _load_run_exact(run_arg, cut=None):
             'frames': len(frames),
             'name': name,
             'stamps': os.path.join(stamp_dir, loadevents.STAMPS) if stamp_dir else None,
+            'contract': c_obj,
+            'contract_error': c_err,
+            'state_log': state_path if state_path and os.path.isfile(state_path) else None,
+            'e2e_log': e2e_path if e2e_path and os.path.isfile(e2e_path) else None,
+            'has_server_log': has_server_log,
         }
+    run_has_shots = any(bool(s['shots']) for s in scenarios.values())
+    for s in scenarios.values():
+        s['run_has_shots'] = run_has_shots
     for folder, names in folders.items():
         if folder is None:
             continue
@@ -3955,6 +3981,7 @@ def _load_run_exact(run_arg, cut=None):
             s['unread'] = unread
     return {'dirs': dirs, 'man': man, 'results': results, 'order': order, 'sessions': sessions,
             'audio_cut': e2e_cut, 'scenarios': scenarios,
+            'contract_errors': contract_errors,
             'build': build_of(man.get('client', {}).get('name') if man is not None else None, dirs)}
 
 
@@ -3973,6 +4000,117 @@ def crash_record(res):
     return rec, (res or {}).get('expect_crash')
 
 
+CONTRACT_PROFILES = frozenset(('core', 'network', 'state', 'draw', 'audio', 'pixels'))
+CONTRACT_BINDINGS = frozenset(('native', 'shim'))
+CONTRACT_FILE_EVENTS = frozenset(('probes', 'load'))
+SHIM_DEFAULT_PROFILES = frozenset(('core', 'network', 'draw', 'audio', 'pixels'))
+_CONTRACT_VER = re.compile(r'^(\d+)\.(\d+)$')
+
+
+class ContractError(ValueError):
+    """Raised when contract.json is malformed or declares an unknown major version (C-DCL-4)."""
+
+
+def read_contract(run_dir):
+    """Read <run_dir>/contract.json if present (C-DCL-1, C-DCL-4).
+    Returns None when contract.json is absent, or when it is a legacy deviations-only object ({'deviations': ...}).
+    Raises ContractError on unknown major version (major != 1) or malformed/incomplete declaration."""
+    if not run_dir:
+        return None
+    path = os.path.join(run_dir, 'contract.json')
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ContractError(f'{path}: unreadable ({e})') from e
+    if not isinstance(data, dict):
+        raise ContractError(f'{path}: not a JSON object')
+    if set(data.keys()) == {'deviations'}:
+        # Legacy deviations-only fixture: leave to deviations.py
+        return None
+    ver = data.get('contract')
+    m = _CONTRACT_VER.match(ver) if isinstance(ver, str) else None
+    if not m:
+        raise ContractError(f'{path}: invalid contract version {ver!r} (expected MAJOR.MINOR)')
+    major, minor = int(m.group(1)), int(m.group(2))
+    if major != 1:
+        raise ContractError(f'{path}: unknown contract major version {ver!r} (only 1.x is supported)')
+    binding = data.get('binding')
+    if binding not in CONTRACT_BINDINGS:
+        raise ContractError(f'{path}: invalid binding {binding!r} (expected "native" or "shim")')
+    if 'profiles' not in data:
+        raise ContractError(f'{path}: missing required "profiles" list')
+    raw_profiles = data['profiles']
+    if not isinstance(raw_profiles, list) or not all(isinstance(p, str) for p in raw_profiles):
+        raise ContractError(f'{path}: "profiles" must be a list of profile names')
+    unknown = sorted(set(raw_profiles) - CONTRACT_PROFILES)
+    if unknown:
+        raise ContractError(f'{path}: unknown profile(s) {", ".join(unknown)}')
+    file_events = data.get('file_events')
+    if file_events is not None and file_events not in CONTRACT_FILE_EVENTS:
+        raise ContractError(f'{path}: invalid file_events {file_events!r} (expected "probes" or "load")')
+    return {
+        'contract': ver,
+        'major': major,
+        'minor': minor,
+        'binding': binding,
+        'profiles': frozenset(raw_profiles),
+        'file_events': file_events,
+        'client': data.get('client'),
+        'build': data.get('build'),
+    }
+
+
+def compare_state_logs(path_a, path_b, e2e_a=None, e2e_b=None):
+    """Compare two state.jsonl files via statelog (O-STA-1..5), bounded by e2e.log if present.
+    Returns (verdict, detail) where verdict is 'SAME', 'DIFF', or 'NOT COMPARABLE'."""
+    import statelog
+    (la, pa), (lb, pb) = statelog.by_frame(path_a), statelog.by_frame(path_b)
+    probs = pa + pb
+    ranges, hi, bounds = None, None, (None, None)
+    if e2e_a and e2e_b and os.path.isfile(e2e_a) and os.path.isfile(e2e_b):
+        ra, rb = statelog.scenario_ranges(e2e_a), statelog.scenario_ranges(e2e_b)
+        if not ra or not rb:
+            probs.append('an e2e.log with no scenario result')
+        probs += statelog.sessions_complete(e2e_a) + statelog.sessions_complete(e2e_b)
+        if [(x[0], x[1], x[2]) for x in ra] != [(x[0], x[1], x[2]) for x in rb]:
+            ranges = (ra, rb)
+            bounds = (max((x[2] for x in ra), default=None), max((x[2] for x in rb), default=None))
+        elif ra:
+            hi = max(x[2] for x in ra)
+            bounds = (hi, hi)
+    fp, more = statelog.pairs(la, lb, None, hi, ranges)
+    for path, end in zip((path_a, path_b), bounds):
+        probs += statelog.diag_problems(path, end)
+    probs += more
+    if not ranges:
+        inside = lambda f: hi is None or f <= hi  # noqa: E731
+        only_a = sorted(f for f in set(la) - set(lb) if inside(f))
+        only_b = sorted(f for f in set(lb) - set(la) if inside(f))
+        for side, fs in (('A', only_a), ('B', only_b)):
+            if fs:
+                probs.append(f'{len(fs)} frames in {side} only (first {fs[0]}, last {fs[-1]})')
+    if not fp:
+        probs.append('nothing compared')
+    diff, one_sided = statelog.compare(la, lb, fp, samples=1)
+    if probs:
+        detail = probs[0] + (f' (+{len(probs) - 1} more)' if len(probs) > 1 else '')
+        if diff:
+            detail += f'; DIFF in {len(diff)} fields'
+        return 'NOT COMPARABLE', detail
+    if diff:
+        first_k = next(iter(diff))
+        d = diff[first_k]
+        detail = f'{len(diff)} field(s), first {first_k} at frame {d["first"][0]} ({d["count"]} frames)'
+        return 'DIFF', detail
+    note = f'{len(fp)} frames'
+    if one_sided:
+        note += f'; {", ".join(sorted(one_sided))} NOT COMPARED'
+    return 'SAME', note
+
+
 def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None,
                            sides=("the first run's", "the second run's")):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
@@ -3984,99 +4122,172 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     The audio values (C-AUD-4, O-AUD-2: audio_values_diff) are compared when both summaries are schema 2; else the
     summary says 'audio values: NOTHING COMPARED (... schema 1)' and the scenario reads same_word's qualified SAME,
     never a plain SAME. SIDES names the two runs in that note (verify --exact: the run and the reference).
+    When either run carries contract.json (C-DCL-4), undeclared layers are reported NOT DECLARED (never SAME, never
+    NOTHING COMPARED, never a false DIFF); declared layers with no files on disk are reported NOTHING COMPARED
+    (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5).
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
+    for side, run in (('first', a), ('second', b)):
+        if run.get('contract_error'):
+            return False, [f'NOT COMPARABLE ({side} run): {run["contract_error"]}'], ''
+    ca, cb = a.get('contract'), b.get('contract')
+    pa_profs = ca.get('profiles') if ca is not None else None
+    pb_profs = cb.get('profiles') if cb is not None else None
+    has_contract = pa_profs is not None or pb_profs is not None
+
+    def _declared(profile):
+        if not has_contract:
+            return profile != 'state'
+        if profile == 'state':
+            pa_d = ('state' in pa_profs) if pa_profs is not None else bool(a.get('state_log'))
+            pb_d = ('state' in pb_profs) if pb_profs is not None else bool(b.get('state_log'))
+            return pa_d and pb_d
+        pa_d = (profile in pa_profs) if pa_profs is not None else (profile in SHIM_DEFAULT_PROFILES)
+        pb_d = (profile in pb_profs) if pb_profs is not None else (profile in SHIM_DEFAULT_PROFILES)
+        return pa_d and pb_d
+
+    dec_net = _declared('network')
+    dec_pix = _declared('pixels')
+    dec_draw = _declared('draw')
+    dec_audio = _declared('audio')
+    dec_state = _declared('state')
+
     if mask is None:
         mask = e2e.load_shot_mask()
-    diffs, crash_note = [], None
+    diffs, crash_note, notes = [], None, []
     if a['verdict'] != b['verdict']:
         diffs.append(f'verdict {a["verdict"]} vs {b["verdict"]}')
     if 'crash' in a and 'crash' in b:           # (crash record, expect-crash pattern) of each: crash_record
-        (ca, ea), (cb, eb) = a['crash'], b['crash']
-        if ca != cb:
-            diffs.append(f'crash: {ca or "none"} vs {cb or "none"}')
-        elif ca:
-            crash_note = (f'crashed as expected (expect-crash): {ca}' if ea and eb else f'crash: {ca}')
+        (ca_cr, ea), (cb_cr, eb) = a['crash'], b['crash']
+        if ca_cr != cb_cr:
+            diffs.append(f'crash: {ca_cr or "none"} vs {cb_cr or "none"}')
+        elif ca_cr:
+            crash_note = (f'crashed as expected (expect-crash): {ca_cr}' if ea and eb else f'crash: {ca_cr}')
     for side, run in (('first', a), ('second', b)):
         diffs.extend(f'{text} in {side} run' for text in run.get('unread', ()))
-    use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
-    pa = a['packets_2way'] if use_2way else a['packets_1way']
-    pb = b['packets_2way'] if use_2way else b['packets_1way']
-    raw_a, raw_b = pa, pb
-    pa, pb, report = pktmask.mask_packets(pa, pb)
-    if masked is not None:
-        pktmask.add(masked, report)
-    pa, pb, declared = deviations.apply(raw_a, raw_b, pa, pb, deviations.active(a.get('build'), b.get('build')))
-    if deviated is not None:
-        deviations.add(deviated, declared)
-    notes = [x for x in (crash_note, pktmask.report_text(report), deviations.report_text(declared)) if x]
-    pdiff = packet_exact_diff(pa, pb)
-    if pdiff:
-        diffs.append(pdiff)
-    shot_diffs = []
-    for key in sorted(set(a['shots']) | set(b['shots'])):
-        if key not in a['shots']:
-            shot_diffs.append(f'shot {key}: missing in first run')
-        elif key not in b['shots']:
-            shot_diffs.append(f'shot {key}: missing in second run')
-        elif is_lfs_pointer(a['shots'][key]) or is_lfs_pointer(b['shots'][key]):
-            shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
+    if crash_note:
+        notes.append(crash_note)
+    pa, pb = [], []
+    if dec_net:
+        use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
+        pa = a['packets_2way'] if use_2way else a['packets_1way']
+        pb = b['packets_2way'] if use_2way else b['packets_1way']
+        has_srv_a = a.get('has_server_log')
+        has_srv_b = b.get('has_server_log')
+        if has_contract and (has_srv_a is False or has_srv_b is False or (not use_2way and not pa and not pb)):
+            diffs.append('network: NOTHING COMPARED')
         else:
-            regions, _ = e2e.mask_for(key.split('#')[0], mask)
-            r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions)
-            if r['differ']:
-                if 'size' in r:
-                    shot_diffs.append(f'shot {key}: size {r["size"]}')
+            raw_a, raw_b = pa, pb
+            pa, pb, report = pktmask.mask_packets(pa, pb)
+            if masked is not None:
+                pktmask.add(masked, report)
+            pa, pb, declared = deviations.apply(raw_a, raw_b, pa, pb, deviations.active(a.get('build'), b.get('build')))
+            if deviated is not None:
+                deviations.add(deviated, declared)
+            for x in (pktmask.report_text(report), deviations.report_text(declared)):
+                if x:
+                    notes.append(x)
+            pdiff = packet_exact_diff(pa, pb)
+            if pdiff:
+                diffs.append(pdiff)
+    shot_diffs = []
+    if dec_pix:
+        if has_contract and not a['shots'] and not b['shots']:
+            if not (a.get('run_has_shots', False) and b.get('run_has_shots', False)):
+                diffs.append('pixels: NOTHING COMPARED')
+        else:
+            for key in sorted(set(a['shots']) | set(b['shots'])):
+                if key not in a['shots']:
+                    shot_diffs.append(f'shot {key}: missing in first run')
+                elif key not in b['shots']:
+                    shot_diffs.append(f'shot {key}: missing in second run')
+                elif is_lfs_pointer(a['shots'][key]) or is_lfs_pointer(b['shots'][key]):
+                    shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
                 else:
-                    bx = f'{r["box"][0]},{r["box"][1]}-{r["box"][2]},{r["box"][3]}'
-                    shot_diffs.append(f'shot {key}: {r["differ"]} pixel(s) differ, box {bx}')
+                    regions, _ = e2e.mask_for(key.split('#')[0], mask)
+                    r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions)
+                    if r['differ']:
+                        if 'size' in r:
+                            shot_diffs.append(f'shot {key}: size {r["size"]}')
+                        else:
+                            bx = f'{r["box"][0]},{r["box"][1]}-{r["box"][2]},{r["box"][3]}'
+                            shot_diffs.append(f'shot {key}: {r["differ"]} pixel(s) differ, box {bx}')
+    else:
+        for key in sorted(set(a['shots']) | set(b['shots'])):
+            if key not in a['shots']:
+                shot_diffs.append(f'shot {key}: missing in first run')
+            elif key not in b['shots']:
+                shot_diffs.append(f'shot {key}: missing in second run')
     if shot_diffs:
         diffs.append(shot_diffs[0] + (f' (+{len(shot_diffs) - 1} more shots)' if len(shot_diffs) > 1 else ''))
     dl_diffs, skin_notes, dreport = [], [], drawmask.new_report()
-    for key in sorted(set(a['drawlogs']) | set(b['drawlogs'])):
-        if key not in a['drawlogs']:
-            dl_diffs.append(f'draw log {key}: missing in first run')
-        elif key not in b['drawlogs']:
-            dl_diffs.append(f'draw log {key}: missing in second run')
-        elif is_lfs_pointer(a['drawlogs'][key]) or is_lfs_pointer(b['drawlogs'][key]):
-            dl_diffs.append(f'draw log {key}: Git LFS pointer: run git lfs pull')
+    if dec_draw:
+        if has_contract and not a['drawlogs'] and not b['drawlogs']:
+            diffs.append('draw: NOTHING COMPARED')
         else:
-            skin = []
-            d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]), skin,
-                                   dreport)
-            if d:
-                dl_diffs.append(f'draw log {key}: {d}')
-            if skin:
-                skin_notes.append(f'{key}: {skin[0]}')
-    if dl_diffs:
-        diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
-    if draw_masked is not None:
-        drawmask.add(draw_masked, dreport)
-    if drawmask.report_text(dreport):
-        notes.append(drawmask.report_text(dreport))
+            for key in sorted(set(a['drawlogs']) | set(b['drawlogs'])):
+                if key not in a['drawlogs']:
+                    dl_diffs.append(f'draw log {key}: missing in first run')
+                elif key not in b['drawlogs']:
+                    dl_diffs.append(f'draw log {key}: missing in second run')
+                elif is_lfs_pointer(a['drawlogs'][key]) or is_lfs_pointer(b['drawlogs'][key]):
+                    dl_diffs.append(f'draw log {key}: Git LFS pointer: run git lfs pull')
+                else:
+                    skin = []
+                    d = drawlog_exact_diff(load_drawlog(a['drawlogs'][key]), load_drawlog(b['drawlogs'][key]), skin,
+                                           dreport)
+                    if d:
+                        dl_diffs.append(f'draw log {key}: {d}')
+                    if skin:
+                        skin_notes.append(f'{key}: {skin[0]}')
+            if dl_diffs:
+                diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
+            if draw_masked is not None:
+                drawmask.add(draw_masked, dreport)
+            if drawmask.report_text(dreport):
+                notes.append(drawmask.report_text(dreport))
     values_note = None
-    aa = a['audio_by_cut'].get('stored') if 'stored' in a['audio_by_cut'] else a['audio_by_cut'].get(audio_cut)
-    ab = b['audio_by_cut'].get('stored') if 'stored' in b['audio_by_cut'] else b['audio_by_cut'].get(audio_cut)
-    if (aa is None) != (ab is None):
-        diffs.append('audio: missing in ' + ('first run' if aa is None else 'second run'))
-    elif aa is not None:
-        na, nb = name_samples([aa, ab])
-        adiff = audio_exact_diff(na, nb)
-        if adiff:
-            diffs.append(f'audio: {adiff}')
-        against = floats_across_clients(a.get('build'), b.get('build'))
-        vdiff = audio_values_diff(na, nb, compare_floats=against is None)
-        if against and vdiff != 'nothing':
-            notes.append(f'audio 3D floats NOT COMPARED (against {against}, O-AUD-2)')
-        if vdiff == 'nothing':
-            old = [side for side, x in zip(sides, (aa, ab)) if (x.get('schema') or 1) < 2]
-            values_note = ('audio values: NOTHING COMPARED ('
-                           + ("both runs' summaries are" if len(old) == 2 else f'{old[0]} summaries are')
-                           + ' schema 1)')
-        elif vdiff and not adiff:
-            diffs.append(f'audio values: {vdiff}')
-        elif not vdiff:
-            values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
+    aa = ab = None
+    if dec_audio:
+        aa = a['audio_by_cut'].get('stored') if 'stored' in a['audio_by_cut'] else a['audio_by_cut'].get(audio_cut)
+        ab = b['audio_by_cut'].get('stored') if 'stored' in b['audio_by_cut'] else b['audio_by_cut'].get(audio_cut)
+        if has_contract and aa is None and ab is None:
+            diffs.append('audio: NOTHING COMPARED')
+        elif (aa is None) != (ab is None):
+            diffs.append('audio: missing in ' + ('first run' if aa is None else 'second run'))
+        elif aa is not None:
+            na, nb = name_samples([aa, ab])
+            adiff = audio_exact_diff(na, nb)
+            if adiff:
+                diffs.append(f'audio: {adiff}')
+            against = floats_across_clients(a.get('build'), b.get('build'))
+            vdiff = audio_values_diff(na, nb, compare_floats=against is None)
+            if against and vdiff != 'nothing':
+                notes.append(f'audio 3D floats NOT COMPARED (against {against}, O-AUD-2)')
+            if vdiff == 'nothing':
+                old = [side for side, x in zip(sides, (aa, ab)) if (x.get('schema') or 1) < 2]
+                values_note = ('audio values: NOTHING COMPARED ('
+                               + ("both runs' summaries are" if len(old) == 2 else f'{old[0]} summaries are')
+                               + ' schema 1)')
+            elif vdiff and not adiff:
+                diffs.append(f'audio values: {vdiff}')
+            elif not vdiff:
+                values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
+    if has_contract:
+        if dec_state:
+            sa, sb = a.get('state_log'), b.get('state_log')
+            if sa and sb:
+                sv, sdetail = compare_state_logs(sa, sb, a.get('e2e_log'), b.get('e2e_log'))
+                if sv == 'SAME':
+                    notes.append(f'state: SAME ({sdetail})')
+                else:
+                    diffs.append(f'state: {sv} ({sdetail})')
+            elif sa or sb:
+                diffs.append('state: missing in ' + ('first run' if not sa else 'second run'))
+            else:
+                diffs.append('state: NOTHING COMPARED')
+        else:
+            notes.append('state: NOT DECLARED')
     if a['db'] or b['db']:
         d_ok, d_text = db_dump_verdict(a['db'], [b['db']])
         if d_ok is False:
@@ -4088,8 +4299,12 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     notes.extend(fnotes)
     if diffs:
         return False, diffs, ', '.join(notes)
-    summary = f'{len(pa)} packets, {len(a["shots"])} shots equal, {len(a["drawlogs"])} draw logs equal'
-    summary += f', audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else ', no audio (0 items)'
+    net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
+    pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
+    draw_s = f'{len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
+    audio_s = ((f'audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else 'no audio (0 items)')
+               if dec_audio else 'audio: NOT DECLARED')
+    summary = f'{net_s}, {pix_s}, {draw_s}, {audio_s}'
     summary += f', database equal ({len(a["db"])} dumps)' if a['db'] or b['db'] else ', 0 database dumps'
     summary += f', of the shots {a.get("frames", 0)} fixed frames'
     summary += ''.join(f', {x}' for x in notes)
@@ -4098,6 +4313,17 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
 
 
 VALUES_NOTHING = 'audio values: NOTHING COMPARED'
+_NOT_DECLARED_RE = re.compile(r'\b(network|pixels|draw|audio|state): NOT DECLARED\b')
+
+
+def not_declared_layers(summary):
+    """Layer names marked NOT DECLARED in a scenario summary, in order without duplicates."""
+    seen, out = set(), []
+    for m in _NOT_DECLARED_RE.finditer(summary or ''):
+        if m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append(m.group(1))
+    return out
 
 
 def nothing_total_text(total, alone):
@@ -4108,13 +4334,19 @@ def nothing_total_text(total, alone):
 
 
 def same_word(declared, summary):
-    """The verdict of a scenario compared SAME: deviations.verdict(DECLARED), qualified 'SAME (audio values NOTHING
-    COMPARED)' (with the declared count: 'SAME (N declared deviation(s), audio values NOTHING COMPARED)') when the
-    SUMMARY says the audio values were not compared (C-DCL-4: never a plain SAME)."""
+    """The verdict of a scenario compared SAME: deviations.verdict(DECLARED), qualified when audio values were
+    NOTHING COMPARED or any layer was NOT DECLARED (C-DCL-4: never a plain SAME)."""
     word = deviations.verdict(declared)
-    if VALUES_NOTHING not in summary:
+    quals = []
+    if VALUES_NOTHING in summary:
+        quals.append('audio values NOTHING COMPARED')
+    nd = not_declared_layers(summary)
+    if nd:
+        quals.append(f'{", ".join(nd)} NOT DECLARED')
+    if not quals:
         return word
-    return 'SAME (audio values NOTHING COMPARED)' if word == 'SAME' else word[:-1] + ', audio values NOTHING COMPARED)'
+    q = ', '.join(quals)
+    return f'SAME ({q})' if word == 'SAME' else word[:-1] + f', {q})'
 
 
 _CONTENT = []
@@ -4374,6 +4606,10 @@ def verify_exact_run(args):
         print('baseline: --audio-only is for the old method\'s stores; an exact compare holds the audio')
         return _res_refused(2, args.run, 'audio-only')
     loaded = _load_run_exact(args.run)
+    if loaded.get('contract_errors'):
+        for err in loaded['contract_errors']:
+            print(f'baseline verify --exact --run: NOT COMPARABLE: {err}')
+        return _res_refused(2, args.run, 'unsupported-contract')
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     front_rec = front_notice(results, 'baseline verify --exact --run: ')
     run_dlls = run_dlls_of(dirs, man)
@@ -4394,7 +4630,7 @@ def verify_exact_run(args):
     self_dir = dirs[0] if man is not None else None
     bad, used, left_out = 0, set(), 0
     failed = []
-    with_declared, total_declared, values_nothing, nothing_all = 0, {}, 0, 0
+    with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     split = getattr(args, 'split_at', None)
     sp, split_pre, noncomp, listed = (SplitRuns() if split else None), 0, 0, set()
@@ -4445,6 +4681,18 @@ def verify_exact_run(args):
             b_shots = {k: os.path.join(en['dir'], f) for k, f in en['shots'] + en['frame_shots']}
             b_drawlogs = {k: os.path.join(en['dir'], f) for k, f in en['drawlogs'] + en['frame_drawlogs']}
             b_has_ev = os.path.isfile(os.path.join(en['dir'], 'events.log'))
+            try:
+                b_contract, b_cerr = read_contract(en['dir']), None
+            except ContractError as ce:
+                b_contract, b_cerr = None, str(ce)
+            b_state = os.path.join(en['dir'], 'state.jsonl')
+            b_e2e = os.path.join(en['dir'], 'e2e.log')
+            b_has_srv = (os.path.isfile(os.path.join(en['dir'], 'testserver.log'))
+                         or os.path.isfile(os.path.join(en['dir'], 'antprox.out')))
+            b_run_shots = bool(b_shots) or any(
+                f.endswith('.png') and (f.startswith('shot_') or f.startswith('frame_'))
+                for f in os.listdir(en['dir'])
+            )
             other = {
                 'verdict': en['verdict'],
                 'crash': crash_record(read_json(os.path.join(en['dir'], f'result-{name}.json'))
@@ -4458,17 +4706,26 @@ def verify_exact_run(args):
                 'build': build_of(c, [en['dir']]),
                 'name': name,
                 'stamps': os.path.join(en['dir'], loadevents.STAMPS),
+                'contract': b_contract,
+                'contract_error': b_cerr,
+                'state_log': b_state if os.path.isfile(b_state) else None,
+                'e2e_log': b_e2e if os.path.isfile(b_e2e) else None,
+                'has_server_log': b_has_srv,
+                'run_has_shots': b_run_shots,
             }
             for p in other['build'].problems:
                 if (en['dir'], p) not in told:
                     told.add((en['dir'], p))
                     print(f'baseline verify --exact: stored run {c}/{en["run"]}: {p}')
             declared = {}
+            if b_cerr:
+                outcomes.append((en, None, [b_cerr], '', declared, ''))
+                continue
             this, split_note = dict(mine, build=loaded['build']), ''
             if split:
                 this, other, info = split_scenarios(sp, this, other, name)
                 if this is None:
-                    outcomes.append((en, None, [info], '', declared))
+                    outcomes.append((en, None, [info], '', declared, ''))
                     continue
                 lines = split_pre_text(sp, info, this, other, getattr(this['build'], 'kind', None) is not None
                                        and getattr(this['build'], 'kind', None) == getattr(other['build'], 'kind', None))
@@ -4489,9 +4746,10 @@ def verify_exact_run(args):
                + (', the run itself left out' if own else '')
                + (f'; {len(superseded)} of an older {name}.scn left out' if superseded else '')
               + (outcomes[0][5] if split and outcomes[0][1] is not None else '') + ']')
-        if any(o[1] is None for o in outcomes):         # the split cannot apply to a run: never SAME
+        if any(o[1] is None for o in outcomes):         # the split or contract cannot apply: never SAME
             why = next(o[2][0] for o in outcomes if o[1] is None)
-            print(f'{name}: NOT COMPARABLE {SPLIT_WORD}: {why}{tag}')
+            prefix = f'{SPLIT_WORD}: ' if split else ''
+            print(f'{name}: NOT COMPARABLE {prefix}{why}{tag}')
             bad += 1
             noncomp += 1
             failed.append(f'{name}:NOT-COMPARABLE')
@@ -4502,24 +4760,32 @@ def verify_exact_run(args):
             most = max(valued, key=lambda o: sum(n for n, _ in o[4].values()))
             line = same_line(most, outcomes)
             print(f'{name}: {same_word(most[4], line)} {line}{tag}')
+            has_nd = bool(not_declared_layers(line))
             with_declared += bool(most[4])
             values_nothing += VALUES_NOTHING in line and not most[4]
+            with_not_declared += has_nd and not most[4] and VALUES_NOTHING not in line
             nothing_all += VALUES_NOTHING in line
             deviations.add(total_declared, most[4])
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
             masked = f' ({best[3]})' if best[3] else ''
-            print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{masked}{tag}')
+            if any('NOT COMPARABLE' in d for d in best[2]):
+                noncomp += 1
+                print(f'{name}: NOT COMPARABLE {prefix}{"; ".join(best[2])}{masked}{tag}')
+                failed.append(f'{name}:NOT-COMPARABLE')
+            else:
+                print(f'{name}: DIFF {prefix}{"; ".join(best[2])}{masked}{tag}')
+                failed.append(name)
             bad += 1
-            failed.append(name)
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
-    print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing} of {len(names)} '
+    print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing - with_not_declared} of {len(names)} '
           'scenarios the same as the baseline'
           + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
           + (f', {values_nothing} more SAME with the audio values NOTHING COMPARED' if values_nothing else '')
+          + (f', {with_not_declared} more SAME with undeclared layers (NOT DECLARED)' if with_not_declared else '')
           + nothing_total_text(nothing_all, values_nothing)
           + (f'; {missed} stored scenario(s) of the set not in the run (named above)' if missed else '')
           + (f'; a stored run: left out of its own comparison in {left_out}' if left_out else '')
@@ -4544,6 +4810,11 @@ def compare_runs_cmd(args):
     a_arg, b_arg = args.names
     la = _load_run_exact(a_arg)
     lb = _load_run_exact(b_arg)
+    c_errs = [(side, err) for side, run in (('first', la), ('second', lb)) for err in run.get('contract_errors', ())]
+    if c_errs:
+        for side, err in c_errs:
+            print(f'baseline compare-runs: NOT COMPARABLE ({side} run): {err}')
+        return 2
     for side, run in (('first run: ', la), ('second run: ', lb)):
         front_notice(run['results'], f'baseline compare-runs: {side}')
     if not la['results']:
@@ -4560,8 +4831,8 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad, masked, draw_masked = 0, {}, {}
-    with_declared, total_declared, values_nothing, nothing_all = 0, {}, 0, 0
+    bad, noncomp, masked, draw_masked = 0, 0, {}, {}
+    with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
     dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
     if dlls_differ:
@@ -4587,11 +4858,17 @@ def compare_runs_cmd(args):
         deviations.add(total_declared, declared)
         if same:
             print(f'{name}: {same_word(declared, summary)} {summary}')
+            has_nd = bool(not_declared_layers(summary))
             with_declared += bool(declared)
             values_nothing += VALUES_NOTHING in summary and not declared
+            with_not_declared += has_nd and not declared and VALUES_NOTHING not in summary
             nothing_all += VALUES_NOTHING in summary
         else:
-            print(f'{name}: DIFF {"; ".join(diffs)}' + (f' ({summary})' if summary else ''))
+            if any('NOT COMPARABLE' in d for d in diffs):
+                noncomp += 1
+                print(f'{name}: NOT COMPARABLE {"; ".join(diffs)}' + (f' ({summary})' if summary else ''))
+            else:
+                print(f'{name}: DIFF {"; ".join(diffs)}' + (f' ({summary})' if summary else ''))
             bad += 1
     if masked:
         print(f'baseline compare-runs: client garbage, all scenarios: {pktmask.report_text(masked)}')
@@ -4599,13 +4876,14 @@ def compare_runs_cmd(args):
         print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
         print(f'baseline compare-runs: all scenarios: {deviations.report_text(total_declared)}')
-    print(f'baseline compare-runs: {len(names) - bad - with_declared - values_nothing} of {len(names)} scenarios '
+    print(f'baseline compare-runs: {len(names) - bad - with_declared - values_nothing - with_not_declared} of {len(names)} scenarios '
           'the same'
           + (f', {with_declared} more SAME only by declared deviations' if with_declared else '')
           + (f', {values_nothing} more SAME with the audio values NOTHING COMPARED' if values_nothing else '')
+          + (f', {with_not_declared} more SAME with undeclared layers (NOT DECLARED)' if with_not_declared else '')
           + nothing_total_text(nothing_all, values_nothing)
           + ('; DLLS DIFFER (above)' if dlls_differ else ''))
-    return 1 if bad else 0
+    return 2 if noncomp else 1 if bad else 0
 
 
 def e2e_results_in(dirs, base):

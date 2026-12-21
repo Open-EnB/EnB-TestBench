@@ -185,7 +185,7 @@ class Contract(Runs):
              'rule': 'zeroed_after_nul', 'against': ['retail'], 'reference': 'the portable ledger, row 3'}
 
     def contract(self, *entries, client='next-portable'):
-        return {'contract': '1.0', 'binding': 'native', 'client': client, 'deviations': list(entries)}
+        return {'deviations': list(entries)}
 
     def test_a_native_clients_own_declaration(self):
         a = self.run_dir('next-portable', NEXT, self.contract(self.ENTRY))
@@ -354,8 +354,7 @@ class Stored(Runs):
     def test_a_stored_contract_json_is_what_the_stored_run_declares(self):
         entry = {'message': 'LOGIN', 'opcode': '0x0002', 'size': 137, 'field': 'Name', 'bytes': [68, 65],
                  'rule': 'zeroed_after_nul', 'against': ['retail'], 'reference': 'own record'}
-        mine = self.stored('next-transitional', NEXT, contract={'client': 'next-transitional',
-                                                               'deviations': [entry]})
+        mine = self.stored('next-transitional', NEXT, contract={'deviations': [entry]})
         self.assertTrue(os.path.isfile(os.path.join(mine, 'contract.json')))
         self.stored('retail', RETAIL)
         rc, out = self.verify(mine, self.CLIENTS['retail'])
@@ -363,8 +362,7 @@ class Stored(Runs):
         self.assertIn('[contract.json: own record]', out)
 
     def test_a_refused_declaration_of_a_stored_run_is_reported(self):
-        self.stored('next-transitional', NEXT, contract={'client': 'next-transitional',
-                                                         'deviations': [{'message': 'LOGIN'}]})
+        self.stored('next-transitional', NEXT, contract={'deviations': [{'message': 'LOGIN'}]})
         rc, out = self.verify(self.session('retail', RETAIL), self.CLIENTS['next-transitional'])
         self.assertEqual(rc, 1, out)
         self.assertEqual(out.count('stored run next-transitional-22222222/'), 1, out)

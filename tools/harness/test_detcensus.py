@@ -580,5 +580,60 @@ class DetMarkers(unittest.TestCase):
         self.assertTrue(any('Update_Lightmap_Threaded' in w for w in warnings))
 
 
+class FramesTwoColumn(unittest.TestCase):
+    """detcensus.py frames() with 2-column native C-FRM-4 detclock_frames.txt (no IndexError)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _run(self, a, b):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            detcensus.main(['frames', a, b])
+        return buf.getvalue()
+
+    def test_2col_vs_9col_equal(self):
+        da, db = os.path.join(self.tmp, 'a'), os.path.join(self.tmp, 'b')
+        os.makedirs(da)
+        os.makedirs(db)
+        with open(os.path.join(da, 'detclock_frames.txt'), 'w', encoding='latin1') as f:
+            f.write('# frame virtual_ms\n1 16.667\n2 33.333\n')
+        with open(os.path.join(db, 'detclock_frames.txt'), 'w', encoding='latin1') as f:
+            f.write('# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits load\n'
+                    '1 16.667 10 aabbccdd 0 0 0 0 0\n2 33.333 12 11223344 0 1 0 0 0\n')
+        out = self._run(da, db)
+        self.assertIn('2 and 2 frames; 2 compared', out)
+        self.assertIn('virtual ms: equal in all 2', out)
+        self.assertIn('shim-only columns 2-5', out)
+        self.assertIn('frames equal in (frame, virtual ms): 2 of 2', out)
+
+    def test_2col_diff_reports_first_frame(self):
+        da, db = os.path.join(self.tmp, 'a2'), os.path.join(self.tmp, 'b2')
+        os.makedirs(da)
+        os.makedirs(db)
+        with open(os.path.join(da, 'detclock_frames.txt'), 'w', encoding='latin1') as f:
+            f.write('1 16.667\n2 33.333\n')
+        with open(os.path.join(db, 'detclock_frames.txt'), 'w', encoding='latin1') as f:
+            f.write('1 16.667\n2 34.000\n')
+        out = self._run(da, db)
+        self.assertIn('virtual ms: first differs at frame 2', out)
+        self.assertIn('frames equal in (frame, virtual ms): 1 of 2', out)
+
+    def test_9col_vs_9col_keeps_full_columns(self):
+        da, db = os.path.join(self.tmp, 'a9'), os.path.join(self.tmp, 'b9')
+        os.makedirs(da)
+        os.makedirs(db)
+        row = '1 16.667 10 aabbccdd 0 0 0 0 0\n'
+        for d in (da, db):
+            with open(os.path.join(d, 'detclock_frames.txt'), 'w', encoding='latin1') as f:
+                f.write(row)
+        out = self._run(da, db)
+        self.assertIn('main hash: equal in all 1', out)
+        self.assertIn('frames equal in (ms, calls, hash, sleep): 1 of 1', out)
+
+
 if __name__ == '__main__':
     unittest.main()
