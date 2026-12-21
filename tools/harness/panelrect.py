@@ -10,43 +10,52 @@ its shots: the one with the panel open and the one after it closed, taken in one
         two rectangles, 2 when there is none
 
     python tools/harness/panelrect.py check --retail RETAIL_RUN --size WxH [--require NAMES] [--frame-band N]
-            --retail-shots NAME=OPEN,CLOSED ... --ours NAME=OPEN,CLOSED ...
+            [--frame-differ F] --retail-shots NAME=OPEN,CLOSED ... --ours NAME=OPEN,CLOSED ...
         WB-02. OPEN and CLOSED are the two shots of that panel (.bmp or .png), retail's and ours. The game's own window
-        frame is the same in both clients: what retail changed around its rectangle is the frame. Per panel:
+        frame (title bar, border, close box) is the same in both clients: what retail changed around its rectangle is
+        the frame, and the ring of --frame-band pixels around the rectangle (default: the frame's width, measured per
+        panel from retail's changes: the columns and rows next to the rectangle that retail changed over at least half of
+        its side, PROVISIONAL) is the FRAME REGION. Each client's OPEN shot is compared with ITS OWN CLOSED shot, and the
+        two clients' shots are at different frames, so the scene behind and below the window (a planet, an animated ship,
+        the HUD) differs between open and closed in both and is none of the panel's: what changed beyond the frame
+        region is SCENE, excluded from both sides and counted on the `outside` line (a count, not a judgment). Per panel:
           coverage     at least --min-coverage of retail's rectangle differs between our two shots (the view fills it)
-          outside      in a band around the rectangle (--frame-band pixels; default: how far retail's own changes reach
-                       beyond its rectangle, measured per panel: PROVISIONAL) what ours changed must match what retail
-                       changed there, both ways, each pixel within --tolerance pixels of one of the other's: a shifted
-                       window or frame fails, so does a frame ours lacks. What retail changed beyond the band is not
-                       compared; anything ours changed beyond it is out of place
-          edges        the box of ours' changes inside the rectangle, plus what ours changed outside it that retail's
-                       frame does not account for, has each of its four edges within --tolerance of retail's rectangle
-                       itself (x, y, x + w - 1, y + h - 1)
+          outside      in the frame region what ours changed must match what retail changed there, both ways, each pixel
+                       within --tolerance pixels of one of the other's: a shifted window or frame fails, so does a frame
+                       ours lacks. Scene (changes beyond the region, either client) is not compared, only counted
+          frame        retail's frame pixels (what retail's open shot changed in the region) in OUR open shot: at most
+                       --frame-differ (0.0: PROVISIONAL) of them may differ from retail's open shot by more than --threshold.
+                       A view drawn beyond its box, or beyond the window, must cross and so cover the frame, which is
+                       what this catches: shots cannot tell a panel past the window's outer edge from the scene beside it
+          edges        the box of ours' changes inside the rectangle, plus what ours changed in the frame region that
+                       retail's frame does not account for, has each of its four edges within --tolerance of retail's
+                       rectangle itself (x, y, x + w - 1, y + h - 1)
         Coverage and edges assume the window leaves its browser box (the rectangle) open to the scene behind it, so that
         an unfilled view shows as unchanged pixels there: the first run shows whether it does; if the window has a
         backdrop inside the rectangle they are vacuous and the content crops (below) are the judge.
         All are required for a G3 judgment, so retail's shots and rectangle are too: without them, or without a panel of
         --require (default: the G3 set RNW,SUPPORT,BUG,HELP,CREDITS, the five that have a scenario; PIT's trigger is not
         covered), the verdict is NOT COMPARABLE, never a pass. An explicit --require that leaves one out prints
-        `NOT G3: subset` on the verdict line. --min-coverage (0.9), --tolerance (4) and the measured band are PROVISIONAL:
+        `NOT G3: subset` on the verdict line. --min-coverage (0.9), --tolerance (4), --frame-differ and the measured band are PROVISIONAL:
         a first calibration run replaces them with what the views really fill.
 
     python tools/harness/panelrect.py content --retail RETAIL_RUN --size WxH --refs DIR [--require NAMES] --ours NAME=SHOT ...
         WB-01, what the view says. A panel with no route (BUG, HELP) shows "This page is not available on this
-        server."; the one whose route was refused (SUPPORT, a host that is not loopback under the test profile) shows EnB-Next's
-        route_blocked view, another reason line under it ("This page is not on this machine, and the test profile allows only
-        pages that are."), so it has a reference of its own and a match on the generic one must not pass it; CREDITS with
+        server."; so does SUPPORT, whose route (a host that is not loopback under the test profile) EnB-Next's client drops
+        while reading ServerInfo (account layer, debugger-only log): the panel's own route_blocked view is never reached
+        in the game, so SUPPORT is judged against the same reference as BUG and HELP. SUPPORT's refusal is: refused at
+        ServerInfo, shown as no route; not separately evidenced (ENB_DIAG_LOG, contract 1.8 backlog); CREDITS with
         no route shows the local credits view; RNW, routed to the test server, shows its fixed page (`GET /panel/rnw`: a
         title and one line, the server's own). The harness has no text of any: the client writes its ServerInfo
         "ignored" lines to the debugger only (transitional/app/common/account_client.cpp: Log -> Vfs_Diagnostic), and the
         state log names no panel. So the view is compared with a STORED REFERENCE CROP of its rectangle,
-        DIR/not_available_WxH.png (BUG, HELP), DIR/route_blocked_WxH.png (SUPPORT), DIR/credits_WxH.png and
+        DIR/not_available_WxH.png (BUG, HELP, SUPPORT), DIR/credits_WxH.png and
         DIR/rnw_page_WxH.png (each the crop of retail's rectangle, w x h, WHOLE: the reason line under the headline is in it,
         of a shot the owner has looked at and accepted: make it with `crop`; the owner also checks that the view sits
         where retail's does in the full shot, a crop cannot show that). `--require` is as for check. Without the file: NOT COMPARABLE, with the name to store. At
         most --max-differ (0.0) of the crop's pixels may differ by more than --threshold. No evidence of the refusal
         itself exists beyond this view and the absence of a request at the test server (the scenario's expect-no): a
-        client log line a run keeps is EnB-Next's to add.
+        client log line a run keeps (ENB_DIAG_LOG) is EnB-Next's to add, and the contract's 1.8 backlog.
 
     python tools/harness/panelrect.py crop SHOT --rect X,Y,W,H --out FILE.png     the reference crop of a shot
 
@@ -75,7 +84,7 @@ sys.path.insert(0, HERE)
 PANELS = 'panels.jsonl'
 NAMES = ('RNW', 'SUPPORT', 'BUG', 'PIT', 'CREDITS', 'HELP', 'PRIVACY', 'HTMLDIALOG')
 G3_SET = ('RNW', 'SUPPORT', 'BUG', 'HELP', 'CREDITS')      # PIT: its trigger (a starbase web terminal) is not covered
-KINDS = {'BUG': 'not_available', 'HELP': 'not_available', 'SUPPORT': 'route_blocked', 'CREDITS': 'credits', 'RNW': 'rnw_page'}
+KINDS = {'BUG': 'not_available', 'HELP': 'not_available', 'SUPPORT': 'not_available', 'CREDITS': 'credits', 'RNW': 'rnw_page'}
 PROVISIONAL = 'thresholds provisional until calibrated on the first real run'
 
 
@@ -239,13 +248,26 @@ def box_of_intervals(*groups):
     return (min(p[1] for p in pts), min(p[0] for p in pts), max(p[2] for p in pts), max(p[0] for p in pts))
 
 
-def measured_band(retail_changed, rect):
-    """How far retail's own changes reach beyond its rectangle (its frame's width), 0 when they stay inside it."""
-    box = box_of(retail_changed)
-    if box is None:
-        return 0
+def measured_band(retail_changed, rect, min_share=0.5):
+    """The frame's width: how many columns / rows next to each side of retail's rectangle retail changed over at least
+    min_share of that side's length, in an unbroken run (the largest of the four sides; 0 when none). The window's frame
+    runs the whole side, the scene beside it (a planet, the HUD) a part of it, or farther off: neither counts."""
     rx, ry, rw, rh = rect
-    return max(0, rx - box[0], ry - box[1], box[2] - (rx + rw - 1), box[3] - (ry + rh - 1))
+    cols, rows = range(rx, rx + rw), range(ry, ry + rh)
+
+    def reach(line_at, span, hit):
+        n = 0
+        while sum(1 for v in span if hit(line_at(n + 1), v)) >= min_share * len(span):
+            n += 1
+        return n
+
+    def in_row(y, x):
+        return x in retail_changed.get(y, ())
+
+    def in_col(x, y):
+        return x in retail_changed.get(y, ())
+    return max(reach(lambda k: ry - k, cols, in_row), reach(lambda k: ry + rh - 1 + k, cols, in_row),
+               reach(lambda k: rx - k, rows, in_col), reach(lambda k: rx + rw - 1 + k, rows, in_col))
 
 
 def coverage(img_a, img_b, rect, threshold=8):
@@ -303,7 +325,8 @@ def subset_note(require):
     return '' if set(n.upper() for n in require) >= set(G3_SET) else '; NOT G3: subset'
 
 
-def check(retail_run, size, ours, retail_shots, require=None, min_coverage=0.9, threshold=8, tolerance=4, frame_band=None):
+def check(retail_run, size, ours, retail_shots, require=None, min_coverage=0.9, threshold=8, tolerance=4, frame_band=None,
+          frame_differ=0.0):
     """-> (lines, code): one line per panel and check, then the verdict. Without retail's rectangle and shots for a
     panel, or a panel of `require` (default the G3 set), NOT COMPARABLE."""
     lines, bad = [], 0
@@ -337,21 +360,30 @@ def check(retail_run, size, ours, retail_shots, require=None, min_coverage=0.9, 
             lines.append(f'{"ok  " if ok else "FAIL"} {name} coverage {share:.3f} of retail\'s {rect} (at least {min_coverage:g})')
             bad += not ok
             ours_changed = changed_pixels(img_o, img_c, threshold)
-            retail_changed = changed_pixels(load(theirs[name][0], size), load(theirs[name][1], size), threshold)
+            retail_open = load(theirs[name][0], size)
+            retail_changed = changed_pixels(retail_open, load(theirs[name][1], size), threshold)
             band = measured_band(retail_changed, rect) if frame_band is None else frame_band
             o_in, o_around, o_far = split(ours_changed, rect, band)
-            _, r_around, _ = split(retail_changed, rect, band)
+            _, r_around, r_far = split(retail_changed, rect, band)
             grown_retail, grown_ours = dilate(r_around, tolerance, size[1]), dilate(o_around, tolerance, size[1])
             extra = {y: left for y, iv in o_around.items() for left in [minus(iv, grown_retail.get(y, []))] if left}
             missing = {y: left for y, iv in r_around.items() for left in [minus(iv, grown_ours.get(y, []))] if left}
-            n_extra, n_missing, n_far = count(extra), count(missing), count(o_far)
-            ok = not (n_extra or n_missing or n_far)
+            n_extra, n_missing = count(extra), count(missing)
+            ok = not (n_extra or n_missing)
             how = "measured from retail's frame" if frame_band is None else 'given'
-            lines.append(f'{"ok  " if ok else "FAIL"} {name} outside the rectangle, in a band of {band} px ({how}, provisional): '
+            lines.append(f'{"ok  " if ok else "FAIL"} {name} frame region, a band of {band} px around the rectangle ({how}, provisional): '
                          f"ours has {n_extra} px that retail's frame does not, retail's has {n_missing} that ours does not "
-                         f'(each matched within {tolerance}), {n_far} px of ours lie beyond the band')
+                         f'(each matched within {tolerance}); scene beyond the region, excluded from both: '
+                         f"{count(o_far)} px of ours, {count(r_far)} px of retail's")
             bad += not ok
-            box = box_of_intervals(o_in, extra, o_far)
+            frame_px = sum(b - a + 1 for iv in r_around.values() for a, b in iv)
+            wrong = sum(1 for y, iv in r_around.items() for a, b in iv for x in range(a, b + 1)
+                        if differs(img_o[3][y][x * 3:x * 3 + 3], retail_open[3][y][x * 3:x * 3 + 3], threshold))
+            ok = wrong <= frame_differ * frame_px
+            lines.append(f'{"ok  " if ok else "FAIL"} {name} frame: {wrong} of retail\'s {frame_px} frame px differ in our open shot '
+                         f'(at most {frame_differ:g} of them, provisional)')
+            bad += not ok
+            box = box_of_intervals(o_in, extra)
             if box is None:
                 lines.append(f'FAIL {name} edges: ours changed nothing')
                 bad += 1
@@ -374,7 +406,7 @@ def crop(img, rect):
 
 
 def content(retail_run, size, refs, ours, threshold=8, max_differ=0.0, require=None):
-    """A panel's view against its stored reference crop: DIR/KIND_WxH.png, KIND not_available, route_blocked, credits or rnw_page."""
+    """A panel's view against its stored reference crop: DIR/KIND_WxH.png, KIND not_available, credits or rnw_page."""
     rects, _ = retail_rects(retail_run)
     lines, bad = [], 0
     if not rects:
@@ -452,7 +484,8 @@ def main(argv=None):
     c.add_argument('--threshold', type=int, default=8)
     c.add_argument('--tolerance', type=int, default=4)
     c.add_argument('--require', default=None, help='comma separated panel names that must be judged (default: the G3 set %s)' % ','.join(G3_SET))
-    c.add_argument('--frame-band', type=int, default=None, help='pixels around the rectangle where the frame is compared (default: measured from retail, provisional)')
+    c.add_argument('--frame-differ', type=float, default=0.0, help="share of retail's frame pixels our open shot may get wrong (default 0, provisional)")
+    c.add_argument('--frame-band', type=int, default=None, help='pixels around the rectangle that are the frame region (default: the frame width measured from retail, provisional)')
     c.add_argument('--retail-shots', nargs='*', default=[], metavar='NAME=OPEN,CLOSED')
     c.add_argument('--ours', nargs='*', default=[], metavar='NAME=OPEN,CLOSED')
     k = sub.add_parser('content')
@@ -507,7 +540,8 @@ def main(argv=None):
         return 2
     if a.cmd == 'check':
         require = None if a.require is None else [n for n in a.require.split(',') if n]
-        lines, code = check(a.retail, size, a.ours, a.retail_shots, require, a.min_coverage, a.threshold, a.tolerance, a.frame_band)
+        lines, code = check(a.retail, size, a.ours, a.retail_shots, require, a.min_coverage, a.threshold, a.tolerance, a.frame_band,
+                            a.frame_differ)
     elif a.cmd == 'content':
         require = None if a.require is None else [n for n in a.require.split(',') if n]
         lines, code = content(a.retail, size, a.refs, a.ours, a.threshold, a.max_differ, require)

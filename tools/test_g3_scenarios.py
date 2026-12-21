@@ -389,7 +389,7 @@ class PanelrectTest(unittest.TestCase):
             self.assertEqual(ok[1], 0, ok[0])
             self.assertIn('provisional', ok[0][-1])
             self.assertNotIn('NOT G3', ok[0][-1])
-            self.assertTrue(any('band of 4 px (measured' in l for l in ok[0]), ok[0])
+            self.assertTrue(any('a band of 4 px around the rectangle (measured' in l for l in ok[0]), ok[0])
             sub = panelrect.check(d, size, mine(view, ('BUG',)), theirs, ['BUG'])
             self.assertEqual(sub[1], 0, sub[0])
             self.assertTrue(sub[0][-1].endswith('NOT G3: subset'), sub[0])
@@ -398,26 +398,72 @@ class PanelrectTest(unittest.TestCase):
             self.assertEqual(half[1], 1, half[0])
             self.assertTrue(any('coverage 0.5' in l and l.startswith('FAIL') for l in half[0]), half[0])
             self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in half[0]), half[0])
-            wide = put(view, 0, 0, 64, 4, (200, 200, 200))                          # drawn beyond the band
+            # a view drawn beyond the window must cross the frame, and covers it: the frame pixels are not retail's
+            wide = put(view, 2, 2, 46, 36, (200, 200, 200))
             res = panelrect.check(d, size, mine(wide, ('RNW',)), theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
-            self.assertTrue(any('outside' in l and l.startswith('FAIL') and '256 px of ours lie beyond' in l for l in res[0]), res[0])
-            self.assertTrue(any('edges' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            self.assertTrue(any(' frame:' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            over = put(view, 8, 10, 32, 20, (200, 200, 200))                        # two pixels over the frame's inner edge
+            res = panelrect.check(d, size, mine(over, ('RNW',)), theirs, ['RNW'])
+            self.assertEqual(res[1], 1, res[0])
+            self.assertTrue(any(' frame:' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            self.assertEqual(panelrect.check(d, size, mine(over, ('RNW',)), theirs, ['RNW'], frame_differ=0.2)[1], 0)   # a given share
             moved = put(put(closed, 12, 6, 38, 28, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200))   # the frame six pixels right
             res = panelrect.check(d, size, mine(moved, ('RNW',)), theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
-            self.assertTrue(any('outside' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            self.assertTrue(any('frame region' in l and l.startswith('FAIL') for l in res[0]), res[0])
             bare = put(closed, 10, 10, 30, 20, (200, 200, 200))                     # no frame at all
             res = panelrect.check(d, size, mine(bare, ('RNW',)), theirs, ['RNW'])
             self.assertEqual(res[1], 1, res[0])
-            self.assertTrue(any('outside' in l and l.startswith('FAIL') and "retail's has" in l for l in res[0]), res[0])
+            self.assertTrue(any('frame region' in l and l.startswith('FAIL') and "retail's has" in l for l in res[0]), res[0])
             shifted = put(frame, 16, 10, 30, 20, (200, 200, 200))                   # the view six pixels right
             self.assertEqual(panelrect.check(d, size, mine(shifted, ('RNW',)), theirs, ['RNW'])[1], 1)
-            # retail changed something far from its window: with the band given it is not compared, measured it is the band
-            far = self.png(d, 'r_far.png', put(put(frame, 10, 10, 30, 20, (20, 40, 60)), 56, 40, 6, 6, (255, 0, 0)))
-            theirs_far = [f'RNW={far},{closed_p}']
-            self.assertEqual(panelrect.check(d, size, mine(view, ('RNW',)), theirs_far, ['RNW'], frame_band=4)[1], 0)
-            self.assertEqual(panelrect.check(d, size, mine(view, ('RNW',)), theirs_far, ['RNW'])[1], 1)
+
+    def test_check_excludes_the_scene_and_counts_it(self):
+        """The open and closed shots of each client are at other frames: what changed beyond the frame region is the scene
+        (a planet beside the window, an animated ship and HUD below), excluded from both sides, counted, never judged."""
+        with tempfile.TemporaryDirectory() as d:
+            self.panels(d)
+            closed, frame = self.scene()
+            closed_p = self.png(d, 'closed.png', closed)
+            size = (self.W, self.H)
+            view = put(frame, 10, 10, 30, 20, (200, 200, 200))
+            retail_view = put(frame, 10, 10, 30, 20, (20, 40, 60))
+            # retail: a ship far below the window (36 px) and a planet beside its left edge (partial, 6 rows) changed
+            r_scene = put(put(retail_view, 56, 40, 6, 6, (255, 0, 0)), 2, 12, 3, 6, (0, 255, 0))
+            r_open = self.png(d, 'r_open.png', r_scene)
+            theirs = [f'RNW={r_open},{closed_p}']
+            # ours: other scene changes (a taller ship, the HUD strip across the bottom), none of retail's
+            o_open = self.png(d, 'o_open.png', put(put(view, 30, 38, 20, 8, (255, 128, 0)), 0, 44, 64, 4, (90, 90, 200)))
+            res = panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], theirs, ['RNW'])
+            self.assertEqual(res[1], 0, res[0])
+            line = [l for l in res[0] if 'frame region' in l][0]
+            self.assertIn('a band of 4 px around the rectangle (measured', line)                      # the scene beside the window is not the frame
+            self.assertIn('scene beyond the region, excluded from both: 376 px of ours, 54 px of retail\'s', line)
+            self.assertTrue(any(' frame:' in l and l.startswith('ok') for l in res[0]), res[0])
+            # the same with the band given
+            self.assertEqual(panelrect.check(d, size, [f'RNW={o_open},{closed_p}'], theirs, ['RNW'], frame_band=4)[1], 0)
+            # the scene excuses nothing inside the frame region: a frame ours lacks, a window ours shifted, a view that stops short
+            bare = self.png(d, 'bare.png', put(put(closed, 10, 10, 30, 20, (200, 200, 200)), 30, 38, 20, 8, (255, 128, 0)))
+            res = panelrect.check(d, size, [f'RNW={bare},{closed_p}'], theirs, ['RNW'])
+            self.assertEqual(res[1], 1, res[0])
+            self.assertTrue(any('frame region' in l and l.startswith('FAIL') and "retail's has" in l for l in res[0]), res[0])
+            self.assertTrue(any(' frame:' in l and l.startswith('FAIL') for l in res[0]), res[0])
+            moved = self.png(d, 'moved.png', put(put(closed, 12, 6, 38, 28, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
+            self.assertEqual(panelrect.check(d, size, [f'RNW={moved},{closed_p}'], theirs, ['RNW'])[1], 1)
+            half = self.png(d, 'half.png', put(frame, 10, 10, 30, 10, (200, 200, 200)))
+            res = panelrect.check(d, size, [f'RNW={half},{closed_p}'], theirs, ['RNW'])
+            self.assertEqual(res[1], 1, res[0])
+            # a frame region change of ours that retail's frame does not account for (the frame drawn thicker) fails
+            thick = self.png(d, 'thick.png', put(put(closed, 6, 6, 38, 28, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
+            self.assertEqual(panelrect.check(d, size, [f'RNW={thick},{closed_p}'], theirs, ['RNW'])[1], 0)
+            tall = self.png(d, 'tall.png', put(put(closed, 6, 3, 38, 31, (90, 90, 90)), 10, 10, 30, 20, (200, 200, 200)))
+            self.assertEqual(panelrect.check(d, size, [f'RNW={tall},{closed_p}'], theirs, ['RNW'])[1], 0)   # scene beyond the region
+            self.assertEqual(panelrect.check(d, size, [f'RNW={tall},{closed_p}'], theirs, ['RNW'], frame_band=7)[1], 1)  # frame band given wider
+            # the measured band: the frame's width, not the scene's reach
+            changed = panelrect.changed_pixels(self.image(r_scene), self.image(closed))
+            self.assertEqual(panelrect.measured_band(changed, self.RECT), 4)
+            self.assertEqual(panelrect.measured_band({}, self.RECT), 0)
 
     def test_check_is_not_comparable_without_its_evidence(self):
         with tempfile.TemporaryDirectory() as d:
@@ -455,21 +501,18 @@ class PanelrectTest(unittest.TestCase):
                     res = panelrect.content(d, size, refs, [f'BUG={shot_p}', f'HELP={shot_p}'], require=['BUG', 'HELP'])
                     self.assertEqual(res[1], 0, res[0])
                     self.assertTrue(res[0][-1].endswith('NOT G3: subset'), res[0])
-                    # SUPPORT's refused route is the route_blocked view: the generic crop is not its reference
+                    # SUPPORT's route is refused at ServerInfo: it shows the no-route view, the same reference as BUG and HELP
                     res = panelrect.content(d, size, refs, [f'SUPPORT={shot_p}'], require=['SUPPORT'])
-                    self.assertEqual(res[1], 2, res[0])
-                    self.assertIn('route_blocked_64x48.png', res[0][-1])
+                    self.assertEqual(res[1], 0, res[0])
+                    self.assertIn('not_available_64x48.png', res[0][0])
                     self.assertEqual(panelrect.content(d, size, refs, [f'CREDITS={shot_p}'], require=['CREDITS'])[1], 2)   # not stored yet
                     self.assertEqual(panelrect.content(d, size, refs, [f'RNW={shot_p}'], require=['RNW'])[1], 2)           # not stored yet
-            # the route_blocked view differs from the generic one in its reason line only: a match on the generic crop fails
-            reason = put(frame, 12, 22, 20, 3, (180, 180, 60))
+            # a view with another reason line is no pass for SUPPORT either (no route_blocked reference exists any more)
             blocked_p = self.png(d, 'blocked.png', put(put(frame, 10, 10, 30, 20, (200, 200, 200)), 12, 22, 20, 3, (180, 180, 60)))
-            self.assertEqual(panelrect.main(['crop', blocked_p, '--rect', '10,10,30,20', '--out', os.path.join(refs, 'route_blocked_64x48.png')]), 0)
-            self.assertEqual(panelrect.content(d, size, refs, [f'SUPPORT={blocked_p}'], require=['SUPPORT'])[1], 0)
-            res = panelrect.content(d, size, refs, [f'SUPPORT={shot_p}'], require=['SUPPORT'])          # the generic view: not a pass
-            self.assertEqual(res[1], 1, res[0])
-            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={blocked_p}'], require=['BUG'])[1], 1)   # and the other way round
-            allshots = [f'{n}={blocked_p if n == "SUPPORT" else shot_p}' for n in G3]
+            self.assertEqual(panelrect.content(d, size, refs, [f'SUPPORT={blocked_p}'], require=['SUPPORT'])[1], 1)
+            self.assertEqual(panelrect.content(d, size, refs, [f'BUG={blocked_p}'], require=['BUG'])[1], 1)
+            self.assertFalse(os.path.exists(os.path.join(refs, 'route_blocked_64x48.png')))
+            allshots = [f'{n}={shot_p}' for n in G3]
             res = panelrect.content(d, size, refs, allshots)                           # default --require: the G3 set
             self.assertEqual(res[1], 0, res[0])
             self.assertNotIn('NOT G3', res[0][-1])
