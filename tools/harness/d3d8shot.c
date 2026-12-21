@@ -356,6 +356,44 @@ static void Ui_Request(void);
 /* The draw dump (D3D8SHOT_DUMP) */
 static void Log(const char *format, ...);
 static void Patch(void **slot, void *value);
+
+/* ASLR rebasing for client.exe virtual-address switches (D3D8SHOT_DRAWTAG_SKIN, D3D8SHOT_LODTRACE_AT,
+   D3D8SHOT_DRAWTRACE_PEEK, D3D8SHOT_STATEHOOK): delta = loaded_exe_base - disk_ImageBase (0 when not relocated, so
+   non-ASLR builds keep every address bit-identical). */
+static DWORD			ExeBase = 0;
+static DWORD			ExeDiskBase = 0;
+static LONG				ExeDelta = 0;
+
+static DWORD Disk_Image_Base(const WCHAR *path)
+{
+	unsigned char h[4096];
+	DWORD n = 0, pe;
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+		OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) return 0;
+	if (!ReadFile(f, h, sizeof(h), &n, NULL)) n = 0;
+	CloseHandle(f);
+	if (n < 64) return 0;
+	pe = *(DWORD *)(h + 0x3C);						/* e_lfanew */
+	if (pe > n - 56 || *(DWORD *)(h + pe) != IMAGE_NT_SIGNATURE) return 0;
+	return *(DWORD *)(h + pe + 24 + 28);			/* IMAGE_OPTIONAL_HEADER32.ImageBase */
+}
+
+static void Init_Exe_Delta(void)
+{
+	WCHAR exe[MAX_PATH];
+	DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+	ExeBase = (DWORD)GetModuleHandleA(NULL);
+	if (n > 0 && n < MAX_PATH) ExeDiskBase = Disk_Image_Base(exe);
+	if (ExeBase && ExeDiskBase) ExeDelta = (LONG)(ExeBase - ExeDiskBase);
+	if (ExeDelta)
+		Log("d3d8shot: exe base %08lX (disk ImageBase %08lX, delta %+ld)\n", ExeBase, ExeDiskBase, ExeDelta);
+}
+
+static DWORD Rebase_Exe(DWORD addr)
+{
+	return addr ? addr + (DWORD)ExeDelta : 0;
+}
 #define SLOT_SETTRANSFORM		37
 #define SLOT_SETTEXTURE			61
 #define SLOT_DRAWPRIMITIVE		70
@@ -1765,6 +1803,11 @@ static void Lod_Init(const char *range, const char *dir)
 			"virtual clock): off\n");
 		return;
 	}
+	LodEntry = Rebase_Exe(LodEntry);
+	LodExit = Rebase_Exe(LodExit);
+	LodObjects = Rebase_Exe(LodObjects);
+	LodCount = Rebase_Exe(LodCount);
+	LodCost = Rebase_Exe(LodCost);
 	if (!Lod_Patchable(LodEntry) || !Lod_Patchable(LodExit)) {
 		Log("lodtrace: %08lx / %08lx are not mov eax, [%08lx] in this exe: off\n", LodEntry, LodExit, LodObjects);
 		return;
@@ -3959,11 +4002,17 @@ static void Init(void)
 	   a line goes to are open (a client thread may log before Direct3DCreate8) */
 	if (GetEnvironmentVariableA("D3D8SHOT_STAMPS", path, sizeof(path))) StampFile = fopen(path, "w");
 	LogFile = fopen(log, "w");
+	Init_Exe_Delta();
 	if (GetEnvironmentVariableA("D3D8SHOT_DRAWTAG_SKIN", path, sizeof(path))) {
 		char *comma = strchr(path, ',');
-		SkinLo = strtoul(path, NULL, 16);
-		SkinHi = comma ? strtoul(comma + 1, NULL, 16) : 0;
-		if (SkinHi <= SkinLo) SkinLo = SkinHi = 0;
+		DWORD lo = (DWORD)strtoul(path, NULL, 16);
+		DWORD hi = comma ? (DWORD)strtoul(comma + 1, NULL, 16) : 0;
+		if (hi > lo) {
+			SkinLo = Rebase_Exe(lo);
+			SkinHi = Rebase_Exe(hi);
+		} else {
+			SkinLo = SkinHi = 0;
+		}
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_LOSE_AT", path, sizeof(path))) {
 		char *colon = strchr(path, ':');
@@ -4038,6 +4087,7 @@ static void Init(void)
 				DWORD addr = 0;
 				int len = 0;
 				if (sscanf(p, "%lx:%d", &addr, &len) == 2 && addr && len > 0 && len <= 64) {
+					addr = Rebase_Exe(addr);
 					TracePeeks[TracePeekCount].Addr = addr;
 					TracePeeks[TracePeekCount].Len = len;
 					TracePeekCount++;

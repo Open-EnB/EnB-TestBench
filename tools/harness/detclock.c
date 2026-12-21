@@ -139,9 +139,13 @@
 ** sites, the load-present words), never by module, but for Miles' own waits (Miles_Wait: the caller's module name),
 ** so a hooked call from it moves the virtual clock, the spin guard, FrameCalls and the barrier exactly as the same call
 ** from client.exe would. The one place a module's load address entered a run's record, the frame hash (FrameHash,
-** detclock_frames.txt), names the caller so that a DLL relocated by ASLR hashes the same
-** in every run: client.exe's (never relocated) by its address, any other module's by its identity and the
-** RVA (its name's FNV-1a ^ (ra - base)). "relocated" (per_module, detclock.log) compares the base with the
+** detclock_frames.txt), names the caller so that a module relocated by ASLR hashes the same
+** in every run: client.exe's by its file VA (ra - ExeDelta, which is ra when un-relocated and stays identical
+** across ASLR bases), any other module's by its identity and the
+** RVA (its name's FNV-1a ^ (ra - base)). Every client.exe virtual-address switch (D3D8SHOT_BARRIER_LOADER,
+** D3D8SHOT_BARRIER_EXIT, D3D8SHOT_BARRIER_RELEASE, D3D8SHOT_CLOCK_NOADVANCE, D3D8SHOT_CLOCK_REBASE,
+** D3D8SHOT_CLOCK_LOADPRESENT) is rebased at Init by ExeDelta = loaded_exe_base - disk_ImageBase (0 when not
+** relocated, leaving non-ASLR builds bit-identical). "relocated" (per_module, detclock.log) compares the base with the
 ** ImageBase in the module's file on disk: ASLR rewrites the in-memory header's to the random base. The file is read
 ** late, with no lock held (Read_Disk_Bases at the main thread's Present): Patch_All runs under the loader lock (at
 ** Init, inside DllMain) and must do no file I/O; until the read, "relocated" is null.
@@ -239,6 +243,9 @@ static DWORD			Tls = TLS_OUT_OF_INDEXES;
 static char				Dir[MAX_PATH];
 static WCHAR			ExeDir[MAX_PATH];
 static int				ExeDirLen = 0;
+static DWORD			ExeBase = 0;
+static DWORD			ExeDiskBase = 0;
+static LONG				ExeDelta = 0;		/* loaded exe base minus PE file ImageBase (0 when not relocated) */
 static FILE *			LogFile = NULL;
 static FILE *			FrameFile = NULL;
 static Func				Funcs[F_COUNT];
@@ -335,6 +342,11 @@ static void Clog(const char *format, ...)
 	vfprintf(LogFile, format, va);
 	va_end(va);
 	fflush(LogFile);
+}
+
+static DWORD Rebase_Exe(DWORD addr)
+{
+	return addr ? addr + (DWORD)ExeDelta : 0;
 }
 
 static void Patch(void **slot, void *value)
@@ -473,9 +485,12 @@ static void Count_Locked(int fn, DWORD *raslot, int nargs, DWORD arg, int kind)
 	}
 	if (Threads[slot].tid == MainTid) {
 		unsigned char k[8];
-		/* the caller: client.exe's by its address (never relocated), any other module's by its identity and RVA
-		   (name tag ^ (ra - base)): the same in every run wherever the loader put it (ASLR, a clash) */
-		DWORD hra = ramod >= 0 && !Modules[ramod].exe ? (ra - Modules[ramod].base) ^ Modules[ramod].tag : ra;
+		/* the caller: client.exe's by its file VA (ra - ExeDelta, equal to ra when un-relocated and identical across
+		   ASLR bases), any other module's by its identity and RVA (name tag ^ (ra - base)): the same in every run
+		   wherever the loader put it (ASLR, a clash) */
+		DWORD hra = ramod >= 0
+			? (Modules[ramod].exe ? (ra - (DWORD)ExeDelta) : ((ra - Modules[ramod].base) ^ Modules[ramod].tag))
+			: ra;
 		FrameCalls++;
 		memcpy(k, &hra, 4);
 		k[4] = (unsigned char)fn; k[5] = (unsigned char)(arg & 0xFF); k[6] = (unsigned char)((arg >> 8) & 0xFF); k[7] = 0;
@@ -1790,6 +1805,16 @@ void Detclock_Init(HMODULE self)
 		setvbuf(FrameFile, NULL, _IOFBF, 1 << 16);
 		fprintf(FrameFile, "# frame virtual_ms main_calls main_hash main_sleep_ms spin_advances other_calls barrier_waits load\n");
 	}
+	n = (int)GetModuleFileNameW(NULL, exe, MAX_PATH);
+	ExeBase = (DWORD)GetModuleHandleA(NULL);
+	if (n > 0 && n < MAX_PATH) ExeDiskBase = Disk_Image_Base(exe);
+	if (ExeBase && ExeDiskBase) ExeDelta = (LONG)(ExeBase - ExeDiskBase);
+	if (ExeDelta)
+		Clog("detclock: exe base %08lX (disk ImageBase %08lX, delta %+ld)\n", ExeBase, ExeDiskBase, ExeDelta);
+	while (n > 0 && exe[n - 1] != L'\\') n--;
+	memcpy(ExeDir, exe, n * sizeof(WCHAR));
+	ExeDir[n] = 0;
+	ExeDirLen = n;
 	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_REBASE", v, sizeof(v))) {
 		/* Get_Milliseconds (client.exe 0x4A3B40) returns timeGetTime() minus its first reading; that first call
 		   comes before d3d8.dll loads, so its origin is the host's real tick and every later value (WW3D::Sync,
@@ -1797,8 +1822,8 @@ void Detclock_Init(HMODULE self)
 		   virtual clock's start (START_MS: Get_Milliseconds is then the virtual ms since install) when the first
 		   call has happened (its flag byte 0); docs/determinism-census.md, the login page */
 		char *q = v;
-		DWORD flag = (DWORD)strtoul(q, &q, 16), origin = 0;
-		if (*q == ',') origin = (DWORD)strtoul(q + 1, NULL, 16);
+		DWORD flag = Rebase_Exe((DWORD)strtoul(q, &q, 16)), origin = 0;
+		if (*q == ',') origin = Rebase_Exe((DWORD)strtoul(q + 1, NULL, 16));
 		if (flag && origin && Readable((void *)flag, 1) && Readable((void *)origin, 4)) {
 			DWORD old, was = *(DWORD *)origin;
 			if (*(unsigned char *)flag == 0 && VirtualProtect((void *)origin, 4, PAGE_READWRITE, &old)) {
@@ -1812,7 +1837,7 @@ void Detclock_Init(HMODULE self)
 	if (GetEnvironmentVariableA("D3D8SHOT_CLOCK_NOADVANCE", v, sizeof(v))) {
 		char *q = v;
 		while (*q && NoAdvanceCount < NOADVANCES) {
-			DWORD a = (DWORD)strtoul(q, &q, 16);
+			DWORD a = Rebase_Exe((DWORD)strtoul(q, &q, 16));
 			if (a) NoAdvance[NoAdvanceCount++] = a;
 			while (*q == ',' || *q == ' ') q++;
 			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
@@ -1821,8 +1846,8 @@ void Detclock_Init(HMODULE self)
 	}
 	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_CLOCK_LOADPRESENT", v, sizeof(v))) {
 		char *q = v;
-		LoadPacketsRa = (DWORD)strtoul(q, &q, 16);
-		if (*q == ',') LoadFrameRa = (DWORD)strtoul(q + 1, NULL, 16);
+		LoadPacketsRa = Rebase_Exe((DWORD)strtoul(q, &q, 16));
+		if (*q == ',') LoadFrameRa = Rebase_Exe((DWORD)strtoul(q + 1, NULL, 16));
 		Clog("load presents (D3D8SHOT_CLOCK_LOADPRESENT): the packet loop's %08lX leaves the clock, the frame's %08lX moves it\n",
 			LoadPacketsRa, LoadFrameRa);
 	}
@@ -1837,16 +1862,18 @@ void Detclock_Init(HMODULE self)
 	if (GetEnvironmentVariableA("D3D8SHOT_BARRIER_EXIT", p, sizeof(p))) {
 		char *q = p;
 		while (*q && ExitStartCount < EXITS) {
-			ExitStarts[ExitStartCount++] = strtoul(q, &q, 16);
+			DWORD a = (DWORD)strtoul(q, &q, 16);
+			if (a) ExitStarts[ExitStartCount++] = Rebase_Exe(a);
 			while (*q == ',' || *q == ' ') q++;
+			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
 		}
 	}
 	if (Mode == 2 && GetEnvironmentVariableA("D3D8SHOT_BARRIER_RELEASE", v, sizeof(v)) && strchr(v, ',')) {
 		char *q = v;
-		RelStart = Thunk_Target((DWORD)strtoul(q, &q, 16));
+		RelStart = Thunk_Target(Rebase_Exe((DWORD)strtoul(q, &q, 16)));
 		while (*q == ',' || *q == ' ') q++;
 		while (*q && RelSiteCount < RELSITES) {
-			DWORD a = (DWORD)strtoul(q, &q, 16);
+			DWORD a = Rebase_Exe((DWORD)strtoul(q, &q, 16));
 			if (a) RelSites[RelSiteCount++] = a;
 			while (*q == ',' || *q == ' ') q++;
 			if (*q && !strchr("0123456789abcdefABCDEF", *q)) break;
@@ -1856,19 +1883,14 @@ void Detclock_Init(HMODULE self)
 			RelGo ? "" : ": off");
 	}
 	if (GetEnvironmentVariableA("D3D8SHOT_BARRIER_LOADER", v, sizeof(v)) && strchr(v, ',')) {
-		LoaderSite = strtoul(v, NULL, 16);
-		LoaderQueue = strtoul(strchr(v, ',') + 1, NULL, 16);
+		LoaderSite = Rebase_Exe((DWORD)strtoul(v, NULL, 16));
+		LoaderQueue = Rebase_Exe((DWORD)strtoul(strchr(v, ',') + 1, NULL, 16));
 	}
 	NtQueryInformationThread_ = (NtQueryInformationThreadType)GetProcAddress(ntdll, "NtQueryInformationThread");
 	LdrLockLoaderLock_ = (LdrLockType)GetProcAddress(ntdll, "LdrLockLoaderLock");
 	LdrUnlockLoaderLock_ = (LdrUnlockType)GetProcAddress(ntdll, "LdrUnlockLoaderLock");
 	OpenThread_ = (OpenThreadType)GetProcAddress(k32, "OpenThread");
 	GetModuleHandleExA_ = (GetModuleHandleExAType)GetProcAddress(k32, "GetModuleHandleExA");
-	n = (int)GetModuleFileNameW(NULL, exe, MAX_PATH);
-	while (n > 0 && exe[n - 1] != L'\\') n--;
-	memcpy(ExeDir, exe, n * sizeof(WCHAR));
-	ExeDir[n] = 0;
-	ExeDirLen = n;
 	st.wYear = 2004; st.wMonth = 3; st.wDayOfWeek = 2; st.wDay = 16;
 	st.wHour = 12; st.wMinute = 0; st.wSecond = 0; st.wMilliseconds = 0;
 	SystemTimeToFileTime(&st, &ft);
