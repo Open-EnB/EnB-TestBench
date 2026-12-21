@@ -3767,5 +3767,162 @@ class SplitAtGlobalConnect(unittest.TestCase):
         self.assertFalse([f for f in os.listdir(mine) if f.startswith('split')])
         self.assertTrue(os.path.isfile(os.path.join(work, '.work', 'split-at', 'mine', 'split-pre-20261219-000001.txt')))
 
+
+class ContractDeclaration(unittest.TestCase):
+    """contract.json reading, NOT DECLARED, NOTHING COMPARED, and state.jsonl comparison (C-DCL-4, O-STA-4/5)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _state_line(self, f, ms, task='login', view='MenuViewClass', audio=0):
+        return json.dumps({
+            'f': f, 'ms': ms, 'task': task, 'view': view, 'ship': None, 'target': None,
+            'ui': {'windows': ['Login'], 'focus': 'Login', 'cursor': [0, 0]}, 'audio': audio,
+        })
+
+    def _make_native_run(self, name, contract=None, with_shot=True, with_draw=False, with_state=None,
+                         with_e2e_result=False, with_diag=None):
+        d = os.path.join(self.tmp, name)
+        os.makedirs(d, exist_ok=True)
+        if contract is not None:
+            baseline.write_json(os.path.join(d, 'contract.json'), contract)
+        if with_shot:
+            png(os.path.join(d, 'shot_one_00010.png'), 32, 32, 10)
+            if with_draw:
+                baseline.write_json(os.path.join(d, 'shot_one_00010.json'), {
+                    'format': 'd3d8shot-drawlog 2', 'shot': 'one', 'frame': 10,
+                    'counts': {'draws': 0}, 'views': [], 'projections': [], 'textures': [], 'draws': [],
+                })
+        e2e_lines = ['00:00:00 scenario scn\n']
+        if with_shot:
+            e2e_lines.append('00:00:01   shot one taken\n')
+        if with_e2e_result:
+            e2e_lines.append('00:00:00 session of 1: scn; exe client.exe, instance i\n')
+            e2e_lines.append('00:00:02 result: ' + json.dumps({
+                'name': 'scn', 'passed': True, 'frame_start': 0, 'frame_end': 2,
+            }) + '\n')
+        with open(os.path.join(d, 'e2e.log'), 'w', encoding='utf-8') as f:
+            f.writelines(e2e_lines)
+        baseline.write_json(os.path.join(d, 'result-scn.json'), {'name': 'scn', 'passed': True, 'expected_fail': False})
+        baseline.write_json(os.path.join(d, 'packets.json'), {'scn': ['A 4']})
+        stamps(d)
+        if with_state is not None:
+            with open(os.path.join(d, 'state.jsonl'), 'w', encoding='utf-8') as f:
+                f.write('\n'.join(with_state) + '\n')
+        if with_diag is not None:
+            with open(os.path.join(d, 'state_diag.txt'), 'w', encoding='utf-8') as f:
+                f.write(with_diag)
+        return d
+
+    def _compare(self, a, b):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = baseline.compare_runs_cmd(argparse.Namespace(names=[a, b]))
+        return rc, buf.getvalue()
+
+    def test_read_contract_valid_and_minor_versions(self):
+        d = os.path.join(self.tmp, 'c1')
+        os.makedirs(d)
+        self.assertIsNone(baseline.read_contract(d))
+        baseline.write_json(os.path.join(d, 'contract.json'), {
+            'contract': '1.8', 'binding': 'native', 'client': 'next-transitional',
+            'build': 'abc123', 'profiles': ['core', 'network', 'state', 'pixels'],
+            'file_events': 'load',
+        })
+        c = baseline.read_contract(d)
+        self.assertEqual(c['contract'], '1.8')
+        self.assertEqual(c['major'], 1)
+        self.assertEqual(c['minor'], 8)
+        self.assertEqual(c['binding'], 'native')
+        self.assertEqual(c['profiles'], frozenset({'core', 'network', 'state', 'pixels'}))
+        self.assertEqual(c['file_events'], 'load')
+
+        # Any minor version 1.x is accepted
+        baseline.write_json(os.path.join(d, 'contract.json'), {
+            'contract': '1.99', 'binding': 'shim', 'profiles': ['core'],
+        })
+        c2 = baseline.read_contract(d)
+        self.assertEqual((c2['major'], c2['minor']), (1, 99))
+
+    def test_read_contract_unknown_major_refused(self):
+        d = os.path.join(self.tmp, 'c2')
+        os.makedirs(d)
+        baseline.write_json(os.path.join(d, 'contract.json'), {
+            'contract': '2.0', 'binding': 'native', 'profiles': ['core'],
+        })
+        with self.assertRaises(baseline.ContractError):
+            baseline.read_contract(d)
+
+        # Through compare-runs -> NOT COMPARABLE, exit 2
+        a = self._make_native_run('maj_a', contract={'contract': '2.0', 'binding': 'native', 'profiles': ['core']})
+        b = self._make_native_run('maj_b', contract={'contract': '1.8', 'binding': 'native', 'profiles': ['core']})
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('NOT COMPARABLE', out)
+        self.assertIn('2.0', out)
+
+    def test_undeclared_layers_reported_not_declared_never_same_or_diff(self):
+        # Phase 4 native runs: core, network, state, pixels declared; draw and audio omitted
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'state', 'pixels']}
+        slines = [self._state_line(1, 0), self._state_line(2, 16)]
+        a = self._make_native_run('p4_a', contract=contract, with_draw=False, with_state=slines, with_e2e_result=True)
+        b = self._make_native_run('p4_b', contract=contract, with_draw=False, with_state=slines, with_e2e_result=True)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('draw: NOT DECLARED', out)
+        self.assertIn('audio: NOT DECLARED', out)
+        self.assertIn('state: SAME (2 frames)', out)
+        self.assertIn('SAME (draw, audio NOT DECLARED)', out)
+        self.assertNotIn('draw: NOTHING COMPARED', out)
+        self.assertNotIn('audio: NOTHING COMPARED', out)
+        self.assertNotIn('scn: SAME 1 packets', out)  # never a plain SAME
+        self.assertIn('0 of 1 scenarios the same', out)
+
+    def test_declared_layer_missing_files_reports_nothing_compared(self):
+        # draw IS declared, but no draw logs on disk -> NOTHING COMPARED (never SAME)
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'draw', 'pixels']}
+        a = self._make_native_run('nc_a', contract=contract, with_draw=False)
+        b = self._make_native_run('nc_b', contract=contract, with_draw=False)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('draw: NOTHING COMPARED', out)
+        self.assertNotIn('scn: SAME', out)
+
+    def test_state_diff_and_not_comparable(self):
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'state', 'pixels']}
+        s_a = [self._state_line(1, 0, audio=0), self._state_line(2, 16, audio=1), self._state_line(3, 33, audio=99)]
+        s_b = [self._state_line(1, 0, audio=0), self._state_line(2, 16, audio=1)]
+        # Frame 3 is after frame_end=2 in e2e.log -> O-STA-4 bounds it, so SAME!
+        a = self._make_native_run('st_a', contract=contract, with_state=s_a, with_e2e_result=True)
+        b = self._make_native_run('st_b', contract=contract, with_state=s_b, with_e2e_result=True)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('state: SAME (2 frames)', out)
+
+        # State DIFF inside the bound
+        s_c = [self._state_line(1, 0, audio=0), self._state_line(2, 16, audio=5)]
+        c = self._make_native_run('st_c', contract=contract, with_state=s_c, with_e2e_result=True)
+        rc2, out2 = self._compare(b, c)
+        self.assertEqual(rc2, 1, out2)
+        self.assertIn('state: DIFF', out2)
+
+        # state_diag.txt fault -> O-STA-5 NOT COMPARABLE (exit 2)
+        d = self._make_native_run('st_d', contract=contract, with_state=s_b, with_e2e_result=True,
+                                  with_diag='  10 frame 1: state hook: no audio reporter\n')
+        rc3, out3 = self._compare(b, d)
+        self.assertEqual(rc3, 2, out3)
+        self.assertIn('state: NOT COMPARABLE', out3)
+
+    def test_runs_without_contract_unchanged(self):
+        # No contract.json, no drawlogs, no audio -> plain SAME (existing shim behavior)
+        a = self._make_native_run('shim_a', contract=None, with_draw=False)
+        b = self._make_native_run('shim_b', contract=None, with_draw=False)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('scn: SAME ', out)
+        self.assertNotIn('NOT DECLARED', out)
+
+
 if __name__ == '__main__':
     unittest.main()

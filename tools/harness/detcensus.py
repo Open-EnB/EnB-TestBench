@@ -222,24 +222,44 @@ def show(a):
 
 def read_frames(run):
     rows = []
-    for line in open(os.path.join(run, 'detclock_frames.txt')):
-        if line.startswith('#'):
-            continue
-        p = line.split()
-        rows.append(p)
+    with open(os.path.join(run, 'detclock_frames.txt'), encoding='latin1') as f:
+        for line in f:
+            if line.startswith('#'):
+                continue
+            p = line.split()
+            if p:
+                rows.append(p)
     return rows
 
 
 def frames(a):
     ra, rb = read_frames(a.a), read_frames(a.b)
     n = min(len(ra), len(rb))
+    min_cols = min((min(len(ra[i]), len(rb[i])) for i in range(n)), default=6)
+    print(f'{len(ra)} and {len(rb)} frames; {n} compared')
+    if min_cols < 6:
+        first = {}
+        for i in range(n):
+            x, y = ra[i], rb[i]
+            for k, name in ((0, 'frame'), (1, 'virtual ms')):
+                if k < len(x) and k < len(y) and x[k] != y[k] and name not in first:
+                    first[name] = i
+        for name in ('frame', 'virtual ms'):
+            if name in first:
+                i = first[name]
+                print(f'  {name}: first differs at frame {ra[i][0]}: {" ".join(ra[i])}  |  {" ".join(rb[i])}')
+            else:
+                print(f'  {name}: equal in all {n}')
+        print('  shim-only columns 2-5 (main calls, main hash, main sleep, spin): skipped (2-column C-FRM-4 run)')
+        same = sum(1 for i in range(n) if ra[i][:2] == rb[i][:2])
+        print(f'  frames equal in (frame, virtual ms): {same} of {n}')
+        return
     first = {}
     for i in range(n):
         x, y = ra[i], rb[i]
         for k, name in ((1, 'virtual ms'), (3, 'main hash'), (2, 'main calls'), (4, 'main sleep'), (5, 'spin')):
             if x[k] != y[k] and name not in first:
                 first[name] = i
-    print(f'{len(ra)} and {len(rb)} frames; {n} compared')
     for name in ('virtual ms', 'main calls', 'main hash', 'main sleep', 'spin'):
         if name in first:
             i = first[name]
