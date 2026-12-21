@@ -445,6 +445,16 @@ def store_messages(session, dest):
     return info
 
 
+def stored_net_profile(results):
+    """The manifest's net_profile: the effective ENB_NET_PROFILE of the run ('test', or whatever the caller set), or None
+    when the client's environment had none (retail, client-exact) or the result predates the field (e2e's result-*.json
+    carries it from 2026-12-20). A stored manifest without the key is an older run; readers use .get('net_profile')."""
+    for r in results:
+        if r and r.get('net_profile') is not None:
+            return r['net_profile']
+    return None
+
+
 def store_run(store, client, label, name, session, result, start_utc, common, ini, db, log, set_scens=None,
               srv=None, secs=None, extra=None):
     """Copies one PASS run from an e2e session folder into the store; returns the run folder. set_scens: a set's run
@@ -525,6 +535,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
     if det:
         man.update(method='det', contract=common['contract'], builds=common['builds'])
     man.update(extra or {})
+    man['net_profile'] = stored_net_profile([r for _, r in set_scens] if set_scens else [result])
     if mlog:
         man['messages_log'] = mlog
     if secs is not None:

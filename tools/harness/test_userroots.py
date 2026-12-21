@@ -234,13 +234,27 @@ class RootsEdgeTest(RootsFixture):
 
 
 class NetProfileTest(unittest.TestCase):
-    """ENB_NET_PROFILE=test by client kind (C-NET-9, section 3): a per-kind table, empty today."""
-    def test_table_is_empty_and_never_names_retail_or_client_exact(self):
-        self.assertEqual(clientrun.NET_PROFILE_KINDS, ())
+    """ENB_NET_PROFILE=test by client kind (C-NET-9, section 3, contract 1.7): a per-kind table."""
+    def test_table_is_the_transitional_kind_only(self):
+        self.assertEqual(clientrun.NET_PROFILE_KINDS, ('next-transitional',))
         env = {}
-        for kind in ('next-transitional', 'retail', 'client-exact', None):
-            self.assertEqual(userroots.net_profile(env, kind, False, clientrun.NET_PROFILE_KINDS), [])
-        self.assertEqual(env, {})
+        notes = userroots.net_profile(env, 'next-transitional', False, clientrun.NET_PROFILE_KINDS)
+        self.assertEqual(env, {'ENB_NET_PROFILE': 'test'})
+        self.assertEqual(len(notes), 1)
+
+    def test_real_table_never_sets_retail_client_exact_portable_or_unknown(self):
+        for kind, retail in (('retail-net7', True), ('retail-ea', True), ('client-exact', True),
+                             ('client-exact', False), ('next-portable', False), (None, False),
+                             ('next-transitional', True)):
+            env = {}
+            self.assertEqual(userroots.net_profile(env, kind, retail, clientrun.NET_PROFILE_KINDS), [], kind)
+            self.assertEqual(env, {}, kind)
+
+    def test_real_table_keeps_a_caller_value(self):
+        for value in ('other', 'test', ''):
+            env = {'ENB_NET_PROFILE': value}
+            userroots.net_profile(env, 'next-transitional', False, clientrun.NET_PROFILE_KINDS)
+            self.assertEqual(env, {'ENB_NET_PROFILE': value})
 
     def test_listed_kind_gets_test(self):
         env = {'PATH': 'x'}
