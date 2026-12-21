@@ -1,4 +1,5 @@
 """framesched.py and e2e's 'at' / 'after' steps, without a client."""
+import mmap
 import os
 import struct
 import tempfile
@@ -301,6 +302,73 @@ class HoldTest(unittest.TestCase):
         self.assertTrue(s.late(160))
         s.close()
         del s.map
+
+
+class FileBackedFrameMapTest(unittest.TestCase):
+    """C-HLD-7 portable 8-byte file-backed D3D8SHOT_FRAMEMAP."""
+
+    def test_file_backed_creates_zeroed_file_and_shares_words(self):
+        with tempfile.TemporaryDirectory() as out:
+            s = framesched.Schedule(out, {}, file_backed=True)
+            try:
+                path = s.env()['D3D8SHOT_FRAMEMAP']
+                self.assertTrue(s.file_backed)
+                self.assertIn(os.sep, path)
+                self.assertEqual(path, os.path.abspath(os.path.join(out, 'framemap.bin')))
+                self.assertEqual(os.path.getsize(path), 8)
+                with open(path, 'rb') as f:
+                    self.assertEqual(f.read(), b'\x00' * 8)
+                self.assertEqual(s.frame(), 0)
+
+                # Second independent mmap acting as the client process
+                with open(path, 'r+b') as peer_file:
+                    with mmap.mmap(peer_file.fileno(), 8, access=mmap.ACCESS_WRITE) as peer:
+                        self.assertEqual(struct.unpack('<ii', peer[:8]), (0, 0))
+                        # Client publishes W0 (frames presented)
+                        peer[0:4] = struct.pack('<i', 42)
+                        self.assertEqual(s.frame(), 42)
+                        # Harness writes W1 (hold limit)
+                        s.waited(100)
+                        self.assertEqual(struct.unpack('<i', peer[4:8])[0], 159)
+                        s.allow(250)
+                        self.assertEqual(struct.unpack('<i', peer[4:8])[0], 250)
+            finally:
+                s.close()
+            # Calling close() again is idempotent; handles are released so TemporaryDirectory cleanup succeeds on Windows
+            s.close()
+
+    def test_non_windows_defaults_to_file_backed(self):
+        with tempfile.TemporaryDirectory() as out:
+            with mock.patch.object(framesched.os, 'name', 'posix'):
+                s = framesched.Schedule(out, {})
+            try:
+                self.assertTrue(s.file_backed)
+                path = s.env()['D3D8SHOT_FRAMEMAP']
+                self.assertIn(os.sep, path)
+                self.assertTrue(os.path.isfile(path))
+                self.assertEqual(os.path.getsize(path), 8)
+            finally:
+                s.close()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows named pagefile-backed block')
+    def test_windows_default_preserves_named_block(self):
+        with tempfile.TemporaryDirectory() as out:
+            s = framesched.Schedule(out, {})
+            try:
+                self.assertFalse(s.file_backed)
+                self.assertIsNone(s.map_file)
+                name = s.env()['D3D8SHOT_FRAMEMAP']
+                self.assertNotIn(os.sep, name)
+                self.assertNotIn('/', name)
+                self.assertTrue(name.startswith('enb-frame-'))
+                self.assertFalse(os.path.exists(os.path.join(out, 'framemap.bin')))
+                with mmap.mmap(-1, 8, tagname=name) as peer:
+                    peer[0:4] = struct.pack('<i', 17)
+                    self.assertEqual(s.frame(), 17)
+                    s.allow(99)
+                    self.assertEqual(struct.unpack('<i', peer[4:8])[0], 99)
+            finally:
+                s.close()
 
 
 class SchedTest(unittest.TestCase):

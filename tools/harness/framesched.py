@@ -85,13 +85,27 @@ def until_cap(click, offset):
 
 
 class Schedule:
-    def __init__(self, out, env=os.environ):
+    def __init__(self, out, env=os.environ, file_backed=False):
         self.offset = int(env.get('ENB_E2E_FRAME_OFFSET') or 60)
         self.quantum = int(env.get('ENB_E2E_FRAME_Q') or 60)
         self.queue = os.path.join(out, 'input.queue')
         self.stamps = os.path.join(out, 'd3d8shot_stamps.log')
-        self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}-{next(_serial)}'
-        self.map = mmap.mmap(-1, 8, tagname=self.name)    # the frames presented; the hold's limit (0: none)
+        self.file_backed = bool(file_backed) or os.name != 'nt'
+        self.map_file = None
+        if self.file_backed:
+            # C-HLD-7 portable binding: 8-byte file mapped shared, D3D8SHOT_FRAMEMAP is its path (with separator)
+            self.name = os.path.abspath(os.path.join(out, 'framemap.bin'))
+            self.map_file = open(self.name, 'w+b')
+            try:
+                self.map_file.write(b'\x00' * 8)
+                self.map_file.flush()
+                self.map = mmap.mmap(self.map_file.fileno(), 8, access=mmap.ACCESS_WRITE)
+            except BaseException:
+                self.map_file.close()
+                raise
+        else:
+            self.name = f'enb-frame-{os.getpid()}-{time.monotonic_ns()}-{next(_serial)}'
+            self.map = mmap.mmap(-1, 8, tagname=self.name)    # the frames presented; the hold's limit (0: none)
         # one handle for the session: an open and close per write made Defender scan the queue each time
         self.queue_file = open(self.queue, 'wb', buffering=0)
         self.hold = env.get('ENB_E2E_HOLD') != '0'
@@ -225,6 +239,10 @@ class Schedule:
 
     def close(self):
         self.queue_file.close()
+        if self.map is not None:
+            self.map.close()
+        if self.map_file is not None:
+            self.map_file.close()
 
     def input(self, hwnd, messages, target):
         """messages: [(seconds after the one before, message, wParam, lParam)] as clientrun.post_step sends them;

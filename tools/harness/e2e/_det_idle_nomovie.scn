@@ -1,0 +1,11 @@
+name: T-CORE-0 native movie-free control: the login page with no start-up movie and no input (ENB_NO_MOVIE=1)
+# Named only (leading '_' keeps it out of the default 26-scenario set).
+# Native-only self-exactness check per docs/client-contract.md section 14 (T-CORE-0): run with ENB_NO_MOVIE=1 and
+# D3D8SHOT_CLOCK=virtual (the shim has no ENB_NO_MOVIE switch; fixed-frame shots via D3D8SHOT_FRAMES).
+timeout: 120
+# Fixed frames on the login page (overridable by D3D8SHOT_FRAMES)
+frames: 30,60,100,200,300,400
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+wait-event proxy '^load: .*fa_fe01a\.ini = ok ' within 60
+alive 10
