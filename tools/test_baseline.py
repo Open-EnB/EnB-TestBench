@@ -3782,7 +3782,7 @@ class ContractDeclaration(unittest.TestCase):
         })
 
     def _make_native_run(self, name, contract=None, with_shot=True, with_draw=False, with_state=None,
-                         with_e2e_result=False, with_diag=None):
+                         with_e2e_result=False, with_diag=None, with_server_log=True, with_events_log=False):
         d = os.path.join(self.tmp, name)
         os.makedirs(d, exist_ok=True)
         if contract is not None:
@@ -3806,6 +3806,12 @@ class ContractDeclaration(unittest.TestCase):
             f.writelines(e2e_lines)
         baseline.write_json(os.path.join(d, 'result-scn.json'), {'name': 'scn', 'passed': True, 'expected_fail': False})
         baseline.write_json(os.path.join(d, 'packets.json'), {'scn': ['A 4']})
+        if with_server_log:
+            with open(os.path.join(d, 'testserver.log'), 'w', encoding='utf-8') as f:
+                f.write('t=1 #1 Global connection #1: received A 0x0001, 4 bytes | 00000000\n')
+        if with_events_log:
+            with open(os.path.join(d, 'events.log'), 'w', encoding='utf-8') as f:
+                f.write('  0.01 e2e     scenario scn\n')
         stamps(d)
         if with_state is not None:
             with open(os.path.join(d, 'state.jsonl'), 'w', encoding='utf-8') as f:
@@ -3922,6 +3928,51 @@ class ContractDeclaration(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('scn: SAME ', out)
         self.assertNotIn('NOT DECLARED', out)
+
+    def test_read_contract_missing_profiles_refused(self):
+        # Missing "profiles" (with "contract", or "binding" alone) must raise ContractError / NOT COMPARABLE
+        for name, obj in (
+            ('mp1', {'contract': '1.8', 'binding': 'native'}),
+            ('mp2', {'binding': 'native'}),
+            ('mp3', {'client': 'next-portable', 'deviations': []}),
+        ):
+            d = os.path.join(self.tmp, name)
+            os.makedirs(d)
+            baseline.write_json(os.path.join(d, 'contract.json'), obj)
+            with self.assertRaises(baseline.ContractError):
+                baseline.read_contract(d)
+        # Only exact {'deviations'} legacy fallback returns None
+        d_leg = os.path.join(self.tmp, 'mp_leg')
+        os.makedirs(d_leg)
+        baseline.write_json(os.path.join(d_leg, 'contract.json'), {'deviations': []})
+        self.assertIsNone(baseline.read_contract(d_leg))
+
+        a = self._make_native_run('mp_a', contract={'contract': '1.8', 'binding': 'native'})
+        b = self._make_native_run('mp_b', contract={'contract': '1.8', 'binding': 'native', 'profiles': ['core']})
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('NOT COMPARABLE', out)
+        self.assertIn('profiles', out)
+
+    def test_network_declared_without_server_log_reports_nothing_compared(self):
+        # Even with events.log present (yielding empty packets_2way=[]), no testserver.log/antprox.out -> NOTHING COMPARED
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'pixels']}
+        a = self._make_native_run('ns_a', contract=contract, with_server_log=False, with_events_log=True)
+        b = self._make_native_run('ns_b', contract=contract, with_server_log=False, with_events_log=True)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('network: NOTHING COMPARED', out)
+        self.assertNotIn('0 packets', out)
+        self.assertNotIn('scn: SAME', out)
+
+    def test_pixels_declared_run_level_shots(self):
+        # Zero shots across the entire run -> pixels: NOTHING COMPARED
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'pixels']}
+        a = self._make_native_run('px_a', contract=contract, with_shot=False)
+        b = self._make_native_run('px_b', contract=contract, with_shot=False)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('pixels: NOTHING COMPARED', out)
 
 
 if __name__ == '__main__':

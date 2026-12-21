@@ -3945,6 +3945,10 @@ def _load_run_exact(run_arg, cut=None):
         c_obj, c_err = _get_contract(stamp_dir) if stamp_dir else (None, None)
         state_path = os.path.join(stamp_dir, 'state.jsonl') if stamp_dir else None
         e2e_path = os.path.join(stamp_dir, 'e2e.log') if stamp_dir else None
+        has_server_log = bool(stamp_dir and (
+            os.path.isfile(os.path.join(stamp_dir, 'testserver.log'))
+            or os.path.isfile(os.path.join(stamp_dir, 'antprox.out'))
+        ))
         scenarios[name] = {
             'verdict': e2e.verdict(results[name]),
             'crash': crash_record(results[name]),
@@ -3961,7 +3965,11 @@ def _load_run_exact(run_arg, cut=None):
             'contract_error': c_err,
             'state_log': state_path if state_path and os.path.isfile(state_path) else None,
             'e2e_log': e2e_path if e2e_path and os.path.isfile(e2e_path) else None,
+            'has_server_log': has_server_log,
         }
+    run_has_shots = any(bool(s['shots']) for s in scenarios.values())
+    for s in scenarios.values():
+        s['run_has_shots'] = run_has_shots
     for folder, names in folders.items():
         if folder is None:
             continue
@@ -4005,8 +4013,8 @@ class ContractError(ValueError):
 
 def read_contract(run_dir):
     """Read <run_dir>/contract.json if present (C-DCL-1, C-DCL-4).
-    Returns None when contract.json is absent.
-    Raises ContractError on unknown major version (major != 1) or malformed declaration."""
+    Returns None when contract.json is absent, or when it is a legacy deviations-only object ({'deviations': ...}).
+    Raises ContractError on unknown major version (major != 1) or malformed/incomplete declaration."""
     if not run_dir:
         return None
     path = os.path.join(run_dir, 'contract.json')
@@ -4019,10 +4027,10 @@ def read_contract(run_dir):
         raise ContractError(f'{path}: unreadable ({e})') from e
     if not isinstance(data, dict):
         raise ContractError(f'{path}: not a JSON object')
-    ver = data.get('contract')
-    if ver is None and 'profiles' not in data:
-        # Deviations-only contract.json (no version or profiles declared): leave to deviations.py
+    if set(data.keys()) == {'deviations'}:
+        # Legacy deviations-only fixture: leave to deviations.py
         return None
+    ver = data.get('contract')
     m = _CONTRACT_VER.match(ver) if isinstance(ver, str) else None
     if not m:
         raise ContractError(f'{path}: invalid contract version {ver!r} (expected MAJOR.MINOR)')
@@ -4030,18 +4038,16 @@ def read_contract(run_dir):
     if major != 1:
         raise ContractError(f'{path}: unknown contract major version {ver!r} (only 1.x is supported)')
     binding = data.get('binding')
-    if binding is not None and binding not in CONTRACT_BINDINGS:
+    if binding not in CONTRACT_BINDINGS:
         raise ContractError(f'{path}: invalid binding {binding!r} (expected "native" or "shim")')
-    if 'profiles' in data:
-        raw_profiles = data['profiles']
-        if not isinstance(raw_profiles, list) or not all(isinstance(p, str) for p in raw_profiles):
-            raise ContractError(f'{path}: "profiles" must be a list of profile names')
-        unknown = sorted(set(raw_profiles) - CONTRACT_PROFILES)
-        if unknown:
-            raise ContractError(f'{path}: unknown profile(s) {", ".join(unknown)}')
-        profiles = frozenset(raw_profiles)
-    else:
-        profiles = None
+    if 'profiles' not in data:
+        raise ContractError(f'{path}: missing required "profiles" list')
+    raw_profiles = data['profiles']
+    if not isinstance(raw_profiles, list) or not all(isinstance(p, str) for p in raw_profiles):
+        raise ContractError(f'{path}: "profiles" must be a list of profile names')
+    unknown = sorted(set(raw_profiles) - CONTRACT_PROFILES)
+    if unknown:
+        raise ContractError(f'{path}: unknown profile(s) {", ".join(unknown)}')
     file_events = data.get('file_events')
     if file_events is not None and file_events not in CONTRACT_FILE_EVENTS:
         raise ContractError(f'{path}: invalid file_events {file_events!r} (expected "probes" or "load")')
@@ -4050,7 +4056,7 @@ def read_contract(run_dir):
         'major': major,
         'minor': minor,
         'binding': binding,
-        'profiles': profiles,
+        'profiles': frozenset(raw_profiles),
         'file_events': file_events,
         'client': data.get('client'),
         'build': data.get('build'),
@@ -4166,7 +4172,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         use_2way = a['packets_2way'] is not None and b['packets_2way'] is not None
         pa = a['packets_2way'] if use_2way else a['packets_1way']
         pb = b['packets_2way'] if use_2way else b['packets_1way']
-        if has_contract and not use_2way and not pa and not pb:
+        has_srv_a = a.get('has_server_log')
+        has_srv_b = b.get('has_server_log')
+        if has_contract and (has_srv_a is False or has_srv_b is False or (not use_2way and not pa and not pb)):
             diffs.append('network: NOTHING COMPARED')
         else:
             raw_a, raw_b = pa, pb
@@ -4185,7 +4193,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     shot_diffs = []
     if dec_pix:
         if has_contract and not a['shots'] and not b['shots']:
-            diffs.append('pixels: NOTHING COMPARED')
+            if not (a.get('run_has_shots', False) and b.get('run_has_shots', False)):
+                diffs.append('pixels: NOTHING COMPARED')
         else:
             for key in sorted(set(a['shots']) | set(b['shots'])):
                 if key not in a['shots']:
@@ -4678,6 +4687,12 @@ def verify_exact_run(args):
                 b_contract, b_cerr = None, str(ce)
             b_state = os.path.join(en['dir'], 'state.jsonl')
             b_e2e = os.path.join(en['dir'], 'e2e.log')
+            b_has_srv = (os.path.isfile(os.path.join(en['dir'], 'testserver.log'))
+                         or os.path.isfile(os.path.join(en['dir'], 'antprox.out')))
+            b_run_shots = bool(b_shots) or any(
+                f.endswith('.png') and (f.startswith('shot_') or f.startswith('frame_'))
+                for f in os.listdir(en['dir'])
+            )
             other = {
                 'verdict': en['verdict'],
                 'crash': crash_record(read_json(os.path.join(en['dir'], f'result-{name}.json'))
@@ -4695,6 +4710,8 @@ def verify_exact_run(args):
                 'contract_error': b_cerr,
                 'state_log': b_state if os.path.isfile(b_state) else None,
                 'e2e_log': b_e2e if os.path.isfile(b_e2e) else None,
+                'has_server_log': b_has_srv,
+                'run_has_shots': b_run_shots,
             }
             for p in other['build'].problems:
                 if (en['dir'], p) not in told:

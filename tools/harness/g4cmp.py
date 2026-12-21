@@ -168,6 +168,8 @@ def _read_spins(run):
             frame, count = int(parts[0]), int(parts[5])
             if count > 0:
                 per_frame[frame] = count
+    if sum(per_frame.values()) != total:
+        raise ValueError(f'{jp}: spin_advances ({total}) != sum(detclock_frames.txt col 5) ({sum(per_frame.values())})')
     return total, per_frame, 'shim'
 
 
@@ -247,8 +249,8 @@ def _read_gadgets(path):
                     raise ValueError(f'{path}:{lineno}: malformed at line: {line!r}')
                 at_row = tuple(parts[1:4])
             elif tag == 'gadget':
-                if len(parts) < 16:
-                    raise ValueError(f'{path}:{lineno}: gadget row has {len(parts)} columns, need 16')
+                if len(parts) != 16:
+                    raise ValueError(f'{path}:{lineno}: gadget row has {len(parts)} columns, need exactly 16')
                 gadgets.append(tuple(parts[i] for i, _ in GADGET_COMPARED_COLS))
             else:
                 raise ValueError(f'{path}:{lineno}: unknown record tag {tag!r}')
@@ -365,37 +367,89 @@ def _gadget_files(run_dir):
             if f.startswith('gadgets_') and f.endswith('.txt')}
 
 
-def compare_runs(run_a, run_b):
-    """Run all applicable G4 cross-binding checks between RUN_A and RUN_B -> [(check_name, Result)]."""
-    checks = []
-    checks.append(('frames', compare_frames(run_a, run_b)))
-    if os.path.isfile(_resolve(run_a, 'hold.txt')) or os.path.isfile(_resolve(run_b, 'hold.txt')):
-        checks.append(('holds', compare_holds(run_a, run_b)))
-    if os.path.isfile(_resolve(run_a, 'detclock.json')) or os.path.isfile(_resolve(run_b, 'detclock.json')):
-        checks.append(('spins', compare_spins(run_a, run_b)))
-    ga, gb = _gadget_files(run_a), _gadget_files(run_b)
-    for name in sorted(set(ga) | set(gb)):
-        if name not in ga:
-            checks.append((name, Result(False, 'missing in A', (f'{name}: only in B',))))
-        elif name not in gb:
-            checks.append((name, Result(False, 'missing in B', (f'{name}: only in A',))))
-        else:
-            checks.append((name, compare_gadgets(ga[name], gb[name])))
-    if os.path.isfile(_resolve(run_a, 'detnet_gate.txt')) or os.path.isfile(_resolve(run_b, 'detnet_gate.txt')):
-        checks.append(('net_gate', compare_net_gate(run_a, run_b)))
-    return checks
+ALL_CHECKS = ('frames', 'holds', 'spins', 'gadgets', 'net_gate')
+_CHECK_ALIASES = {'gate': 'net_gate'}
+
+
+def _parse_checks(checks):
+    if checks is None:
+        return ALL_CHECKS
+    out = []
+    for raw in checks:
+        c = _CHECK_ALIASES.get(raw.strip(), raw.strip())
+        if c not in ALL_CHECKS:
+            raise ValueError(f'unknown check {raw!r} (expected one of {", ".join(ALL_CHECKS)})')
+        if c not in out:
+            out.append(c)
+    return tuple(out)
+
+
+def _missing_result(what, allow_missing):
+    if allow_missing:
+        return Result(True, f'NOT COMPARED ({what} missing in both runs; allowed)')
+    return Result(False, f'NOT COMPARED ({what} missing in both runs)', (f'{what}: missing in both runs',))
+
+
+def compare_runs(run_a, run_b, checks=None, allow_missing=False):
+    """Run G4 cross-binding checks between RUN_A and RUN_B -> [(check_name, Result)].
+    Missing check files in both runs are reported NOT COMPARED and fail unless allow_missing=True
+    (or omitted via checks)."""
+    selected = _parse_checks(checks)
+    results = []
+    for check in selected:
+        if check == 'frames':
+            results.append(('frames', compare_frames(run_a, run_b)))
+        elif check == 'holds':
+            if os.path.isfile(_resolve(run_a, 'hold.txt')) or os.path.isfile(_resolve(run_b, 'hold.txt')):
+                results.append(('holds', compare_holds(run_a, run_b)))
+            else:
+                results.append(('holds', _missing_result('hold.txt', allow_missing)))
+        elif check == 'spins':
+            if os.path.isfile(_resolve(run_a, 'detclock.json')) or os.path.isfile(_resolve(run_b, 'detclock.json')):
+                results.append(('spins', compare_spins(run_a, run_b)))
+            else:
+                results.append(('spins', _missing_result('detclock.json', allow_missing)))
+        elif check == 'gadgets':
+            ga, gb = _gadget_files(run_a), _gadget_files(run_b)
+            if not ga and not gb:
+                results.append(('gadgets', _missing_result('gadgets_*.txt', allow_missing)))
+            else:
+                for name in sorted(set(ga) | set(gb)):
+                    if name not in ga:
+                        results.append((name, Result(False, 'missing in A', (f'{name}: only in B',))))
+                    elif name not in gb:
+                        results.append((name, Result(False, 'missing in B', (f'{name}: only in A',))))
+                    else:
+                        results.append((name, compare_gadgets(ga[name], gb[name])))
+        elif check == 'net_gate':
+            if os.path.isfile(_resolve(run_a, 'detnet_gate.txt')) or os.path.isfile(_resolve(run_b, 'detnet_gate.txt')):
+                results.append(('net_gate', compare_net_gate(run_a, run_b)))
+            else:
+                results.append(('net_gate', _missing_result('detnet_gate.txt', allow_missing)))
+    return results
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='G4 cross-binding equivalence comparer (native vs shim)')
     ap.add_argument('run_a', help='first run folder')
     ap.add_argument('run_b', help='second run folder')
+    ap.add_argument('--allow-missing', action='store_true',
+                    help='allow checks whose files are absent in both runs (still printed as NOT COMPARED)')
+    ap.add_argument('--checks', help='comma-separated subset of checks: frames,holds,spins,gadgets,net_gate')
     args = ap.parse_args(argv)
-    checks = compare_runs(args.run_a, args.run_b)
+    selected = [x for x in args.checks.split(',') if x.strip()] if args.checks else None
+    try:
+        checks = compare_runs(args.run_a, args.run_b, checks=selected, allow_missing=args.allow_missing)
+    except ValueError as e:
+        print(f'g4cmp: error: {e}')
+        return 2
     failed = []
     for name, res in checks:
-        status = 'PASS' if res.ok else 'FAIL'
-        print(f'g4cmp {name}: {status} {res.summary}')
+        if res.summary.startswith('NOT COMPARED'):
+            print(f'g4cmp {name}: {res.summary}')
+        else:
+            status = 'PASS' if res.ok else 'FAIL'
+            print(f'g4cmp {name}: {status} {res.summary}')
         if not res.ok:
             failed.append(name)
             for d in res.diffs[:5]:

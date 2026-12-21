@@ -248,6 +248,62 @@ class TestG4Cmp(unittest.TestCase):
         self.assertEqual(rc2, 1, buf2.getvalue())
         self.assertIn('RES FAIL g4cmp 4/5 failed=net_gate', buf2.getvalue())
 
+    def test_cli_missing_files_fails_by_default_and_passes_with_allow_missing(self):
+        _write(os.path.join(self.a, 'detclock_frames.txt'), '1 16.667\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n')
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = g4cmp.main([self.a, self.b])
+        out = buf.getvalue()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOT COMPARED', out)
+        self.assertIn('RES FAIL g4cmp 1/5 failed=holds,spins,gadgets,net_gate', out)
+
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = g4cmp.main([self.a, self.b, '--allow-missing'])
+        out2 = buf2.getvalue()
+        self.assertEqual(rc2, 0, out2)
+        self.assertIn('NOT COMPARED', out2)
+        self.assertIn('RES PASS g4cmp 5/5', out2)
+
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            rc3 = g4cmp.main([self.a, self.b, '--checks', 'frames'])
+        out3 = buf3.getvalue()
+        self.assertEqual(rc3, 0, out3)
+        self.assertIn('RES PASS g4cmp 1/1', out3)
+
+    def test_net_gate_protocol_swap_fails(self):
+        _write(os.path.join(self.a, 'detnet_gate.txt'), '10 166 137 t=166 out=t60002:64 in=137\n')
+        _write(os.path.join(self.b, 'detnet_gate.txt'), '10 166 137 t=166 out=u49152:64 in=137\n')
+        r = g4cmp.compare_net_gate(self.a, self.b)
+        self.assertFalse(r.ok)
+        self.assertIn('t#1', r.diffs[0])
+        self.assertIn('u#1', r.diffs[0])
+
+    def test_spins_shim_inconsistent_total_fails(self):
+        _write_json(os.path.join(self.a, 'detclock.json'), {'mode': 'virtual', 'spin_advances': 5})
+        _write(os.path.join(self.a, 'detclock_frames.txt'), '1 16.667 10 00000001 0 1 0 0 0\n')
+        _write_json(os.path.join(self.b, 'detclock.json'), {'mode': 'virtual', 'spin_advances': 5})
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667 10 00000001 0 5 0 0 0\n')
+        r = g4cmp.compare_spins(self.a, self.b)
+        self.assertFalse(r.ok)
+        self.assertIn('spin_advances (5) != sum(detclock_frames.txt col 5) (1)', r.summary)
+
+    def test_gadgets_extra_column_rejected(self):
+        fa = os.path.join(self.a, 'gadgets_1.txt')
+        fb = os.path.join(self.b, 'gadgets_1.txt')
+        self._gadget_file(fa)
+        _write(fb,
+               'window\t800\t600\tframe\t150\tcursor\t100\t200\tms\t12\n'
+               'root\tkernel\t01234567\ttask\t01234567\t00B00001\tsource\tlogin\tmanager\t01234567\n'
+               'gadget\t0\t1\t01234567\t00B00001\t101\t00000020\t01234567\t00B00001\t00B00001\tBTN.MESH\tTIP_OK\tAccept\t-\t0\t0\tEXTRA\n')
+        r = g4cmp.compare_gadgets(fa, fb)
+        self.assertFalse(r.ok)
+        self.assertIn('17 columns', r.summary)
+
 
 if __name__ == '__main__':
     unittest.main()
