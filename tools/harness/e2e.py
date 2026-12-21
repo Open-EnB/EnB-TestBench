@@ -1506,6 +1506,9 @@ class Session:
             env.update(self.sched.env())
         # T-CORE-0 (_det_idle_nomovie): skip the start-up movie natively under --binding native (C-ACT-2, section 14)
         if self.binding == 'native' and any(sc['name'] == '_det_idle_nomovie' for sc in scs):
+            if len(scs) > 1:
+                raise RuntimeError('_det_idle_nomovie cannot share a session with other scenarios '
+                                   '(ENB_NO_MOVIE=1 applies to the whole process; use --separate)')
             env.setdefault('ENB_NO_MOVIE', '1')
             self.note(f'native: ENB_NO_MOVIE={env["ENB_NO_MOVIE"]} (T-CORE-0 _det_idle_nomovie)')
         self.shot_frames = {}           # shot NAME -> the newest frame before its step (expect-ink reads a newer one)

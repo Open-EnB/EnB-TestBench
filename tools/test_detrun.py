@@ -528,6 +528,26 @@ class NativeBindingDetrunTest(unittest.TestCase):
             self.assertEqual(rc2, 2, buf.getvalue())
             self.assertIn('testserver.exe: not built', buf.getvalue())
 
+            # Stale d3d8/mss32log MUST still fail --binding shim --retail 0
+            with mock.patch.object(detrun, 'default_clientlock', return_value=os.path.join(tmp, 'none')), \
+                 mock.patch.object(detrun.buildinfo, 'all_builds', return_value=stale_proxies_fresh_ts):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc3 = detrun.main(['_det_idle', '--retail', '0', '--ours', '1', '--exe', portable,
+                                       '--binding', 'shim', '--no-lock', '--out', os.path.join(tmp, 'out3')])
+            self.assertEqual(rc3, 2, buf.getvalue())
+            self.assertIn('d3d8.dll: not built', buf.getvalue())
+
+            # Stale d3d8/mss32log MUST still fail --retail 1 --binding native (retail uses the shim)
+            with mock.patch.object(detrun, 'default_clientlock', return_value=os.path.join(tmp, 'none')), \
+                 mock.patch.object(detrun.buildinfo, 'all_builds', return_value=stale_proxies_fresh_ts):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc4 = detrun.main(['_det_idle', '--retail', '1', '--ours', '1', '--exe', portable,
+                                       '--binding', 'native', '--no-lock', '--out', os.path.join(tmp, 'out4')])
+            self.assertEqual(rc4, 2, buf.getvalue())
+            self.assertIn('d3d8.dll: not built', buf.getvalue())
+
     def test_main_dual_binding_barriers_for_retail_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             portable = os.path.join(tmp, 'EnB-Next', 'build', 'portable', 'enb_client.exe')
