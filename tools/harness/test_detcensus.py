@@ -516,6 +516,20 @@ class DetMarkers(unittest.TestCase):
         self.assertEqual(switches['D3D8SHOT_DRAWTAG_SKIN'], f'{skin_va:X},{skin_end:X}')
         self.assertIn('D3D8SHOT_LODTRACE_AT', switches)
 
+        # Warning alone (all 6 strict switches present, manual_lightmap emits EXIT=0 + '#' warning) must fail --strict
+        manual_map = [
+            self.map_line('?Update_Lightmap_ManualThreaded@LandClass@@QAEXXZ', lm_va)
+            if 'Update_Lightmap_Threaded' in ln else ln
+            for ln in map_lines
+        ]
+        rc, switches, warnings = self.run_barrier(bytes(buf), manual_map, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(switches['D3D8SHOT_BARRIER_EXIT'], '0')
+        for k in ('D3D8SHOT_BARRIER_LOADER', 'D3D8SHOT_BARRIER_EXIT', 'D3D8SHOT_CLOCK_NOADVANCE',
+                  'D3D8SHOT_CLOCK_REBASE', 'D3D8SHOT_CLOCK_LOADPRESENT', 'D3D8SHOT_BARRIER_RELEASE'):
+            self.assertIn(k, switches)
+        self.assertTrue(any('Update_Lightmap_Threaded' in w for w in warnings))
+
     def test_strict_fails_on_missing_switch_or_broken_thunk_or_warning(self):
         # 1. Missing switch (drop enb_det_exit_start)
         code_bytes, map_lines, _ = self._build_marker_fixture('_')

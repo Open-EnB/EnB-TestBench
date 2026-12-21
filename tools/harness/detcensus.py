@@ -876,6 +876,8 @@ def barrier(a):
             for stub in find_ilt_stubs(rd, body):
                 if stub not in exit_vas:
                     exit_vas.append(stub)
+            if len(exit_vas) > 8:
+                warn(f'enb_det_exit_start: {len(exit_vas)} addresses exceed detclock EXITS limit (8)')
             out.append('D3D8SHOT_BARRIER_EXIT=' + ','.join(f'{v:X}' for v in exit_vas))
     else:
         lm = addr['Update_Lightmap_Threaded@LandClass']
