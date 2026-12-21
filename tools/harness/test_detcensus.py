@@ -303,7 +303,7 @@ class DetMarkers(unittest.TestCase):
         self.assertEqual(got, {'enb_det_rebase_flag': 0x89D638, 'enb_det_rebase_origin': 0x8D00CC, 'enb_det_exit_start': None})
 
     def test_call_site_ra_variants(self):
-        buf = bytearray(b'\x90' * 0x400)
+        buf = bytearray(b'\x90' * 0x500)
 
         def put(off, code):
             buf[off:off + len(code)] = code
@@ -319,15 +319,26 @@ class DetMarkers(unittest.TestCase):
         va_ffd0 = put(0xC0, b'\xa1\xe8\xff\xc3\x00\xff\xd0\xc2\x08\x00')
         # 0xFF 0x10 (call [eax])
         va_ff10 = put(0x100, b'\x8b\x01\xff\x10\xc3')
-        # 0xE9 ILT stub pointing to va_ff50
+        # Failure cases:
+        # (a) Body starting with 0xE9 jmp callee (tail call; must NOT follow 0xE9 for site thunks!)
         ilt_off = 0x140
         rel = va_ff50 - (self.VA0 + ilt_off + 5)
-        va_ilt = put(ilt_off, b'\xe9' + struct.pack('<i', rel))
-        # Failure cases: 0 calls (ret), tail-call jmp (0 calls), 2 calls, call after ret
+        va_jmp_body = put(ilt_off, b'\xe9' + struct.pack('<i', rel))
+        # (b) 0 calls (ret), 2 calls, call after ret
         va_zero = put(0x180, b'\x33\xc0\xc3')
-        va_tail = put(0x1C0, b'\x55\x8b\xec\x5d\xe9\x00\x00\x00\x00')
         va_two = put(0x200, b'\xe8\x00\x00\x00\x00\xe8\x00\x00\x00\x00\xc3')
         va_after_ret = put(0x240, b'\xc3\xe8\x00\x00\x00\x00\xc3')
+        # (c) Unknown opcode (0x0F 0xC8 = bswap eax) after a call, before ret -> must fail closed (None)
+        va_unk = put(0x280, b'\xe8\x00\x00\x00\x00\x0f\xc8\xe8\x00\x00\x00\x00\xc3')
+        # (d) Tail jmp (0xE9 / 0xEB / 0xFF /4 / 0xFF /5) followed immediately by a single-call function -> None
+        va_tail_e9 = put(0x2C0, b'\x55\x8b\xec\x5d\xe9\x00\x00\x00\x00\xe8\x00\x00\x00\x00\xc3')
+        va_tail_eb = put(0x300, b'\xeb\x02\x90\x90\xe8\x00\x00\x00\x00\xc3')
+        va_tail_ff4 = put(0x340, b'\xff\x25\x00\x10\x80\x00\xe8\x00\x00\x00\x00\xc3')
+        va_tail_ff5 = put(0x380, b'\xff\x2d\x00\x10\x80\x00\xe8\x00\x00\x00\x00\xc3')
+        # (e) Far call (0xFF /3) counted as a call: call + far call -> 2 calls -> None
+        va_far_two = put(0x3C0, b'\xe8\x00\x00\x00\x00\xff\x1d\x00\x10\x80\x00\xc3')
+        # (f) Call with no ret before limit_va (ret sits in next symbol) -> None
+        va_no_ret = put(0x400, b'\xe8\x00\x00\x00\x00\x90\x90\x90\xc3')
 
         rd = reader(self.VA0, bytes(buf))
         self.assertEqual(detcensus.call_site_ra(rd, va_e8), va_e8 + 13)
@@ -335,11 +346,18 @@ class DetMarkers(unittest.TestCase):
         self.assertEqual(detcensus.call_site_ra(rd, va_ff50), va_ff50 + 11)
         self.assertEqual(detcensus.call_site_ra(rd, va_ffd0), va_ffd0 + 7)
         self.assertEqual(detcensus.call_site_ra(rd, va_ff10), va_ff10 + 4)
-        self.assertEqual(detcensus.call_site_ra(rd, va_ilt), va_ff50 + 11)
+        self.assertIsNone(detcensus.call_site_ra(rd, va_jmp_body))
         self.assertIsNone(detcensus.call_site_ra(rd, va_zero))
-        self.assertIsNone(detcensus.call_site_ra(rd, va_tail))
         self.assertIsNone(detcensus.call_site_ra(rd, va_two))
         self.assertIsNone(detcensus.call_site_ra(rd, va_after_ret))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_unk))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_tail_e9))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_tail_eb))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_tail_ff4))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_tail_ff5))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_far_two))
+        self.assertIsNone(detcensus.call_site_ra(rd, va_no_ret, limit_va=va_no_ret + 8))
+        self.assertEqual(detcensus.call_site_ra(rd, va_no_ret, limit_va=va_no_ret + 9), va_no_ret + 5)
 
     def _build_marker_fixture(self, prefix='_'):
         buf = bytearray(b'\x90' * 0x800)
@@ -348,10 +366,10 @@ class DetMarkers(unittest.TestCase):
             buf[off:off + len(code)] = code
             return self.VA0 + off
 
-        # Real thunks
+        # Real thunks (MSVC .map gives the real body VA for site thunks and functions)
         loader_thunk = put(0x100, b'\x55\x8b\xec\xe8\x20\x00\x00\x00\x5d\xc3')                  # ra = +8
-        loader_ilt = put(0x020, b'\xe9' + struct.pack('<i', loader_thunk - (self.VA0 + 0x025)))
         exit_real = put(0x140, b'\x55\x8b\xec\x5d\xc3')
+        # Incremental-link 0xE9 ILT stub in .text pointing to exit_real (real MSVC /INCREMENTAL layout)
         exit_ilt = put(0x030, b'\xe9' + struct.pack('<i', exit_real - (self.VA0 + 0x035)))
         noadv_thunk = put(0x180, b'\xe8\x00\x00\x00\x00\xc3')                                   # ra = +5
         rel_real = put(0x1C0, b'\x55\x8b\xec\x5d\xc3')
@@ -368,8 +386,8 @@ class DetMarkers(unittest.TestCase):
         map_lines = [
             ' Address         Publics by Value              Rva+Base       Lib:Object',
             self.map_line(prefix + 'enb_det_loader_queue', queue_va, func=False),
-            self.map_line(prefix + 'enb_det_site_loader_switch', loader_ilt),
-            self.map_line(prefix + 'enb_det_exit_start', exit_ilt),
+            self.map_line(prefix + 'enb_det_site_loader_switch', loader_thunk),
+            self.map_line(prefix + 'enb_det_exit_start', exit_real),
             self.map_line(prefix + 'enb_det_site_noadvance_switch', noadv_thunk),
             self.map_line(prefix + 'enb_det_rebase_flag', flag_va, func=False),
             self.map_line(prefix + 'enb_det_rebase_origin', origin_va, func=False),
@@ -381,7 +399,7 @@ class DetMarkers(unittest.TestCase):
         ]
         expected = {
             'D3D8SHOT_BARRIER_LOADER': f'{loader_thunk + 8:X},{queue_va:X}',
-            'D3D8SHOT_BARRIER_EXIT': f'{exit_real:X}',
+            'D3D8SHOT_BARRIER_EXIT': f'{exit_real:X},{exit_ilt:X}',
             'D3D8SHOT_CLOCK_NOADVANCE': f'{noadv_thunk + 5:X}',
             'D3D8SHOT_CLOCK_REBASE': f'{flag_va:X},{origin_va:X}',
             'D3D8SHOT_CLOCK_LOADPRESENT': f'{lp_pkt + 11:X},{lp_frm + 10:X}',
@@ -396,6 +414,29 @@ class DetMarkers(unittest.TestCase):
             self.assertEqual(rc, 0, f'prefix={prefix!r} warnings={warnings}')
             self.assertEqual(warnings, [])
             self.assertEqual(switches, expected)
+
+    def test_barrier_exit_start_body_stub_and_no_stub(self):
+        # 1. Real map-has-body + ILT stub in .text -> body,stub
+        code_bytes, map_lines, expected = self._build_marker_fixture('_')
+        rc, switches, warnings = self.run_barrier(code_bytes, map_lines, strict=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(switches['D3D8SHOT_BARRIER_EXIT'], expected['D3D8SHOT_BARRIER_EXIT'])
+
+        # 2. Map-has-stub (0xE9 pointing to body) -> deduplicated body,stub
+        stub_map = [
+            self.map_line('_enb_det_exit_start', self.VA0 + 0x030) if 'enb_det_exit_start' in ln else ln
+            for ln in map_lines
+        ]
+        rc, switches, warnings = self.run_barrier(code_bytes, stub_map, strict=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(switches['D3D8SHOT_BARRIER_EXIT'], expected['D3D8SHOT_BARRIER_EXIT'])
+
+        # 3. /INCREMENTAL:NO (no ILT stub in .text) -> body only
+        no_ilt_buf = bytearray(code_bytes)
+        no_ilt_buf[0x030:0x035] = b'\x90' * 5
+        rc, switches, warnings = self.run_barrier(bytes(no_ilt_buf), map_lines, strict=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(switches['D3D8SHOT_BARRIER_EXIT'], f'{self.VA0 + 0x140:X}')
 
     def test_barrier_markers_take_precedence_over_legacy(self):
         code_bytes, map_lines, expected = self._build_marker_fixture('_')
@@ -479,14 +520,29 @@ class DetMarkers(unittest.TestCase):
         # 1. Missing switch (drop enb_det_exit_start)
         code_bytes, map_lines, _ = self._build_marker_fixture('_')
         no_exit = [ln for ln in map_lines if 'enb_det_exit_start' not in ln]
-        rc_loose, sw_loose, _ = self.run_barrier(code_bytes, no_exit, strict=False)
-        rc_strict, sw_strict, _ = self.run_barrier(code_bytes, no_exit, strict=True)
+        rc_loose, sw_loose, warn_loose = self.run_barrier(code_bytes, no_exit, strict=False)
+        rc_strict, sw_strict, warn_strict = self.run_barrier(code_bytes, no_exit, strict=True)
         self.assertEqual(rc_loose, 0)
         self.assertEqual(rc_strict, 1)
         self.assertNotIn('D3D8SHOT_BARRIER_EXIT', sw_strict)
         self.assertEqual(sw_loose, sw_strict)
+        self.assertTrue(any('enb_det_exit_start' in w for w in warn_strict))
 
-        # 2. Broken site thunk (0 calls): emits '#' warning, omits switch, strict exits 1
+        # 2. Partial enb_det_* markers: even if valid legacy Get_Milliseconds exists in the .map/image,
+        #    marker mode must emit a '#' warning and fail --strict instead of silently falling back to legacy.
+        partial_buf = bytearray(code_bytes)
+        gm_off = 0x500
+        gm_code = (b'\x80\x3d' + struct.pack('<I', 0x89D638) + b'\x00\x74\x15\xff\x15'
+                   + struct.pack('<I', 0x7E0564) + b'\xa3' + struct.pack('<I', 0x8D00CC) + b'\xc3')
+        partial_buf[gm_off:gm_off + len(gm_code)] = gm_code
+        partial_map = [ln for ln in map_lines if 'enb_det_rebase_' not in ln]
+        partial_map.append(self.map_line('?Get_Milliseconds@@YAKXZ', self.VA0 + gm_off))
+        rc, switches, warnings = self.run_barrier(bytes(partial_buf), partial_map, strict=True)
+        self.assertEqual(rc, 1)
+        self.assertNotIn('D3D8SHOT_CLOCK_REBASE', switches)
+        self.assertTrue(any('enb_det_rebase_flag' in w for w in warnings))
+
+        # 3. Broken site thunk (0 calls): emits '#' warning, omits switch, strict exits 1
         bad_buf = bytearray(code_bytes)
         bad_buf[0x180:0x186] = b'\x90\x90\x90\x90\x90\xc3'  # replace noadv call with nops+ret
         rc, switches, warnings = self.run_barrier(bytes(bad_buf), map_lines, strict=True)
@@ -494,16 +550,17 @@ class DetMarkers(unittest.TestCase):
         self.assertNotIn('D3D8SHOT_CLOCK_NOADVANCE', switches)
         self.assertTrue(any('enb_det_site_noadvance_switch' in w for w in warnings))
 
-        # 3. Incomplete marker pair (rebase flag without origin): emits '#' warning, omits switch, strict exits 1
+        # 4. Incomplete marker pair (rebase flag without origin): emits '#' warning, omits switch, strict exits 1
         half_rebase = [ln for ln in map_lines if 'enb_det_rebase_origin' not in ln]
         rc, switches, warnings = self.run_barrier(code_bytes, half_rebase, strict=True)
         self.assertEqual(rc, 1)
         self.assertNotIn('D3D8SHOT_CLOCK_REBASE', switches)
         self.assertTrue(any('enb_det_rebase_origin' in w for w in warnings))
 
-        # 4. Warning emitted even when all 6 switches are present (manual_lightmap -> D3D8SHOT_BARRIER_EXIT=0 + '# ...')
-        manual_lines = no_exit + [self.map_line('?Update_Lightmap_ManualThreaded@LandClass@@QAEXXZ', self.VA0 + 0x700)]
-        rc, switches, warnings = self.run_barrier(code_bytes, manual_lines, strict=True)
+        # 5. Legacy manual_lightmap emits D3D8SHOT_BARRIER_EXIT=0 + '#' warning -> --strict exits 1
+        legacy_buf = bytearray(b'\x90' * 0x100)
+        legacy_map = [self.map_line('?Update_Lightmap_ManualThreaded@LandClass@@QAEXXZ', self.VA0 + 0x10)]
+        rc, switches, warnings = self.run_barrier(bytes(legacy_buf), legacy_map, strict=True)
         self.assertEqual(rc, 1)
         self.assertEqual(switches['D3D8SHOT_BARRIER_EXIT'], '0')
         self.assertTrue(any('Update_Lightmap_Threaded' in w for w in warnings))

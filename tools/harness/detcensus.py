@@ -432,7 +432,8 @@ def map_end(lines, start):
 def image_reader(path):
     """VA -> bytes of a PE image (sections as on disk)."""
     import struct
-    d = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        d = f.read()
     pe = struct.unpack_from('<I', d, 0x3c)[0]
     ns = struct.unpack_from('<H', d, pe + 6)[0]
     osz = struct.unpack_from('<H', d, pe + 20)[0]
@@ -445,6 +446,7 @@ def image_reader(path):
                 o = va - base - v + ra
                 return d[o:o + n]
         return b''
+    rd.sections = [(name.rstrip(b'\x00'), base + v, d[ra:ra + rs]) for name, _, v, rs, ra in secs]
     return rd
 
 
@@ -603,6 +605,26 @@ def target_va(rd, va):
     return va + 5 + struct.unpack('<i', b[1:])[0] if len(b) == 5 and b[:1] == b'\xe9' else va
 
 
+def find_ilt_stubs(rd, dest):
+    """Return all VAs in the image's .text* sections containing a 5-byte 0xE9 rel32 jump targeting dest."""
+    import struct
+    stubs = []
+    for name, sec_va, sec_bytes in getattr(rd, 'sections', ()):
+        if not name.startswith(b'.text'):
+            continue
+        pos = 0
+        end = len(sec_bytes) - 4
+        while pos < end:
+            pos = sec_bytes.find(b'\xe9', pos, end)
+            if pos < 0:
+                break
+            stub_va = sec_va + pos
+            if stub_va + 5 + struct.unpack_from('<i', sec_bytes, pos + 1)[0] == dest:
+                stubs.append(stub_va)
+            pos += 1
+    return stubs
+
+
 _X86_PREFIXES = frozenset((0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3))
 _X86_ONE_BYTE = frozenset(
     list(range(0x40, 0x60)) + list(range(0x90, 0x9A)) + [0x9C, 0x9D, 0x9E, 0x9F, 0xC9, 0xCC]
@@ -610,10 +632,10 @@ _X86_ONE_BYTE = frozenset(
 )
 _X86_IMM8 = frozenset(
     list(range(0x70, 0x80)) + list(range(0xB0, 0xB8))
-    + [0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x6A, 0xA8, 0xCD, 0xEB]
+    + [0x04, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x34, 0x3C, 0x6A, 0xA8, 0xCD]
 )
 _X86_IMM_OP = frozenset(
-    list(range(0xB8, 0xC0)) + [0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D, 0x68, 0xA9, 0xE9]
+    list(range(0xB8, 0xC0)) + [0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D, 0x68, 0xA9]
 )
 _X86_MODRM_ONLY = frozenset(
     [0x00, 0x01, 0x02, 0x03, 0x08, 0x09, 0x0A, 0x0B, 0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1A, 0x1B,
@@ -659,7 +681,7 @@ def _modrm_len(code, pos):
 
 def _decode_x86_insn(code, i):
     """Minimal x86-32 instruction length decoder for small __declspec(noinline) site thunks.
-    Returns (length, kind) where kind is 'call', 'ret', or 'other', or None if truncated/unknown."""
+    Returns (length, kind) where kind is 'call', 'jmp', 'ret', or 'other', or None if truncated/unknown."""
     n = len(code)
     p = i
     op16 = False
@@ -676,12 +698,19 @@ def _decode_x86_insn(code, i):
     if op == 0xE8:
         ln = (p - i) + imm_sz
         return (ln, 'call') if i + ln <= n else None
+    if op == 0xE9:
+        ln = (p - i) + imm_sz
+        return (ln, 'jmp') if i + ln <= n else None
+    if op == 0xEB:
+        ln = (p - i) + 1
+        return (ln, 'jmp') if i + ln <= n else None
     if op == 0xFF:
         ml = _modrm_len(code, p)
         if ml is None:
             return None
         reg = (code[p] >> 3) & 7
-        return ((p - i) + ml, 'call' if reg == 2 else 'other')
+        kind = 'call' if reg in (2, 3) else 'jmp' if reg in (4, 5) else 'other'
+        return ((p - i) + ml, kind)
     if op == 0xC3:
         return (p - i, 'ret')
     if op == 0xC2:
@@ -742,12 +771,16 @@ def _decode_x86_insn(code, i):
     return None
 
 
-def call_site_ra(rd, va, max_bytes=0x40):
-    """Return address immediately after the single call instruction in an enb_det_site_* thunk at va (following an
-    0xE9 ILT stub first, scanning up to max_bytes and stopping at 0xC3/0xC2 ret). Returns None unless exactly one
-    call instruction is found."""
-    fn_va = target_va(rd, va)
-    code = rd(fn_va, max_bytes)
+def call_site_ra(rd, va, max_bytes=0x40, limit_va=None):
+    """Return address immediately after the single call instruction in an enb_det_site_* thunk at va.
+    Fail-closed: scans directly at va (never follows an 0xE9 tail-call/stub), bounded by limit_va (capped at
+    max_bytes), and returns the return address ONLY if decoding cleanly reaches ret (0xC3/0xC2) with no unknown
+    opcode, no unconditional jmp (0xE9/0xEB/0xFF /4|/5), and exactly one call (0xE8 or 0xFF /2|/3)."""
+    if limit_va is not None:
+        if limit_va <= va:
+            return None
+        max_bytes = min(max_bytes, limit_va - va)
+    code = rd(va, max_bytes)
     if not code:
         return None
     calls = []
@@ -755,14 +788,16 @@ def call_site_ra(rd, va, max_bytes=0x40):
     while i < len(code):
         dec = _decode_x86_insn(code, i)
         if dec is None:
-            break
+            return None
         ln, kind = dec
+        if kind == 'jmp':
+            return None
         if kind == 'call':
-            calls.append(fn_va + i + ln)
+            calls.append(va + i + ln)
         i += ln
         if kind == 'ret':
-            break
-    return calls[0] if len(calls) == 1 else None
+            return calls[0] if len(calls) == 1 else None
+    return None
 
 
 def barrier(a):
@@ -792,6 +827,10 @@ def barrier(a):
     def target(va):                 # a call's target, through an incremental-link thunk (jmp rel32)
         return target_va(rd, va)
 
+    def site_ra(va):
+        lim = map_end(lines, va) if lines is not None else None
+        return call_site_ra(rd, va, limit_va=lim)
+
     def fn(name):
         if addr[name] is None:
             warn(f'{name}: not in the map')
@@ -804,13 +843,13 @@ def barrier(a):
     out = []
 
     # 1. D3D8SHOT_BARRIER_LOADER
-    m_queue = markers['enb_det_loader_queue']
-    m_loader_site = markers['enb_det_site_loader_switch']
-    if m_queue is not None or m_loader_site is not None:
+    if has_markers:
+        m_queue = markers['enb_det_loader_queue']
+        m_loader_site = markers['enb_det_site_loader_switch']
         if m_queue is None or m_loader_site is None:
-            warn('enb_det_loader_queue / enb_det_site_loader_switch: incomplete marker pair')
+            warn('enb_det_loader_queue / enb_det_site_loader_switch: missing or incomplete marker pair')
         else:
-            ra = call_site_ra(rd, m_loader_site)
+            ra = site_ra(m_loader_site)
             if ra is not None:
                 out.append(f'D3D8SHOT_BARRIER_LOADER={ra:X},{m_queue:X}')
             else:
@@ -825,9 +864,19 @@ def barrier(a):
                 warn(f'the loader: queue or Switch_Thread call not found at {loader:X}')
 
     # 2. D3D8SHOT_BARRIER_EXIT
-    m_exit = markers['enb_det_exit_start']
-    if m_exit is not None:
-        out.append(f'D3D8SHOT_BARRIER_EXIT={target(m_exit):X}')
+    if has_markers:
+        m_exit = markers['enb_det_exit_start']
+        if m_exit is None:
+            warn('enb_det_exit_start: missing marker')
+        else:
+            body = target(m_exit)
+            exit_vas = [body]
+            if m_exit not in exit_vas:
+                exit_vas.append(m_exit)
+            for stub in find_ilt_stubs(rd, body):
+                if stub not in exit_vas:
+                    exit_vas.append(stub)
+            out.append('D3D8SHOT_BARRIER_EXIT=' + ','.join(f'{v:X}' for v in exit_vas))
     else:
         lm = addr['Update_Lightmap_Threaded@LandClass']
         if lm is not None:
@@ -845,13 +894,16 @@ def barrier(a):
     # 3. D3D8SHOT_CLOCK_NOADVANCE
     # the lock spin (FastCriticalSectionClass::Thread_Safe_Set_Flag: lock bts [ebx], 0; jb; jmp; call Switch_Thread):
     # the return address after its Switch_Thread call (detclock.c D3D8SHOT_CLOCK_NOADVANCE)
-    m_noadv = markers['enb_det_site_noadvance_switch']
-    if m_noadv is not None:
-        ra = call_site_ra(rd, m_noadv)
-        if ra is not None:
-            out.append(f'D3D8SHOT_CLOCK_NOADVANCE={ra:X}')
+    if has_markers:
+        m_noadv = markers['enb_det_site_noadvance_switch']
+        if m_noadv is None:
+            warn('enb_det_site_noadvance_switch: missing marker')
         else:
-            warn(f'enb_det_site_noadvance_switch: single call not found at {m_noadv:X}')
+            ra = site_ra(m_noadv)
+            if ra is not None:
+                out.append(f'D3D8SHOT_CLOCK_NOADVANCE={ra:X}')
+            else:
+                warn(f'enb_det_site_noadvance_switch: single call not found at {m_noadv:X}')
     else:
         fs = fn('Thread_Safe_Set_Flag@FastCriticalSectionClass')
         if fs is not None:
@@ -866,11 +918,11 @@ def barrier(a):
 
     # 4. D3D8SHOT_CLOCK_REBASE
     # Get_Milliseconds' first-call flag and origin (detclock.c D3D8SHOT_CLOCK_REBASE)
-    m_flag = markers['enb_det_rebase_flag']
-    m_origin = markers['enb_det_rebase_origin']
-    if m_flag is not None or m_origin is not None:
+    if has_markers:
+        m_flag = markers['enb_det_rebase_flag']
+        m_origin = markers['enb_det_rebase_origin']
         if m_flag is None or m_origin is None:
-            warn('enb_det_rebase_flag / enb_det_rebase_origin: incomplete marker pair')
+            warn('enb_det_rebase_flag / enb_det_rebase_origin: missing or incomplete marker pair')
         else:
             out.append(f'D3D8SHOT_CLOCK_REBASE={m_flag:X},{m_origin:X}')
     else:
@@ -884,14 +936,14 @@ def barrier(a):
 
     # 5. D3D8SHOT_CLOCK_LOADPRESENT
     # the loading view's render once per packet and the frame's own (detclock.c D3D8SHOT_CLOCK_LOADPRESENT)
-    m_lp_pkt = markers['enb_det_site_loadpresent_packets']
-    m_lp_frm = markers['enb_det_site_loadpresent_frame']
-    if m_lp_pkt is not None or m_lp_frm is not None:
+    if has_markers:
+        m_lp_pkt = markers['enb_det_site_loadpresent_packets']
+        m_lp_frm = markers['enb_det_site_loadpresent_frame']
         if m_lp_pkt is None or m_lp_frm is None:
-            warn('enb_det_site_loadpresent_packets / enb_det_site_loadpresent_frame: incomplete marker pair')
+            warn('enb_det_site_loadpresent_packets / enb_det_site_loadpresent_frame: missing or incomplete marker pair')
         else:
-            a1 = call_site_ra(rd, m_lp_pkt)
-            a2 = call_site_ra(rd, m_lp_frm)
+            a1 = site_ra(m_lp_pkt)
+            a2 = site_ra(m_lp_frm)
             if a1 is not None and a2 is not None:
                 out.append(f'D3D8SHOT_CLOCK_LOADPRESENT={a1:X},{a2:X}')
             else:
@@ -909,15 +961,15 @@ def barrier(a):
                      f'Render {rr:X}: {"found" if a2 else "not found"})')
 
     # 6. D3D8SHOT_BARRIER_RELEASE
-    m_rel_start = markers['enb_det_release_start']
-    m_rel_w1 = markers['enb_det_site_release_wait1']
-    m_rel_w2 = markers['enb_det_site_release_wait2']
-    if m_rel_start is not None or m_rel_w1 is not None or m_rel_w2 is not None:
+    if has_markers:
+        m_rel_start = markers['enb_det_release_start']
+        m_rel_w1 = markers['enb_det_site_release_wait1']
+        m_rel_w2 = markers['enb_det_site_release_wait2']
         if m_rel_start is None or m_rel_w1 is None or m_rel_w2 is None:
-            warn('enb_det_release_start / enb_det_site_release_wait1 / enb_det_site_release_wait2: incomplete marker set')
+            warn('enb_det_release_start / enb_det_site_release_wait1 / enb_det_site_release_wait2: missing or incomplete marker set')
         else:
-            s1 = call_site_ra(rd, m_rel_w1)
-            s2 = call_site_ra(rd, m_rel_w2)
+            s1 = site_ra(m_rel_w1)
+            s2 = site_ra(m_rel_w2)
             if s1 is not None and s2 is not None:
                 out.append(f'D3D8SHOT_BARRIER_RELEASE={target(m_rel_start):X},{s1:X},{s2:X}')
             else:
