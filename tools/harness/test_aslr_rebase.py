@@ -258,8 +258,10 @@ def _clear_dynamic_base(src_exe, dst_exe):
 
 
 VCVARS32 = _find_vcvars32()
+IN_CI = bool(os.environ.get('GITHUB_ACTIONS') or os.environ.get('CI'))
 
 
+@unittest.skipIf(IN_CI, 'hosted CI runs no native builds or probes (unit-tests.yml)')
 @unittest.skipUnless(VCVARS32, 'needs Windows with MSVC x86 (vcvars32.bat)')
 class AslrRebaseProbe(unittest.TestCase):
     @classmethod

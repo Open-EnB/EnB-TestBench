@@ -1809,6 +1809,8 @@ void Detclock_Init(HMODULE self)
 	ExeBase = (DWORD)GetModuleHandleA(NULL);
 	if (n > 0 && n < MAX_PATH) ExeDiskBase = Disk_Image_Base(exe);
 	if (ExeBase && ExeDiskBase) ExeDelta = (LONG)(ExeBase - ExeDiskBase);
+	else if (ExeBase && !ExeDiskBase)
+		Clog("detclock: exe base %08lX: disk ImageBase unread; ASLR rebasing off\n", ExeBase);
 	if (ExeDelta)
 		Clog("detclock: exe base %08lX (disk ImageBase %08lX, delta %+ld)\n", ExeBase, ExeDiskBase, ExeDelta);
 	while (n > 0 && exe[n - 1] != L'\\') n--;
