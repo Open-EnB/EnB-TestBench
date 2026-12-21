@@ -191,8 +191,10 @@ class ParserTest(unittest.TestCase):
         self.assertTrue(sc['messages'])
         self.assertTrue(sc['frames'])
         ops = [s['op'] for s in sc['steps']]
-        self.assertEqual(ops, ['wait-event', 'wait-event', 'alive'])
-        msg_step, load_step, alive_step = sc['steps']
+        self.assertEqual(ops, ['wait-event', 'wait-event', 'expect-no', 'alive'])
+        msg_step, load_step, nomovie_step, alive_step = sc['steps']
+        self.assertEqual(nomovie_step['source'], 'proxy')
+        self.assertRegex('load: eb_sizzle.bik = ok data:client\\movie\\eb_sizzle.bik 1 0', nomovie_step['pattern'])
         self.assertEqual(msg_step['source'], 'msg')
         self.assertTrue(msg_step['pattern'].search('Server initialized & ready to go'))
         self.assertEqual(load_step['source'], 'proxy')

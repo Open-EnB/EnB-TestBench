@@ -370,6 +370,20 @@ class FileBackedFrameMapTest(unittest.TestCase):
             finally:
                 s.close()
 
+    def test_file_backed_resets_stale_nonzero_file(self):
+        with tempfile.TemporaryDirectory() as out:
+            stale = os.path.join(out, 'framemap.bin')
+            with open(stale, 'wb') as f:
+                f.write(struct.pack('<ii', 777, 888) + b'extra')
+            s = framesched.Schedule(out, {}, file_backed=True)
+            try:
+                self.assertEqual(os.path.getsize(stale), 8)
+                self.assertEqual(s.frame(), 0)
+                with open(stale, 'rb') as f:
+                    self.assertEqual(f.read(), b'\x00' * 8)
+            finally:
+                s.close()
+
 
 class SchedTest(unittest.TestCase):
     def test_main(self):
