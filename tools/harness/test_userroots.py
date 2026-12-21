@@ -279,6 +279,57 @@ class NetProfileTest(unittest.TestCase):
         self.assertEqual(env, {'ENB_NET_PROFILE': 'test'})
 
 
+class DisplayConfigTest(unittest.TestCase):
+    """ENB_BACKBUFFER / ENB_GPU_ADAPTER passthrough, --det default for USER_ROOT_KINDS, and stripping for retail /
+    client-exact (contract 1.8 C-HST-1, C-HST-6, C-PRC-8, TB-1)."""
+
+    def test_next_transitional_det_defaults_backbuffer_and_preserves_caller(self):
+        env = {}
+        notes = userroots.display_config(env, 'next-transitional', False, KINDS, det=True)
+        self.assertEqual(env, {'ENB_BACKBUFFER': '1280x1024'})
+        self.assertTrue(any('ENB_BACKBUFFER=1280x1024' in n for n in notes), notes)
+
+        env = {'ENB_BACKBUFFER': '1024x768', 'ENB_GPU_ADAPTER': '1'}
+        notes = userroots.display_config(env, 'next-transitional', False, KINDS, det=True)
+        self.assertEqual(env, {'ENB_BACKBUFFER': '1024x768', 'ENB_GPU_ADAPTER': '1'})
+        self.assertTrue(any('ENB_BACKBUFFER' in n and 'kept' in n for n in notes), notes)
+        self.assertTrue(any('ENB_GPU_ADAPTER' in n and 'kept' in n for n in notes), notes)
+        # caller values not echoed in notes
+        self.assertNotIn('1024x768', '\n'.join(notes))
+
+    def test_next_transitional_non_det_does_not_default_backbuffer(self):
+        env = {}
+        notes = userroots.display_config(env, 'next-transitional', False, KINDS, det=False)
+        self.assertEqual(env, {})
+        self.assertEqual(notes, [])
+
+        env = {'ENB_BACKBUFFER': '800x600', 'ENB_GPU_ADAPTER': 'AMD'}
+        userroots.display_config(env, 'next-transitional', False, KINDS, det=False)
+        self.assertEqual(env, {'ENB_BACKBUFFER': '800x600', 'ENB_GPU_ADAPTER': 'AMD'})
+
+    def test_retail_and_client_exact_strip_both_and_never_default(self):
+        for kind, retail in (('retail-net7', True), ('retail-ea', True), ('client-exact', True),
+                             ('client-exact', False), ('next-transitional', True)):
+            env = {'ENB_BACKBUFFER': '1920x1080', 'ENB_GPU_ADAPTER': '0', 'OTHER': 'keep'}
+            notes = userroots.display_config(env, kind, retail, KINDS, det=True)
+            self.assertEqual(env, {'OTHER': 'keep'}, (kind, retail))
+            text = '\n'.join(notes)
+            self.assertIn('not passed', text)
+            self.assertNotIn('1920x1080', text)
+            env2 = {}
+            self.assertEqual(userroots.display_config(env2, kind, retail, KINDS, det=True), [], (kind, retail))
+            self.assertEqual(env2, {}, (kind, retail))
+
+    def test_unlisted_non_retail_preserves_caller_without_defaulting(self):
+        for kind in ('next-portable', None):
+            env = {}
+            self.assertEqual(userroots.display_config(env, kind, False, KINDS, det=True), [])
+            self.assertEqual(env, {})
+            env2 = {'ENB_BACKBUFFER': '1280x720', 'ENB_GPU_ADAPTER': '0'}
+            userroots.display_config(env2, kind, False, KINDS, det=True)
+            self.assertEqual(env2, {'ENB_BACKBUFFER': '1280x720', 'ENB_GPU_ADAPTER': '0'})
+
+
 class ExitReportTest(unittest.TestCase):
     LINE = r'enb: user folder setup failed: C:\x\a-file\user: 183 Cannot create a file when that file already exists.'
 

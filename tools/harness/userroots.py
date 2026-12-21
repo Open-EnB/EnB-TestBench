@@ -41,6 +41,43 @@ def honours(kind, retail, kinds):
 NET_PROFILE = 'ENB_NET_PROFILE'     # the key the harness sets, to NET_PROFILE_VALUE, for a kind that takes the test profile
 NET_PROFILE_VALUE = 'test'
 
+BACKBUFFER = 'ENB_BACKBUFFER'       # C-HST-1: back buffer size WxH (overriding settings/client.ini [Display])
+GPU_ADAPTER = 'ENB_GPU_ADAPTER'     # C-HST-6: GPU adapter name or index
+DISPLAY_VARS = (BACKBUFFER, GPU_ADAPTER)
+DEFAULT_BACKBUFFER = '1280x1024'    # default --det back buffer size for USER_ROOT_KINDS (matches default env)
+
+
+def _is_retail_kind(kind, retail):
+    """Whether this launch is retail or client-exact (whose launch environment stays unchanged per C-PRC-8)."""
+    return bool(retail) or kind in ('client-exact', 'retail-net7', 'retail-ea') or (
+        isinstance(kind, str) and kind.startswith('retail-'))
+
+
+def display_config(env, kind, retail, kinds, det=False):
+    """Configures ENB_BACKBUFFER and ENB_GPU_ADAPTER in env (C-HST-1, C-HST-6, C-PRC-8, TB-1); returns notes for
+    e2e.log.
+    - Retail / client-exact: never set; any inherited ENB_BACKBUFFER or ENB_GPU_ADAPTER is stripped (keeping retail's
+      launch environment unchanged).
+    - USER_ROOT_KINDS under --det: defaults ENB_BACKBUFFER to 1280x1024 when not already set in env; preserves an
+      explicit caller value.
+    - Non-retail launches: preserves ENB_BACKBUFFER and ENB_GPU_ADAPTER when set by the caller."""
+    if _is_retail_kind(kind, retail):
+        inherited = [v for v in DISPLAY_VARS if v in env]
+        for v in inherited:
+            del env[v]
+        if inherited:
+            return [f'display: {", ".join(inherited)} from e2e\'s environment not passed to the client']
+        return []
+    notes = []
+    if BACKBUFFER in env:
+        notes.append(f'display: {BACKBUFFER} from e2e\'s environment kept (window tag {kind or "none"})')
+    elif det and honours(kind, retail, kinds):
+        env[BACKBUFFER] = DEFAULT_BACKBUFFER
+        notes.append(f'display: {BACKBUFFER}={DEFAULT_BACKBUFFER} (window tag {kind}: --det default)')
+    if GPU_ADAPTER in env:
+        notes.append(f'display: {GPU_ADAPTER} from e2e\'s environment kept (window tag {kind or "none"})')
+    return notes
+
 
 def net_profile(env, kind, retail, kinds):
     """Sets ENB_NET_PROFILE=test in env, the client's environment, for a client of a kind listed in kinds (never a

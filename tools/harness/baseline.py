@@ -84,6 +84,7 @@ verify checks it.
 """
 
 import argparse
+import configparser
 import datetime
 import difflib
 import hashlib
@@ -259,6 +260,28 @@ def ini_settings(ini_dir):
         rows.append(f'{f.lower()}\t{sha256_file(p)}\n')
     return {'files': len(rows) + (auth is not None), 'sha256': hashlib.sha256(''.join(rows).encode()).hexdigest(),
             'auth_ini_sha256': auth, 'rule': 'sha256 over sorted (name, sha256) of every file but auth.ini'}
+
+
+def client_ini_settings(session, user_root=None):
+    """The run's ENB_USER_ROOT\\settings\\client.ini (contract 1.8 C-PRC-8, TB-1), when present: {'sha256', 'bytes',
+    'text', 'parsed'}. Returns None when absent (e.g. retail, client-exact, or a fresh user root where client.ini was
+    never created)."""
+    candidates = ([os.path.join(user_root, 'settings', 'client.ini')] if user_root else
+                  [os.path.join(session, 'user', 'settings', 'client.ini'),
+                   os.path.join(session, 'outfiles', 'user', 'settings', 'client.ini')])
+    path = next((p for p in candidates if os.path.isfile(p)), None)
+    if path is None:
+        return None
+    with open(path, encoding='utf-8-sig', errors='replace') as f:
+        text = f.read()
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str
+    try:
+        cp.read_string(text)
+        parsed = {sec: dict(cp.items(sec)) for sec in cp.sections()}
+    except configparser.Error:
+        parsed = None
+    return {'sha256': sha256_file(path), 'bytes': os.path.getsize(path), 'text': text, 'parsed': parsed}
 
 
 # ---------------------------------------------------------------- Windows-only readings (None elsewhere)
@@ -456,7 +479,7 @@ def stored_net_profile(results):
 
 
 def store_run(store, client, label, name, session, result, start_utc, common, ini, db, log, set_scens=None,
-              srv=None, secs=None, extra=None):
+              srv=None, secs=None, extra=None, user_root=None):
     """Copies one PASS run from an e2e session folder into the store; returns the run folder. set_scens: a set's run
     ([(scenario, its result)] in the order run, all in this one session), stored under runs/<client>/<env>/<name>/
     with the scenarios listed in the manifest; else name is the one scenario and result its result. SRV: what was
@@ -521,12 +544,16 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
     sfiles = {}
     for x in names:
         sfiles.update(scenario_files(x))
+    settings = {'registry': common['registry'], 'ini': ini}
+    cini = client_ini_settings(session, user_root=user_root)
+    if cini is not None:
+        settings['client_ini'] = cini
     man = {'schema': SCHEMA, 'scenario': name,
            'captured_utc': datetime.datetime.fromtimestamp(start_utc, datetime.timezone.utc).strftime(
                '%Y-%m-%dT%H:%M:%SZ'),
            'client': dict({'name': client, 'exe_sha256': common['exe_sha256']}, **common.get('client_exe', {})),
            'env': env, 'resolution': size,
-           'data': common['data'], 'settings': {'registry': common['registry'], 'ini': ini},
+           'data': common['data'], 'settings': settings,
            'machine': common['machine'], 'proxy': common['proxy'],
            **{k: common[k] for k in ('antprox', 'antreplay', 'testbench') if k in common},
            'enb': common['enb'], 'scenario_files': dict(sorted(sfiles.items())),
