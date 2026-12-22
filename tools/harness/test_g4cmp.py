@@ -178,11 +178,24 @@ class TestG4Cmp(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn('root.source', r.diffs[0])
 
-        self._gadget_file(fa, ms='12')
-        self._gadget_file(fb, ms='13')
+        # window.ms is real wall-clock probe duration (d3d8shot_ui.c: GetTickCount() - t0): validated, not compared
+        self._gadget_file(fa, ms='0')
+        self._gadget_file(fb, ms='16')
         r2 = g4cmp.compare_gadgets(fa, fb)
-        self.assertFalse(r2.ok)
-        self.assertIn('window.ms', r2.diffs[0])
+        self.assertTrue(r2.ok, r2)
+
+        # Malformed window.ms is still rejected
+        self._gadget_file(fb, ms='notanint')
+        r3 = g4cmp.compare_gadgets(fa, fb)
+        self.assertFalse(r3.ok)
+        self.assertIn('non-integer window.ms', r3.summary)
+
+        # window.cursor is still strictly compared
+        self._gadget_file(fa, cursor='100\t200')
+        self._gadget_file(fb, cursor='101\t200')
+        r4 = g4cmp.compare_gadgets(fa, fb)
+        self.assertFalse(r4.ok)
+        self.assertIn('window.cursor', r4.diffs[0])
 
     # ---- compare_net_gate
 
@@ -303,6 +316,78 @@ class TestG4Cmp(unittest.TestCase):
         r = g4cmp.compare_gadgets(fa, fb)
         self.assertFalse(r.ok)
         self.assertIn('17 columns', r.summary)
+
+    # ---- regression tests for empty-out gate lines, e2e frame_end bounding, and timestamped gadget pairing
+
+    def test_net_gate_empty_out_omitted_pass(self):
+        # Both detnet.c (shim) and native net_gate omit "out=" when no outbound bytes were sent yet (initial sync)
+        _write(os.path.join(self.a, 'detnet_gate.txt'),
+               '2 4033 0 t=4033 in=0\n'
+               '3 4050 0 t=4050 out=t53499:74 in=0\n')
+        _write(os.path.join(self.b, 'detnet_gate.txt'),
+               '2 4033 0 t=4033 in=0\n'
+               '3 4050 0 t=4050 out=t60001:74 in=0\n')
+        r = g4cmp.compare_net_gate(self.a, self.b)
+        self.assertTrue(r.ok, r)
+        self.assertIn('2 gate entries equal', r.summary)
+
+        # Still rejects malformed text where out= would go
+        _write(os.path.join(self.b, 'detnet_gate.txt'), '2 4033 0 t=4033 garbage in=0\n')
+        r_bad = g4cmp.compare_net_gate(self.a, self.b)
+        self.assertFalse(r_bad.ok)
+        self.assertIn('parse error', r_bad.summary)
+
+    def test_frames_e2e_bound_ignores_exit_tail_and_still_checks_strictly(self):
+        e2e_ok = (
+            '20:00:00 session of 1: _det_idle_nomovie; exe client.exe\n'
+            '20:00:15 result: {"name": "_det_idle_nomovie", "passed": true, "frame_start": 0, "frame_end": 3}\n'
+        )
+        _write(os.path.join(self.a, 'e2e.log'), e2e_ok)
+        _write(os.path.join(self.b, 'e2e.log'), e2e_ok)
+        _write(os.path.join(self.a, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 50.000\n4 66.667\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 50.000\n4 66.667\n5 83.333\n')
+        r = g4cmp.compare_frames(self.a, self.b)
+        self.assertTrue(r.ok, r)
+        self.assertIn('3 frames equal', r.summary)
+        self.assertIn('exit tail 1 vs 2', r.summary)
+
+        # A diff at or before bound still fails
+        _write(os.path.join(self.b, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 51.000\n4 66.667\n5 83.333\n')
+        r_diff = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_diff.ok)
+        self.assertIn('50.000', r_diff.diffs[0])
+
+        # Ending before bound fails
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n2 33.333\n')
+        r_short = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_short.ok)
+        self.assertIn('before e2e bound 3', r_short.summary)
+
+        # Differing e2e.log frame_end bounds fails
+        _write(os.path.join(self.b, 'e2e.log'),
+               '20:00:00 session of 1: _det_idle_nomovie; exe client.exe\n'
+               '20:00:15 result: {"name": "_det_idle_nomovie", "passed": true, "frame_start": 0, "frame_end": 2}\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n2 33.333\n3 50.000\n')
+        r_bnd = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_bnd.ok)
+        self.assertIn('scenario frame ranges differ', r_bnd.summary)
+
+    def test_gadgets_timestamped_pairing_by_sequence_index(self):
+        self._gadget_file(os.path.join(self.a, 'gadgets_200735_1.txt'), ptr='11111111')
+        self._gadget_file(os.path.join(self.a, 'gadgets_200738_2.txt'), ptr='22222222')
+        self._gadget_file(os.path.join(self.b, 'gadgets_201501_1.txt'), ptr='AAAAAAAA')
+        self._gadget_file(os.path.join(self.b, 'gadgets_201504_2.txt'), ptr='BBBBBBBB')
+        res = g4cmp.compare_runs(self.a, self.b, checks=['gadgets'])
+        self.assertEqual([k for k, _ in res], ['gadgets_#0001', 'gadgets_#0002'])
+        self.assertTrue(all(r.ok for _, r in res), res)
+
+        # Duplicate sequence index in one run fails loudly rather than silently overwriting
+        self._gadget_file(os.path.join(self.b, 'gadgets_201509_2.txt'), ptr='CCCCCCCC')
+        res_dup = g4cmp.compare_runs(self.a, self.b, checks=['gadgets'])
+        self.assertTrue(any((not r.ok) and 'duplicate' in r.summary for _, r in res_dup), res_dup)
 
 
 if __name__ == '__main__':

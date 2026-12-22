@@ -4,8 +4,9 @@ Compares two runs (typically --binding native vs --binding shim) on the contract
   - detclock_frames.txt: (N, virtual_ms) exact at every frame (shim hook-diagnostic columns 2-8 ignored)
   - hold.txt: (N, L) exact (real_ms wall time and '#' comments ignored)
   - detclock.json (+ detclock_frames.txt col 5 for shim): spin_advances and per-frame spin counts
-  - gadgets_*.txt: window (W, H, frame, cursor, ms), root source, and gadget non-pointer columns
-    (INDEX, LIST, ID, BITS2C, ROBJNAME, TIPNAME, TIPTEXT, LABEL, FRONT, HIT; PTR/VT/IFACE/IFACEVT/ROBJVT excluded)
+  - gadgets_*.txt: window (W, H, frame, cursor; ms is wall-clock probe duration, validated but not compared), root source,
+    and gadget non-pointer columns (INDEX, LIST, ID, BITS2C, ROBJNAME, TIPNAME, TIPTEXT, LABEL, FRONT, HIT;
+    PTR/VT/IFACE/IFACEVT/ROBJVT excluded)
   - detnet_gate.txt: (frame, virtual_ms, cumulative_sent_bytes, answer_t, protocol, per-connection_byte_counts,
     in_bytes) with OS-assigned ephemeral local ports normalized to first-seen per-protocol IDs (t#1, t#2, u#1, ...)
 
@@ -49,8 +50,34 @@ def _read_frames(path):
     return rows
 
 
+def _e2e_frame_bound(run_a, run_b):
+    """If both runs are directories with e2e.log, derive the shared scenario frame_end bound (O-STA-4).
+    Returns (bound_or_None, error_or_None). Fails if either e2e.log is incomplete or their scenario ranges differ."""
+    if not (os.path.isdir(run_a) and os.path.isdir(run_b)):
+        return None, None
+    ea, eb = os.path.join(run_a, 'e2e.log'), os.path.join(run_b, 'e2e.log')
+    if not (os.path.isfile(ea) and os.path.isfile(eb)):
+        return None, None
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import statelog
+    probs = statelog.sessions_complete(ea) + statelog.sessions_complete(eb)
+    if probs:
+        return None, f'incomplete session in e2e.log: {probs[0]}'
+    ra_sc, rb_sc = statelog.scenario_ranges(ea), statelog.scenario_ranges(eb)
+    if not ra_sc or not rb_sc:
+        return None, 'e2e.log has no scenario frame ranges'
+    if ra_sc != rb_sc:
+        return None, f'scenario frame ranges differ: A={ra_sc} vs B={rb_sc}'
+    bound = max(end for _, _, end in ra_sc)
+    if bound <= 0:
+        return None, f'invalid frame_end bound {bound} in e2e.log'
+    return bound, None
+
+
 def compare_frames(run_a, run_b):
-    """Compare detclock_frames.txt (N, virtual_ms) exact at every frame."""
+    """Compare detclock_frames.txt (N, virtual_ms) exact at every frame (bounded by e2e.log frame_end when present)."""
     pa, pb = _resolve(run_a, 'detclock_frames.txt'), _resolve(run_b, 'detclock_frames.txt')
     for side, p in (('A', pa), ('B', pb)):
         if not os.path.isfile(p):
@@ -61,6 +88,25 @@ def compare_frames(run_a, run_b):
         return Result(False, f'parse error: {e}', (str(e),))
     if not ra and not rb:
         return Result(False, '0 frames in both runs', ('no frames in detclock_frames.txt',))
+    bound, bound_err = _e2e_frame_bound(run_a, run_b)
+    if bound_err:
+        return Result(False, f'DIFF ({bound_err})', (bound_err,))
+    tail_note = ''
+    if bound is not None:
+        ra_cmp = [r for r in ra if r[0] <= bound]
+        rb_cmp = [r for r in rb if r[0] <= bound]
+        tail_a, tail_b = len(ra) - len(ra_cmp), len(rb) - len(rb_cmp)
+        if not ra_cmp or ra_cmp[-1][0] < bound:
+            last = ra_cmp[-1][0] if ra_cmp else 0
+            msg = f'A ended at frame {last} before e2e bound {bound}'
+            return Result(False, f'DIFF ({msg})', (msg,))
+        if not rb_cmp or rb_cmp[-1][0] < bound:
+            last = rb_cmp[-1][0] if rb_cmp else 0
+            msg = f'B ended at frame {last} before e2e bound {bound}'
+            return Result(False, f'DIFF ({msg})', (msg,))
+        ra, rb = ra_cmp, rb_cmp
+        if tail_a or tail_b:
+            tail_note = f' (1..{bound}; exit tail {tail_a} vs {tail_b} frames after bound {bound} not compared)'
     diffs = []
     n = min(len(ra), len(rb))
     for i in range(n):
@@ -72,7 +118,7 @@ def compare_frames(run_a, run_b):
         diffs.append(f'frame count {len(ra)} vs {len(rb)}')
     if diffs:
         return Result(False, f'DIFF ({diffs[0]})', tuple(diffs))
-    return Result(True, f'{len(ra)} frames equal')
+    return Result(True, f'{len(ra)} frames equal{tail_note}')
 
 
 # ---------------------------------------------------------------- holds (hold.txt)
@@ -229,6 +275,12 @@ def _read_gadgets(path):
                 # window\tW\tH\tframe\tF\tcursor\tX\tY\tms\tT
                 if len(parts) < 10 or parts[3] != 'frame' or parts[5] != 'cursor' or parts[8] != 'ms':
                     raise ValueError(f'{path}:{lineno}: malformed window line: {line!r}')
+                try:
+                    ms_val = int(parts[9])
+                except ValueError as e:
+                    raise ValueError(f'{path}:{lineno}: non-integer window.ms {parts[9]!r}') from e
+                if ms_val < 0:
+                    raise ValueError(f'{path}:{lineno}: negative window.ms {parts[9]!r}')
                 window = {
                     'W': parts[1],
                     'H': parts[2],
@@ -262,8 +314,9 @@ def _read_gadgets(path):
 
 
 def compare_gadgets(file_a, file_b):
-    """Compare gadgets_*.txt on window (W/H/frame/cursor/ms), root source, optional at row, and gadget non-pointer
-    columns (INDEX, LIST, ID, BITS2C, ROBJNAME, TIPNAME, TIPTEXT, LABEL, FRONT, HIT)."""
+    """Compare gadgets_*.txt on window (W/H/frame/cursor; ms is wall-clock probe duration, d3d8shot_ui.c:337),
+    root source, optional at row, and gadget non-pointer columns
+    (INDEX, LIST, ID, BITS2C, ROBJNAME, TIPNAME, TIPTEXT, LABEL, FRONT, HIT)."""
     for side, p in (('A', file_a), ('B', file_b)):
         if not os.path.isfile(p):
             return Result(False, f'missing gadget file in {side}', (f'{p}: missing',))
@@ -273,7 +326,7 @@ def compare_gadgets(file_a, file_b):
     except (OSError, ValueError) as e:
         return Result(False, f'parse error: {e}', (str(e),))
     diffs = []
-    for k in ('W', 'H', 'frame', 'cursor', 'ms'):
+    for k in ('W', 'H', 'frame', 'cursor'):
         if wa[k] != wb[k]:
             diffs.append(f'window.{k}: A={wa[k]!r} vs B={wb[k]!r}')
     if sa != sb:
@@ -298,7 +351,7 @@ def compare_gadgets(file_a, file_b):
 
 # ---------------------------------------------------------------- network gate (detnet_gate.txt)
 
-_GATE_LINE = re.compile(r'^(\d+)\s+(\d+)\s+(\d+)\s+t=(\d+)\s+out=(\S*)\s+in=(\d+)\s*$')
+_GATE_LINE = re.compile(r'^(\d+)\s+(\d+)\s+(\d+)\s+t=(\d+)(?:\s+out=(\S*))?\s+in=(\d+)\s*$')
 _GATE_CONN = re.compile(r'^([tu])(\d+):(\d+)$')
 
 
@@ -315,7 +368,7 @@ def _read_net_gate(path):
             if not m:
                 raise ValueError(f'{path}:{lineno}: malformed gate line: {s!r}')
             frame, vms, sent, ans_t = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
-            out_spec = m.group(5)
+            out_spec = m.group(5) or ''
             in_bytes = int(m.group(6))
             conns = []
             if out_spec:
@@ -360,11 +413,27 @@ def compare_net_gate(run_a, run_b):
 
 # ---------------------------------------------------------------- CLI
 
+_GADGET_SEQ = re.compile(r'^gadgets_\d{6}_(\d+)\.txt$')
+
+
 def _gadget_files(run_dir):
+    """Map canonical gadget key -> full path, plus list of duplicate-key errors.
+    Timestamped uilookup.py dumps (gadgets_HHMMSS_N.txt) are keyed by sequence index ('gadgets_#NNNN') so two runs
+    started at different wall-clock seconds pair deterministically; other gadgets_*.txt keep their exact filename."""
     if not os.path.isdir(run_dir):
-        return {}
-    return {f: os.path.join(run_dir, f) for f in sorted(os.listdir(run_dir))
-            if f.startswith('gadgets_') and f.endswith('.txt')}
+        return {}, []
+    out, dups = {}, []
+    for f in sorted(os.listdir(run_dir)):
+        if not (f.startswith('gadgets_') and f.endswith('.txt')):
+            continue
+        m = _GADGET_SEQ.match(f)
+        key = f'gadgets_#{int(m.group(1)):04d}' if m else f
+        full = os.path.join(run_dir, f)
+        if key in out:
+            dups.append((key, f'duplicate gadget sequence {key}: {os.path.basename(out[key])} and {f}'))
+            continue
+        out[key] = full
+    return out, dups
 
 
 ALL_CHECKS = ('frames', 'holds', 'spins', 'gadgets', 'net_gate')
@@ -410,8 +479,13 @@ def compare_runs(run_a, run_b, checks=None, allow_missing=False):
             else:
                 results.append(('spins', _missing_result('detclock.json', allow_missing)))
         elif check == 'gadgets':
-            ga, gb = _gadget_files(run_a), _gadget_files(run_b)
-            if not ga and not gb:
+            ga, dups_a = _gadget_files(run_a)
+            gb, dups_b = _gadget_files(run_b)
+            for key, msg in dups_a:
+                results.append((key, Result(False, f'duplicate in A ({msg})', (msg,))))
+            for key, msg in dups_b:
+                results.append((key, Result(False, f'duplicate in B ({msg})', (msg,))))
+            if not ga and not gb and not dups_a and not dups_b:
                 results.append(('gadgets', _missing_result('gadgets_*.txt', allow_missing)))
             else:
                 for name in sorted(set(ga) | set(gb)):
