@@ -178,11 +178,25 @@ class TestG4Cmp(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn('root.source', r.diffs[0])
 
-        self._gadget_file(fa, ms='12')
-        self._gadget_file(fb, ms='13')
+        # window.ms is real wall-clock probe duration (d3d8shot_ui.c: GetTickCount() - t0): validated, not compared
+        self._gadget_file(fa, ms='0')
+        self._gadget_file(fb, ms='16')
         r2 = g4cmp.compare_gadgets(fa, fb)
-        self.assertFalse(r2.ok)
-        self.assertIn('window.ms', r2.diffs[0])
+        self.assertTrue(r2.ok, r2)
+
+        # Malformed window.ms (non-digits, negative, +sign, underscore, spaces) is still rejected
+        for bad_ms in ('notanint', '-1', '+5', '1_0', ' 5 '):
+            self._gadget_file(fb, ms=bad_ms)
+            r3 = g4cmp.compare_gadgets(fa, fb)
+            self.assertFalse(r3.ok, bad_ms)
+            self.assertIn('invalid window.ms', r3.summary, bad_ms)
+
+        # window.cursor is still strictly compared
+        self._gadget_file(fa, cursor='100\t200')
+        self._gadget_file(fb, cursor='101\t200')
+        r4 = g4cmp.compare_gadgets(fa, fb)
+        self.assertFalse(r4.ok)
+        self.assertIn('window.cursor', r4.diffs[0])
 
     # ---- compare_net_gate
 
@@ -303,6 +317,134 @@ class TestG4Cmp(unittest.TestCase):
         r = g4cmp.compare_gadgets(fa, fb)
         self.assertFalse(r.ok)
         self.assertIn('17 columns', r.summary)
+
+    # ---- regression tests for empty-out gate lines, e2e frame_end bounding, and timestamped gadget pairing
+
+    def test_net_gate_empty_out_omitted_pass(self):
+        # The test server (tools/testserver/src/main.cpp:655) omits "out=" when no outbound bytes were sent yet;
+        # detnet.c and native net_gate copy the reply verbatim.
+        _write(os.path.join(self.a, 'detnet_gate.txt'),
+               '2 4033 0 t=4033 in=0\n'
+               '3 4050 0 t=4050 out=t53499:74 in=0\n')
+        _write(os.path.join(self.b, 'detnet_gate.txt'),
+               '2 4033 0 t=4033 in=0\n'
+               '3 4050 0 t=4050 out=t60001:74 in=0\n')
+        r = g4cmp.compare_net_gate(self.a, self.b)
+        self.assertTrue(r.ok, r)
+        self.assertIn('2 gate entries equal', r.summary)
+
+        # out= present on one side only still fails
+        _write(os.path.join(self.b, 'detnet_gate.txt'),
+               '2 4033 0 t=4033 out=t60001:1 in=0\n'
+               '3 4050 0 t=4050 out=t60001:74 in=0\n')
+        r_one = g4cmp.compare_net_gate(self.a, self.b)
+        self.assertFalse(r_one.ok)
+        self.assertIn('entry 1', r_one.diffs[0])
+
+        # Still rejects malformed text where out= would go
+        _write(os.path.join(self.b, 'detnet_gate.txt'), '2 4033 0 t=4033 garbage in=0\n')
+        r_bad = g4cmp.compare_net_gate(self.a, self.b)
+        self.assertFalse(r_bad.ok)
+        self.assertIn('parse error', r_bad.summary)
+
+    def test_frames_e2e_bound_ignores_exit_tail_and_still_checks_strictly(self):
+        e2e_ok = (
+            '20:00:00 session of 1: _det_idle_nomovie; exe client.exe\n'
+            '20:00:15 result: {"name": "_det_idle_nomovie", "passed": true, "frame_start": 0, "frame_end": 3}\n'
+        )
+        _write(os.path.join(self.a, 'e2e.log'), e2e_ok)
+        _write(os.path.join(self.b, 'e2e.log'), e2e_ok)
+        _write(os.path.join(self.a, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 50.000\n4 66.667\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 50.000\n4 66.667\n5 83.333\n')
+        r = g4cmp.compare_frames(self.a, self.b)
+        self.assertTrue(r.ok, r)
+        self.assertIn('3 frames equal', r.summary)
+        self.assertIn('exit tail 1 vs 2', r.summary)
+        self.assertIn('1 shared tail equal', r.summary)
+
+        # A diff in a shared exit-tail frame still fails
+        _write(os.path.join(self.b, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 50.000\n4 67.000\n5 83.333\n')
+        r_tail_diff = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_tail_diff.ok)
+        self.assertIn('66.667', r_tail_diff.diffs[0])
+
+        # Out-of-order row (e.g. 1, 4, 2, 3) is rejected, not dropped as exit tail
+        _write(os.path.join(self.a, 'detclock_frames.txt'),
+               '1 16.667\n4 66.667\n2 33.333\n3 50.000\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'),
+               '1 16.667\n2 33.333\n3 50.000\n')
+        r_ooo = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_ooo.ok)
+        self.assertIn('contiguous frame 2, got 4', r_ooo.summary)
+
+        # Gapped frames (e.g. only frame 3) are rejected
+        _write(os.path.join(self.a, 'detclock_frames.txt'), '3 50.000\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '3 50.000\n')
+        r_gap = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_gap.ok)
+        self.assertIn('contiguous frame 1, got 3', r_gap.summary)
+
+        # A diff at or before bound still fails
+        _write(os.path.join(self.a, 'detclock_frames.txt'), '1 16.667\n2 33.333\n3 50.000\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n2 33.333\n3 51.000\n')
+        r_diff = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_diff.ok)
+        self.assertIn('50.000', r_diff.diffs[0])
+
+        # Ending before bound fails
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n2 33.333\n')
+        r_short = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_short.ok)
+        self.assertIn('before e2e bound 3', r_short.summary)
+
+        # Incomplete e2e.log session fails
+        _write(os.path.join(self.b, 'e2e.log'),
+               '20:00:00 session of 2: _det_idle_nomovie, second_scn; exe client.exe\n'
+               '20:00:15 result: {"name": "_det_idle_nomovie", "passed": true, "frame_start": 0, "frame_end": 3}\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n2 33.333\n3 50.000\n')
+        r_inc = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_inc.ok)
+        self.assertIn('incomplete session', r_inc.summary)
+
+        # Differing e2e.log frame_end bounds fails
+        _write(os.path.join(self.b, 'e2e.log'),
+               '20:00:00 session of 1: _det_idle_nomovie; exe client.exe\n'
+               '20:00:15 result: {"name": "_det_idle_nomovie", "passed": true, "frame_start": 0, "frame_end": 2}\n')
+        r_bnd = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_bnd.ok)
+        self.assertIn('scenario frame ranges differ', r_bnd.summary)
+
+        # e2e.log in only one run falls back to strict full comparison
+        os.remove(os.path.join(self.b, 'e2e.log'))
+        _write(os.path.join(self.a, 'detclock_frames.txt'), '1 16.667\n2 33.333\n3 50.000\n4 66.667\n')
+        _write(os.path.join(self.b, 'detclock_frames.txt'), '1 16.667\n2 33.333\n3 50.000\n')
+        r_one_e2e = g4cmp.compare_frames(self.a, self.b)
+        self.assertFalse(r_one_e2e.ok)
+        self.assertIn('frame count 4 vs 3', ' '.join(r_one_e2e.diffs))
+
+    def test_gadgets_timestamped_pairing_by_sequence_index(self):
+        self._gadget_file(os.path.join(self.a, 'gadgets_200735_1.txt'), ptr='11111111')
+        self._gadget_file(os.path.join(self.a, 'gadgets_200738_2.txt'), ptr='22222222')
+        self._gadget_file(os.path.join(self.b, 'gadgets_201501_1.txt'), ptr='AAAAAAAA')
+        self._gadget_file(os.path.join(self.b, 'gadgets_201504_2.txt'), ptr='BBBBBBBB')
+        res = g4cmp.compare_runs(self.a, self.b, checks=['gadgets'])
+        self.assertEqual([k for k, _ in res], ['gadgets_#0001', 'gadgets_#0002'])
+        self.assertTrue(all(r.ok for _, r in res), res)
+
+        # Missing sequence number in one run fails
+        os.remove(os.path.join(self.b, 'gadgets_201504_2.txt'))
+        res_miss = g4cmp.compare_runs(self.a, self.b, checks=['gadgets'])
+        self.assertTrue(any(k == 'gadgets_#0002' and (not r.ok) and 'missing in B' in r.summary
+                            for k, r in res_miss), res_miss)
+
+        # Duplicate sequence index in one run fails loudly rather than silently overwriting
+        self._gadget_file(os.path.join(self.b, 'gadgets_201504_2.txt'), ptr='BBBBBBBB')
+        self._gadget_file(os.path.join(self.b, 'gadgets_201509_2.txt'), ptr='CCCCCCCC')
+        res_dup = g4cmp.compare_runs(self.a, self.b, checks=['gadgets'])
+        self.assertTrue(any((not r.ok) and 'duplicate' in r.summary for _, r in res_dup), res_dup)
 
 
 if __name__ == '__main__':
