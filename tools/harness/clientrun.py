@@ -203,6 +203,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
 AUDIO_PROXY = (os.environ.get('ENB_AUDIO_PROXY')                         # test-plan C2 (audiolog.py build)
                or os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll'))
+MOVIE_PROXY = (os.environ.get('ENB_MOVIE_PROXY')                         # test-plan C16 (movielog.py build)
+               or os.path.join(ROOT, 'build', 'binkw32log', 'binkw32.dll'))
+MOVIE_REAL_DIR = 'binkw32real'          # beside the exe: the real binkw32.dll, under its own name (binkw32log.c)
 SHOTS = os.path.join(ROOT, '.work', 'poc', 'shots')
 # the one client build of this tree (a worktree's own build/ in a worktree): every run's default exe
 # ours (D326): the reconstruction's two-stage exact image (enb_root), run as retail is: the terms box, no stubs.log.
@@ -707,6 +710,37 @@ class Inst:
         if self.name and os.path.exists(os.path.join(self.dir, 'mss32r.dll')):
             shutil.copy2(os.path.join(self.source, 'Mss32.dll'), os.path.join(self.dir, 'Mss32.dll'))
             os.remove(os.path.join(self.dir, 'mss32r.dll'))
+
+    def use_movie_log(self, env, log):
+        """The binkw32log proxy (test-plan C16, tools/harness/binkw32log.c, built by movielog.py build): the
+        instance's binkw32.dll (the release folder's, or the one laid over it from beside the exe) moved into
+        binkw32real\\ under its own name, the proxy over binkw32.dll, BINKW32LOG_FILE=log. Only e2e --movie calls it.
+        An instance only (never the shared release folder); unuse_movie_log puts the DLL back."""
+        if not self.name:
+            raise SystemExit('the movie log needs --instance (it replaces the instance\'s binkw32.dll)')
+        if not os.path.exists(MOVIE_PROXY):
+            raise SystemExit(f'{MOVIE_PROXY} missing: python tools/harness/movielog.py build')
+        target = os.path.join(self.dir, 'binkw32.dll')
+        real = os.path.join(self.dir, MOVIE_REAL_DIR, 'binkw32.dll')
+        if _sha256_file(target) == _sha256_file(MOVIE_PROXY):          # an earlier run's proxy left behind
+            if not os.path.isfile(real):
+                raise SystemExit(f'{target} is the movie proxy and {real} is missing: run without --no-restore')
+        else:
+            os.makedirs(os.path.dirname(real), exist_ok=True)
+            shutil.copy2(target, real)
+        shutil.copyfile(MOVIE_PROXY, target)
+        env['BINKW32LOG_FILE'] = log
+
+    def unuse_movie_log(self):
+        """The instance's own binkw32.dll back (nothing to do when use_movie_log did not run)."""
+        if not self.name:
+            return
+        real = os.path.join(self.dir, MOVIE_REAL_DIR, 'binkw32.dll')
+        if not os.path.isfile(real):
+            return
+        shutil.copy2(real, os.path.join(self.dir, 'binkw32.dll'))
+        os.remove(real)
+        os.rmdir(os.path.dirname(real))
 
     # Data\client's folders the instance gets its own copy of (antprox writes ini\auth.ini); the rest are junctions
     OWN = {'ini', 'output'}
