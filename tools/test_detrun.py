@@ -45,6 +45,27 @@ class ParseCompareRunsTest(unittest.TestCase):
         table = detrun.format_table(['a'], [], ['ours-1', 'ours-2'], {('ours-1', 'ours-2'): {'a': res['a']}})
         self.assertIn('detrun: 0 of 1 comparisons SAME, 1 more SAME with the audio values NOTHING COMPARED', table)
 
+    def test_not_declared_same_verdicts_parsed_and_never_plain_same(self):
+        out = (
+            '_det_idle_nomovie: SAME (draw, audio NOT DECLARED) 3 packets, 6 shots equal\n'
+            'combo: SAME (1 declared deviation(s), draw, audio NOT DECLARED) 3 packets\n'
+            'combo2: SAME (audio values NOTHING COMPARED, draw NOT DECLARED) 3 packets\n'
+            'bogus: SAME (unknown NOT DECLARED) 3 packets\n'
+        )
+        res = detrun.parse_compare_runs(out, ['_det_idle_nomovie', 'combo', 'combo2', 'bogus'])
+        self.assertEqual(res['_det_idle_nomovie'][0], 'SAME (draw, audio NOT DECLARED)')
+        self.assertEqual(res['combo'][0], 'SAME (1 declared deviation(s), draw, audio NOT DECLARED)')
+        self.assertEqual(res['combo2'][0], 'SAME (audio values NOTHING COMPARED, draw NOT DECLARED)')
+        self.assertEqual(res['bogus'][0], 'DIFF')
+        self.assertTrue(detrun.is_same(res['_det_idle_nomovie'][0]))
+        self.assertTrue(detrun.is_not_declared(res['_det_idle_nomovie'][0]))
+        table = detrun.format_table(
+            ['_det_idle_nomovie'], [], ['ours-1', 'ours-2'],
+            {('ours-1', 'ours-2'): {'_det_idle_nomovie': res['_det_idle_nomovie']}},
+        )
+        self.assertIn('detrun: 0 of 1 comparisons SAME, 1 more SAME with undeclared layers (NOT DECLARED)', table)
+        self.assertIn('ours pairs: 0/1 SAME, 1 NOT DECLARED', table)
+
     def test_missing_results_reports_baseline_error(self):
         out = 'baseline: no result-*.json in /tmp/r1\n'
         res = detrun.parse_compare_runs(out, ['_det_idle'])
