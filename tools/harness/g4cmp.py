@@ -1,7 +1,10 @@
 """G4 cross-binding equivalence comparers (docs/client-contract.md 1.8 §14, C-FRM-4, C-HLD-5, C-CLK-12, C-BGW-5, C-UI-2).
 
 Compares two runs (typically --binding native vs --binding shim) on the contract's binding-independent columns:
-  - detclock_frames.txt: (N, virtual_ms) exact at every frame (shim hook-diagnostic columns 2-8 ignored)
+  - detclock_frames.txt: (N, virtual_ms) exact at every shared frame (shim hook-diagnostic columns 2-8 ignored);
+    when both run folders hold complete e2e.log with identical scenario ranges, frame numbers must be contiguous
+    1..len and reach max(frame_end), every shared frame (including shared exit-tail frames) must match exactly,
+    and only excess post-bound kill-timing tail frames may differ in count (same kill-tail rule as statelog O-STA-4)
   - hold.txt: (N, L) exact (real_ms wall time and '#' comments ignored)
   - detclock.json (+ detclock_frames.txt col 5 for shim): spin_advances and per-frame spin counts
   - gadgets_*.txt: window (W, H, frame, cursor; ms is wall-clock probe duration, validated but not compared), root source,
@@ -76,8 +79,19 @@ def _e2e_frame_bound(run_a, run_b):
     return bound, None
 
 
+def _check_contiguous_frames(rows, side):
+    """Require frame numbers 1, 2, ..., len(rows) without gaps, duplicates, or out-of-order rows."""
+    for idx, (frame, _) in enumerate(rows, 1):
+        if frame != idx:
+            return f'{side} row {idx}: expected contiguous frame {idx}, got {frame}'
+    return None
+
+
 def compare_frames(run_a, run_b):
-    """Compare detclock_frames.txt (N, virtual_ms) exact at every frame (bounded by e2e.log frame_end when present)."""
+    """Compare detclock_frames.txt (N, virtual_ms) exact at every frame.
+    When both runs are directories with complete e2e.log and identical scenario ranges, require contiguous 1..len
+    frames reaching max(frame_end), compare every shared frame (1..min(len_a, len_b)) strictly, and allow only
+    excess post-bound kill-tail frames to differ in count."""
     pa, pb = _resolve(run_a, 'detclock_frames.txt'), _resolve(run_b, 'detclock_frames.txt')
     for side, p in (('A', pa), ('B', pb)):
         if not os.path.isfile(p):
@@ -93,20 +107,28 @@ def compare_frames(run_a, run_b):
         return Result(False, f'DIFF ({bound_err})', (bound_err,))
     tail_note = ''
     if bound is not None:
-        ra_cmp = [r for r in ra if r[0] <= bound]
-        rb_cmp = [r for r in rb if r[0] <= bound]
-        tail_a, tail_b = len(ra) - len(ra_cmp), len(rb) - len(rb_cmp)
-        if not ra_cmp or ra_cmp[-1][0] < bound:
-            last = ra_cmp[-1][0] if ra_cmp else 0
-            msg = f'A ended at frame {last} before e2e bound {bound}'
-            return Result(False, f'DIFF ({msg})', (msg,))
-        if not rb_cmp or rb_cmp[-1][0] < bound:
-            last = rb_cmp[-1][0] if rb_cmp else 0
-            msg = f'B ended at frame {last} before e2e bound {bound}'
-            return Result(False, f'DIFF ({msg})', (msg,))
-        ra, rb = ra_cmp, rb_cmp
+        for side, rows in (('A', ra), ('B', rb)):
+            err = _check_contiguous_frames(rows, side)
+            if err:
+                return Result(False, f'DIFF ({err})', (err,))
+            if len(rows) < bound:
+                msg = f'{side} ended at frame {len(rows)} before e2e bound {bound}'
+                return Result(False, f'DIFF ({msg})', (msg,))
+        tail_a, tail_b = len(ra) - bound, len(rb) - bound
+        shared = min(len(ra), len(rb))
+        diffs = []
+        for i in range(shared):
+            if ra[i] != rb[i]:
+                diffs.append(f'row {i + 1}: A=({ra[i][0]}, {ra[i][1]}) vs B=({rb[i][0]}, {rb[i][1]})')
+                if len(diffs) >= 5:
+                    break
+        if diffs:
+            return Result(False, f'DIFF ({diffs[0]})', tuple(diffs))
         if tail_a or tail_b:
-            tail_note = f' (1..{bound}; exit tail {tail_a} vs {tail_b} frames after bound {bound} not compared)'
+            shared_tail = shared - bound
+            tail_note = (f' (1..{bound}; exit tail {tail_a} vs {tail_b} frames after bound {bound}, '
+                         f'{shared_tail} shared tail equal)')
+        return Result(True, f'{bound} frames equal{tail_note}')
     diffs = []
     n = min(len(ra), len(rb))
     for i in range(n):
@@ -118,7 +140,7 @@ def compare_frames(run_a, run_b):
         diffs.append(f'frame count {len(ra)} vs {len(rb)}')
     if diffs:
         return Result(False, f'DIFF ({diffs[0]})', tuple(diffs))
-    return Result(True, f'{len(ra)} frames equal{tail_note}')
+    return Result(True, f'{len(ra)} frames equal')
 
 
 # ---------------------------------------------------------------- holds (hold.txt)
@@ -275,12 +297,8 @@ def _read_gadgets(path):
                 # window\tW\tH\tframe\tF\tcursor\tX\tY\tms\tT
                 if len(parts) < 10 or parts[3] != 'frame' or parts[5] != 'cursor' or parts[8] != 'ms':
                     raise ValueError(f'{path}:{lineno}: malformed window line: {line!r}')
-                try:
-                    ms_val = int(parts[9])
-                except ValueError as e:
-                    raise ValueError(f'{path}:{lineno}: non-integer window.ms {parts[9]!r}') from e
-                if ms_val < 0:
-                    raise ValueError(f'{path}:{lineno}: negative window.ms {parts[9]!r}')
+                if not (parts[9].isascii() and parts[9].isdigit()):
+                    raise ValueError(f'{path}:{lineno}: invalid window.ms {parts[9]!r}')
                 window = {
                     'W': parts[1],
                     'H': parts[2],
