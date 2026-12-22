@@ -1475,6 +1475,7 @@ class Session:
             self.note(line)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
         self.record = bool(getattr(args, 'record', False))
+        self.results = []       # the scenarios' results, failed at close by a session-wide finding (the Miles guard)
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         if self.binding == 'native':
             self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
@@ -1496,8 +1497,11 @@ class Session:
                                                        clientrun.AUDIO_PROXY)
         if why:
             self.note(why)
+        env.pop('MSS32GUARD_FILE', None)
         if self.audio_proxy:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
+            # the proxy's real-time guard (contract C-AUD-6): written only when the client calls a watched export
+            env['MSS32GUARD_FILE'] = os.path.join(self.out, MILES_GUARD_LOG)
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -2589,6 +2593,7 @@ class Session:
             note(f'result: {json.dumps(res)}')
             with open(os.path.join(self.out, f'result-{sc["name"]}.json'), 'w', encoding='utf-8') as f:
                 json.dump(res, f, indent=1)
+            self.results.append(res)
             return res
         finally:
             if self.held and self.hwnd is not None:      # a scenario that failed between its keydown and keyup
@@ -2733,6 +2738,9 @@ class Session:
             import ctypes
             ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.client_handle))
             self.client_handle = None
+        for line in fail_miles_realtime(self.out, self.results):     # the client is dead: its guard file is final
+            self.note(line)
+            print(line, flush=True)
         # --read-only: lifted before any of the harness's own cleanup writes into the instance
         self._lift()
         if getattr(self, 'panelhost', None):
@@ -3569,6 +3577,29 @@ def verdict(res):
     if res['expected_fail'] and (res['failure'] or '').startswith(STANDIN_HIT):
         return 'XFAIL'
     return 'FAIL'
+
+
+MILES_GUARD_LOG = 'miles_realtime.log'      # mss32log.c's real-time guard (MSS32GUARD_FILE) in a session's folder
+
+
+def fail_miles_realtime(out, results):
+    """A session in which the client called a real-time Miles getter or callback registration (MILES_GUARD_LOG,
+    contract C-AUD-6) is not on the virtual clock: every one of its results fails, on disk too. -> the lines to
+    report; nothing, and nothing changed, without the file."""
+    try:
+        with open(os.path.join(out, MILES_GUARD_LOG), encoding='ascii', errors='replace') as f:
+            names = sorted({line.split()[0] for line in f if line.strip()})
+    except OSError:
+        return []
+    if not names:
+        return []
+    why = f'real-time Miles call(s): {", ".join(names)} ({MILES_GUARD_LOG}, contract C-AUD-6)'
+    for res in results:
+        res['passed'] = False
+        res['failure'] = why if not res.get('failure') else f'{res["failure"]}; {why}'
+        with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+    return [f'MILES: {why}: {len(results)} result(s) of this session fail']
 
 
 def audio_proxy_wanted(audio, clock_virtual, instance, proxy):

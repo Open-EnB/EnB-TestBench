@@ -442,7 +442,7 @@ class HealthTest(unittest.TestCase):
                 f.write('10:00:28   LATE: frame 156, the client at 186: this run\'s frames differ\n')
             self.assertEqual(h, {'sessions': 2, 'barrier_timeouts': 2, 'worker_timeouts': 1,
                                  'gate_lost_client': 1, 'gate_lost_server': 1, 'late_steps': 0, 'hold_timeouts': 0,
-                                 'device_lost': 0})
+                                 'device_lost': 0, 'miles_realtime': 0})
             self.assertEqual(detrun.run_health(tmp)['late_steps'], 1)
             with open(os.path.join(b, 'd3d8shot.log'), 'w') as f:
                 f.write('  410681968 frame 196: Present failed 88760868 (device lost 1): waiting until '

@@ -1,7 +1,8 @@
-"""milesimports.py on synthetic PE32 images."""
+"""milesimports.py on synthetic PE32 images, and the guard's list against mss32log.c's generated block."""
 import contextlib
 import io
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import audiolog  # noqa: E402
 import milesimports  # noqa: E402
 
 BASE = 0x400000
@@ -113,6 +115,27 @@ class Check(unittest.TestCase):
             rc, line = run(none)
             self.assertEqual(rc, 2)
             self.assertTrue(line.startswith('RES NOT-COMPARABLE 0/1 exit=2 fail=[none.exe:no-mss32-import] '), line)
+
+
+class Guard(unittest.TestCase):
+    """mss32log.c's generated block guards exactly the list (regenerate with audiolog.py gen)."""
+
+    def test_the_proxy_guards_every_listed_name_and_no_other(self):
+        with open(audiolog.SRC, encoding='utf-8') as f:
+            src = f.read()
+        block = re.search(r'/\* GENERATED-BEGIN.*?GENERATED-END \*/', src, re.S).group(0)
+        guarded = {}
+        for line in block.splitlines():
+            m = re.match(r'D __declspec\(naked\) void __stdcall (\w+)\(.*push (\d+) __asm call Miles_Realtime ', line)
+            if m:
+                guarded[m.group(1)] = int(m.group(2))
+                self.assertIn(f'jmp dword ptr [p_{m.group(1)}]', line)
+        self.assertEqual(sorted(guarded), sorted(milesimports.NAMES))
+        table = re.search(r'Realtime_Names\[\] = \{(.*?)\};', block, re.S).group(1)
+        names = re.findall(r'"(\w+)"', table)
+        self.assertEqual({n: k for k, n in enumerate(names)}, guarded)
+        self.assertFalse(set(milesimports.NAMES) & audiolog.logged_names())
+        self.assertFalse(set(milesimports.NAMES) & set(milesimports.VIRTUAL))
 
 
 if __name__ == '__main__':

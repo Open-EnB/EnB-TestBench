@@ -283,13 +283,14 @@ def run_health(run_dir):
     frame the client had passed (e2e.log 'LATE: frame'), the proxy's holds that ran out (d3d8shot.log 'schedule:
     hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'Present
     failed ... (device lost': the host took the D3D device at a real moment, all clients on the machine at once, and
-    the client reset it at that frame: #36). A run under contention (detrun --parallel) that reaches
+    the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
+    miles_realtime.log, contract C-AUD-6; e2e also fails such a run). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
-     'hold_timeouts', 'device_lost'}"""
+     'hold_timeouts', 'device_lost', 'miles_realtime'}"""
     import json
     h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
-                       'late_steps', 'hold_timeouts', 'device_lost'), 0)
+                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -308,7 +309,8 @@ def run_health(run_dir):
                              ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
                              ('e2e.log', 'late_steps', 'LATE: frame'),
                              ('d3d8shot.log', 'hold_timeouts', 'given up after'),
-                             ('d3d8shot.log', 'device_lost', '(device lost ')):
+                             ('d3d8shot.log', 'device_lost', '(device lost '),
+                             ('miles_realtime.log', 'miles_realtime', ' caller=')):
             try:
                 with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
                     h[key] += sum(1 for line in f if pat in line)

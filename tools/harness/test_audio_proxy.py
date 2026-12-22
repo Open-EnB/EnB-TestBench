@@ -1,5 +1,6 @@
 """e2e's choice of the mss32log proxy (audio_proxy_wanted) and clientrun's use_audio_log without a log: the proxy in
 every virtual-clock run in an instance, its log only with --audio (contract C-STA-1 "audio")."""
+import json
 import os
 import shutil
 import sys
@@ -11,6 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import e2e  # noqa: E402
 import clientrun  # noqa: E402
+import detrun  # noqa: E402
 
 
 class AudioProxyWanted(unittest.TestCase):
@@ -30,6 +32,35 @@ class AudioProxyWanted(unittest.TestCase):
         on, why = w(False, True, 'dr-1', self.missing)                              # not built: noted, not loaded
         self.assertFalse(on)
         self.assertIn('no audio reporter', why)
+
+
+class MilesGuardFailsTheSession(unittest.TestCase):
+    def setUp(self):
+        self.out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+        self.results = [{'name': 'a', 'passed': True, 'failure': None, 'expected_fail': False},
+                        {'name': 'b', 'passed': False, 'failure': 'b:3: late', 'expected_fail': False}]
+
+    def test_no_file_changes_nothing(self):
+        before = [dict(r) for r in self.results]
+        self.assertEqual(e2e.fail_miles_realtime(self.out, self.results), [])
+        self.assertEqual(self.results, before)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_a_recorded_call_fails_every_result_and_the_health(self):
+        session = os.path.join(self.out, 'session')
+        os.mkdir(session)
+        with open(os.path.join(session, e2e.MILES_GUARD_LOG), 'w') as f:
+            f.write('AIL_sample_status caller=00401000\n')
+        lines = e2e.fail_miles_realtime(session, self.results)
+        self.assertIn('AIL_sample_status', lines[0])
+        self.assertEqual([e2e.verdict(r) for r in self.results], ['FAIL', 'FAIL'])
+        self.assertTrue(self.results[1]['failure'].startswith('b:3: late; '))
+        with open(os.path.join(session, 'result-a.json'), encoding='utf-8') as f:
+            self.assertFalse(json.load(f)['passed'])
+        health = detrun.run_health(self.out)
+        self.assertEqual(health['miles_realtime'], 1)
+        self.assertIn('REAL TIME LEAKED: miles_realtime 1', detrun.health_line('ours-1', health))
 
 
 class UseAudioLogWithoutLog(unittest.TestCase):

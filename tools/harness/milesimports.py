@@ -15,6 +15,9 @@ An import by ordinal fails too: what it names cannot be told.
 
 The last line is the RES line (resline.py): exit 0 PASS, 1 FAIL (the imports named), 2 NOT-COMPARABLE (a file
 that cannot be read as a PE32 image, or that imports no mss32: nothing was checked, never a pass).
+
+The same list is mss32log.c's run-time guard (audiolog.py gen): a call of one of these from the main exe, however
+it was looked up, is written to MSS32GUARD_FILE and fails the run.
 """
 import argparse
 import os
