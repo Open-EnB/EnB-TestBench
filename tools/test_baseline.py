@@ -3928,6 +3928,27 @@ class ContractDeclaration(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('scn: SAME ', out)
         self.assertNotIn('NOT DECLARED', out)
+        self.assertIn('state: NOT COMPARED (no state.jsonl in either run)', out)
+
+    def test_shim_runs_compare_state_logs(self):
+        # issue #152: two shim runs (no contract.json) that differ only in state.jsonl
+        s_a = [self._state_line(1, 0), self._state_line(2, 16, audio=1)]
+        s_b = [self._state_line(1, 0), self._state_line(2, 16, audio=2)]
+        a = self._make_native_run('sh_a', with_state=s_a, with_e2e_result=True)
+        b = self._make_native_run('sh_b', with_state=s_b, with_e2e_result=True)
+        rc, out = self._compare(a, a)
+        self.assertEqual(rc, 0, out)
+        self.assertIn('state: SAME (2 frames)', out)
+        rc, out = self._compare(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: DIFF state: DIFF (1 field(s), first audio at frame 2', out)
+
+        # one side without the log: said, and the verdict as before
+        c = self._make_native_run('sh_c', with_e2e_result=True)
+        for first, second, where in ((a, c, 'second'), (c, a, 'first')):
+            rc, out = self._compare(first, second)
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f'state: NOT COMPARED (no state.jsonl in {where} run)', out)
 
     def test_read_contract_missing_profiles_refused(self):
         # Missing "profiles" (with "contract", or "binding" alone) must raise ContractError / NOT COMPARABLE
