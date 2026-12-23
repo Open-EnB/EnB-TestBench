@@ -2617,6 +2617,9 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 	float out;
 	double d;
 	volatile float diff;		/* stored: the difference rounded once to binary32 */
+	DWORD bits;					/* diff's bits, read back as an integer: VC6 /O2 stores a volatile float and goes on
+								   with the x87 register's unrounded value (1 ulp off about once in 4,500 moving
+								   components, 2026-12-22, statelog.py vel); an integer load has to see memory */
 	volatile double q;			/* stored: the quotient at 53 bits, then rounded once to binary32 below */
 	for (k = 0; k < 3; k++) {
 		vel[k] = 0;
@@ -2635,7 +2638,8 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 		d = (double)(int)dt;		/* exact: dt < 2^24 */
 		for (k = 0; k < 3; k++) {
 			diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];
-			q = (double)diff / d;
+			bits = *(volatile DWORD *)&diff;
+			q = (double)*(volatile float *)&bits / d;
 			out = (float)q;
 			vel[k] = *(DWORD *)&out;
 			/* not finite, or exponent bits 0 (+-0, subnormal: magnitude below 2^-126): 0 */
