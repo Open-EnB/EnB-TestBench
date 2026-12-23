@@ -16,10 +16,19 @@ BinkWait's answer, the pixel hash), "i" left out: the movie frame index per pres
 the pixels are. --cross-decoder (two different decoders): the "hash" fields are left out and the verdict says so;
 everything else stays exact. No tolerance.
 
+A log whose movie has no "close" (a run ended while it played, or a log cut between two lines) is compared only
+up to the harness's end frame, which both run folders must give (result-*.json's frame_end) and such a log must
+reach; the verdict line says "no close". Otherwise it is NOT COMPARABLE.
+
 Exit 0 SAME, 1 DIFF, 2 NOT COMPARABLE (no log, a broken or cut line, no client frame, a proxy that missed an
-export, nothing to compare: no movie opened or no frame copied, or a copy without a hash when hashes are compared).
+export, a copy with no movie open, nothing to compare: no movie opened or no frame copied, or a copy without a
+hash when hashes are compared).
+
+check: each copy must be a whole unscaled 565 frame that BinkCopyToBuffer answered 0 to, with a hash, and the
+manifest's frame must have one (else NOT COMPARABLE); a copied frame the manifest lacks, or another hash, is DIFF.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -156,16 +165,68 @@ def load(path):
             events.append(json.loads(line))
         except ValueError as e:
             raise NotComparable(f'{path}:{k}: not JSON') from e
+        if not isinstance(events[-1], dict):
+            raise NotComparable(f'{path}:{k}: not a JSON object')
     if not events or events[0].get('ev') != 'log' or events[0].get('name') != 'binkw32log':
         raise NotComparable(f'{path}: no binkw32log header')
     if events[0].get('missing'):
         raise NotComparable(f'{path}: the proxy missed {events[0]["missing"]} export(s) of the real DLL')
     for k, e in enumerate(events):
-        if e.get('i') != k:
+        if type(e.get('i')) is not int or e['i'] != k:
             raise NotComparable(f'{path}:{k + 1}: event index {e.get("i")} where {k} was expected (lines lost)')
-        if k and not isinstance(e.get('f'), int):
+        if k and type(e.get('f')) is not int:
             raise NotComparable(f'{path}:{k + 1}: no client frame "f" (the d3d8 proxy was not loaded)')
     return events
+
+
+def open_movies(path, events):
+    """How many movies are still open at the log's end. Raises NotComparable for a copy with no movie open."""
+    n = 0
+    for e in events:
+        if e.get('ev') == 'open' and e.get('ok'):
+            n += 1
+        elif e.get('ev') == 'close':
+            n -= 1
+        elif e.get('ev') == 'copy' and n <= 0:
+            raise NotComparable(f'{path}: a copy at f={e.get("f")} with no movie open (lines lost)')
+    return n
+
+
+def harness_end(path):
+    """The last frame the harness ran a run folder's client to (the largest frame_end of its result-*.json), or
+    None."""
+    folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
+    ends = []
+    for name in glob.glob(os.path.join(glob.escape(folder), 'result-*.json')):
+        try:
+            with open(name, encoding='utf-8') as f:
+                end = json.load(f).get('frame_end')
+        except (OSError, ValueError, AttributeError):
+            return None
+        if type(end) is int:
+            ends.append(end)
+    return max(ends) if ends else None
+
+
+def bound(logs):
+    """[(path, events)] of the two logs -> (events A, events B, note). With every movie closed: the logs whole and no
+    note. Else both cut at the lower harness end frame, which each run folder gives and each unclosed log reaches."""
+    unclosed = [open_movies(path, ev) for path, ev in logs]
+    if not any(unclosed):
+        return logs[0][1], logs[1][1], ''
+    ends = [harness_end(path) for path, _ in logs]
+    for (path, ev), n, end in zip(logs, unclosed, ends):
+        if end is None:
+            raise NotComparable(f'{path}: no close in one of the logs, and no harness end frame (result-*.json '
+                                'frame_end) in this run folder')
+        if n and ev[-1].get('f', 0) < end:
+            raise NotComparable(f'{path}: no close, and the log stops at f={ev[-1].get("f")}, before the harness\'s '
+                                f'end frame {end}: cut')
+    last = min(ends)
+    cut = [[ev[0]] + [e for e in ev[1:] if e['f'] <= last] for _, ev in logs]
+    after = sum(len(ev) - len(c) for (_, ev), c in zip(logs, cut))
+    return cut[0], cut[1], (f' (no close: compared to frame {last}, the harness\'s end; {after} events after it not '
+                            'compared)')
 
 
 def _require_content(path, events, hashes):
@@ -174,8 +235,8 @@ def _require_content(path, events, hashes):
     copies = [e for e in events if e.get('ev') == 'copy']
     if not copies:
         raise NotComparable(f'{path}: NOTHING COMPARED: no frame copied')
-    if hashes and any(not e.get('hash') for e in copies):
-        raise NotComparable(f'{path}: a copy without a pixel hash (a layout the proxy cannot size)')
+    if hashes and any(not isinstance(e.get('hash'), str) or not e['hash'] for e in copies):
+        raise NotComparable(f'{path}: a copy without a pixel hash (a failed copy, or a layout the proxy cannot size)')
 
 
 def _strip(e, cross):
@@ -199,8 +260,12 @@ def compare(a, b, cross=False):
 
 
 def check(events, manifest):
-    """(mismatches [(f, n, log hash, manifest hash)], copies checked) of the log's 565 copy hashes against the
-    decoder manifest's frames. Raises NotComparable for another movie or a copy that is not a whole-frame 565."""
+    """(mismatches [(f, n, log hash, manifest hash or None)], copies checked) of the log's 565 copy hashes against
+    the decoder manifest's frames. Raises NotComparable for another movie, a copy that is not a whole successful 565
+    frame with a hash, or a manifest frame without one."""
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('frames'), list):
+        raise NotComparable('not a decoder manifest')
+    open_movies('the log', events)
     opens = [e for e in events if e.get('ev') == 'open' and e.get('ok')]
     if not opens:
         raise NotComparable('NOTHING COMPARED: no movie opened')
@@ -209,16 +274,29 @@ def check(events, manifest):
                 or o['file'] != manifest['file'].lower():
             raise NotComparable(f'the log plays {o["file"]} {o["w"]}x{o["h"]} {o["frames"]} frames, the manifest is '
                                 f'{manifest["file"]}')
-    want = {fr['n']: fr['rgb565'] for fr in manifest['frames']}
+    want = {fr['n']: fr.get('rgb565') for fr in manifest['frames']}
     bad, count = [], 0
     for e in events:
         if e.get('ev') != 'copy':
             continue
-        if e['flags'] & 15 != 10 or e['rows'] != manifest['height'] or e['x'] or e['y']:
-            raise NotComparable(f'f={e["f"]}: a copy that is not a whole 565 frame')
+        at = f'f={e["f"]} movie frame {e["n"]}'
+        if e['ret'] != 0:
+            raise NotComparable(f'{at}: BinkCopyToBuffer answered {e["ret"]}')
+        if e['flags'] & 15 != 10 or e['flags'] & 0x70000000 not in (0, 0x70000000):
+            raise NotComparable(f'{at}: not an unscaled 565 copy (flags {e["flags"]:#x})')
+        if e['rows'] != manifest['height'] or e['x'] or e['y'] or e['pitch'] <= 0:
+            raise NotComparable(f'{at}: not a whole frame (rows {e["rows"]}, at {e["x"]},{e["y"]}, pitch {e["pitch"]})')
+        got = e.get('hash')
+        if not isinstance(got, str) or not got:
+            raise NotComparable(f'{at}: no pixel hash')
         count += 1
-        if e.get('hash') != want.get(e['n']):
-            bad.append((e['f'], e['n'], e.get('hash'), want.get(e['n'])))
+        if e['n'] not in want:
+            bad.append((e['f'], e['n'], got, None))
+            continue
+        if not isinstance(want[e['n']], str) or not want[e['n']]:
+            raise NotComparable(f'{at}: the manifest\'s frame has no 565 hash')
+        if got != want[e['n']]:
+            bad.append((e['f'], e['n'], got, want[e['n']]))
     if not count:
         raise NotComparable('NOTHING COMPARED: no frame copied')
     return bad, count
@@ -276,19 +354,20 @@ def main(argv=None):
             print(f'MOVIE SAME {count} copies equal to the manifest\'s 565 frames')
             return 0
         ea, eb = load(a.a), load(a.b)
+        ea, eb, note = bound([(a.a, ea), (a.b, eb)])
         _require_content(a.a, ea, not a.cross_decoder)
         _require_content(a.b, eb, not a.cross_decoder)
         first, st = compare(ea, eb, a.cross_decoder)
-    except (NotComparable, OSError, ValueError, KeyError) as e:
+    except (NotComparable, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         print(f'MOVIE NOT COMPARABLE: {e}')
         return 2
     pixels = 'NOT COMPARED (--cross-decoder)' if a.cross_decoder else 'exact'
     if first:
         k, x, y = first
-        print(f'MOVIE DIFF at event {k}:\n  A {json.dumps(x)}\n  B {json.dumps(y)}')
+        print(f'MOVIE DIFF at event {k}{note}:\n  A {json.dumps(x)}\n  B {json.dumps(y)}')
         return 1
     print(f'MOVIE SAME events={st["events"]} presents={st["presents"]} copies={st["copies"]} '
-          f'movie_frames={st["frames"]} pixels={pixels}')
+          f'movie_frames={st["frames"]} pixels={pixels}{note}')
     return 0
 
 

@@ -1,10 +1,13 @@
 """builds.hold / install_held: a held folder's builds go in place only when they were built from the tree's sources."""
+import contextlib
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import builds  # noqa: E402
@@ -150,6 +153,57 @@ class Held(unittest.TestCase):
         self.assertEqual(builds.held_record(folder)['d3d8']['sha256'], sha)
         self.assertTrue(builds.held_record(folder)['d3d8']['sources_current'])
         self.assertIn('d3d8.dll', builds._sums(folder))
+
+
+class MovieProxy(Held):
+    """binkw32log, the optional build (test-plan C16)."""
+
+    def with_movie(self):
+        return dict(self.tgts, binkw32log=(self.t('build', 'binkw32.dll'), [self.t('src', 'a.c')]))
+
+    def test_hold_says_not_built(self):
+        b = {'d3d8': {'sha256': 'x', 'stale': []}}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            builds.hold('h9', root=self.root, builds=dict(b, d3d8=dict(b['d3d8'], sources_sha256=self.srcs)),
+                        tgts=self.with_movie())
+        self.assertIn('binkw32log: not built, not held', out.getvalue())
+        missing = {'binkw32log': {'sha256': None, 'sources_sha256': None, 'stale': ['not built']}}
+        with mock.patch.object(builds, 'all_builds', return_value=missing) as ask, \
+                mock.patch.object(builds, 'movie_built', return_value=False):
+            with self.assertRaises(SystemExit) as e:
+                builds.hold('h10', root=self.root, tgts=self.with_movie(), only={'binkw32log'})
+        self.assertIn('not built: binkw32log', str(e.exception))
+        ask.assert_called_once_with(movie=True)
+
+    def older_reference(self, only=None, recorded=()):
+        """A held folder whose two builds are of other sources; the reference records d3d8's (and RECORDED)."""
+        folder, sha = self.held(sources='0' * 64)
+        write(os.path.join(folder, 'binkw32log.dll'), b'held movie proxy')
+        movie = builds.sha256_file(os.path.join(folder, 'binkw32log.dll'))
+        with open(os.path.join(folder, 'SHA256SUMS'), 'a') as f:
+            f.write(f'{movie} *binkw32log.dll\n')
+        with open(os.path.join(folder, 'builds.json')) as f:
+            rec = json.load(f)
+        rec['binkw32log'] = {'sha256': movie, 'sources_sha256': '0' * 64}
+        write(os.path.join(folder, 'builds.json'), json.dumps(rec).encode())
+        manifest = dict({'d3d8': sha}, **{k: '1' * 64 for k in recorded})
+        return builds.install_held(folder, only=only, root=self.root, tgts=self.with_movie(),
+                                   tree={'testserver': {}}, reference='ref1', manifests=[('m', manifest)])
+
+    def test_an_older_reference_without_the_movie_proxy(self):
+        lines = self.older_reference()
+        self.assertTrue(any('binkw32log: left as it is' in x for x in lines), lines)
+        self.assertFalse(os.path.exists(self.t('build', 'binkw32.dll')))
+        with open(self.tgts['d3d8'][0], 'rb') as f:
+            self.assertEqual(f.read(), b'held proxy')
+
+    def test_named_or_recorded_it_is_still_checked(self):
+        for kw in ({'only': {'d3d8', 'binkw32log'}}, {'recorded': ('binkw32log',)}):
+            with self.subTest(kw=kw):
+                shutil.rmtree(self.root, ignore_errors=True)
+                with self.assertRaises(SystemExit):
+                    self.older_reference(**kw)
 
 
 if __name__ == '__main__':

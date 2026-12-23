@@ -27,15 +27,21 @@ def events(*items, missing=0):
     return out
 
 
-def movie(hash2='bb', f2=9, waits=1):
-    opened = {'file': 'eb_sizzle.bik', 'flags': 0, 'ok': 1, 'w': 4, 'h': 2, 'frames': 3, 'rate': 15, 'rate_div': 1,
-              'size': 100}
+OPENED = {'file': 'eb_sizzle.bik', 'flags': 0, 'ok': 1, 'w': 4, 'h': 2, 'frames': 3, 'rate': 15, 'rate_div': 1,
+          'size': 100}
 
-    def copy(n, h):
-        return {'n': n, 'ret': 0, 'flags': 0x7000000A, 'x': 0, 'y': 0, 'pitch': 8, 'rows': 2, 'hash': h}
-    items = [(4, 'open', opened)] + [(5, 'wait', {'n': 1, 'ret': 1})] * waits
-    items += [(5, 'copy', copy(1, 'aa')), (5, 'next_frame', {'n': 1}), (f2, 'copy', copy(2, hash2))]
-    return events(*items)
+
+def copy(n, h, **kw):
+    return dict({'n': n, 'ret': 0, 'flags': 0x7000000A, 'x': 0, 'y': 0, 'pitch': 8, 'rows': 2, 'hash': h}, **kw)
+
+
+def movie(hash2='bb', f2=9, waits=1, close=True, missing=0, second=None):
+    items = [(4, 'open', OPENED)] + [(5, 'wait', {'n': 1, 'ret': 1})] * waits
+    items += [(5, 'copy', copy(1, 'aa')), (5, 'next_frame', {'n': 1}),
+              (f2, 'copy', second or copy(2, hash2))]
+    if close:
+        items.append((f2 + 1, 'close', {'n': 2}))
+    return events(*items, missing=missing)
 
 
 class Files(unittest.TestCase):
@@ -43,11 +49,16 @@ class Files(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def write(self, name, evs, tail='\n'):
-        path = os.path.join(self.tmp, name)
-        with open(path, 'w', encoding='utf-8', newline='\n') as f:
-            f.write('\n'.join(json.dumps(e) for e in evs) + tail)
-        return path
+    def write(self, name, evs, tail='\n', end=None):
+        """A log NAME in the folder of the same name, with a result of frame_end END when given."""
+        folder = os.path.join(self.tmp, name)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'movie.jsonl'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('\n'.join(e if isinstance(e, str) else json.dumps(e) for e in evs) + tail)
+        if end is not None:
+            with open(os.path.join(folder, 'result-_det_idle.json'), 'w') as f:
+                json.dump({'frame_end': end}, f)
+        return folder
 
     def run_main(self, *argv):
         out = io.StringIO()
@@ -61,6 +72,7 @@ class Compare(Files):
         code, out = self.run_main('compare', self.write('a', movie()), self.write('b', movie()))
         self.assertEqual(code, 0, out)
         self.assertIn('copies=2 movie_frames=2 pixels=exact', out)
+        self.assertNotIn('no close', out)
 
     def test_a_frame_one_present_later_is_a_diff(self):
         for cross in ((), ('--cross-decoder',)):
@@ -74,36 +86,136 @@ class Compare(Files):
         self.assertEqual(code, 0, out)
         self.assertIn('pixels=NOT COMPARED', out)
 
-    def test_an_extra_wait_and_a_shorter_log_differ(self):
-        a = self.write('a', movie())
-        self.assertEqual(self.run_main('compare', a, self.write('b', movie(waits=2)))[0], 1)
-        self.assertEqual(self.run_main('compare', a, self.write('c', movie()[:-1]))[0], 1)
+    def test_an_extra_wait_differs(self):
+        self.assertEqual(self.run_main('compare', self.write('a', movie()), self.write('b', movie(waits=2)))[0], 1)
 
-    def test_not_comparable(self):
-        good = self.write('good', movie())
-        cut = self.write('cut', movie(), tail='')
-        gap = movie()
-        del gap[2]
-        nof = movie()
-        del nof[1]['f']
-        for bad in (cut, self.write('gap', gap), self.write('nof', nof), self.write('empty', events()),
-                    self.write('nocopy', movie()[:3]), self.write('nohash', movie(hash2=None)),
-                    self.write('missing', events(missing=1)), os.path.join(self.tmp, 'absent')):
-            code, out = self.run_main('compare', good, bad)
-            self.assertEqual(code, 2, f'{bad}: {out}')
+    def refused(self, evs, why, tail='\n'):
+        """The same broken log on both sides is NOT COMPARABLE, for the reason WHY."""
+        code, out = self.run_main('compare', self.write('a', evs, tail), self.write('b', evs, tail))
+        self.assertEqual(code, 2, out)
+        self.assertIn(why, out)
 
-    def test_check_against_a_manifest(self):
-        m = {'file': 'EB_Sizzle.bik', 'width': 4, 'height': 2, 'frame_count': 3,
-             'frames': [{'n': 1, 'rgb565': 'aa'}, {'n': 2, 'rgb565': 'bb'}, {'n': 3, 'rgb565': 'dd'}]}
+    def test_a_cut_last_line(self):
+        self.refused(movie(), 'the last line is cut', tail='')
+
+    def test_a_lost_line(self):
+        evs = movie()
+        del evs[2]
+        self.refused(evs, 'lines lost')
+
+    def test_no_client_frame_or_a_boolean_one(self):
+        for value in (None, True):
+            evs = movie()
+            evs[1]['f'] = value
+            self.refused(evs, 'no client frame')
+
+    def test_a_line_that_is_not_an_object(self):
+        for line in ('5', '[1]', '"x"', 'null'):
+            self.refused(movie() + [line], 'not a JSON object')
+
+    def test_missing_exports_on_a_full_log(self):
+        self.refused(movie(missing=1), 'missed 1 export')
+
+    def test_a_copy_without_an_open(self):
+        evs = movie()
+        del evs[1]
+        for k, e in enumerate(evs):
+            e['i'] = k
+        self.refused(evs, 'no movie open')
+
+    def test_nothing_compared(self):
+        self.refused(events(), 'no movie opened')
+        self.refused(events((4, 'open', OPENED), (5, 'close', {'n': 1})), 'no frame copied')
+
+    def test_a_copy_without_a_hash(self):
+        self.refused(movie(hash2=None), 'without a pixel hash')
+
+    def test_no_close_and_no_harness_end(self):
+        self.refused(movie(close=False), 'no harness end frame')
+
+    def test_no_close_up_to_the_harness_end(self):
+        a = self.write('a', movie(close=False), end=9)
+        b = self.write('b', movie(close=False), end=9)
+        code, out = self.run_main('compare', a, b)
+        self.assertEqual(code, 0, out)
+        self.assertIn('no close: compared to frame 9', out)
+        self.assertIn('0 events after it not compared', out)
+        # the lower end bounds both, and what lies after it is counted
+        c = self.write('c', movie(close=False), end=5)
+        code, out = self.run_main('compare', a, c)
+        self.assertEqual(code, 0, out)
+        self.assertIn('compared to frame 5', out)
+        self.assertIn('2 events after it not compared', out)
+        d = self.write('d', movie(close=False, hash2='cc'), end=9)
+        self.assertEqual(self.run_main('compare', a, d)[0], 1)
+
+    def test_no_close_and_a_log_that_stops_before_the_end(self):
+        a = self.write('a', movie(close=False), end=20)
+        code, out = self.run_main('compare', a, a)
+        self.assertEqual(code, 2, out)
+        self.assertIn('cut', out)
+
+
+MANIFEST = {'file': 'EB_Sizzle.bik', 'width': 4, 'height': 2, 'frame_count': 3,
+            'frames': [{'n': 1, 'rgb565': 'aa'}, {'n': 2, 'rgb565': 'bb'}, {'n': 3, 'rgb565': 'dd'}]}
+
+
+class Check(Files):
+    def run_check(self, evs, manifest=MANIFEST):
         path = os.path.join(self.tmp, 'm.json')
         with open(path, 'w') as f:
-            json.dump(m, f)
-        self.assertEqual(self.run_main('check', self.write('a', movie()), path)[0], 0)
-        self.assertEqual(self.run_main('check', self.write('b', movie(hash2='cc')), path)[0], 1)
-        m['frame_count'] = 4
-        with open(path, 'w') as f:
-            json.dump(m, f)
-        self.assertEqual(self.run_main('check', self.write('c', movie()), path)[0], 2)
+            json.dump(manifest, f)
+        return self.run_main('check', self.write('a', evs), path)
+
+    def one(self, why, code=2, manifest=MANIFEST, **kw):
+        got, out = self.run_check(movie(second=copy(2, 'bb', **kw)), manifest)
+        self.assertEqual(got, code, out)
+        self.assertIn(why, out)
+
+    def test_same(self):
+        code, out = self.run_check(movie())
+        self.assertEqual(code, 0, out)
+
+    def test_another_hash(self):
+        self.assertEqual(self.run_check(movie(hash2='cc'))[0], 1)
+
+    def test_not_565(self):
+        self.one('not an unscaled 565', flags=0x70000009)
+
+    def test_scaled(self):
+        self.one('not an unscaled 565', flags=0x1000000A)
+
+    def test_a_failed_copy(self):
+        self.one('answered 1', ret=1)
+
+    def test_partial_rows(self):
+        self.one('not a whole frame', rows=1)
+
+    def test_offsets(self):
+        self.one('not a whole frame', x=1)
+        self.one('not a whole frame', y=1)
+
+    def test_pitch(self):
+        self.one('not a whole frame', pitch=0)
+        self.one('not a whole frame', pitch=-8)
+
+    def test_null_hash_against_an_absent_manifest_frame(self):
+        m = dict(MANIFEST, frames=MANIFEST['frames'][:1])
+        self.one('no pixel hash', manifest=m, hash=None)
+        m = dict(MANIFEST, frames=[MANIFEST['frames'][0], {'n': 2, 'rgb565': None}])
+        self.one('no pixel hash', manifest=m, hash=None)
+
+    def test_a_manifest_frame_without_a_hash(self):
+        self.one('has no 565 hash', manifest=dict(MANIFEST, frames=[MANIFEST['frames'][0], {'n': 2}]))
+
+    def test_a_hashed_frame_the_manifest_lacks(self):
+        self.one('MOVIE DIFF', code=1, manifest=dict(MANIFEST, frames=MANIFEST['frames'][:1]))
+
+    def test_another_movie(self):
+        self.assertEqual(self.run_check(movie(), dict(MANIFEST, frame_count=4))[0], 2)
+
+    def test_not_a_manifest(self):
+        self.assertEqual(self.run_check(movie(), [1])[0], 2)
 
 
 class Generated(unittest.TestCase):
@@ -124,32 +236,91 @@ class Generated(unittest.TestCase):
 
 
 class Placement(Files):
+    def setUp(self):
+        super().setUp()
+        self.rel = os.path.join(self.tmp, 'inst', 'release')
+        self.source = os.path.join(self.tmp, 'release')
+        self.proxy = os.path.join(self.tmp, 'proxy.dll')
+        os.makedirs(self.rel)
+        os.makedirs(self.source)
+        self.put(self.proxy, b'proxy')
+        self.put(os.path.join(self.rel, 'binkw32.dll'), b'the game\'s')
+        self.put(os.path.join(self.source, 'binkw32.dll'), b'the source\'s')
+        self.inst = clientrun.Inst.__new__(clientrun.Inst)
+        self.inst.name, self.inst.dir, self.inst.source = 'dr-1', self.rel, self.source
+        p = mock.patch.object(clientrun, 'MOVIE_PROXY', self.proxy)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def put(path, data):
+        with open(path, 'wb') as f:
+            f.write(data)
+
+    def read(self, *p):
+        with open(os.path.join(self.rel, *p), 'rb') as f:
+            return f.read()
+
+    def restored(self, data=b'the game\'s'):
+        self.assertEqual(self.read('binkw32.dll'), data)
+        self.assertFalse(os.path.exists(os.path.join(self.rel, 'binkw32real')))
+
     def test_use_and_unuse(self):
-        rel = os.path.join(self.tmp, 'release')
-        os.makedirs(rel)
-        proxy = os.path.join(self.tmp, 'proxy.dll')
-        for path, data in ((proxy, b'proxy'), (os.path.join(rel, 'binkw32.dll'), b'the game\'s')):
-            with open(path, 'wb') as f:
-                f.write(data)
-        inst = mock.Mock(dir=rel)
-        inst.name = 'dr-1'
-        def read(*p):
-            with open(os.path.join(rel, *p), 'rb') as f:
-                return f.read()
-        with mock.patch.object(clientrun, 'MOVIE_PROXY', proxy):
-            env = {}
-            clientrun.Inst.use_movie_log(inst, env, 'movie.jsonl')
-            self.assertEqual(env, {'BINKW32LOG_FILE': 'movie.jsonl'})
-            self.assertEqual((read('binkw32.dll'), read('binkw32real', 'binkw32.dll')), (b'proxy', b'the game\'s'))
-            clientrun.Inst.use_movie_log(inst, env, 'movie.jsonl')      # a leftover proxy: the real one is kept
-            self.assertEqual(read('binkw32real', 'binkw32.dll'), b'the game\'s')
-            clientrun.Inst.unuse_movie_log(inst)
-        self.assertEqual(read('binkw32.dll'), b'the game\'s')
-        self.assertFalse(os.path.exists(os.path.join(rel, 'binkw32real')))
-        clientrun.Inst.unuse_movie_log(inst)                            # nothing to do
-        inst.name = None
+        env = {}
+        self.inst.use_movie_log(env, 'movie.jsonl')
+        self.assertEqual(env, {'BINKW32LOG_FILE': 'movie.jsonl'})
+        self.assertEqual((self.read('binkw32.dll'), self.read('binkw32real', 'binkw32.dll')),
+                         (b'proxy', b'the game\'s'))
+        self.inst.unuse_movie_log()
+        self.restored()
+        self.inst.unuse_movie_log()                            # nothing to do
+        self.restored()
+
+    def test_a_leftover_of_another_proxy_build_keeps_the_real_one(self):
+        self.inst.use_movie_log({}, 'x')
+        self.put(self.proxy, b'proxy rebuilt')
+        self.inst.use_movie_log({}, 'x')
+        self.assertEqual(self.read('binkw32real', 'binkw32.dll'), b'the game\'s')
+        self.inst.unuse_movie_log()
+        self.restored()
+
+    def test_the_folder_without_the_real_dll(self):
+        os.makedirs(os.path.join(self.rel, 'binkw32real'))
+        self.put(os.path.join(self.rel, 'binkw32.dll'), b'proxy')
+        self.inst.unuse_movie_log()
+        self.restored(b'the source\'s')
+
+    def test_a_copy_that_does_not_arrive_is_an_error_and_keeps_the_real_one(self):
+        self.inst.use_movie_log({}, 'x')
+        with mock.patch.object(clientrun.shutil, 'copy2'):
+            with self.assertRaises(OSError):
+                self.inst.unuse_movie_log()
+        self.assertTrue(os.path.isfile(os.path.join(self.rel, 'binkw32real', 'binkw32.dll')))
+
+    def test_an_instance_only(self):
+        self.inst.name = None
         with self.assertRaises(SystemExit):
-            clientrun.Inst.use_movie_log(inst, {}, 'x')
+            self.inst.use_movie_log({}, 'x')
+
+
+class Outfiles(unittest.TestCase):
+    def test_excluded_for_a_movie_run_only(self):
+        import outfiles
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        rels = ('release/binkw32.dll', 'release/binkw32real/binkw32.dll')
+        for rel in rels:
+            path = os.path.join(tmp, *rel.split('/'))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'wb') as f:
+                f.write(b'x')
+        for movie_run in (False, True):
+            os.makedirs(os.path.join(tmp, '.pristine'), exist_ok=True)
+            with open(os.path.join(tmp, '.pristine', 'manifest.json'), 'w') as f:
+                json.dump({'files': {}}, f)
+            got = outfiles.collect(instance_base=tmp, movie=movie_run)
+            listed = sorted(r['rel'].lower() for r in got['files'])
+            self.assertEqual(listed, [] if movie_run else sorted(rels))
 
 
 class OptIn(unittest.TestCase):
@@ -183,14 +354,17 @@ static int Waits;
 #define X __declspec(dllexport)
 X Bink *__stdcall BinkOpen(const char *n, unsigned long f) { return &B; }
 X void __stdcall BinkClose(Bink *b) {}
-X long __stdcall BinkWait(Bink *b) { return ++Waits & 1; }
+X long __stdcall BinkWait(Bink *b) { SetLastError(4321); return ++Waits & 1; }
 X long __stdcall BinkDoFrame(Bink *b) { return 0; }
 X void __stdcall BinkNextFrame(Bink *b) { b->FrameNum++; }
 X long __stdcall BinkCopyToBuffer(Bink *b, unsigned char *d, long pitch, unsigned long h, unsigned long x,
                                   unsigned long y, unsigned long flags)
 {
     unsigned long r, k;
-    for (r = 0; r < b->Height; r++)
+    SetLastError(1234);
+    if (flags & 0x00100000)
+        return 1;
+    for (r = 0; r < b->Height && r < h; r++)
         for (k = 0; k < b->Width * 2; k++)
             d[r * pitch + k] = (unsigned char)(b->FrameNum * 16 + r * 8 + k);
     return 0;
@@ -205,7 +379,11 @@ X int __stdcall GotOwn(void) { return Got == (void *)BinkOpenDirectSound; }
 HOST = r"""
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 typedef struct { unsigned long w[11]; } Bink;
+typedef long (WINAPI *CopyFn)(Bink *, void *, long, unsigned long, unsigned long, unsigned long, unsigned long);
+static void *Slot;
+static __declspec(naked) void Thunk(void) { __asm jmp dword ptr [Slot] }
 #define GET(n) GetProcAddress(m, n)
 int main(void)
 {
@@ -216,17 +394,31 @@ int main(void)
     d = LoadLibraryA(".\\d3d8.dll");
     m = LoadLibraryA(".\\binkw32.dll");
     if (!m || !d) return 1;
-    ((long (WINAPI *)(void *, unsigned long))GET("_BinkSetSoundSystem@8"))(GET("_BinkOpenDirectSound@4"), 0);
+    Slot = GET("_BinkOpenDirectSound@4");
+    ((long (WINAPI *)(void *, unsigned long))GET("_BinkSetSoundSystem@8"))(Slot, 0);
+    ((long (WINAPI *)(void *, unsigned long))GET("_BinkSetSoundSystem@8"))((void *)Thunk, 0);
     b = ((Bink *(WINAPI *)(const char *, unsigned long))GET("_BinkOpen@8"))("..//data//client//mixfiles//EB_Sizzle.bik", 0);
     ((void (WINAPI *)(Bink *, long))GET("_BinkSetVolume@8"))(b, 32768);
     for (k = 0; k < 2; k++) {
         memset(buf, 0xEE, sizeof(buf));
+        SetLastError(0);
         ((long (WINAPI *)(Bink *))GET("_BinkWait@4"))(b);
+        if (GetLastError() != 4321) return 3;
         ((long (WINAPI *)(Bink *))GET("_BinkDoFrame@4"))(b);
         /* pitch 12 over 8 visible bytes: the padding stays 0xEE and is not hashed */
         ((long (WINAPI *)(Bink *, void *, long, unsigned long, unsigned long, unsigned long, unsigned long))
             GET("_BinkCopyToBuffer@28"))(b, buf, 12, 2, 0, 0, 0x7000000A);
+        if (GetLastError() != 1234) return 4;
         ((void (WINAPI *)(Bink *))GET("_BinkNextFrame@4"))(b);
+    }
+    {
+        CopyFn cp = (CopyFn)GET("_BinkCopyToBuffer@28");
+        unsigned char wide[64];
+        cp(b, buf, 4, 2, 0, 0, 0x7000000A);                 /* the row does not fit the pitch */
+        cp(b, buf, 12, 0, 0, 0, 0x7000000A);                /* no rows */
+        cp(b, buf, 12, 2, 0, 0, 0x7010000A);                /* the copy answers 1 */
+        cp(b, wide, 12, 2, 4, 0, 0x7000000A);               /* x 4 of 4 wide: past the pitch */
+        cp(b, wide + 12, -12, 2, 0, 0, 0x7000000A);         /* bottom up */
     }
     ((void (WINAPI *)(Bink *))GET("_BinkClose@4"))(b);
     printf("own=%d\n", GetProcAddress(LoadLibraryA(".\\binkw32real\\binkw32.dll"), "_GotOwn@0")
@@ -285,16 +477,22 @@ class Proxy(Files):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, 'own=1'))
         log = movielog.load(self.tmp)
         self.assertEqual([e['ev'] for e in log[1:]],
-                         ['sound_system', 'open', 'volume', 'wait', 'do_frame', 'copy', 'next_frame', 'wait', 'do_frame',
-                          'copy', 'next_frame', 'close'])
-        self.assertEqual([e['f'] for e in log[1:]], list(range(7, 19)))
+                         ['sound_system', 'sound_system', 'open', 'volume', 'wait', 'do_frame', 'copy', 'next_frame',
+                          'wait', 'do_frame', 'copy', 'next_frame'] + ['copy'] * 5 + ['close'])
+        self.assertEqual([e['f'] for e in log[1:]], list(range(7, 25)))
+        self.assertEqual([e['provider'] for e in log if e.get('ev') == 'sound_system'], ['directsound'] * 2)
         by = {e['ev']: e for e in log[1:]}
         self.assertEqual(by['sound_system']['provider'], 'directsound')
         self.assertEqual((by['open']['file'], by['open']['w'], by['open']['frames'], by['open']['size']),
                          ('eb_sizzle.bik', 4, 3, 123))
         copies = [e for e in log if e.get('ev') == 'copy']
         import audiolog
-        for n, c in enumerate(copies, 1):
+        short, none, failed, past, up = copies[2:]
+        self.assertEqual([c['hash'] for c in (short, none, failed, past)], [None] * 4)
+        self.assertEqual((none['rows'], failed['ret']), (0, 1))
+        self.assertEqual(up['hash'], audiolog.fnv64(bytes((3 * 16 + r * 8 + k) & 255 for r in range(2)
+                                                          for k in range(8))))
+        for n, c in enumerate(copies[:2], 1):
             visible = bytes((n * 16 + r * 8 + k) & 255 for r in range(2) for k in range(8))
             self.assertEqual((c['n'], c['hash']), (n, audiolog.fnv64(visible)))
         # no log: the same calls, nothing written

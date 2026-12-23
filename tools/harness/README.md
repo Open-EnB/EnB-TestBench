@@ -1686,7 +1686,9 @@ stale; a run without `--movie` neither asks for it nor loads it.
 its own name and puts the proxy over it, `BINKW32LOG_FILE=<run>/movie.jsonl`. The real DLL keeps its name so
 detclock's frame record names its clock reads as before, and the proxy reads no clock. The log's schema is in
 `binkw32log.c`'s head comment: every call with the client's frame `f` (as the audio log), the movie frame number
-`n`, and for each `BinkCopyToBuffer` an FNV-1a 64 of the visible rows.
+`n`, and for each `BinkCopyToBuffer` an FNV-1a 64 of the visible rows. A copy without `BINKCOPYALL` writes only
+the rectangles that changed, so the hash describes the destination buffer after the copy, not the bytes that copy
+wrote. A crashed `--movie` run's proxy is taken out again by the next `prepare()` (and by the native binding).
 
 The movie plays whole only where nothing clicks it away: `_det_idle` (login page at client frame 4605). Every
 scenario that includes `_login` skips it after 3000 ms.
@@ -1694,7 +1696,8 @@ scenario that includes `_login` skips it after 3000 ms.
 **Compare:** `movielog.py compare RUN_A RUN_B` (present for present, everything exact); `--cross-decoder` leaves
 the pixel hashes out and says so; `movielog.py check RUN MANIFEST` holds a log's 565 hashes against a decoder
 manifest (`bikref.py`), with no Bink present. Exit 2 (NOT COMPARABLE) for a cut log, no frame numbers, no movie or
-no copy.
+no copy. A movie with no `close` is compared only up to the harness's end frame (both run folders' `result-*.json`),
+said on the verdict line.
 
 **`BinkWait` under the virtual clock** (read from the DLL's code; the runs that show it are the control):
 `BinkWait` reads Bink's timer (`binkw32+0xC300`: QueryPerformanceCounter and timeGetTime, both from the import

@@ -361,6 +361,7 @@ class Inst:
             if problems:
                 raise SystemExit(f'instance {self.name}: a read-only deny could not be lifted: {"; ".join(problems)} '
                                  f'(python tools/harness/readonly.py lift --instance {self.name})')
+        self.unuse_movie_log()          # a crashed --movie run's proxy, before the overlay and the restore
         self.exe_dlls = []
         lifted = self._lift_overlay() if self.name else []
         if self.name:
@@ -656,6 +657,7 @@ class Inst:
             if self.dir == RELEASE:
                 raise SystemExit(f'{proxy} exists in shared release folder: cannot run native binding beside d3d8.dll')
             _remove_file(proxy)
+        self.unuse_movie_log()
         mss32r = os.path.join(self.dir, 'mss32r.dll')
         mss32 = os.path.join(self.dir, 'Mss32.dll')
         src_mss = os.path.join(self.source, 'Mss32.dll')
@@ -720,27 +722,34 @@ class Inst:
             raise SystemExit('the movie log needs --instance (it replaces the instance\'s binkw32.dll)')
         if not os.path.exists(MOVIE_PROXY):
             raise SystemExit(f'{MOVIE_PROXY} missing: python tools/harness/movielog.py build')
+        self.unuse_movie_log()                          # an earlier run's proxy left behind
         target = os.path.join(self.dir, 'binkw32.dll')
         real = os.path.join(self.dir, MOVIE_REAL_DIR, 'binkw32.dll')
-        if _sha256_file(target) == _sha256_file(MOVIE_PROXY):          # an earlier run's proxy left behind
-            if not os.path.isfile(real):
-                raise SystemExit(f'{target} is the movie proxy and {real} is missing: run without --no-restore')
-        else:
-            os.makedirs(os.path.dirname(real), exist_ok=True)
-            shutil.copy2(target, real)
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        shutil.copy2(target, real + '.tmp')             # whole or not there: a run stopped here leaves no half DLL
+        os.replace(real + '.tmp', real)
         shutil.copyfile(MOVIE_PROXY, target)
         env['BINKW32LOG_FILE'] = log
 
     def unuse_movie_log(self):
-        """The instance's own binkw32.dll back (nothing to do when use_movie_log did not run)."""
+        """The instance's own binkw32.dll back over the proxy, checked by hash, and binkw32real\\ removed; nothing to
+        do without that folder. Called at a session's close, and by prepare() and use_native() for what a crashed
+        --movie run left."""
         if not self.name:
             return
-        real = os.path.join(self.dir, MOVIE_REAL_DIR, 'binkw32.dll')
-        if not os.path.isfile(real):
+        folder = os.path.join(self.dir, MOVIE_REAL_DIR)
+        if not os.path.isdir(folder):
             return
-        shutil.copy2(real, os.path.join(self.dir, 'binkw32.dll'))
-        os.remove(real)
-        os.rmdir(os.path.dirname(real))
+        target = os.path.join(self.dir, 'binkw32.dll')
+        real = os.path.join(folder, 'binkw32.dll')
+        if not os.path.isfile(real):                    # stopped before the move: the target is still the game's
+            real = os.path.join(self.source, 'binkw32.dll')
+        want = _sha256_file(real)
+        if not os.path.isfile(target) or _sha256_file(target) != want:
+            shutil.copy2(real, target)
+            if _sha256_file(target) != want:
+                raise OSError(f'{target}: the real binkw32.dll was not put back')
+        shutil.rmtree(folder)
 
     # Data\client's folders the instance gets its own copy of (antprox writes ini\auth.ini); the rest are junctions
     OWN = {'ini', 'output'}

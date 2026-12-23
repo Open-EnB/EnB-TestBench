@@ -63,6 +63,19 @@ class InstPristineTest(unittest.TestCase):
                 self.cp.remove_instance(os.path.join(inst_root, n))
         self.tmp.cleanup()
 
+    def test_prepare_takes_out_a_crashed_movie_runs_proxy(self):
+        _touch(os.path.join(self.rel, 'binkw32.dll'), b'THE_GAMES', 1700000009)
+        proxy = os.path.join(self.tmp.name, 'proxy.dll')
+        _touch(proxy, b'MOVIE_PROXY')
+        inst = self.cp.Inst('mv', retail=True)
+        inst.prepare()
+        for restore in (False, True):
+            with self.subTest(restore=restore), mock.patch.object(self.cp, 'MOVIE_PROXY', proxy):
+                inst.use_movie_log({}, 'movie.jsonl')
+                inst.prepare(restore=restore)
+                self.assertEqual(_read(os.path.join(inst.dir, 'binkw32.dll')), b'THE_GAMES')
+                self.assertFalse(os.path.exists(os.path.join(inst.dir, 'binkw32real')))
+
     def test_snapshot_and_selective_restore(self):
         inst = self.cp.Inst('t1', retail=True)
         info1 = inst.prepare()
@@ -488,6 +501,15 @@ class NativeBindingTest(unittest.TestCase):
         # Never strips D3D8SHOT_MSGPORT / D3D8SHOT_MSGWAIT
         self.assertEqual(env['D3D8SHOT_MSGPORT'], '23456')
         self.assertEqual(env['D3D8SHOT_MSGWAIT'], '30000')
+
+    def test_use_native_takes_out_a_crashed_movie_runs_proxy(self):
+        inst = self.cp.Inst('nat3', exe=self.portable)
+        os.makedirs(os.path.join(inst.dir, 'binkw32real'), exist_ok=True)
+        _touch(os.path.join(inst.dir, 'binkw32.dll'), b'MOVIE_PROXY')
+        _touch(os.path.join(inst.dir, 'binkw32real', 'binkw32.dll'), b'THE_GAMES')
+        inst.use_native({}, self.tmp.name)
+        self.assertEqual(_read(os.path.join(inst.dir, 'binkw32.dll')), b'THE_GAMES')
+        self.assertFalse(os.path.exists(os.path.join(inst.dir, 'binkw32real')))
 
     def test_use_native_restores_orphan_mss32_proxy_without_mss32r(self):
         inst = self.cp.Inst('nat2', exe=self.trans)

@@ -311,12 +311,14 @@ def hold(name, root=HELD, builds=None, tgts=None, only=None, stamp=None):
     null when that is unknown, never the tree's for a stale build) and `sources_current`. Refuses an unbuilt build, a
     current test server on a missing or dirty EnB-Next, an unknown key or an existing folder. Returns the folder."""
     tgts = tgts or targets()
-    builds = builds or all_builds(movie=movie_built())
+    builds = builds or all_builds(movie=movie_built() or 'binkw32log' in (only or ()))
     folder = os.path.join(root, name)
     if os.path.exists(folder):
         raise SystemExit(f'builds hold: {folder} exists')
     # the movie proxy is held with the others when it is built (most trees never build it)
     keys = sorted(only) if only else [k for k in tgts if k != 'binkw32log' or os.path.isfile(tgts[k][0])]
+    if not only and 'binkw32log' in tgts and 'binkw32log' not in keys:
+        print('builds hold: binkw32log: not built, not held')
     unknown = [k for k in keys if k not in tgts or k not in builds]
     if unknown:
         raise SystemExit(f'builds hold: not a build: {", ".join(unknown)} (one of {", ".join(tgts)})')
@@ -401,6 +403,11 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None,
             by_identity[key] = (held, path, sources, rec, got, why)
         else:
             plan.append((key, held, path, sources, None))
+    # the movie proxy is optional: a reference captured without it says nothing about it, and must not stop the others
+    if 'binkw32log' in by_identity and 'binkw32log' not in (only or ()) and reference and manifests is not None \
+            and not any('binkw32log' in rec for _, rec in manifests):
+        del by_identity['binkw32log']
+        notes.append(f'binkw32log: left as it is ({reference} records no movie proxy)')
     if by_identity:
         match = None
         if reference and manifests is not None:

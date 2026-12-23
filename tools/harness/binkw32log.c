@@ -24,7 +24,9 @@
 **   next_frame    n
 **   goto          n, to, flags
 **   copy          n, ret, flags, x, y, pitch, rows, hash (FNV-1a 64 of the rows written: width pixels a row, never
-**                 the pitch's padding; null for a layout this proxy cannot size)
+**                 the pitch's padding; null unless ret is 0, rows > 0, pitch is not 0 and the row lies inside |pitch|,
+**                 and for a layout this proxy cannot size). A copy without BINKCOPYALL writes only the changed
+**                 rectangles: the hash is of the buffer after the copy
 **   sound_system  provider ("directsound" or "other")
 **   volume        v
 **   close         n
@@ -371,6 +373,17 @@ static void Open_Log(void)
     Write_Line();
 }
 
+static int Logging(void)
+{
+    int on;
+    EnterCriticalSection(&Lock);
+    if (Enabled < 0)
+        Open_Log();
+    on = Enabled;
+    LeaveCriticalSection(&Lock);
+    return on;
+}
+
 /* Starts an event line and takes the lock; returns 0 when logging is off. */
 static int Ev(const char *ev)
 {
@@ -415,6 +428,7 @@ typedef long (WINAPI *SoundSystemFn)(void *, u32);
 D Bink *__stdcall BinkOpen(const char *name, u32 flags)
 {
     Bink *b = ((OpenFn)p_BinkOpen)(name, flags);
+    DWORD err = GetLastError();         /* the client sees the real call's, not the log's */
     if (Ev("open")) {
         char base[MAX_PATH];
         const char *s = name ? name : "", *p;
@@ -441,21 +455,27 @@ D Bink *__stdcall BinkOpen(const char *name, u32 flags)
         }
         Ev_End();
     }
+    SetLastError(err);
     return b;
 }
 
 D void __stdcall BinkClose(Bink *b)
 {
     u32 n = b ? b->FrameNum : 0;
+    DWORD err;
     ((BinkFn)p_BinkClose)(b);
+    err = GetLastError();
     if (Ev("close")) { Kv_U("n", n); Ev_End(); }
+    SetLastError(err);
 }
 
 D long __stdcall BinkWait(Bink *b)
 {
     u32 n = b ? b->FrameNum : 0;
     long r = ((BinkRetFn)p_BinkWait)(b);
+    DWORD err = GetLastError();
     if (Ev("wait")) { Kv_U("n", n); Kv_I("ret", r); Ev_End(); }
+    SetLastError(err);
     return r;
 }
 
@@ -463,22 +483,30 @@ D long __stdcall BinkDoFrame(Bink *b)
 {
     u32 n = b ? b->FrameNum : 0;
     long r = ((BinkRetFn)p_BinkDoFrame)(b);
+    DWORD err = GetLastError();
     if (Ev("do_frame")) { Kv_U("n", n); Kv_I("ret", r); Ev_End(); }
+    SetLastError(err);
     return r;
 }
 
 D void __stdcall BinkNextFrame(Bink *b)
 {
     u32 n = b ? b->FrameNum : 0;
+    DWORD err;
     ((BinkFn)p_BinkNextFrame)(b);
+    err = GetLastError();
     if (Ev("next_frame")) { Kv_U("n", n); Ev_End(); }
+    SetLastError(err);
 }
 
 D void __stdcall BinkGoto(Bink *b, u32 frame, long flags)
 {
     u32 n = b ? b->FrameNum : 0;
+    DWORD err;
     ((GotoFn)p_BinkGoto)(b, frame, flags);
+    err = GetLastError();
     if (Ev("goto")) { Kv_U("n", n); Kv_U("to", frame); Kv_I("flags", flags); Ev_End(); }
+    SetLastError(err);
 }
 
 static int Pixel_Bytes(u32 flags)
@@ -492,13 +520,20 @@ static int Pixel_Bytes(u32 flags)
     }
 }
 
+/* FNV-1a 64 of ROWS rows of ROW bytes. Each piece is copied out first: the destination may be write-combined
+   memory (a locked surface), which is slow to read a byte at a time. */
 static void Fnv_Hex(const unsigned char *p, long pitch, u32 row, u32 rows, char *out)
 {
     unsigned __int64 x = 0xcbf29ce484222325ui64;
-    u32 i, k;
+    unsigned char scratch[2048];
+    u32 i, k, at, n;
     for (i = 0; i < rows; i++, p += pitch)
-        for (k = 0; k < row; k++)
-            x = (x ^ p[k]) * 0x100000001b3ui64;
+        for (at = 0; at < row; at += n) {
+            n = row - at < sizeof(scratch) ? row - at : (u32)sizeof(scratch);
+            memcpy(scratch, p + at, n);
+            for (k = 0; k < n; k++)
+                x = (x ^ scratch[k]) * 0x100000001b3ui64;
+        }
     sprintf(out, "%08lx%08lx", (u32)(x >> 32), (u32)x);
 }
 
@@ -506,11 +541,22 @@ D long __stdcall BinkCopyToBuffer(Bink *b, void *dest, long pitch, u32 destheigh
 {
     u32 n = b ? b->FrameNum : 0;
     long r = ((CopyFn)p_BinkCopyToBuffer)(b, dest, pitch, destheight, x, y, flags);
-    if (Ev("copy")) {
+    DWORD err = GetLastError();
+    u32 rows = 0;
+    char hex[20];
+    hex[0] = 0;
+    if (b && destheight > y)
+        rows = b->Height < destheight - y ? b->Height : destheight - y;
+    /* hashed before the lock is taken */
+    if (Logging() && r == 0 && b && dest && rows && pitch) {
         int bpp = Pixel_Bytes(flags);
-        u32 scale = flags & COPY_SCALE_MASK, rows = 0;
-        if (b && destheight > y)
-            rows = b->Height < destheight - y ? b->Height : destheight - y;
+        u32 scale = flags & COPY_SCALE_MASK, span = (u32)(pitch < 0 ? -pitch : pitch);
+        /* a scaled copy (a file or a flag asking for 2x) is not sized here */
+        if (bpp && (scale == COPY_NOSCALING || (scale == 0 && !(b->BinkType & COPY_SCALE_MASK)))
+                && x <= span && b->Width <= span && (x + b->Width) * bpp <= span)
+            Fnv_Hex((const unsigned char *)dest + (long)y * pitch + (long)x * bpp, pitch, b->Width * bpp, rows, hex);
+    }
+    if (Ev("copy")) {
         Kv_U("n", n);
         Kv_I("ret", r);
         Kv_U("flags", flags);
@@ -518,45 +564,60 @@ D long __stdcall BinkCopyToBuffer(Bink *b, void *dest, long pitch, u32 destheigh
         Kv_U("y", y);
         Kv_I("pitch", pitch);
         Kv_U("rows", rows);
-        /* a scaled copy (a file or a flag asking for 2x) is not sized here */
-        if (b && dest && bpp && (scale == COPY_NOSCALING || (scale == 0 && !(b->BinkType & COPY_SCALE_MASK)))) {
-            char hex[20];
-            Fnv_Hex((const unsigned char *)dest + (long)y * pitch + (long)x * bpp, pitch, b->Width * bpp, rows, hex);
+        if (hex[0])
             Kv_S("hash", hex);
-        } else {
+        else
             Put(",\"hash\":null");
-        }
         Ev_End();
     }
+    SetLastError(err);
     return r;
+}
+
+/* Whether OPEN is BinkOpenDirectSound as the client can name it: this proxy's export (an import declared
+   __declspec(dllimport): the client passes the import table's value), or the client's own import thunk, a
+   "jmp [slot]" (FF 25) whose slot holds that export (an import not declared so: the client passes the thunk's
+   address). Either way the real DLL gets its own function. */
+static int Is_Direct_Sound(const void *open)
+{
+    const unsigned char *p = (const unsigned char *)open;
+    if (open == (const void *)BinkOpenDirectSound)
+        return 1;
+    return p && p[0] == 0xFF && p[1] == 0x25 && **(const void ***)(p + 2) == (const void *)BinkOpenDirectSound;
 }
 
 D long __stdcall BinkSetSoundSystem(void *open, u32 param)
 {
-    /* the client hands Bink the address of its own import of BinkOpenDirectSound, which is this proxy's jump: the
-       real DLL gets its own function, as without the proxy */
-    int ds = open == (void *)BinkOpenDirectSound;
+    int ds = Is_Direct_Sound(open);
     long r = ((SoundSystemFn)p_BinkSetSoundSystem)(ds ? (void *)p_BinkOpenDirectSound : open, param);
+    DWORD err = GetLastError();
     if (Ev("sound_system")) { Kv_S("provider", ds ? "directsound" : "other"); Ev_End(); }
+    SetLastError(err);
     return r;
 }
 
 D void __stdcall BinkSetVolume(Bink *b, long v)
 {
+    DWORD err;
     ((VolumeFn)p_BinkSetVolume)(b, v);
+    err = GetLastError();
     if (Ev("volume")) { Kv_I("v", v); Ev_End(); }
+    SetLastError(err);
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     char path[MAX_PATH + 32], *slash;
     int k;
+    DWORD n;
     (void)reserved;
     if (reason != DLL_PROCESS_ATTACH)
         return TRUE;
     DisableThreadLibraryCalls(inst);
     InitializeCriticalSection(&Lock);
-    GetModuleFileNameA(inst, path, MAX_PATH);
+    n = GetModuleFileNameA(inst, path, MAX_PATH);
+    if (!n || n >= MAX_PATH)        /* a cut path would load another DLL, or none */
+        return FALSE;
     slash = strrchr(path, '\\');
     strcpy(slash ? slash + 1 : path, "binkw32real\\binkw32.dll");
     Real = LoadLibraryA(path);

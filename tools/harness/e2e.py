@@ -2715,6 +2715,7 @@ class Session:
             got = outfiles.snapshot(self.out, user_root=user, temp_root=temp, instance_base=self.inst.base,
                                     exe_dlls=[d['file'] for d in self.inst.exe_dlls],
                                     no_restore=getattr(self, 'no_restore', False),
+                                    movie=getattr(self, 'movie', False),
                                     det=bool(getattr(self.args, 'det', False)))
             self.note(outfiles.summary_line(got))
         except Exception as e:      # noqa: BLE001: advisory, never fails the session
@@ -2768,8 +2769,13 @@ class Session:
                     self.note(f'CLOSE: the real Mss32.dll not put back ({e}); prepare() restores it next run')
         if self.movie:
             try:
-                self.inst.unuse_movie_log()
-            except PermissionError as e:
+                try:
+                    self.inst.unuse_movie_log()
+                except PermissionError:
+                    stale = self.inst.kill_stale()      # as for Mss32.dll above
+                    self.note(f'CLOSE: binkw32.dll in use; killed client(s) {stale} of instance {self.inst.name}')
+                    self.inst.unuse_movie_log()
+            except OSError as e:
                 self.note(f'CLOSE: the real binkw32.dll not put back ({e}); prepare() restores it next run')
         if self.inst.name:
             # 90 s: any client.exe starting from the instance that no harness started is killed (relaunch_guard.log)
