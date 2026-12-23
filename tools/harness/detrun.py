@@ -26,6 +26,8 @@ Every run has:
                                                                       one already set in the environment wins)
     D3D8SHOT_DRAWLOG=1
     e2e.py --audio (mss32log)
+--movie (off by default) also loads the movie proxy (e2e.py --movie, movielog.py): movie.jsonl in each run folder,
+compared by `movielog.py compare`, not by this tool's table.
 
 After all runs finish, compares retail run pairs (retail-i vs retail-j) and each ours run against the first retail
 run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scenario table of SAME / DIFF with the
@@ -463,6 +465,8 @@ def parse_args(argv=None):
     ap.add_argument('--read-only', action='store_true',
                     help='e2e.py --read-only for every run (readonly.py, T4: the instance and its data copy denied to '
                          'writers; a client that honours the user roots, --testserver)')
+    ap.add_argument('--movie', action='store_true',
+                    help='e2e.py --movie for every run: the binkw32log proxy, movie.jsonl in the run folder (C16)')
     ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
                     help='harness-client binding for --ours runs: shim (default) or native (-HARNESS, no proxies; '
                          'retail runs always use shim)')
@@ -497,6 +501,12 @@ def parse_args(argv=None):
             raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '
                              '--retail 0')
         args.extra_e2e.append('--read-only')
+    args.movie = args.movie or os.environ.get('ENB_E2E_MOVIE') == '1' or '--movie' in args.extra_e2e
+    if args.movie:
+        if args.binding == 'native':
+            raise SystemExit('detrun: --movie refused with --binding native (no native movie layer yet)')
+        if '--movie' not in args.extra_e2e:
+            args.extra_e2e.append('--movie')
     if args.binding == 'native':
         if args.ours == 0:
             raise SystemExit('detrun: --binding native refused with --ours 0 (retail runs are shim-only)')
@@ -515,7 +525,7 @@ def main(argv=None):
     os.makedirs(out_dir, exist_ok=True)
     lock_path = default_clientlock()
 
-    builds = buildinfo.all_builds()
+    builds = buildinfo.all_builds(movie=args.movie)
     if args.retail == 0 and args.binding == 'native':
         checked_builds = ({'testserver': builds['testserver']}
                           if args.testserver and 'testserver' in builds else {})
