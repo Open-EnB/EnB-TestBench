@@ -4,6 +4,8 @@
 
 Standard library only; no client is run.
 """
+import contextlib
+import io
 import os
 import re
 import sys
@@ -1224,6 +1226,18 @@ class WaitExitTest(unittest.TestCase):
 
     def test_the_scenario_deadline_wins(self):
         self.assertEqual(self.run_loop(self.Fake(), within=100, deadline=4), 'scenario timeout')
+
+
+class WholeOptionNamesTest(unittest.TestCase):
+    """main takes no abbreviated option: detrun.py refuses some by their whole name."""
+
+    def test_abbreviations_are_refused(self):
+        for short in ('--fro=antprox', '--fron', '--li', '--testserv=replay', '--bind=native'):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as c:
+                e2e.main(['run', 'world_entry', short])
+            self.assertEqual(c.exception.code, 2, short)
+            self.assertIn('unrecognized arguments: ' + short, err.getvalue())
 
 
 class DefaultSetTest(unittest.TestCase):

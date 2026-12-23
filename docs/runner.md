@@ -125,8 +125,13 @@ One line each. Name PRs and commits; never paste diffs, logs or tables.
 ```
 REQ  <project> <PR#|sha> <scope: unit | gate:<G> | scn:<names> | capture> [exe path, sha256] [ref]
 RES  PASS|FAIL <same>/<total> exit=<n> fail=[<scenario>:<first diff>] run=<out>
+RES  NOT COMPARED 0/0 exit=2 fail=[nothing-compared] run=<out>
 FLAG <PR#> <file> <one-line concern>
 ```
+
+`NOT COMPARED` is not a pass and not a result for a gate: `detrun.py` had one run in the batch, so no comparison was
+made (a run that failed reads `FAIL`). Report it as it is. The run's folder can still be checked against a stored
+reference with `baseline.py verify --exact`, whose RES line is then the result.
 
 A run with antprox in front of the test server (`--front`, an experiment) says `RES EXPERIMENT ...` in place of PASS or FAIL;
 it is never a gate result. The tools print the `RES` line themselves; a runner copies it, adding the build or PR it ran. It lists the scenarios as
