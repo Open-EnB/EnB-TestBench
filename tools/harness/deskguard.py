@@ -13,8 +13,8 @@ of the user's windows. The client's own reads of the cursor, keyboard and foregr
   and each visible top-level window of the watched processes: where it is and whether any of it is on a monitor.
   Each change is a line in its log ('desktop: ...'); summary() counts the samples in which a watched process held
   the foreground, the focus or the capture, clipped the cursor, or had a window on screen.
-- Watch(pids, give_back=True) also hands the foreground back to the window that had it (or to the desktop) when a watched process gets it
-  (an off-screen run: whatever the user types would go to the client). The samples still count: the run's summary says
+- Watch(pids, give_back=True) also hands the foreground back to the window that had it (or to the desktop) when a
+  watched process gets it (an off-screen run: whatever the user types would go to the client). The samples still count: the run's summary says
   TOUCHED. e2e.py asks for it only when the client is kept off the desktop (D3D8SHOT_DESKTOP=off), never when
   somebody uses the client's window.
 - launch_flags() is what clientrun's and run.py's Popen of a client pass: STARTUPINFO with SW_SHOWNOACTIVATE (the
@@ -105,7 +105,7 @@ def windows_of(u, pids):
 
 def users_window(u, hwnd):
     """hwnd can take the foreground as the user's: it exists, is visible, not minimized and on a monitor. The window of
-    another harness client (a parallel run's) is off every monitor, so it is never one."""
+    another off-screen client (a parallel run's) is off every monitor, so it is never one."""
     if not hwnd or not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
         return False
     r = wintypes.RECT()
@@ -201,7 +201,7 @@ class Watch:
             said = 'done' if hand_back(u, s['fg'], to) else 'refused'
         except Exception as e:      # noqa: BLE001 - the watching goes on, the run is TOUCHED already
             said = f'failed: {e!r}'
-        if said != self._said:
+        if said != self._said and not self._stop.is_set():      # after stop() the log may be closed
             self._say(f'desktop: a client had the foreground; handing it back to {what}: {said}')
             self._said = said
 

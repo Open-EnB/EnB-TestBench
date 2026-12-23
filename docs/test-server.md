@@ -746,7 +746,7 @@ machine, nor put a window in front of them. `deskguard.py` watches every e2e ses
 window's process, the focus and capture of the foreground thread, the cursor clip, the client's top-level windows and
 whether any part of one is on a monitor; `desktop:` lines in e2e.log, a summary line at the end). With replayed input
 (`D3D8SHOT_DESKTOP=off`, set by `use_proxy` and `use_native`) it also hands the foreground back to the window that had
-it when a client gets it all the same (the run still counts as TOUCHED), and:
+it, or to the desktop, when a client gets it all the same (the run still counts as TOUCHED), and:
 
 - from the client's first instruction (mss32log.c, the audio proxy: one of client.exe's own imports, loaded before
   WinMain): the terms box and WinMain's message boxes are answered IDOK and never shown (d3d8shot's D69 rule, which
