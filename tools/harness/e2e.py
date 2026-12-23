@@ -1635,7 +1635,8 @@ class Session:
         self.desk = None
         if self.pid:
             import deskguard
-            self.desk = deskguard.Watch({self.pid}, self.note).start()
+            self.desk = deskguard.Watch({self.pid}, self.note,
+                                        give_back=env.get('D3D8SHOT_DESKTOP', '').lower() == 'off').start()
             # WinMain's own refusal ("already running": its mutex held) is a modal box on the user's screen before
             # any proxy: killed at once, the run fails on the dead client
             clientrun.watch_refused(self.pid, lambda line: (self.note(line), print(line, flush=True)))
