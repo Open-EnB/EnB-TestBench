@@ -198,8 +198,18 @@ class ShimState(unittest.TestCase):
         self.assertIn('volatile float diff;', vel)          # the difference stored: rounded once to binary32
         self.assertIn('volatile double q;', vel)            # the quotient at 53 bits, then once to binary32
         self.assertIn('diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];', vel)
-        self.assertIn('q = (double)diff / d;', vel)
+        # the division takes the difference as stored: diff's bits read as an integer (VC6 /O2 went on with the x87
+        # register's unrounded value after a volatile float store), then loaded again from that integer
+        self.assertIn('DWORD bits;', vel)
+        self.assertIn('bits = *(volatile DWORD *)&diff;', vel)
+        self.assertIn('q = (double)*(volatile float *)&bits / d;', vel)
+        self.assertNotIn('(double)diff', vel)               # never the register's copy
+        for name in ('diff', 'bits', 'q', 'out'):           # each step assigned once, so none is redone unrounded
+            self.assertEqual(len(re.findall(r'(?<![\w.])%s = ' % name, vel)), 1, name)
         self.assertIn('out = (float)q;', vel)
+        steps = [vel.index(s) for s in ('__asm fldcw cw', 'diff = ', 'bits = ', 'q = (double)', 'out = (float)q;',
+                                        '__asm frstor fpu')]
+        self.assertEqual(steps, sorted(steps))              # all of it in order, at the precision set, before restore
         self.assertIn('if (!State_Finite(vel[k]) || !(vel[k] & 0x7F800000)) vel[k] = 0;', vel)
         # the caller's whole x87 state kept; 53-bit precision, round to nearest even, every exception masked between
         self.assertLess(vel.index('__asm fnsave fpu'), vel.index('diff = '))
