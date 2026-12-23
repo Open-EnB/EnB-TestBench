@@ -1621,7 +1621,8 @@ static void Background_Count(void *caller, int call, long answer)
 {
     DWORD err = GetLastError(), n, w;
     char path[MAX_PATH], line[256];
-    int len, k;
+    int len;
+    unsigned long k;
     if (VirtualAudio == 1 && From_Exe(caller)) {
         EnterCriticalSection(&BgLock);
         if (call) {
@@ -1642,7 +1643,7 @@ static void Background_Count(void *caller, int call, long answer)
         }
         if (BgFile != INVALID_HANDLE_VALUE) {
             len = sprintf(line, "calls=%lu nonzero=%lu frames=", BgCalls, BgNonzero);
-            for (k = 0; k < (int)BgNonzero && k < BG_FIRST; k++)
+            for (k = 0; k < BgNonzero && k < BG_FIRST; k++)
                 len += sprintf(line + len, k ? ",%ld" : "%ld", BgFrames[k]);
             len += sprintf(line + len, "\n");
             SetFilePointer(BgFile, 0, 0, FILE_BEGIN);       /* the counts only grow: the line never gets shorter */

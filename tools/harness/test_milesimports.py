@@ -109,6 +109,27 @@ class Check(unittest.TestCase):
         image = pe({'mss32.dll': CLEAN + ['_AIL_background@0', '_AIL_sample_status@4']})
         self.assertEqual(milesimports.check(image)[:2], ('FAIL', ['import:AIL_sample_status']))
 
+    def test_an_undecided_name_held_for_get_proc_address(self):
+        for extra in (b'_AIL_background@0\0', b'\0AIL_background\0'):
+            image = pe({'mss32.dll': CLEAN}, extra=extra)
+            self.assertEqual(milesimports.check(image)[:2], ('NOT-COMPARABLE', ['undecided-string:AIL_background']))
+        image = pe({'KERNEL32.dll': ['GetProcAddress']}, extra=b'_AIL_background@0\0')
+        self.assertEqual(milesimports.check(image)[:2], ('NOT-COMPARABLE', ['undecided-string:AIL_background']))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'a.exe')
+            with open(path, 'wb') as f:
+                f.write(image)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(milesimports.main(['check', path]), 2)
+        self.assertIn('fail=[a.exe:undecided-string:AIL_background]', out.getvalue())
+
+    def test_a_longer_name_is_not_a_listed_one(self):
+        for extra in (b'MY_AIL_ms_count\0', b'__AIL_ms_count\0', b'XAIL_ms_count\0'):
+            self.assertEqual(milesimports.check(pe({'mss32.dll': CLEAN}, extra=extra))[0], 'PASS', extra)
+        self.assertEqual(milesimports.check(pe({'mss32.dll': CLEAN}, extra=b'\0_AIL_ms_count\0'))[1],
+                         ['string:AIL_ms_count'])
+
     def test_malformed_images_are_not_comparable(self):
         good = pe({'mss32.dll': CLEAN})
         self.assertEqual(milesimports.check(good)[0], 'PASS')
