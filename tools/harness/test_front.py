@@ -290,12 +290,88 @@ class E2eServerTest(unittest.TestCase):
                    dict(live='localhost', testserver='silent_master'),
                    dict(live='localhost', testserver='keyfault_truncated', command='record'),
                    *(dict(live='localhost', names=[n]) for n in probes),
-                   dict(front='antprox', testserver='replay', names=[probes[0]])):
+                   dict(front='antprox', testserver='replay', names=[probes[0]]),
+                   # NTFS: another spelling, a path and BASE/CONV are the same scenario
+                   dict(live='localhost', names=[probes[0].upper()]),
+                   dict(live='localhost', names=[os.path.join(self.e2e.SCN, probes[1])]),
+                   dict(front='antprox', testserver='KEYFAULT_MOD_0'),
+                   dict(front='antprox', testserver=os.path.join(os.path.dirname(HERE), 'testserver', 'scenarios',
+                                                                 'silent_global.ini')),
+                   dict(front='antprox', testserver='keyfault_truncated/sb_talk')):
             self.assertIn('test server alone', self.e2e.settle_server(self.args(**kw)) or '', kw)
         self.assertIsNone(self.e2e.settle_server(self.args(testserver='keyfault_mod_ffffffff', names=[probes[0]])))
         for n in probes:                                            # in no default set
             self.assertNotIn(n, self.e2e.scenario_names(False))
             self.assertNotIn(n, self.e2e.scenario_names(True))
+
+    def test_silent_scenarios_are_refused_under_det(self):
+        for kw in (dict(testserver='silent_global', det=True), dict(testserver='SILENT_MASTER', det=True),
+                   dict(testserver='replay', names=['_TS_SILENT_GLOBAL'], det=True)):
+            self.assertIn('network gate', self.e2e.settle_server(self.args(**kw)) or '', kw)
+        with mock.patch.dict(os.environ, {'D3D8SHOT_CLOCK': 'virtual'}):
+            self.assertIn('network gate', self.e2e.settle_server(self.args(testserver='silent_global')) or '')
+        self.assertIsNone(self.e2e.settle_server(self.args(testserver='keyfault_mod_0', det=True)))
+        self.assertIsNone(self.e2e.settle_server(self.args(testserver='silent_global', det=False)))
+
+    def test_detrun_refuses_up_front(self):
+        import contextlib
+        import io
+        import detrun
+        for argv in (['_ts_silent_global', '--testserver', 'silent_global', '--retail', '1', '--ours', '0'],
+                     ['_ts_keyfault_mod_0', '--testserver', 'keyfault_mod_0', '--retail', '1', '--ours', '0',
+                      '--front', 'antprox', '--experiment']):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                detrun.parse_args(argv)
+            self.assertIn('scenarios', err.getvalue(), argv)
+
+    def test_every_probe_asks_for_its_fault_and_a_presenting_client(self):
+        import glob
+        paths = glob.glob(os.path.join(self.e2e.SCN, '_ts_keyfault_*.scn')) \
+            + glob.glob(os.path.join(self.e2e.SCN, '_ts_silent_*.scn'))
+        self.assertEqual(len(paths), 13)
+        for p in paths:
+            name = os.path.basename(p)[:-4]
+            sc = self.e2e.load(name)
+            self.assertEqual(sc['fault_probe'], name.split('_')[2], name)
+            self.assertEqual([(s['op'], s.get('presenting'), s.get('seconds')) for s in sc['steps'][-2:]],
+                             [('expect-no', None, None), ('alive', True, 30.0)], name)
+            if sc['fault_probe'] != 'keyfault':
+                continue
+            lines = [s['until']['pattern'] for s in sc['steps']
+                     if s.get('until') and 'keyfault' in s['until']['pattern'].pattern]
+            self.assertEqual(len(lines), 1, name)
+            case = name[len('_ts_keyfault_'):]
+            if case == 'truncated':
+                self.assertEqual(lines[0].pattern, 'global#1 -> keyfault truncated: 40 of 74 bytes sent')
+                self.assertIn('global#1 -- keyfault: closed by the server',
+                              [s['pattern'].pattern for s in sc['steps'] if s['op'] == 'wait-event' and 'pattern' in s])
+                continue
+            field, value = case.split('_')
+            what = f'{ {"mod": "modulus", "exp": "exponent"}[field] } length 0x{value.rjust(8, "0")}'
+            line = 't=1 #2 global#1 -> keyfault ' + what + ': {} of 74 bytes sent | 00'
+            self.assertTrue(lines[0].search(line.format(74)), name)
+            self.assertFalse(lines[0].search(line.format(0)), name)
+            other = what.replace('modulus', 'exponent') if field == 'mod' else what.replace('exponent', 'modulus')
+            for wrong in (other, what.split(' 0x')[0] + ' 0x00000007'):
+                self.assertFalse(lines[0].search(line.format(74).replace(what, wrong)), (name, wrong))
+
+    def test_alive_presenting(self):
+        def run(frame_at, seconds=30, stop_at=None):
+            now = [0.0]
+
+            def check():
+                return 'CRASH' if stop_at is not None and now[0] >= stop_at else None
+            return self.e2e.alive_presenting(seconds, lambda: frame_at(now[0]), check, clock=lambda: now[0],
+                                             sleep=lambda s: now.__setitem__(0, now[0] + 1.0))
+        self.assertIsNone(run(lambda t: int(t * 60)))
+        self.assertEqual(run(lambda t: 0), 'client stopped presenting at frame 0')
+        self.assertEqual(run(lambda t: int(min(t, 10) * 60)), 'client stopped presenting at frame 600')
+        self.assertEqual(run(lambda t: int(min(t, 28) * 60)), 'client stopped presenting at frame 1680')   # late hang
+        self.assertIsNone(run(lambda t: int(t // 3)))                          # slow, but it goes on
+        self.assertEqual(run(lambda t: int(t * 60), stop_at=12), 'CRASH')
+        self.assertIn('exit code 0 (0x00000000)', self.e2e.exited_text('p:9', 0, 'the client exited'))
+        self.assertIn('unknown', self.e2e.exited_text('p:9', None, ''))
 
     def test_the_start_refuses_a_front_for_a_fault_scenario(self):
         run = load_testserver_run()

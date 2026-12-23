@@ -75,16 +75,22 @@ def scenario_path(s):
     return p
 
 
-def is_fault_scenario(scenario):
-    """True when the server scenario sends the client something broken or nothing ([KeyFault], [Silent]: docs/test-server.md).
-    Such a scenario is for a client pointed straight at this server: never behind a front (antprox) or with --live. A name
-    that is no scenario is False (the server's start reports it)."""
+def fault_sections(scenario):
+    """The fault sections of a server scenario, lower case: 'keyfault' (the client gets something broken), 'silent' (it
+    gets nothing). NAME, a file or BASE/CONV; a name that is no scenario has none (the server's start reports it)."""
     s = scenario if os.path.isfile(scenario) else scenario.split('/', 1)[0]
-    p = s if os.path.isfile(s) else os.path.join(HERE, 'scenarios', s if s.endswith('.ini') else s + '.ini')
+    p = s if os.path.isfile(s) else os.path.join(HERE, 'scenarios', s if s.lower().endswith('.ini') else s + '.ini')
     if not os.path.isfile(p):
-        return False
-    with open(p, encoding='utf-8', errors='replace') as f:
-        return re.search(r'^\s*\[\s*(keyfault|silent)\s*\]', f.read(), re.M | re.I) is not None
+        return set()
+    with open(p, encoding='utf-8-sig', errors='replace') as f:
+        return {m.lower() for m in re.findall(r'^\s*\[\s*(keyfault|silent)\s*\]', f.read(), re.M | re.I)}
+
+
+def is_fault_scenario(scenario):
+    """True when the server scenario sends the client something broken or nothing ([KeyFault], [Silent]:
+    docs/test-server.md). Such a scenario is for a client pointed straight at this server: never behind a front
+    (antprox) or with --live."""
+    return bool(fault_sections(scenario))
 
 
 def read_ready(path):
@@ -506,15 +512,57 @@ def bad_fault_options_check():
            ('[Silent]\nConnection=global\n\n[KeyFault]\nSend=1\n', [], 'one fault'),
            ('[KeyFault]\nSend=1\n\n[Drop]\nConnection=global\nOpcode=110\n', [], 'one fault'),
            ('[KeyFault]\nSend=1\n', ['--bind', '0.0.0.0'], 'loopback'),
-           ('[Silent]\nConnection=master\n', ['--bind', '192.0.2.1'], 'loopback'))
+           ('[Silent]\nConnection=master\n', ['--bind', '192.0.2.1'], 'loopback'),
+           ('[KeyFault]\n', [], 'KeyFault'),
+           ('[KeyFault]\n\n[Account]\nTicket=t\n', [], 'KeyFault'),
+           ('[KeyFault]\nModulusLength=\n', [], 'no value'),
+           ('[KeyFault]\nSend=40\nClose=\n', [], 'no value'),
+           ('[KeyFault]\nSend=40\nClose=2\n', [], 'KeyFault.Close'),
+           ('[KeyFault]\nModulusLength=+1\n', [], 'KeyFault.ModulusLength'),
+           ('[Silent]\n', [], 'Silent.Connection'),
+           ('[Silent]\nConnection=\n', [], 'no value'),
+           ('[Silent]\nConnection=global\nPort=1\n', [], 'Silent.Port'))
     rc = 0
     for n, (text, extra, want) in enumerate(bad):
         path = os.path.join(d, f'fault_bad{n}.ini')
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
             f.write('[Scenario]\nName=bad\n\n' + text)
-        r = subprocess.run([EXE, '--scenario', path, '--key', KEY] + extra, capture_output=True, text=True, timeout=30)
-        ok = r.returncode != 0 and want in r.stderr
+        try:        # a server that starts runs on: killed at the timeout, and that is this case's failure
+            r = subprocess.run([EXE, '--scenario', path, '--key', KEY] + extra, capture_output=True, text=True, timeout=10)
+            ok = r.returncode != 0 and want in r.stderr
+        except subprocess.TimeoutExpired:
+            ok = False
         print(('ok   ' if ok else 'FAIL: ') + f'{" ".join(text.split())} {" ".join(extra)}: the server refuses to start')
+        rc |= 0 if ok else 1
+    return rc
+
+
+def cut_label_check():
+    """A length field that Send cuts off is not logged as sent."""
+    import socket
+    rc = 0
+    d = os.path.join(REPO, '.work', 'testserver')
+    for send, want in ((40, 'exponent length 0xffffffff (not sent), truncated: 40 of 74'),
+                       (71, 'exponent length 0xffffffff (partly sent), truncated: 71 of 74'),
+                       (73, 'exponent length 0xffffffff, truncated: 73 of 74')):
+        path = os.path.join(d, f'fault_cut{send}.ini')
+        os.makedirs(d, exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(f'[Scenario]\nName=cut\n\n[KeyFault]\nExponentLength=0xFFFFFFFF\nSend={send}\nClose=1\n')
+        out = os.path.join(d, f'selftest-cut{send}-{os.getpid()}-{time.strftime("%H%M%S")}')
+        server, ready = start_server(out, path)
+        try:
+            with socket.create_connection((ready['address'], int(ready['global_port'])), timeout=5) as s:
+                while s.recv(4096):
+                    pass
+            control(ready, 'quit')
+            server.wait(10)
+        finally:
+            if server.poll() is None:
+                server.kill()
+        with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
+            ok = f'global#1 -> keyfault {want} bytes sent' in f.read()
+        print(('ok   ' if ok else 'FAIL: ') + f'log, Send={send}: keyfault {want} bytes sent')
         rc |= 0 if ok else 1
     return rc
 
@@ -527,7 +575,7 @@ def fault_selftest():
     for scenario, master in (('charselect_two', 'answers'), ('silent_master', 'silent')):
         rc2, _ = selftest_once(scenario, python=True, master=master)
         rc = rc or rc2
-    return rc or bad_fault_options_check()
+    return rc or cut_label_check() or bad_fault_options_check()
 
 
 def cmd_selftest(a):

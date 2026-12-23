@@ -338,12 +338,16 @@ bytes sent, nothing will be`, and once none has come for 5000 ms of the server's
 from the client for 5000 ms; K read, none answered, 0 bytes sent` (a client that waits for ever keeps resending).
 
 **Loopback and no other server.** The server refuses a fault scenario with a `--bind` outside 127.0.0.0/8;
-`run.py`'s start refuses it behind a front; `e2e.py` refuses the scenarios and the probes `_ts_keyfault*` /
-`_ts_silent*` with `--live` or `--front`.
+`run.py`'s start refuses it behind a front; `e2e.py` and `detrun.py` refuse a fault server scenario, and a probe (its
+`fault-probe:` header, under any spelling or path), with `--live` or `--front`. The silent ones are also refused with
+`--det` or a virtual clock: the network gate waits for the client to read what it was sent, so a client that closes its
+socket and stops reading would fail the run for that.
 
-Probes (`tools/harness/e2e/`, one per server scenario, in no default set): `_ts_keyfault_*` assert the fault's line and
-then 30 s alive with no `CRASH:`; `_ts_silent_global` and `_ts_silent_master` also need the client to give up within
-60 s (90 s; the master one with two datagrams or more sent), else they fail with `no deadline within N s` in the line. What a client shows or does after a fault is not
+Probes (`tools/harness/e2e/`, one per server scenario, in no default set): `_ts_keyfault_*` assert the exact fault line
+and byte count (74 of 74; truncated 40 of 74 and the close); `_ts_silent_global` and `_ts_silent_master` need the client
+to give up within 60 s (90 s; the master one with two datagrams or more sent), else `no deadline within N s`. All then
+need `alive 30 presenting` with no `CRASH:`: the client's presented-frame count (the frame map) goes on rising, else
+`client stopped presenting at frame N`; a client that exits fails with its exit code. What a client shows or does is not
 recorded yet. Selftest: `run.py selftest --python` checks each scenario's bytes as received (built from the key file),
 the silence or the close, the log lines, the unaltered message without a fault, and the refusals to start.
 

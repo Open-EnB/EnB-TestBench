@@ -315,11 +315,48 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             return std::nullopt;
         }
     }
+    // the INI reader drops an empty section and an entry with no value, either of which would be a run with no fault:
+    // the two sections are read again from the text
     bool has_key_fault = false;
     bool has_silent = false;
-    for (std::size_t i = 0; i < ini.section_count(); ++i) {
-        has_key_fault = has_key_fault || iequals(ini.section_name(i), "KeyFault");
-        has_silent = has_silent || iequals(ini.section_name(i), "Silent");
+    {
+        const auto trim = [](const std::string &t) {
+            const auto first = t.find_first_not_of(" \t\r");
+            return first == std::string::npos ? std::string() : t.substr(first, t.find_last_not_of(" \t\r") - first + 1);
+        };
+        std::istringstream lines(buffer.str());
+        std::string line;
+        std::string section;
+        bool in_fault = false;
+        for (bool first = true; std::getline(lines, line); first = false) {
+            if (first && line.starts_with("\xEF\xBB\xBF")) {
+                line.erase(0, 3);
+            }
+            line = trim(line.substr(0, line.find(';')));
+            if (line.empty()) {
+                continue;
+            }
+            if (line.front() == '[') {
+                section = trim(line.substr(1, line.find(']') - 1));
+                in_fault = iequals(section, "KeyFault") || iequals(section, "Silent");
+                has_key_fault = has_key_fault || iequals(section, "KeyFault");
+                has_silent = has_silent || iequals(section, "Silent");
+                continue;
+            }
+            if (!in_fault) {
+                continue;
+            }
+            const auto eq = line.find('=');
+            const auto key = trim(line.substr(0, eq));
+            if (eq == std::string::npos || key.empty() || trim(line.substr(eq + 1)).empty()) {
+                error = section + ": \"" + line + "\" has no value";
+                return std::nullopt;
+            }
+            if (iequals(section, "Silent") && !iequals(key, "Connection")) {
+                error = "Silent." + key + ": not Connection";
+                return std::nullopt;
+            }
+        }
     }
     if (has_key_fault) {
         s.key_fault.set = true;

@@ -459,6 +459,12 @@ def parse_args(argv=None):
             args.testserver = baseline.det_server(args.scenarios)
         except SystemExit as e:
             ap.error(str(e).replace('baseline: ', '', 1) + ' (name --testserver)')
+    import e2e          # the fault scenarios: refused here, before any run starts (every run of detrun's is --det)
+    live = any(a == '--live' or a.startswith('--live=') for a in args.extra_e2e)
+    why = e2e.fault_refusal(argparse.Namespace(command='run', live=live or None, front=args.front, det=True,
+                                               testserver=args.testserver, names=args.scenarios))
+    if why:
+        ap.error(why)
     if args.read_only:
         if args.retail:
             raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '

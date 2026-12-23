@@ -1099,13 +1099,15 @@ private:
         const std::size_t whole = bytes.size();
         const std::size_t exponent_at = 4 + key_.public_key().modulus.encode().size();
         std::string what;
-        const auto put = [&bytes, &what](std::size_t at, std::uint32_t value, const char *field) {
+        const std::size_t cut = f.send ? std::min<std::size_t>(*f.send, whole) : whole;
+        const auto put = [&bytes, &what, cut](std::size_t at, std::uint32_t value, const char *field) {
             for (std::size_t i = 0; i < 4; ++i) {
                 bytes[at + i] = static_cast<std::uint8_t>(value >> (24 - 8 * i));
             }
             char text[48];
             std::snprintf(text, sizeof(text), "%s length 0x%08x", field, static_cast<unsigned>(value));
-            what += (what.empty() ? "" : ", ") + std::string(text);
+            what += (what.empty() ? "" : ", ") + std::string(text) +
+                    (at >= cut ? " (not sent)" : at + 4 > cut ? " (partly sent)" : "");
         };
         if (f.modulus_length) {
             put(0, *f.modulus_length, "modulus");
