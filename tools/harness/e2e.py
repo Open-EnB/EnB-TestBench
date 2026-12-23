@@ -4003,12 +4003,39 @@ def default_server(names):
     return baseline.det_server(names) if names else DEFAULT_TESTSERVER
 
 
+# the probes of the test server's fault scenarios: what they send is for a client pointed at this repo's server alone
+FAULT_PROBES = ('_ts_keyfault', '_ts_silent')
+
+
+def fault_refusal(args):
+    """A fault probe or a fault server scenario ([KeyFault] / [Silent]) with --live or --front, which put another server
+    or antprox in the path: refused. -> the refusal's text, or None."""
+    if args.command not in ('run', 'record', 'retail') or not (args.live or args.front is not None):
+        return None
+    what = [n for n in (getattr(args, 'names', None) or []) if os.path.basename(n).startswith(FAULT_PROBES)]
+    if args.testserver:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'testserver_run_faults', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
+        testserver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(testserver)
+        if testserver.is_fault_scenario(args.testserver):
+            what.append(args.testserver)
+    if what:
+        return (f'{", ".join(what)}: the fault scenarios run against the test server alone (--testserver), '
+                f'not with --live or --front')
+    return None
+
+
 def settle_server(args):
     """The server a run gets, in args: antprox 1.3.0 has no replay server (RS55), so a `run`, `record` or `retail` with
     neither --live nor --testserver gets the test server scenario its scenarios have on the det method
     (default_server; the recorded playback `replay` for the default set, which leaves the ts_* ones out). The names
     of a run that need different servers are refused. --front antprox (front.py, an experiment) and --antprox-arg are
     checked here. -> the refusal's text, or None."""
+    refusal = fault_refusal(args)
+    if refusal:
+        return refusal
     if args.front is not None:
         try:
             front.parse_spec(args.front)

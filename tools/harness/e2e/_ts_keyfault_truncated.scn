@@ -1,0 +1,14 @@
+name: key-exchange fault probe: 40 of the message's 74 bytes, then the server closes
+# The server (scenarios/keyfault_truncated.ini) sends its public-key message wrong on the global connection: 40 of the message's 74 bytes, then the server closes.
+# Asserted: the fault was sent, then the client process stays alive 30 s with no crash.
+# TO BE RECORDED (nothing is assumed): what the client shows, whether and when it closes the connection, whether it
+# connects again. A client that exits cleanly fails `alive`: record it before changing the step.
+# Probe, not in any default set (a `_` name). Test server only: e2e.py refuses it with --live or --front.
+#   python tools/harness/e2e.py --retail --testserver keyfault_truncated --instance fault run _ts_keyfault_truncated
+timeout: 300
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+# the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)
+click 640,512 until antprox 'global#1 -> keyfault' every 0.5 within 120
+alive 30
+expect-no CRASH

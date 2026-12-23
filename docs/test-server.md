@@ -294,6 +294,7 @@ the client's account login are two processes; the guard knows one), then `fn(rea
   ticket request not dropped, and the two log lines); `run.py selftest` (the C++ one, `testserver_selftest --drop`)
   plays the master's and the sector's six, each twice in lock-step, and compares the two server logs with their time
   column (SAME). Not covered without a game client: what retail or EnB-Next's client does after the drop.
+- Key-exchange faults and silent servers: see "Key-exchange faults and silent servers" below (`[KeyFault]`, `[Silent]`).
 - Its log (`--log`, `testserver.log` in a run folder) has one line per message in and out: virtual time, a running
   number, the connection, the direction, the message's name, size and decoded summary, and its payload in hex. No
   wall time and no OS-chosen value is written (the `t=` column is the TestClock's: with `--pace wall` it varies,
@@ -305,6 +306,46 @@ the client's account login are two processes; the guard knows one), then `fn(rea
   port as `sync T`), twice, and compares the two server logs with their time column: SAME (jupiter_karen 682
   lines, station_karen 366 lines, 2026-12-16; logcmp masks the server's own loopback address, which a run picks).
   Its random input is fixed. `--python` runs the older `selftest.py` (the login and the global server only).
+
+### Key-exchange faults and silent servers (`[KeyFault]`, `[Silent]`)
+
+For a client's handling of a broken or absent server, on this repo's test server only. Without either section nothing
+changes. The global server's first message is `{u32 BE n, modulus, u32 BE e, exponent}`; these two lengths are all a
+client reads before the RC4 stream starts. The test key gives 74 bytes: `00000041` (65), the modulus with a leading
+`00`, `00000001`, `23`. Faults apply to **every** global connection, and after the fault the server sends nothing more:
+what the client sends is counted and dropped.
+
+`[KeyFault]`: `ModulusLength=V` / `ExponentLength=V` (0 to 0xFFFFFFFF) is written over that length field, every other
+byte as it was (the exponent's field stays at its own offset, 69); `Send=N` sends only the first N bytes (N below 74);
+`Close=1` then closes (FIN). Entries it does not know, `[Silent]` or `[Drop]` beside it, or no entry at all: no start.
+`[Silent] Connection=global`: the connection is accepted and no byte is ever sent. `Connection=master`: the EA-UDP
+datagrams are read and none is answered (the login and character select are served as usual).
+
+| Scenario (`scenarios/*.ini`) | What the client receives |
+|---|---|
+| `keyfault_mod_ffffffff`, `_80000000`, `_0`, `_100`, `_7fffffff` | the 74 bytes with bytes 0-3 = `ffffffff`, `80000000`, `00000000`, `00000100`, `7fffffff`; kept open |
+| `keyfault_exp_ffffffff`, `_80000000`, `_0`, `_100`, `_7fffffff` | the 74 bytes with bytes 69-72 = the same five values; kept open |
+| `keyfault_truncated` | bytes 0-39 of the message, then the close |
+| `silent_global` | nothing; kept open |
+| `silent_master` | (global as usual) no datagram from the master |
+
+Log lines: `global#1 -> keyfault modulus length 0xffffffff: 74 of 74 bytes sent | <hex of what was sent>`
+(`... exponent length 0x...`, `keyfault truncated: 40 of 74 bytes sent`, then `global#1 -- keyfault: closed by the
+server`); `global#1 -- silent: accepted, 0 bytes sent, nothing will be sent`; while the connection is open, `keyfault:`
+or `silent:` `the client sent data (not read, not answered)` and `... closed by the client after N ms, M bytes
+received` (or `socket error E after ...`). Master: `master -- silent: a client's datagram of N bytes, not answered: 0
+bytes sent, nothing will be`, and once none has come for 5000 ms of the server's clock `master -- silent: no datagram
+from the client for 5000 ms; K read, none answered, 0 bytes sent` (a client that waits for ever keeps resending).
+
+**Loopback and no other server.** The server refuses a fault scenario with a `--bind` outside 127.0.0.0/8;
+`run.py`'s start refuses it behind a front; `e2e.py` refuses the scenarios and the probes `_ts_keyfault*` /
+`_ts_silent*` with `--live` or `--front`.
+
+Probes (`tools/harness/e2e/`, one per server scenario, in no default set): `_ts_keyfault_*` assert the fault's line and
+then 30 s alive with no `CRASH:`; `_ts_silent_global` and `_ts_silent_master` also need the client to give up within
+60 s (90 s; the master one with two datagrams or more sent), else they fail with `no deadline within N s` in the line. What a client shows or does after a fault is not
+recorded yet. Selftest: `run.py selftest --python` checks each scenario's bytes as received (built from the key file),
+the silence or the close, the log lines, the unaltered message without a fault, and the refusals to start.
 
 ## 5. The world: a recorded sector entry
 

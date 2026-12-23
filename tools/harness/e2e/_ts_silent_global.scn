@@ -1,0 +1,16 @@
+name: silent server probe: the global connection accepted, nothing ever sent
+# The server (scenarios/silent_global.ini) accepts the global connection and sends nothing. PASS needs the client to give
+# the connection up (close or reset it) within 60 s: a client with no deadline FAILS with "no deadline within 60 s"
+# (the text is in the pattern, so it is in the failure line). Not marked expected-fail: a build known to hang is recorded
+# as such by the coordinator. TO BE RECORDED: retail's behaviour and time, and what the client shows. A client that
+# exits when it gives up fails `alive`: record it before changing the step.
+# Probe, not in any default set (a `_` name). Test server only: e2e.py refuses it with --live or --front.
+#   python tools/harness/e2e.py --retail --testserver silent_global --instance fault run _ts_silent_global
+timeout: 300
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+# the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)
+click 640,512 until antprox 'global#1 -- silent: accepted' every 0.5 within 120
+wait-event antprox '(?#no deadline within 60 s)global#1 -- silent: (closed by the client|socket error)' within 60
+alive 5
+expect-no CRASH

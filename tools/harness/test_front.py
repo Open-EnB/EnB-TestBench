@@ -283,6 +283,30 @@ class E2eServerTest(unittest.TestCase):
             self.assertTrue(self.e2e.settle_server(self.args(**kw)), kw)
         self.assertIsNone(self.e2e.settle_server(self.args(front='antprox:C:\\a.exe', testserver='replay')))
 
+    def test_fault_scenarios_are_refused_with_live_and_front(self):
+        probes = ['_ts_keyfault_mod_ffffffff', '_ts_silent_global', '_ts_silent_master']
+        for kw in (dict(front='antprox', testserver='keyfault_mod_ffffffff'),
+                   dict(front='antprox', testserver='silent_global'),
+                   dict(live='localhost', testserver='silent_master'),
+                   dict(live='localhost', testserver='keyfault_truncated', command='record'),
+                   *(dict(live='localhost', names=[n]) for n in probes),
+                   dict(front='antprox', testserver='replay', names=[probes[0]])):
+            self.assertIn('test server alone', self.e2e.settle_server(self.args(**kw)) or '', kw)
+        self.assertIsNone(self.e2e.settle_server(self.args(testserver='keyfault_mod_ffffffff', names=[probes[0]])))
+        for n in probes:                                            # in no default set
+            self.assertNotIn(n, self.e2e.scenario_names(False))
+            self.assertNotIn(n, self.e2e.scenario_names(True))
+
+    def test_the_start_refuses_a_front_for_a_fault_scenario(self):
+        run = load_testserver_run()
+        self.assertTrue(run.is_fault_scenario('silent_master'))
+        self.assertFalse(run.is_fault_scenario('replay'))
+        self.assertFalse(run.is_fault_scenario('live/sb_talk'))
+        with mock.patch.object(run, 'start_server') as start_server:
+            with self.assertRaises(SystemExit):
+                run.start(mock.Mock(), 'out', {}, [], 'keyfault_exp_80000000', front=mock.Mock())
+        start_server.assert_not_called()
+
     def test_antprox_arg_only_where_antprox_runs(self):
         self.assertTrue(self.e2e.settle_server(self.args(antprox_arg=['/X'])))
         self.assertIsNone(self.e2e.settle_server(self.args(antprox_arg=['/X'], live='localhost')))

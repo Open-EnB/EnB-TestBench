@@ -19,6 +19,7 @@ server's log of every message is <out>/testserver.log ('antprox' as e2e's event 
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -72,6 +73,18 @@ def scenario_path(s):
     if not os.path.isfile(p):
         raise SystemExit(f'{s}: no such scenario (a file, or a name in {os.path.join(HERE, "scenarios")})')
     return p
+
+
+def is_fault_scenario(scenario):
+    """True when the server scenario sends the client something broken or nothing ([KeyFault], [Silent]: docs/test-server.md).
+    Such a scenario is for a client pointed straight at this server: never behind a front (antprox) or with --live. A name
+    that is no scenario is False (the server's start reports it)."""
+    s = scenario if os.path.isfile(scenario) else scenario.split('/', 1)[0]
+    p = s if os.path.isfile(s) else os.path.join(HERE, 'scenarios', s if s.endswith('.ini') else s + '.ini')
+    if not os.path.isfile(p):
+        return False
+    with open(p, encoding='utf-8', errors='replace') as f:
+        return re.search(r'^\s*\[\s*(keyfault|silent)\s*\]', f.read(), re.M | re.I) is not None
 
 
 def read_ready(path):
@@ -215,6 +228,8 @@ def start(inst, out, env, args, scenario, stderr=None, front=None):
     it (e2e --front antprox: tools/harness/front.py), its Popen returned; it is server.front. The server then takes
     every connection (no --expect-client, no client named): antprox's sockets and the client's account login are two
     processes, and its one-client guard knows one."""
+    if front and is_fault_scenario(scenario):
+        raise SystemExit(f'{scenario}: a fault scenario ([KeyFault] / [Silent]) is not run behind a front')
     # the network gate (docs/test-server.md section 9): under the clock layer's virtual clock the server runs on the
     # client's clock (--pace gate) and detnet.c syncs it at the client's first network read after each step;
     # DETNET_GATE=0 keeps the wall pace (the runs before the gate)
@@ -295,7 +310,7 @@ def cmd_build(_a):
 
 
 def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None, drop=None, cpp_drop=None,
-                  renewal=False):
+                  renewal=False, fault=None, master=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -311,7 +326,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
                                 os.path.join(out, 'testserver.ready')]
                                + (['--serverinfo', serverinfo] if serverinfo else [])
                                + (['--auth', auth] if auth else []) + (['--drop', drop] if drop else [])
-                               + (['--renewal'] if renewal else []))
+                               + (['--renewal'] if renewal else []) + (['--fault', fault] if fault else [])
+                               + (['--master', master] if master else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
@@ -472,6 +488,48 @@ def drop_selftest():
     return 0
 
 
+# the key-exchange fault scenarios and the silent global one (scenarios/NAME.ini; docs/test-server.md)
+GLOBAL_FAULTS = tuple(f'keyfault_{f}_{v}' for f in ('mod', 'exp')
+                      for v in ('ffffffff', '80000000', '0', '100', '7fffffff')) + ('keyfault_truncated', 'silent_global')
+
+
+def bad_fault_options_check():
+    """A [KeyFault] or [Silent] that would be no fault or an unclear one, or one off the loopback, does not start."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    bad = (('[KeyFault]\nModulusLenght=1\n', [], 'KeyFault.'),
+           ('[KeyFault]\nModulusLength=-1\n', [], 'KeyFault.'),
+           ('[KeyFault]\nModulusLength=0x100000000\n', [], 'KeyFault.'),
+           ('[KeyFault]\nClose=1\n', [], 'KeyFault'),
+           ('[KeyFault]\nSend=74\n', [], 'KeyFault.Send'),
+           ('[Silent]\nConnection=sector\n', [], 'Silent.Connection'),
+           ('[Silent]\nConnection=global\n\n[KeyFault]\nSend=1\n', [], 'one fault'),
+           ('[KeyFault]\nSend=1\n\n[Drop]\nConnection=global\nOpcode=110\n', [], 'one fault'),
+           ('[KeyFault]\nSend=1\n', ['--bind', '0.0.0.0'], 'loopback'),
+           ('[Silent]\nConnection=master\n', ['--bind', '192.0.2.1'], 'loopback'))
+    rc = 0
+    for n, (text, extra, want) in enumerate(bad):
+        path = os.path.join(d, f'fault_bad{n}.ini')
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('[Scenario]\nName=bad\n\n' + text)
+        r = subprocess.run([EXE, '--scenario', path, '--key', KEY] + extra, capture_output=True, text=True, timeout=30)
+        ok = r.returncode != 0 and want in r.stderr
+        print(('ok   ' if ok else 'FAIL: ') + f'{" ".join(text.split())} {" ".join(extra)}: the server refuses to start')
+        rc |= 0 if ok else 1
+    return rc
+
+
+def fault_selftest():
+    rc = 0
+    for name in GLOBAL_FAULTS:
+        rc2, _ = selftest_once(name, python=True, fault=name)
+        rc = rc or rc2
+    for scenario, master in (('charselect_two', 'answers'), ('silent_master', 'silent')):
+        rc2, _ = selftest_once(scenario, python=True, master=master)
+        rc = rc or rc2
+    return rc or bad_fault_options_check()
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
@@ -501,7 +559,7 @@ def cmd_selftest(a):
         for mode in ('global', 'global_refuse', 'global_silent', 'global_connect'):
             rc2, _ = selftest_once('drop_' + mode, python=True, drop=mode)
             rc = rc or rc2
-        return rc or oversize_serverinfo_check() or refuse_port_taken_check()
+        return rc or fault_selftest() or oversize_serverinfo_check() or refuse_port_taken_check()
     if a.playback:
         rc = playback_options_selftest()
         return rc or conv_adv_selftest() or (baseline_check(a.baseline_exe) if a.baseline_exe else 0)
