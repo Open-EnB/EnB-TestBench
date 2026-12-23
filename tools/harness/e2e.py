@@ -4075,7 +4075,9 @@ def server_mismatch(ours, retail):
 def main(argv=None):
     del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
     del READONLY_RESULTS[:]
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    # whole option names only: callers check for some by name (detrun.py refuses --front among the switches it passes
+    # on; argparse would take --fro for it, and the experiment would end in an ordinary RES PASS)
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], allow_abbrev=False)
     ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--instance', default='e2e', help='clientrun.py instance name (default e2e)')
