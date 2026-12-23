@@ -1692,7 +1692,8 @@ readers take `audio.jsonl` (`audiolog.LOG_NAME`) and nothing globs `*.jsonl`. Th
 | real-time guard (`Miles_Realtime`, the naked thunks of `milesimports.py`) | writes the first call of each watched name to `MSS32GUARD_FILE` | nothing written (the thunks still jump to Miles with the caller's registers and flags) |
 | frame `f`, the report to the d3d8 proxy (`Frame_Look`, `Line_Start`, `Item_Unlogged`: `D3d8shot_Frame`, `D3d8shot_Audio_Item`) | looked up in `d3d8.dll` | never looked up: no `f` on any line, header `frames` 0, no item reported |
 | early window and dialog hooks (`Early_Dialogs`, `D3D8SHOT_DESKTOP=off`: the exe's `DialogBoxParamA` / `MessageBoxA` answered IDOK, windows shown without activation and moved off-screen, `SetFocus` given back) | patches the exe's imports | not installed |
-| the last error (`GetLastError`) after a logged call | the log file's own calls may leave theirs | the real call's (or the client's) is put back at the end of each logged event |
+| the last error (`GetLastError`) after a logged call | the log file's own calls (and the position queries) may leave theirs | the client's is put back after each position query and at the end of each logged event, so the client reads what the real call leaves |
+| the position queries with logging off or still undecided (`Pos_Read`) | made | logging is decided first (no `MSS32OBSERVER_FILE`: off) and with it off Miles is not queried |
 | the log file name | `MSS32LOG_FILE` | `MSS32OBSERVER_FILE` (none set: nothing is logged) |
 
 What stays: the real DLL is loaded as `mss32r.dll`; the log is written under the proxy's lock with one `WriteFile` per
@@ -1720,12 +1721,18 @@ needs a built proxy (`audiolog.py build`; the proxy is the same DLL). The run is
 not pass the switch on.
 
 `audiolog.py observer NATIVE OBSERVER [--examples N] [--float-tol X]` lines up the events both logs have, in order (by event
-and handle; where they part it looks 64 events ahead for the way back), and per event kind counts: **equal**, **-0 against
-0** (the VC6 proxy prints -0.0 as 0, the native client prints -0: its own count, in neither "equal" nor "differ"),
-**different** field values (first examples shown) and **only in one** log (an event, or a whole kind). It lists what it did
-not compare: frames, `i` / `t` / `tick`, and positions and lengths (`pos`, `len`, `pos_ms`, `len_ms`: the native log holds a
-model's, Miles holds real ones). Exit 0 SAME or SAME EXCEPT -0, 1 DIFFERENT, 2 NOT COMPARABLE (an observer log without the
-passive header, or the two swapped) or NOTHING COMPARED (no event lined up: never SAME).
+and handle; where they part it looks `--window` (64) events ahead for the cheapest way back, of two equally cheap ones
+takes the one that lines up more of what follows, and with none near looks at the whole rest, so a longer insertion does not
+put the rest out of step; the window used is printed), and per event kind counts: **equal**, **-0 against 0** (the VC6 proxy
+prints -0.0 as 0, the native client prints -0: its own count, in neither "equal" nor "differ"; only a native -0 against an
+observer 0 in a float field of `position`, `orientation`, `velocity`, `distances`, `cone` or `effects`: the reverse, or any
+other field, is a difference), **different** field values (first examples shown; a JSON boolean is not 0 or 1) and **only in
+one** log (an event, or a whole kind). It lists what it did not compare: frames, `i` / `t` / `tick`, and the *values* of
+positions and lengths (`pos`, `len`, `pos_ms`, `len_ms`: the native log holds a model's, Miles holds real ones; a paired
+event that has such a field in one log only is a difference). Exit 0 SAME or SAME EXCEPT -0, 1 DIFFERENT, 2 NOT COMPARABLE
+(an observer log without the passive header, the two swapped, or an unreadable line, a native log without its header line,
+an object without `ev`: named by line, the table still printed) or NOTHING COMPARED (no event lined up: never SAME).
+detrun refuses `--audio-observer` and every abbreviation of it.
 
 ## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
 

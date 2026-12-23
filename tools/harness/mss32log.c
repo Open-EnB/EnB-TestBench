@@ -1587,7 +1587,7 @@ static void Virt_Transition(Handle *h, unsigned __int64 now_u, int mode, long *o
    When VirtualAudio is on, reads and snapshots virtual playback state; otherwise queries the real DLL. */
 typedef struct { int kind; long cur, total; } Pos;
 
-static void Pos_Read(Pos *p, int kind, H s, void *c, int mode)
+static void Pos_Read_Do(Pos *p, int kind, H s, void *c, int mode)
 {
     p->kind = 0;
     p->cur = p->total = -1;
@@ -1625,6 +1625,27 @@ static void Pos_Read(Pos *p, int kind, H s, void *c, int mode)
         p->cur = (long)((T_l_h)R(AIL_3D_sample_offset))(s);
         p->total = (long)((T_l_h)R(AIL_3D_sample_length))(s);
     }
+}
+
+/* Passive: the queries are made with the client's last error saved and put back (what the client reads after the call
+   is what the real call leaves), and none is made when logging is off: with it still undecided (Enabled -1) it is
+   decided first, as the first event would (no MSS32OBSERVER_FILE: off, nothing of Miles is queried). */
+static void Pos_Read(Pos *p, int kind, H s, void *c, int mode)
+{
+    DWORD err;
+    if (!Passive) {
+        Pos_Read_Do(p, kind, s, c, mode);
+        return;
+    }
+    err = GetLastError();
+    if (s && From_Exe(c) && Enabled < 0) {
+        EnterCriticalSection(&Lock);
+        if (Enabled < 0)
+            Open_Log();
+        LeaveCriticalSection(&Lock);
+    }
+    Pos_Read_Do(p, kind, s, c, mode);
+    SetLastError(err);
 }
 
 static void Kv_Pos(const Pos *p)
