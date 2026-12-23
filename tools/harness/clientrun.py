@@ -691,17 +691,27 @@ class Inst:
                 env.setdefault('D3D8SHOT_DESKTOP', 'off')
         return None
 
-    def use_audio_log(self, env, log):
+    def use_audio_log(self, env, log, passive=False):
         """The mss32log proxy (test-plan C2, tools/harness/mss32log.c, built by audiolog.py build): the source's
         Mss32.dll copied beside the exe as mss32r.dll, the proxy over Mss32.dll, MSS32LOG_FILE=log (log None: the
         proxy without its log, which still counts the audio items for the state log, contract C-STA-1). An instance
-        only (never the shared release folder); unuse_audio_log puts the real DLL back."""
+        only (never the shared release folder); unuse_audio_log puts the real DLL back.
+
+        passive (e2e --audio-observer, an experiment, native binding only): MSS32LOG_PASSIVE=1 and the log in
+        MSS32OBSERVER_FILE; MSS32LOG_FILE is left as it is, the native client's own audio log. Without passive both
+        passive variables are removed from env, so one a person left set cannot turn an ordinary run passive."""
         if not self.name:
             raise SystemExit('the audio log needs --instance (it replaces the instance\'s Mss32.dll)')
         if not os.path.exists(AUDIO_PROXY):
             raise SystemExit(f'{AUDIO_PROXY} missing: python tools/harness/audiolog.py build')
         shutil.copyfile(os.path.join(self.source, 'Mss32.dll'), os.path.join(self.dir, 'mss32r.dll'))
         shutil.copyfile(AUDIO_PROXY, os.path.join(self.dir, 'Mss32.dll'))
+        if passive:
+            env['MSS32LOG_PASSIVE'] = '1'
+            env['MSS32OBSERVER_FILE'] = log
+            return
+        env.pop('MSS32LOG_PASSIVE', None)
+        env.pop('MSS32OBSERVER_FILE', None)
         if log:
             env['MSS32LOG_FILE'] = log
         else:

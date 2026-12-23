@@ -423,6 +423,13 @@ def run_all(jobs, parallel, run_fn):
     return results
 
 
+def is_audio_observer_arg(arg):
+    """Whether e2e.py would read ARG as --audio-observer: the option itself or any abbreviation of it argparse takes
+    (--audio-obs, --audio-o, --audio-, with or without =VALUE). --audio is e2e's own exact option: not this."""
+    core = arg.split('=', 1)[0]
+    return core.startswith('--audio-') and '--audio-observer'.startswith(core)
+
+
 def parse_args(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     if '--' in raw:
@@ -485,6 +492,9 @@ def parse_args(argv=None):
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
     if any(a == '--front' or a.startswith('--front=') for a in args.extra_e2e):
         ap.error('--front is detrun\'s own switch, with --experiment (not passed through to e2e)')
+    if any(is_audio_observer_arg(a) for a in args.extra_e2e):
+        ap.error('--audio-observer is an experiment of e2e.py alone (a detrun batch is compared and stored): '
+                 'run e2e.py --binding native --audio-observer')
     if args.front and not args.experiment:
         ap.error('--front puts antprox in front of the test server: an experiment, never a gate run; add --experiment')
     if args.experiment and not args.front:
