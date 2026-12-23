@@ -83,10 +83,10 @@ def mp3_info(data, start=0, end=None):
     header_frame = False
     if tag in (b'Xing', b'Info'):
         info['xing'], header_frame = tag.decode(), True
-        flags = struct.unpack_from('>I', data, at + 8 + side)[0]
+        flags = struct.unpack_from('>I', data, at + 8 + side)[0] if at + 12 + side <= end else 0
         o = at + 12 + side + (4 if flags & 1 else 0) + (4 if flags & 2 else 0) + (100 if flags & 4 else 0) \
             + (4 if flags & 8 else 0)
-        if flags & 1:
+        if flags & 1 and at + 16 + side <= end:
             info['xing_frames'] = struct.unpack_from('>I', data, at + 12 + side)[0]
         if data[o:o + 4] in (b'LAME', b'Lavf', b'Lavc'):
             info['lame'] = data[o:o + 9].decode('latin1').rstrip('\0 ')
@@ -95,7 +95,7 @@ def mp3_info(data, start=0, end=None):
                 info['delay'], info['padding'] = d[0] << 4 | d[1] >> 4, (d[1] & 15) << 8 | d[2]
     elif data[at + 36:at + 40] == b'VBRI':
         info['xing'], header_frame = 'VBRI', True
-    frames, nbytes, rates, k = 0, 0, set(), at
+    frames, nbytes, kbit_sum, rates, k = 0, 0, 0, set(), at
     if header_frame:
         k += first[0]
     while k < end:
@@ -105,8 +105,9 @@ def mp3_info(data, start=0, end=None):
         frames += 1
         nbytes += f[0]
         rates.add(f[2])
+        kbit_sum += f[2]
         k += f[0]
-    info.update(frames=frames, frame_bytes=nbytes, tail=end - k, bitrates=sorted(rates),
+    info.update(frames=frames, frame_bytes=nbytes, kbit_sum=kbit_sum, tail=end - k, bitrates=sorted(rates),
                 first_bitrate=first[2], samples_per_frame=samples, vbr=len(rates) > 1)
     return info
 
@@ -193,22 +194,38 @@ def corpus(data_dir):
                     yield name, fh.read(size), os.path.relpath(p, data_dir)
 
 
+def half_up(num, den):
+    return (2 * num + den) // (2 * den)
+
+
+def half_even(num, den):
+    q, r = divmod(num, den)
+    return q + (2 * r > den or (2 * r == den and q % 2 == 1))
+
+
+ROUNDINGS = (('round', half_up), ('round-even', half_even))      # exact halves up, or to even
+
+
 def formulas(row):
     """{formula name: ms} candidates for one sound, from its header facts only."""
     out = {}
     w, m = row.get('wav'), row.get('mp3')
     if w and w['tag'] in (1, 3):
         unit = w['rate'] * w['channels'] * (w['bits'] // 8)
-        out['wav: data*1000//(rate*ch*bytes)'] = w['data_present'] * 1000 // unit
-        out['wav: round(data*1000/(rate*ch*bytes))'] = (w['data_present'] * 1000 + unit // 2) // unit
-        out['wav: (data//align)*1000//rate'] = (w['data_present'] // w['block_align']) * 1000 // w['rate']
+        if unit:                        # a header with a zero rate, channel count or sample size fits no formula
+            out['wav: data*1000//(rate*ch*bytes)'] = w['data_present'] * 1000 // unit
+            for word, rounded in ROUNDINGS:
+                out[f'wav: {word}(data*1000/(rate*ch*bytes))'] = rounded(w['data_present'] * 1000, unit)
+        if w['block_align'] and w['rate']:
+            out['wav: (data//align)*1000//rate'] = (w['data_present'] // w['block_align']) * 1000 // w['rate']
     if m:
         br, size = m['first_bitrate'], row['size']
         out['mp3: size*8//first_kbit'] = size * 8 // br
-        out['mp3: round(size*8/first_kbit)'] = (size * 16 + br) // (2 * br)
-        out['mp3: round((size-id3v2)*8/first_kbit)'] = ((size - m['id3v2']) * 16 + br) // (2 * br)
-        out['mp3: round(size*8/mean_kbit)'] = ((size * 16 * len(m['bitrates'])) + sum(m['bitrates'])) \
-            // (2 * sum(m['bitrates']))
+        for word, rounded in ROUNDINGS:
+            out[f'mp3: {word}(size*8/first_kbit)'] = rounded(size * 8, br)
+            out[f'mp3: {word}((size-id3v2)*8/first_kbit)'] = rounded((size - m['id3v2']) * 8, br)
+            if m['frames']:             # the mean over the frames: a bitrate counts as often as its frames
+                out[f'mp3: {word}(size*8/mean_kbit)'] = rounded(size * 8 * m['frames'], m['kbit_sum'])
         out['mp3: (size-id3v2)*8//first_kbit'] = (size - m['id3v2']) * 8 // br
         out['mp3: (size-first_frame-id3v1)*8//first_kbit'] = (size - m['first_frame'] - m['id3v1']) * 8 // br
         out['mp3: frame_bytes*8//first_kbit'] = m['frame_bytes'] * 8 // br
@@ -257,8 +274,8 @@ def main(argv=None):
     mss = os.path.abspath(a.mss or os.path.join(machine.get('retail_install'), 'release', 'mss32.dll'))
     out_dir = os.path.abspath(a.out)
     files = os.path.join(out_dir, 'files')
+    os.makedirs(out_dir, exist_ok=True)
     shutil.rmtree(files, ignore_errors=True)
-    os.makedirs(files)
 
     names_by_category, meta, total, other = {c: [] for c in CATEGORIES}, {}, 0, 0
     for name, data, source in corpus(data_dir):
@@ -271,6 +288,17 @@ def main(argv=None):
     picks = pick(names_by_category, a.per_category)
     wanted = sorted({n for ns in picks.values() for n in ns}, key=str.lower)
 
+    exe = build_helper(out_dir)         # before any game file is copied out
+    try:
+        rows = measure(data_dir, wanted, meta, picks, files, exe, mss, out_dir)
+    finally:
+        shutil.rmtree(files, ignore_errors=True)        # copies of game files: never kept
+    return report(rows, data_dir, mss, out_dir, total, other, names_by_category, picks, a.per_category)
+
+
+def measure(data_dir, wanted, meta, picks, files, exe, mss, out_dir):
+    """Copy the picked sounds to FILES, run the helper over them; the table's rows."""
+    os.makedirs(files, exist_ok=True)
     rows = []
     for name, data, source in corpus(data_dir):
         if name not in wanted:
@@ -282,15 +310,11 @@ def main(argv=None):
                           'source': source, 'categories': [c for c in CATEGORIES if name in picks[c]]}, **info))
     rows.sort(key=lambda r: r['stream_key'].lower())
 
-    exe = build_helper(out_dir)
     listing, result = os.path.join(out_dir, 'list.tsv'), os.path.join(out_dir, 'result.tsv')
     with open(listing, 'w', encoding='mbcs') as f:
         for i, r in enumerate(rows):
             f.write(f'{i}\t{r["stream_key"]}\t{os.path.join(files, r["stream_key"])}\n')
-    try:
-        p = subprocess.run([exe, mss, listing, result], capture_output=True, text=True, timeout=600)
-    finally:
-        shutil.rmtree(files, ignore_errors=True)        # copies of game files: not kept
+    p = subprocess.run([exe, mss, listing, result], capture_output=True, text=True, timeout=600)
     if p.returncode:
         raise SystemExit(f'mileslen: the helper failed (exit {p.returncode}): {p.stderr.strip()[-600:]}')
     got = {}
@@ -302,12 +326,17 @@ def main(argv=None):
         raise SystemExit(f'mileslen: {len(got)} of {len(rows)} sounds measured')
     for i, r in enumerate(rows):
         r['sample'], r['stream'] = got[i]
+    return rows
+
+
+def report(rows, data_dir, mss, out_dir, total, other, names_by_category, picks, per_category):
+    """Write OUT/mileslen.json and print the summary."""
 
     with open(mss, 'rb') as f:
         mss_sha = hashlib.sha256(f.read()).hexdigest()
     doc = {'mss32_sha256': mss_sha, 'data': data_dir, 'sounds_in_data': total, 'unclassified': other,
            'categories': {c: {'in_data': len(names_by_category[c]), 'picked': len(picks[c])} for c in CATEGORIES},
-           'per_category': a.per_category, 'sounds': rows}
+           'per_category': per_category, 'sounds': rows}
     table = os.path.join(out_dir, 'mileslen.json')
     with open(table, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(doc, f, indent=1)

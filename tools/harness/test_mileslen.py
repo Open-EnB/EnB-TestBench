@@ -3,7 +3,9 @@ synthetic sounds (no game data, no Miles)."""
 import os
 import struct
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mileslen  # noqa: E402
@@ -55,6 +57,14 @@ class Classify(unittest.TestCase):
         self.assertIn('mp3-vbr', cats)
         self.assertEqual((info['mp3']['xing'], info['mp3']['xing_frames'], info['mp3']['frames']), ('Xing', 4, 4))
 
+    def test_a_xing_tag_cut_by_the_end_of_the_file(self):
+        for keep in (25, 27, 29, 31):                   # inside the flags, and inside the frame count
+            head = bytearray(frame())
+            head[21:25] = b'Xing'
+            head[25:29] = struct.pack('>I', 1)
+            info = mileslen.mp3_info(bytes(head[:keep]))
+            self.assertEqual(info and info.get('xing_frames'), None, keep)
+
     def test_wav_kinds(self):
         self.assertEqual(mileslen.classify('a.wav', wav())[0], ['wav-pcm16'])
         self.assertEqual(mileslen.classify('a.wav', wav(bits=8))[0], ['wav-pcm8'])
@@ -72,14 +82,68 @@ class Pick(unittest.TestCase):
         self.assertEqual(len(a), 4)
 
 
+class NoCopiesLeft(unittest.TestCase):
+    def test_a_failure_after_the_copy_removes_the_game_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data, out = os.path.join(tmp, 'data'), os.path.join(tmp, 'out')
+            os.makedirs(data)
+            with open(os.path.join(data, 'a.wav'), 'wb') as f:
+                f.write(wav())
+            seen = []
+
+            def boom(*args, **kwargs):
+                seen.append(os.listdir(os.path.join(out, 'files')))
+                raise OSError('the helper would not start')
+            with mock.patch.object(mileslen, 'build_helper', return_value='helper.exe'), \
+                 mock.patch.object(mileslen.subprocess, 'run', side_effect=boom), \
+                 self.assertRaises(OSError):
+                mileslen.main(['--data', data, '--out', out, '--mss', 'none.dll'])
+            self.assertEqual(seen, [['a.wav']])
+            self.assertFalse(os.path.exists(os.path.join(out, 'files')))
+
+    def test_the_helper_is_built_before_any_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, 'out')
+
+            def fail(out_dir):
+                self.assertFalse(os.path.exists(os.path.join(out_dir, 'files')))
+                raise SystemExit('no compiler')
+            with mock.patch.object(mileslen, 'build_helper', side_effect=fail), self.assertRaises(SystemExit):
+                mileslen.main(['--data', tmp, '--out', out, '--mss', 'none.dll'])
+            self.assertFalse(os.path.exists(os.path.join(out, 'files')))
+
+
 class Formulas(unittest.TestCase):
     def test_mp3_rounds_the_whole_file_at_the_first_bitrate(self):
         row = {'size': 92476, 'mp3': {'first_bitrate': 64, 'bitrates': [64], 'id3v2': 1024, 'id3v1': 128,
-                                      'first_frame': 1024, 'frame_bytes': 91324, 'frames': 437,
+                                      'first_frame': 1024, 'frame_bytes': 91324, 'frames': 437, 'kbit_sum': 437 * 64,
                                       'samples_per_frame': 1152, 'rate': 44100}}
         got = mileslen.formulas(row)
         self.assertEqual(got['mp3: round(size*8/first_kbit)'], 11560)      # 11559.5
         self.assertEqual(got['mp3: size*8//first_kbit'], 11559)
+
+    def test_halves_to_even_beside_half_up(self):
+        row = {'size': 85, 'mp3': {'first_bitrate': 16, 'id3v2': 0, 'id3v1': 0, 'first_frame': 0,
+                                   'frame_bytes': 85, 'frames': 0, 'kbit_sum': 0, 'samples_per_frame': 576,
+                                   'rate': 11025}}                                        # 85 * 8 / 16 = 42.5
+        got = mileslen.formulas(row)
+        self.assertEqual((got['mp3: round(size*8/first_kbit)'], got['mp3: round-even(size*8/first_kbit)']), (43, 42))
+        self.assertEqual((mileslen.half_even(87 * 8, 16), mileslen.half_even(7, 3), mileslen.half_even(8, 3)),
+                         (44, 2, 3))
+        self.assertNotIn('mp3: round(size*8/mean_kbit)', got)            # no frame: no mean
+
+    def test_the_mean_bitrate_counts_each_frame(self):
+        data = frame(2, 64) * 9 + frame(2, 16) * 1
+        m = mileslen.classify('a.mp3', data)[1]['mp3']
+        self.assertEqual((m['frames'], m['kbit_sum']), (10, 9 * 64 + 16))
+        got = mileslen.formulas({'size': len(data), 'mp3': m})
+        self.assertEqual(got['mp3: round(size*8/mean_kbit)'], mileslen.half_up(len(data) * 8 * 10, 592))
+        self.assertNotEqual(got['mp3: round(size*8/mean_kbit)'], mileslen.half_up(len(data) * 8, 40))
+
+    def test_malformed_wav_headers_divide_by_nothing(self):
+        for bad in ({'rate': 0}, {'ch': 0}, {'bits': 0}, {'bits': 4}):
+            info = mileslen.classify('a.wav', wav(**bad))[1]
+            mileslen.formulas(dict(info, size=100))
 
     def test_score_leaves_out_what_miles_refused(self):
         row = {'size': 8, 'wav': {'tag': 1, 'bits': 16, 'channels': 1, 'rate': 1000, 'data_present': 2000,
