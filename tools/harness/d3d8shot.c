@@ -933,7 +933,9 @@ static void Log_Lights(void *dev, int draw)
 **   render_states, stage_states: the names of the values in each draw's rs and ts[stage] (stages 0 and 1);
 **   textures: each texture drawn in the frame, in first-draw order: id, type (3 texture, 4 volume, 5 cube),
 **     w, h, format, levels, usage, pool and hash (FNV-1a 64 of level 0's rows read now, the X bits of X8R8G8B8,
-**     X1R5G5B5 and X4R4G4B4 masked; null when the format or the surface can't be read);
+**     X1R5G5B5 and X4R4G4B4 masked; null when the format or the surface can't be read) and, for an uncompressed
+**       format that is not palettized, rgba8 (FNV-1a 64 of the same level converted to RGBA8, d3d8shot_rgba8.h;
+**       contract section 13.3; a log written before it lacks the key, and the exact comparison does not read it);
 **   views, projections: the distinct view and projection matrices of the frame (16 floats, D3D's rows);
 **   sets: each SetTransform(VIEW / PROJECTION) of the frame in order: {draw: the draws before it, view|proj: index};
 **   draws: i, call (DIP DrawIndexedPrimitive, DP DrawPrimitive, DPUP, DIPUP), prim (D3DPRIMITIVETYPE), prims,
@@ -951,8 +953,8 @@ typedef struct { char *Text; int Len, Cap; } Buf;
 typedef struct {
 	void *Tex;
 	UINT Type, Width, Height, Format, Levels, Usage, Pool;
-	int Hashed;
-	unsigned __int64 Hash;
+	int Hashed, HashedRgba8;
+	unsigned __int64 Hash, Rgba8;
 } LogTex;
 static Buf				LogDraws, LogSets;
 static int				LogDrawCount, LogCalls[4], LogLost;
@@ -1050,12 +1052,15 @@ static void Log_Set(DWORD state, const float *m)
 		state == 2 ? "view" : "proj", k);
 }
 
-/* level 0's bytes as the program sees them: FNV-1a 64 over the rows (pitch padding left out) */
-static int Hash_Texture(void *dev, void *tex, const SurfaceDesc *d, unsigned __int64 *hash)
+#include "d3d8shot_rgba8.h"
+
+/* level 0's bytes as the program sees them: FNV-1a 64 over the rows (pitch padding left out). rgba8, when not NULL
+   and Rgba8_Bpp knows the format, gets the same level's FNV-1a 64 as RGBA8 (d3d8shot_rgba8.h) */
+static int Hash_Texture(void *dev, void *tex, const SurfaceDesc *d, unsigned __int64 *hash, unsigned __int64 *rgba8)
 {
 	void *copy = NULL;
 	LockedRect lr;
-	unsigned __int64 h = 0xcbf29ce484222325ui64;
+	unsigned __int64 h = 0xcbf29ce484222325ui64, c8 = 0xcbf29ce484222325ui64;
 	UINT bpp = 0, block = 0, row, rows, x, y, mask = 0;
 	switch (d->Format) {
 	case 21: bpp = 4; break;
@@ -1091,6 +1096,7 @@ static int Hash_Texture(void *dev, void *tex, const SurfaceDesc *d, unsigned __i
 			h ^= c;
 			h *= 0x100000001b3ui64;
 		}
+		if (rgba8 && Rgba8_Bpp(d->Format)) c8 = Rgba8_Fnv(c8, d->Format, p, d->Width);
 	}
 	if (copy) {
 		((UnlockRectType)VT(copy, SLOT_UNLOCKRECT))(copy);
@@ -1099,6 +1105,7 @@ static int Hash_Texture(void *dev, void *tex, const SurfaceDesc *d, unsigned __i
 		((TexUnlockRectType)VT(tex, SLOT_TEX_UNLOCKRECT))(tex, 0);
 	}
 	*hash = h;
+	if (rgba8) *rgba8 = c8;
 	return 1;
 }
 
@@ -1118,7 +1125,8 @@ static int Log_Texture(void *dev, void *tex)
 		memset(&d, 0, sizeof(d));
 		if (SUCCEEDED(((GetLevelDescType)VT(tex, SLOT_TEX_GETLEVELDESC))(tex, 0, &d))) {
 			t->Width = d.Width; t->Height = d.Height; t->Format = d.Format; t->Usage = d.Usage; t->Pool = d.Pool;
-			t->Hashed = Hash_Texture(dev, tex, &d, &t->Hash);
+			t->Hashed = Hash_Texture(dev, tex, &d, &t->Hash, &t->Rgba8);
+			t->HashedRgba8 = t->Hashed && Rgba8_Bpp(d.Format);
 		}
 		t->Levels = ((GetLevelCountType)VT(tex, SLOT_TEX_GETLEVELCOUNT))(tex);
 	}
@@ -1257,8 +1265,10 @@ static void Write_Draw_Log(int frame)
 		LogTex *t = &LogTexs[i];
 		Buf_Add(&b, "%s{\"id\":%d,\"type\":%u,\"w\":%u,\"h\":%u,\"format\":%u,\"levels\":%u,\"usage\":%lu,\"pool\":%u,\"hash\":",
 			i ? ",\n" : "", i, t->Type, t->Width, t->Height, t->Format, t->Levels, t->Usage, t->Pool);
-		if (t->Hashed) Buf_Add(&b, "\"%016I64x\"}", t->Hash);
-		else Buf_Add(&b, "null}");
+		if (t->Hashed) Buf_Add(&b, "\"%016I64x\"", t->Hash);
+		else Buf_Add(&b, "null");
+		if (t->HashedRgba8) Buf_Add(&b, ",\"rgba8\":\"%016I64x\"", t->Rgba8);	/* added after format 2's fields */
+		Buf_Add(&b, "}");
 	}
 	Buf_Add(&b, "],\n\"views\":[\n");
 	for (i = 0; i < LogViewCount; i++) { if (i) Buf_Add(&b, ",\n"); Buf_Floats(&b, LogViews[i], 16); }
@@ -1450,7 +1460,7 @@ static int Trace_Texture(void *dev, void *tex)
 	memset(&d, 0, sizeof(d));
 	if (((GetTypeType)VT(tex, SLOT_BUF_GETTYPE))(tex) == 3 /* D3DRTYPE_TEXTURE */
 		&& SUCCEEDED(((GetLevelDescType)VT(tex, SLOT_TEX_GETLEVELDESC))(tex, 0, &d))) {
-		hashed = Hash_Texture(dev, tex, &d, &hash);
+		hashed = Hash_Texture(dev, tex, &d, &hash, NULL);
 		levels = ((GetLevelCountType)VT(tex, SLOT_TEX_GETLEVELCOUNT))(tex);
 	}
 	e->Id = TraceTexCount++;
@@ -2607,6 +2617,9 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 	float out;
 	double d;
 	volatile float diff;		/* stored: the difference rounded once to binary32 */
+	DWORD bits;					/* diff's bits, read back as an integer: VC6 /O2 stores a volatile float and goes on
+								   with the x87 register's unrounded value (1 ulp off about once in 4,500 moving
+								   components, 2026-12-22, statelog.py vel); an integer load has to see memory */
 	volatile double q;			/* stored: the quotient at 53 bits, then rounded once to binary32 below */
 	for (k = 0; k < 3; k++) {
 		vel[k] = 0;
@@ -2625,7 +2638,8 @@ static void State_Vel(const DWORD *pos, unsigned long ms, DWORD *vel)
 		d = (double)(int)dt;		/* exact: dt < 2^24 */
 		for (k = 0; k < 3; k++) {
 			diff = *(const float *)&pos[k] - *(const float *)&StateVelPos[k];
-			q = (double)diff / d;
+			bits = *(volatile DWORD *)&diff;
+			q = (double)*(volatile float *)&bits / d;
 			out = (float)q;
 			vel[k] = *(DWORD *)&out;
 			/* not finite, or exponent bits 0 (+-0, subnormal: magnitude below 2^-126): 0 */

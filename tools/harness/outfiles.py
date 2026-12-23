@@ -27,6 +27,8 @@ reason, and a SAME over nothing is never given (NOTHING COMPARED, NOT COMPARABLE
     release\\client.exe, client.map, d3d8.dll, stubs.log, d3d8shot.log, stderr.txt, Mss32.dll, mss32r.dll, the exe
                                    DLL overlay (the instance's .exe_dlls.json, read here): harness files
                                    (clientrun.Inst: prepare, use_proxy, use_audio_log)
+    release\\binkw32.dll, binkw32real\\binkw32.dll   of a --movie run only: the movie proxy and the game's DLL moved
+                                   beside it (use_movie_log)
     Data\\client\\ini\\auth.ini       antprox rewrites its server URLs at every start (baseline.ini_settings)
     .user_roots.json, .exe_dlls.json  in the instance's base: harness state (clientrun.Inst._managed)
     settings\\enb.lock              under ENB_USER_ROOT only: the client's lock file (C-PRC-5), kept on disk on every
@@ -107,6 +109,11 @@ INSTANCE_EXCLUDE = {
     'data/client/ini/auth.ini': 'harness: antprox rewrites its server URLs at every start',
     EXE_DLLS_FILE: "harness state in the instance's base: the exe DLL overlay's record",
     USER_ROOTS_FILE: "harness state in the instance's base: the user roots of its last launch",
+}
+# a --movie run's two (use_movie_log): excluded for such a run only
+MOVIE_EXCLUDE = {
+    'release/binkw32.dll': 'harness: the movie proxy over binkw32.dll (use_movie_log; put back at close)',
+    'release/binkw32real/binkw32.dll': 'harness: the real binkw32.dll beside the movie proxy (use_movie_log)',
 }
 EXE_DLL_REASON = 'harness: the exe DLL overlay (laid from beside the exe, lifted by the next prepare)'
 LOCK_REL = 'settings/enb.lock'      # in ENB_USER_ROOT: the Settings base's lock file (C-PRC-5)
@@ -339,16 +346,18 @@ def _overlay_dlls(base):
         return []
 
 
-def instance_exclude(base):
+def instance_exclude(base, movie=False):
     """INSTANCE_EXCLUDE for the instance at base: with release\\authlogin.log (C-PRC-8) when the instance's copy holds
     release\\authlogin.dll, without it when it does not."""
     got = dict(INSTANCE_EXCLUDE)
     if os.path.isfile(os.path.join(base, *AUTHLOGIN_DLL.split('/'))):
         got[AUTHLOGIN_LOG] = AUTHLOGIN_REASON
+    if movie:
+        got.update(MOVIE_EXCLUDE)
     return got
 
 
-def collect_instance(base, exe_dlls=(), manifest=None):
+def collect_instance(base, exe_dlls=(), manifest=None, movie=False):
     """(files, excluded, deleted, notes, read) of an instance: its own files against its pristine snapshot
     (base\\.pristine\\manifest.json, or manifest: that file's {'files': {lower rel: {'rel', 'size', 'sha256'}}}).
     read: False when there was no snapshot to read against (nothing listed then)."""
@@ -360,7 +369,7 @@ def collect_instance(base, exe_dlls=(), manifest=None):
             manifest = json.load(f)
     pristine = manifest['files']
     dlls = {f'release/{d.lower()}' for d in list(exe_dlls) + _overlay_dlls(base)}
-    exclude = instance_exclude(base)
+    exclude = instance_exclude(base, movie)
     files, excluded, seen = [], [], set()
     for rel, full in _walk(base, skip_top=('.pristine', '.pristine.tmp')):
         k = rel.lower()
@@ -392,7 +401,8 @@ def collect_instance(base, exe_dlls=(), manifest=None):
     return files, excluded, deleted, [], True
 
 
-def collect(user_root=None, temp_root=None, instance_base=None, exe_dlls=(), no_restore=False, det=None):
+def collect(user_root=None, temp_root=None, instance_base=None, exe_dlls=(), no_restore=False, det=None,
+            movie=False):
     """A run's output files: {'schema', 'mode', 'roots' (booleans), 'det', 'instance_read', 'files', 'excluded',
     'deleted', 'notes'}; each file {'root', 'rel', 'size', 'sha256', 'path', 'logical', 'note', 'status',
     ['pristine_size']}. det: whether the run was --det (None: not known). No host path goes into a note."""
@@ -405,7 +415,7 @@ def collect(user_root=None, temp_root=None, instance_base=None, exe_dlls=(), no_
         got['files'] += f
         got['excluded'] += e
     if instance_base:
-        f, e, d, n, read = collect_instance(instance_base, exe_dlls)
+        f, e, d, n, read = collect_instance(instance_base, exe_dlls, movie=movie)
         if per_user:            # every instance file not excluded is a leak (C-PRC-8)
             for r in f:
                 r['note'] = LEAK_NOTE + (f' ({r["note"]})' if r.get('note') else '')

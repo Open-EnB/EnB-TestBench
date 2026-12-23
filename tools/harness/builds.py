@@ -96,6 +96,13 @@ def mss32log():
     return copied_build(clientrun.AUDIO_PROXY, [audiolog.SRC])
 
 
+def binkw32log():
+    """The movie proxy (test-plan C16): only a --movie run uses it, so only such a run asks (all_builds)."""
+    import clientrun
+    import movielog
+    return copied_build(clientrun.MOVIE_PROXY, [movielog.SRC])
+
+
 def testserver_sources():
     """{'sources_sha256', 'enb_next'}: the test server's own sources and the EnB-Next submodule's commit."""
     pairs = [('CMakeLists.txt', os.path.join(TESTSERVER, 'CMakeLists.txt'))]
@@ -143,8 +150,17 @@ def testserver():
     return out
 
 
-def all_builds():
-    return {'d3d8': d3d8(), 'mss32log': mss32log(), 'testserver': testserver()}
+def all_builds(movie=False):
+    """The builds a run uses; movie: also the movie proxy (a run without it must not ask for one)."""
+    out = {'d3d8': d3d8(), 'mss32log': mss32log(), 'testserver': testserver()}
+    if movie:
+        out['binkw32log'] = binkw32log()
+    return out
+
+
+def movie_built():
+    import clientrun
+    return os.path.isfile(clientrun.MOVIE_PROXY)
 
 
 def stale(builds):
@@ -215,7 +231,8 @@ def contract():
 
 # ---------------------------------------------------------------- held builds (the builds are not reproducible)
 HELD = os.path.join(ROOT, 'tools', 'held')
-HELD_FILES = {'d3d8': 'd3d8.dll', 'mss32log': 'mss32.dll', 'testserver': 'testserver.exe'}
+HELD_FILES = {'d3d8': 'd3d8.dll', 'mss32log': 'mss32.dll', 'testserver': 'testserver.exe',
+              'binkw32log': 'binkw32log.dll'}
 # a builds.py line of a build that was current (a STALE line names the tree's sources, not the build's)
 _LEGACY = re.compile(r'^(d3d8|mss32log|testserver)\s+([0-9a-f]{16})\s+sources ([0-9a-f]{16})\s+current\s*$', re.M)
 _HEX = re.compile(r'^[0-9a-f]{16}(?:[0-9a-f]{48})?$')
@@ -226,10 +243,12 @@ def targets():
     its stamp (testserver_sources()), not copies."""
     import audiolog
     import clientrun
+    import movielog
     import run_reference
     return {'d3d8': (clientrun.PROXY, [os.path.join(HERE, f) for f in run_reference.SOURCES]),
             'mss32log': (clientrun.AUDIO_PROXY, [audiolog.SRC]),
-            'testserver': (testserver_exe(), None)}
+            'testserver': (testserver_exe(), None),
+            'binkw32log': (clientrun.MOVIE_PROXY, [movielog.SRC])}
 
 
 def held_record(folder):
@@ -291,11 +310,15 @@ def hold(name, root=HELD, builds=None, tgts=None, only=None, stamp=None):
     build's record has its sha256, the sources_sha256 (and EnB-Next commit) it was really built from (built_from:
     null when that is unknown, never the tree's for a stale build) and `sources_current`. Refuses an unbuilt build, a
     current test server on a missing or dirty EnB-Next, an unknown key or an existing folder. Returns the folder."""
-    builds, tgts = builds or all_builds(), tgts or targets()
+    tgts = tgts or targets()
+    builds = builds or all_builds(movie=movie_built() or 'binkw32log' in (only or ()))
     folder = os.path.join(root, name)
     if os.path.exists(folder):
         raise SystemExit(f'builds hold: {folder} exists')
-    keys = sorted(only) if only else list(tgts)
+    # the movie proxy is held with the others when it is built (most trees never build it)
+    keys = sorted(only) if only else [k for k in tgts if k != 'binkw32log' or os.path.isfile(tgts[k][0])]
+    if not only and 'binkw32log' in tgts and 'binkw32log' not in keys:
+        print('builds hold: binkw32log: not built, not held')
     unknown = [k for k in keys if k not in tgts or k not in builds]
     if unknown:
         raise SystemExit(f'builds hold: not a build: {", ".join(unknown)} (one of {", ".join(tgts)})')
@@ -380,6 +403,11 @@ def install_held(folder, only=None, root=HELD, tgts=None, tree=None, stamp=None,
             by_identity[key] = (held, path, sources, rec, got, why)
         else:
             plan.append((key, held, path, sources, None))
+    # the movie proxy is optional: a reference captured without it says nothing about it, and must not stop the others
+    if 'binkw32log' in by_identity and 'binkw32log' not in (only or ()) and reference and manifests is not None \
+            and not any('binkw32log' in rec for _, rec in manifests):
+        del by_identity['binkw32log']
+        notes.append(f'binkw32log: left as it is ({reference} records no movie proxy)')
     if by_identity:
         match = None
         if reference and manifests is not None:
@@ -448,7 +476,7 @@ def main():
                                      manifests=reference_manifests(ref) if ref else None)))
     elif cmd:
         raise SystemExit(f'usage: builds.py [hold NAME [KEYS] | install-held DIR [KEYS] [--reference REF]] (not {cmd[0]})')
-    builds = all_builds()
+    builds = all_builds(movie=movie_built())
     for name, b in builds.items():
         print(f'{name:11} {(b["sha256"] or "-")[:16]}  sources {(b["sources_sha256"] or "-")[:16]}  '
               + ('STALE' if b['stale'] else 'current'))
