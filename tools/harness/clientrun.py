@@ -201,6 +201,8 @@ def antprox_exe():
     return ANTPROX
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
+# the log-only proxy (run_reference.py build-log): a native run's --draw-proxy alone
+DRAW_PROXY = os.path.join(ROOT, 'build', 'd3d8log', 'd3d8.dll')
 AUDIO_PROXY = (os.environ.get('ENB_AUDIO_PROXY')                         # test-plan C2 (audiolog.py build)
                or os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll'))
 MOVIE_PROXY = (os.environ.get('ENB_MOVIE_PROXY')                         # test-plan C16 (movielog.py build)
@@ -690,6 +692,22 @@ class Inst:
                 env['D3D8SHOT_INPUT_TAG'] = '1'
                 env.setdefault('D3D8SHOT_DESKTOP', 'off')
         return None
+
+    def use_draw_proxy(self, env, out):
+        """--draw-proxy (README.md, "The log-only d3d8 proxy"): after use_native, the log-only d3d8 proxy beside the
+        exe as d3d8.dll, with D3D8LOG_DIR=out, where the client's D3D8Log_Frame calls put dev_NAME_<frame>.json.
+        Instance only; refused for retail and client-exact. Returns its path (remove it after the run)."""
+        import userroots
+        if userroots._is_retail_kind(self.window_tag, self.retail) or runs_as_retail(self.src_exe):
+            raise SystemExit('clientrun: the draw proxy is refused for retail / client-exact (native runs only)')
+        if self.dir == RELEASE:
+            raise SystemExit('clientrun: the draw proxy needs an instance (never the shared release folder)')
+        if not os.path.exists(DRAW_PROXY):
+            raise SystemExit(f'{DRAW_PROXY} missing: python tools/harness/run_reference.py build-log')
+        proxy = os.path.join(self.dir, 'd3d8.dll')
+        shutil.copyfile(DRAW_PROXY, proxy)
+        env['D3D8LOG_DIR'] = os.path.abspath(out)
+        return proxy
 
     def use_audio_log(self, env, log, passive=False):
         """The mss32log proxy (test-plan C2, tools/harness/mss32log.c, built by audiolog.py build): the source's
