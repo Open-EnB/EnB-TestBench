@@ -7,6 +7,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -95,6 +96,13 @@ class Check(unittest.TestCase):
                          ('NOT-COMPARABLE', ['no-mss32-import']))
         self.assertEqual(milesimports.check(b'junk')[0], 'NOT-COMPARABLE')
 
+    def test_background_is_answered_from_the_virtual_clock(self):
+        self.assertEqual(milesimports.check(pe({'mss32.dll': CLEAN + ['_AIL_background@0']}))[:2], ('PASS', []))
+        self.assertEqual(milesimports.UNDECIDED, ())
+        self.assertIn('AIL_background', milesimports.VIRTUAL)
+        self.assertIn('AIL_background', audiolog.logged_names())          # written out in mss32log.c, not a thunk
+
+    @mock.patch.object(milesimports, 'UNDECIDED', ('AIL_background',))
     def test_an_undecided_import_is_never_a_pass(self):
         image = pe({'mss32.dll': CLEAN + ['_AIL_background@0']})
         self.assertEqual(milesimports.check(image)[:2], ('NOT-COMPARABLE', ['undecided:AIL_background']))
@@ -153,17 +161,14 @@ class Classified(unittest.TestCase):
             src = f.read()
         block = re.search(r'/\* GENERATED-BEGIN.*?GENERATED-END \*/', src, re.S).group(0)
         thunks = re.findall(r'^D __declspec\(naked\) void __\w+ (\w+)\(', block, re.M)
-        counted = ['AIL_background']        # written out to count its answers (still forwarded): undecided
-        self.assertTrue(set(counted) <= audiolog.logged_names())
         self.assertEqual(len(thunks), len(re.findall(r'__declspec\(naked\)', block)))
         self.assertEqual(len(thunks), len(re.findall(r'^static FARPROC p_', block, re.M)) - len(audiolog.logged_names()))
-        thunks += counted
         skipped = [n for text in milesimports.NOT_WATCHED.values() for n in text.split()]
         classed = list(milesimports.NAMES) + list(milesimports.UNDECIDED) + skipped
         self.assertEqual(sorted(set(thunks) - set(classed)), [], 'forwarded, in no list')
         self.assertEqual(sorted(set(classed) - set(thunks)), [], 'listed, not a forwarded export')
         self.assertEqual(len(classed), len(set(classed)), 'in two lists')
-        self.assertEqual(milesimports.UNDECIDED, ('AIL_background',), 'nothing else may wait undecided')
+        self.assertEqual(milesimports.UNDECIDED, (), 'nothing waits undecided')
 
 
 class Guard(unittest.TestCase):
