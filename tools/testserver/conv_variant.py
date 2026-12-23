@@ -18,6 +18,7 @@ fields, one byte each, so the message keeps its length. Anything unexpected rais
 import configparser
 import hashlib
 import os
+import re
 import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -125,14 +126,25 @@ def lab_fields(payload):
 
 def load(path):
     """{'base': NAME, 'messages': [{'id', 'session', 'ms', 'name', 'opcode', 'sha256', 'visible': {(p, c):
-    (recorded, new)}}]}."""
+    (recorded, new)}}]}. A malformed file is a VariantError. Base is a recording, never a variant (no chains, so no
+    cycle)."""
     ini = configparser.ConfigParser(comment_prefixes=(';', '#'), interpolation=None)
     ini.optionxform = str
-    with open(path, encoding='utf-8') as f:
-        ini.read_file(f)
     messages = []
     try:
+        with open(path, encoding='utf-8') as f:
+            ini.read_file(f)
+        if ini.defaults():
+            raise VariantError(f'{path}: [DEFAULT]: not a section of a variant')
         base = ini.get('Variant', 'Base')
+        unknown = sorted(set(ini.options('Variant')) - {'Base'})
+        if unknown:
+            raise VariantError(f'{path}: [Variant]: unknown key {unknown[0]}')
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', base):
+            raise VariantError(f'{path}: Base={base}: not a recording\'s name')
+        own = os.path.splitext(os.path.basename(path))[0]
+        if base == own or variant_path(base) or os.path.isfile(os.path.join(os.path.dirname(path), base + '.variant')):
+            raise VariantError(f'{path}: Base={base}: a variant is made from a recording, not from a variant')
         for section in ini.sections():
             if section == 'Variant':
                 continue
@@ -143,15 +155,18 @@ def load(path):
                  'name': keys.pop('Name'), 'opcode': int(keys.pop('Opcode'), 16), 'sha256': keys.pop('Sha256').lower(),
                  'visible': {}}
             for key, text in keys.items():
-                head, p, c = key.split('.')
+                # one spelling a category, so that no two keys name the same one
+                which = re.fullmatch(r'Visible\.([01])\.([0-4])', key)
+                if not which:
+                    raise VariantError(f'{path}: [{section}]: unknown key {key}')
                 old, new = (s.strip() for s in text.split('>'))
-                if head != 'Visible' or any(len(s) != 5 or set(s) - {'0', '1'} for s in (old, new)):
+                if any(len(s) != 5 or set(s) - {'0', '1'} for s in (old, new)):
                     raise VariantError(f'{path}: {key}={text}: Visible.P.C=RECORDED > NEW, five 0 / 1 each')
-                m['visible'][int(p), int(c)] = (old, new)
+                m['visible'][int(which[1]), int(which[2])] = (old, new)
             if not m['visible']:
                 raise VariantError(f'{path}: [{section}] changes nothing')
             messages.append(m)
-    except (configparser.Error, KeyError, ValueError) as e:
+    except (configparser.Error, KeyError, ValueError) as e:     # ValueError: a bad encoding too
         raise VariantError(f'{path}: {e!r}') from None
     if not messages:
         raise VariantError(f'{path}: no [Message.ID] section')
@@ -193,6 +208,7 @@ def apply(text, spec, where='conversation'):
             payload = bytes.fromhex(part[4]) if part[4] != '-' else b''
             if hashlib.sha256(payload).hexdigest() == m['sha256']:
                 found[m['id']].append((i, part, payload))
+    changed = {}
     for m in spec['messages']:
         hits = found[m['id']]
         label = f'{where}: [Message.{m["id"]}] ({m["session"]} {m["ms"]} ms {m["name"]})'
@@ -200,14 +216,21 @@ def apply(text, spec, where='conversation'):
             raise VariantError(f'{label}: {len(hits)} messages of the recording match it (wanted 1): '
                                'not the recording this variant was written for')
         i, part, payload = hits[0]
+        if i in changed:        # the second section would be applied to the recorded bytes, over the first's
+            raise VariantError(f'{label}: [Message.{changed[i]}] already changes this message')
+        changed[i] = m['id']
         lines[i] = ' '.join(part[:4] + [patch_payload(payload, m['visible'], label).hex()])
     return '\n'.join(lines)
 
 
 def build(path, base_file, out):
     """out: the variant's conversation, made from base_file (written only when it differs)."""
-    with open(base_file, encoding='ascii', newline='') as f:
-        text = apply(f.read().replace('\r\n', '\n'), load(path), base_file)
+    spec = load(path)
+    try:
+        with open(base_file, encoding='ascii', newline='') as f:
+            text = apply(f.read().replace('\r\n', '\n'), spec, base_file)
+    except ValueError as e:     # not ASCII, or a payload that is not hex
+        raise VariantError(f'{base_file}: {e!r}') from None
     if os.path.isfile(out):
         with open(out, encoding='ascii', newline='') as f:
             if f.read() == text:

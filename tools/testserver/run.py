@@ -49,7 +49,9 @@ def conversation_file(name):
     if variant:
         try:
             base = conv_variant.load(variant)['base']
-            return conv_variant.build(variant, conversation_file(base), os.path.join(VARIANT_DIR, name + '.conv'))
+            base_file = conversation_file(base)
+            with MadeOnce('variant'):       # parallel runs (detrun --parallel) would replace the file at once
+                return conv_variant.build(variant, base_file, os.path.join(VARIANT_DIR, name + '.conv'))
         except conv_variant.VariantError as e:
             raise SystemExit(f'{name}: the variant is refused: {e}') from None
     local = os.path.join(CONV_DIR, name + '.conv')

@@ -9,7 +9,9 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'testserver'))
+sys.path.insert(0, os.path.join(HERE, 'harness'))
 import conv_variant as cv       # noqa: E402
+import e2e                      # noqa: E402
 import run as testserver        # noqa: E402
 
 
@@ -92,9 +94,65 @@ class VariantTest(unittest.TestCase):
                 f.write(conversation(flags_message([1] * 50)))
             with mock.patch.object(testserver, 'CONV_DIR', d), \
                     mock.patch.object(testserver, 'VARIANT_DIR', os.path.join(d, 'variant')):
-                with self.assertRaisesRegex(SystemExit, 'refused'):
+                with mock.patch.object(testserver, 'MadeOnce') as lock, self.assertRaisesRegex(SystemExit, 'refused'):
                     testserver.conversation_file('sb_manufacture_visible')
+                lock.assert_called_once_with('variant')
             self.assertFalse(os.path.exists(os.path.join(d, 'variant')))
+
+    def test_two_sections_of_one_message_are_refused(self):
+        payload = flags_message([1] * 50)
+        spec = spec_for(payload)
+        spec['messages'].append(dict(spec['messages'][0], id='w', visible={(0, 3): ('11111', '00000')}))
+        with self.assertRaisesRegex(cv.VariantError, 'already changes'):
+            cv.apply(conversation(payload), spec)
+
+    def test_malformed_files(self):
+        message = ('[Message.v]\nSession=antprox#1\nMs=20\nName=AUX_DATA\nOpcode=0x001b\nSha256=00\n'
+                   'Visible.0.0=11111 > 00000\n')
+        good = '[Variant]\nBase=plain\n' + message
+        bad = {'no header': 'Base=plain\n', 'no [Variant]': message,
+               'section twice': good + message, 'key twice': good + 'Ms=20\n',
+               'bad encoding': b'\xff\xfe[Variant]\n', 'default': '[DEFAULT]\nX=1\n' + good,
+               'key of [Variant]': good.replace('Base=plain\n', 'Base=plain\nBsae=x\n'),
+               'key of a message': good + 'Lenght=1\n', 'alias': good + 'Visible.00.0=11111 > 11111\n',
+               'no such category': good + 'Visible.0.5=11111 > 00000\n',
+               'itself': good.replace('Base=plain', 'Base=bad'), 'a variant': good.replace('Base=plain', 'Base=other'),
+               'a committed variant': good.replace('Base=plain', 'Base=sb_manufacture_visible'),
+               'a path': good.replace('Base=plain', 'Base=../bad')}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'bad.variant')
+            with open(os.path.join(d, 'other.variant'), 'w') as f:
+                f.write(good.replace('Base=plain', 'Base=bad'))
+            with open(path, 'w') as f:
+                f.write(good)
+            self.assertEqual(cv.load(path)['base'], 'plain')
+            for what, text in bad.items():
+                with self.subTest(what):
+                    with open(path, 'wb') as f:
+                        f.write(text if isinstance(text, bytes) else text.encode())
+                    with self.assertRaises(cv.VariantError):
+                        cv.load(path)
+
+    def test_byte_places_by_hand(self):
+        """The layout written out byte by byte, not by flags_message or the decoder: GameID, size 142, tree; the lab's
+        block (PrimaryCategories), both primaries, then per primary its Categories block and five categories, each
+        with its Subcategories block and five (block, Visible) pairs."""
+        category = '22 f201 4201 4201 4201 4201 4201 '
+        primary = '22 f201 ' + category * 5
+        payload = bytes.fromhex('44332211 8e00 01 02400000 32 ' + primary * 2)
+        places = [19, 21, 23, 25, 27, 32, 34, 36, 38, 40, 45, 47, 49, 51, 53, 58, 60, 62, 64, 66, 71, 73, 75, 77, 79,
+                  87, 89, 91, 93, 95, 100, 102, 104, 106, 108, 113, 115, 117, 119, 121, 126, 128, 130, 132, 134,
+                  139, 141, 143, 145, 147]
+        fields = cv.lab_fields(payload)
+        self.assertEqual([offset for offset, _kind, _bytes in fields.values()], places)
+        out = cv.patch_payload(payload, {(0, 2): ('11111', '10100'), (1, 4): ('11111', '01111')})
+        self.assertEqual([i for i, (a, b) in enumerate(zip(payload, out)) if a != b], [47, 51, 53, 139])
+
+    def test_named_only_is_one_scenario(self):
+        files = [n + '.scn' for n in ('sb_manufacture_visible', 'sb_manufacture_visible_x', 'sb_talk', 'ts_auth_x')]
+        with mock.patch.object(e2e.os, 'listdir', return_value=files):
+            self.assertEqual(sorted(e2e.scenario_names(True)), ['sb_manufacture_visible_x', 'sb_talk'])
+            self.assertEqual(e2e.scenario_names(False), [])
 
     def test_stored_recording(self):
         """The committed variant on the recording itself (the store's file, read-only), when it is here."""
