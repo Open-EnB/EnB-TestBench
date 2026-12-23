@@ -32,7 +32,7 @@ run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scena
 first differences. 'SAME (N declared deviation(s))' (deviations.py) is counted apart from SAME and is no DIFF.
 
 The last line is the RES line (resline.py) and the exit code: 0 everything compared SAME and every run exited 0; 1 a
-DIFF or a run that exited non-zero; 2 nothing compared (one run in the batch: `RES NOT COMPARED 0/0`, never a pass;
+DIFF, a run that exited non-zero or one that made a real-time Miles call (miles-realtime:LABEL); 2 nothing compared (one run in the batch: `RES NOT COMPARED 0/0`, never a pass;
 its folder can still be verified against a stored reference), and also a stale build, refused before any run.
 """
 import argparse
@@ -287,13 +287,14 @@ def run_health(run_dir):
     frame the client had passed (e2e.log 'LATE: frame'), the proxy's holds that ran out (d3d8shot.log 'schedule:
     hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'Present
     failed ... (device lost': the host took the D3D device at a real moment, all clients on the machine at once, and
-    the client reset it at that frame: #36). A run under contention (detrun --parallel) that reaches
+    the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
+    miles_realtime.log, contract C-AUD-6; e2e also fails such a run). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
-     'hold_timeouts', 'device_lost'}"""
+     'hold_timeouts', 'device_lost', 'miles_realtime'}"""
     import json
     h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
-                       'late_steps', 'hold_timeouts', 'device_lost'), 0)
+                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -312,13 +313,41 @@ def run_health(run_dir):
                              ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
                              ('e2e.log', 'late_steps', 'LATE: frame'),
                              ('d3d8shot.log', 'hold_timeouts', 'given up after'),
-                             ('d3d8shot.log', 'device_lost', '(device lost ')):
+                             ('d3d8shot.log', 'device_lost', '(device lost '),
+                             ('miles_realtime.log', 'miles_realtime', ' caller=')):
             try:
                 with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
                     h[key] += sum(1 for line in f if pat in line)
             except OSError:
                 pass
     return h
+
+
+def run_background(run_dir):
+    """AIL_background's counts over a run's sessions (mss32log.c's miles_background.txt): (calls, non-zero answers,
+    the frames of the first ten of those), or None when no session has the file (not measured). A note, never a
+    verdict: not part of run_health."""
+    calls, nonzero, frames, seen = 0, 0, [], False
+    for name in sorted(os.listdir(run_dir)) if os.path.isdir(run_dir) else ():
+        try:
+            with open(os.path.join(run_dir, name, 'miles_background.txt'), encoding='ascii', errors='replace') as f:
+                m = re.match(r'calls=(\d+) nonzero=(\d+) frames=([-\d,]*)$', f.readline().strip())
+        except OSError:
+            continue
+        if not m:
+            continue
+        seen = True
+        calls, nonzero = calls + int(m[1]), nonzero + int(m[2])
+        frames += [int(x) for x in m[3].split(',') if x]
+    return (calls, nonzero, frames[:10]) if seen else None
+
+
+def background_line(label, got):
+    if got is None:
+        return f'detrun: {label}: AIL_background not measured (no miles_background.txt)'
+    calls, nonzero, frames = got
+    return (f'detrun: {label}: AIL_background: {calls} call(s), {nonzero} non-zero'
+            + (f' (first at frames {", ".join(map(str, frames))})' if frames else ''))
 
 
 def health_line(label, h):
@@ -583,6 +612,7 @@ def main(argv=None):
     print(f'detrun: {load.summary_line()}', flush=True)
     for label, _ in runs:
         print(health_line(label, run_health(run_dirs[label])), flush=True)
+        print(background_line(label, run_background(run_dirs[label])), flush=True)
     run_rcs = {label: rc for label, (rc, _) in results.items()}
     print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time, '
           f'{busy_seconds(spans):.1f}s of it with a client of this batch running (the waits for the lock left out; '
@@ -599,28 +629,37 @@ def main(argv=None):
     print(format_table(args.scenarios, retail_labels, ours_labels, pair_results), flush=True)
 
     rows = build_table_rows(args.scenarios, retail_labels, ours_labels, pair_results)
-    rc = batch_rc(rows, run_rcs)
-    leaked = [label for label, _ in runs if any(v for k, v in run_health(run_dirs[label]).items() if k != 'sessions')]
-    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front)), flush=True)
+    health = {label: run_health(run_dirs[label]) for label, _ in runs}
+    guarded = [label for label, h in health.items() if h['miles_realtime']]
+    rc = batch_rc(rows, run_rcs, guarded)
+    leaked = [label for label, h in health.items() if any(v for k, v in h.items() if k != 'sessions')]
+    background = {label: run_background(run_dirs[label]) for label, _ in runs}
+    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
+                      background=[f'{label}:{got[1]}/{got[0]}' for label, got in background.items() if got and got[1]]),
+          flush=True)
     return rc
 
 
-def batch_rc(rows, run_rcs):
-    """The batch's exit code: 1 a DIFF or a run that exited non-zero, else 2 when there was nothing to compare, else 0."""
-    if any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
+def batch_rc(rows, run_rcs, guarded=()):
+    """The batch's exit code: 1 a DIFF, a run that exited non-zero or one in which the Miles guard fired (guarded: its
+    labels), else 2 when there was nothing to compare, else 0."""
+    if guarded or any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
         return 1
     return 0 if rows else 2
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=()):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
     fails = [f'{sc}({pair.replace(" vs ", "~")})' for sc, pair, verdict, _ in rows if not is_same(verdict)]
     fails += [f'exit:{label}' for label, r in run_rcs.items() if r != 0]
+    fails += [f'miles-realtime:{label}' for label in guarded]
     if not rows and not fails:
         fails = [resline.NOTHING_COMPARED]
     notes = [f'leak={",".join(leaked)}'] if leaked else []
+    if background:          # LABEL:non-zero answers/calls of AIL_background, for the runs that had one
+        notes.append(f'background={",".join(background)}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 

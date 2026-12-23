@@ -111,8 +111,25 @@ def c_form(name):
     raise ValueError(f'{name}: not a C export name')
 
 
+def thunk(conv, cname, args, watched):
+    """The forwarded export of one name: a naked jump through the resolved pointer. A watched one (milesimports.NAMES,
+    a real-time getter or callback registration) first reports its caller to Miles_Realtime, every register and the
+    flags kept, so the real DLL sees the call unchanged."""
+    head = f'D __declspec(naked) void {conv} {cname}({args}) {{'
+    jump = f' __asm jmp dword ptr [p_{cname}] }}'
+    if watched is None:
+        return head + jump
+    return (head + ' __asm pushfd __asm pushad __asm push dword ptr [esp + 36]'
+            f' __asm push {watched} __asm call Miles_Realtime __asm popad __asm popfd' + jump)
+
+
 def gen(dll):
+    import milesimports
     logged = logged_names()
+    both = sorted(logged & set(milesimports.NAMES))
+    if both:
+        raise SystemExit(f'mss32log.c writes out names that milesimports.py lists as real-time: {both}')
+    watched = {}                # name -> its index in Realtime_Names
     lines = ['/* GENERATED-BEGIN: python tools/harness/audiolog.py gen (from the game\'s Mss32.dll exports) */']
     table = []
     seen = set()
@@ -126,10 +143,17 @@ def gen(dll):
         if conv == '__fastcall' and nbytes:
             raise SystemExit(f'{name}: a fastcall export with arguments: write its thunk by hand')
         args = ', '.join(f'int a{k}' for k in range(nbytes // 4)) or 'void'
-        lines.append(f'D __declspec(naked) void {conv} {cname}({args}) {{ __asm jmp dword ptr [p_{cname}] }}')
+        if cname in milesimports.NAMES:
+            watched[cname] = len(watched)
+        lines.append(thunk(conv, cname, args, watched.get(cname)))
+    missing = sorted(set(milesimports.NAMES) - set(watched))
+    if missing:
+        raise SystemExit(f'milesimports.py lists names the DLL does not export: {missing}')
     unknown = sorted(logged - seen)
     if unknown:
         raise SystemExit(f'mss32log.c writes out names the DLL does not export: {unknown}')
+    lines.append('static const char *const Realtime_Names[] = {' + ', '.join(f'"{n}"' for n in watched) + '};')
+    lines.append(f'#define REALTIME_COUNT {len(watched)}')
     lines.append('static const struct { const char *name; FARPROC *p; } Table[] = {')
     lines += table
     lines.append('};')
