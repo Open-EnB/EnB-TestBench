@@ -481,6 +481,9 @@ def parse_args(argv=None):
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
     if any(a == '--front' or a.startswith('--front=') for a in args.extra_e2e):
         ap.error('--front is detrun\'s own switch, with --experiment (not passed through to e2e)')
+    if any(a == '--audio-observer' for a in args.extra_e2e):
+        ap.error('--audio-observer is an experiment of e2e.py alone (a detrun batch is compared and stored): '
+                 'run e2e.py --binding native --audio-observer')
     if args.front and not args.experiment:
         ap.error('--front puts antprox in front of the test server: an experiment, never a gate run; add --experiment')
     if args.experiment and not args.front:

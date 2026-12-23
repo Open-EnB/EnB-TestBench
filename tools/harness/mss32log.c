@@ -17,6 +17,15 @@
 ** Environment:
 **   MSS32LOG_FILE  the log file (JSON lines). Unset: nothing is logged and nothing is changed; set or not,
 **                  every call reaches the real DLL with its own arguments and returns its result.
+**   MSS32LOG_PASSIVE  1: passive mode (an experiment, off unless set): the proxy only watches. Every call is forwarded
+**                  with its own arguments and the real DLL's answer and out-parameters come back as they are: no virtual-clock
+**                  answers (D3D8SHOT_CLOCK is ignored), no frame ("f" is never written, the header's "frames" is 0: nothing is
+**                  looked up in d3d8.dll), no report to the d3d8 proxy, no real-time guard file, no AIL_background count and
+**                  none of the early window and dialog hooks. The log goes to the file MSS32OBSERVER_FILE names, never to
+**                  MSS32LOG_FILE (which a native client uses for its own audio log), and its header carries "passive":1.
+**                  The last error the real call left is the one the client reads. README.md "Audio log", "Passive mode".
+**   MSS32OBSERVER_FILE  the passive log (JSON lines, the same events and format); unset: nothing is logged. Read only in
+**                  passive mode.
 **   D3D8SHOT_CLOCK virtual / virtual-fast: answer sample/stream/3D position, length and loop-count queries
 **                  (and logged pos_ms / pos) from detclock's virtual clock and each sample's length, still
 **                  forwarding playback to the real DLL. Unset / census / census60: off (existing runs unchanged).
@@ -1028,7 +1037,9 @@ static const struct { const char *name; FARPROC *p; } Table[] = {
 static CRITICAL_SECTION Lock;
 static HANDLE LogFile = INVALID_HANDLE_VALUE;
 static volatile int Enabled = -1;   /* -1 not decided yet, 0 off, 1 on; final only once Open_Log has decided */
-static int VirtualAudio = -1;       /* -1 not decided yet, 0 off, 1 on (D3D8SHOT_CLOCK=virtual*) */
+static int VirtualAudio = -1;       /* -1 not decided yet, 0 off, 1 on (D3D8SHOT_CLOCK=virtual*); always 0 when Passive */
+static int Passive = 0;             /* MSS32LOG_PASSIVE=1 (Check_Passive, DllMain): the proxy only watches (see the top) */
+static DWORD Saved_Err;             /* the last error at Ev, put back at Ev_End when Passive (the Lock is held between) */
 static unsigned long Index = 0;
 static LARGE_INTEGER Freq, T0;
 static char *ImageLo = 0, *ImageHi = 0;
@@ -1104,7 +1115,8 @@ static void Line_Start(const char *ev, unsigned long index);
 static void Open_Log(void)
 {
     char path[MAX_PATH];
-    DWORD n = GetEnvironmentVariableA("MSS32LOG_FILE", path, sizeof(path));
+    /* passive: its own file, never the client's (a native client's MSS32LOG_FILE is its own audio log) */
+    DWORD n = GetEnvironmentVariableA(Passive ? "MSS32OBSERVER_FILE" : "MSS32LOG_FILE", path, sizeof(path));
     if (n == 0 || n >= sizeof(path)) {
         Enabled = 0;
         return;
@@ -1124,7 +1136,7 @@ static void Open_Log(void)
 static void Frame_Look(void)
 {
     HMODULE d3d;
-    if (FrameState)
+    if (FrameState || Passive)      /* passive: no frame, whatever d3d8.dll is loaded (a native run has no proxy) */
         return;
     d3d = GetModuleHandleA("d3d8.dll");
     if (!d3d)
@@ -1140,6 +1152,13 @@ static void Frame_Look(void)
     }
 }
 
+static void Check_Passive(void)
+{
+    char v[8];
+    DWORD n = GetEnvironmentVariableA("MSS32LOG_PASSIVE", v, sizeof(v));
+    Passive = n == 1 && v[0] == '1';
+}
+
 static void Check_Virtual_Audio(void)
 {
     char v[32];
@@ -1147,7 +1166,7 @@ static void Check_Virtual_Audio(void)
     if (VirtualAudio >= 0)
         return;
     n = GetEnvironmentVariableA("D3D8SHOT_CLOCK", v, sizeof(v));
-    if (n > 0 && n < sizeof(v) && (!stricmp(v, "virtual") || !stricmp(v, "virtual-fast")))
+    if (!Passive && n > 0 && n < sizeof(v) && (!stricmp(v, "virtual") || !stricmp(v, "virtual-fast")))
         VirtualAudio = 1;
     else
         VirtualAudio = 0;
@@ -1169,6 +1188,8 @@ static void __stdcall Miles_Realtime(int id, void *caller)
     DWORD err = GetLastError(), n, w;
     char path[MAX_PATH], line[128];
     HANDLE f;
+    if (Passive)
+        return;                     /* a watcher writes nothing but its one log */
     if (From_Exe(caller) && !InterlockedExchange(&seen[id], 1)) {
         n = GetEnvironmentVariableA("MSS32GUARD_FILE", path, sizeof(path));
         if (n > 0 && n < sizeof(path)) {
@@ -1240,7 +1261,7 @@ static void Line_Start(const char *ev, unsigned long index)
    written. */
 static void Item_Unlogged(const char *ev)
 {
-    if (Is_Item(ev)) {
+    if (!Passive && Is_Item(ev)) {
         Frame_Look();
         if (Frame && AudioItem)
             AudioItem(Frame());
@@ -1249,17 +1270,22 @@ static void Item_Unlogged(const char *ev)
 
 static int Ev(const char *ev, void *caller)
 {
+    DWORD err;
     if (!From_Exe(caller))
         return 0;
     if (Enabled == 0) {
         Item_Unlogged(ev);
         return 0;
     }
+    err = GetLastError();
     EnterCriticalSection(&Lock);
+    Saved_Err = err;
     if (Enabled < 0)
         Open_Log();
     if (!Enabled) {
         Item_Unlogged(ev);          /* the first call decided it off */
+        if (Passive)
+            SetLastError(Saved_Err);
         LeaveCriticalSection(&Lock);
         return 0;
     }
@@ -1272,6 +1298,8 @@ static void Ev_End(void)
     DWORD w;
     Put("}\n");
     WriteFile(LogFile, Line, Len, &w, 0);
+    if (Passive)
+        SetLastError(Saved_Err);    /* the real call's error (or the client's own), not the log file's */
     LeaveCriticalSection(&Lock);
 }
 
@@ -2607,6 +2635,8 @@ static void Header(void)
     Kv_S("exe", strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path);
     Kv_I("frames", Frame ? 1 : 0);
     Kv_I("missing", Missing);
+    if (Passive)
+        Kv_I("passive", 1);         /* only a passive log has this key: audiolog.py observer reads it as an observer's */
     Put("}\n");
     WriteFile(LogFile, Line, Len, &w, 0);
 }
@@ -2824,6 +2854,7 @@ D BOOL __stdcall DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     DisableThreadLibraryCalls(inst);
     InitializeCriticalSection(&Lock);
     InitializeCriticalSection(&BgLock);
+    Check_Passive();
     Check_Virtual_Audio();
     GetModuleFileNameA(inst, path, sizeof(path) - 16);
     slash = strrchr(path, '\\');
@@ -2843,6 +2874,7 @@ D BOOL __stdcall DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         ImageLo = (char *)exe;
         ImageHi = ImageLo + nt->OptionalHeader.SizeOfImage;
     }
-    Early_Dialogs(exe);
+    if (!Passive)
+        Early_Dialogs(exe);         /* passive: no window or dialog hook, the client behaves as it would without us */
     return TRUE;
 }

@@ -25,7 +25,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `gadgetkeys.py` | the `@KEY`s of `e2e/gadgets.txt` from runs with `ENB_E2E_GADGETS=check`: per entry the keys its clicks found, a verdict (`key`, `same`, `differs`, `several`, `generic`, `none`) and the entries whose point lies outside the found gadget's box; `--apply` writes the single-key ones (section below, "The UI layout query") | run folders |
 | `dumpquads.py` | lists the WW3D point-group quads (FVF 0x252, camera space) of draw dumps: each quad's half size and colour, the draws with a quad of `--min` (1e6) or more, a count per folder (`dumpquads.py DIR... [--all]`). 2026-12-14: `_play3`'s tinted p120 shots are one 3-particle emitter's quad of size 1e21-1e29 drawn over the screen, retail included (`_play3_dump.scn` reproduces it with `D3D8SHOT_DUMP=0`) | a dump (`shot dump_*`) |
 | `texname.py` | names a drawn texture: the .dds (loose or in a MIX1 mix) whose mip level has the content hash a draw trace or draw log gives, a DXT1 file also as the client's DXT2 (`texname.py HASH... --trace RUN`; "Naming a drawn texture" below) | the client's Data |
-| `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
+| `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py`, `test_audio_observer.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
 | `milesimports.py`, `test_milesimports.py` | gate G5(c), contract C-AUD-6: `check EXE...` reads each exe's import and delay-load tables and fails (exit 1, the names listed) when it imports a real-time Miles getter or callback registration (the explicit list `REALTIME`: status queries, `AIL_register_*`, the positions, counts and clocks the proxy does not answer from the virtual clock), imports from mss32 by ordinal, or holds such a name as a string (a `GetProcAddress` by name). `AIL_set_file_callbacks` and the virtual-clock getters are reported, not failed. Every other forwarded export is in `NOT_WATCHED` with its reason (a test fails on one in no list). `AIL_background` is undecided (`UNDECIDED`): it reads a real-time value and retail imports it, so an exe that imports it is `NOT-COMPARABLE` and the guard does not record it. It is being measured: the proxy forwards it and counts, under the virtual clock, the exe's calls, non-zero answers and the first ten of their frames in the session's `miles_background.txt`; detrun prints them per run and, when any answer was non-zero, a `background=LABEL:N/CALLS` note on the RES line, never a verdict. An exe that imports no mss32, or whose PE image is cut short, has data directories outside the optional header or a bound import without an original thunk, is `NOT-COMPARABLE` (exit 2), never a pass. One `RES` line. The same list is the audio proxy's run-time guard: a call of a listed export from the main exe (by import or `GetProcAddress`) is written to the session's `miles_realtime.log`, every result of the session fails, and detrun's health names `miles_realtime`; a run that makes none writes nothing. A proxy built before the guard records none | the exe |
 | `machine.py`, `machine.example.json` | the per-machine config: every path outside the tree (below, "Machine config and the baseline store") | nothing |
 | `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines-det`: capture runs under `--det` with manifests (retail, or with `--exe` another build), verify them (no game needed), compare a run (below) | the store's checkout; capture: retail or `--exe`'s build, the builds below |
@@ -1669,6 +1669,63 @@ events in two 28 s runs. play1 twice differs in content: the station greeting vo
 compares world_entry-like stretches by `--kinds mt` sequence and longer ones by `--counts` with a tolerance.
 Retail against ours (world_entry): `--kinds mt` and `--counts` identical, `--all` identical for the first 157
 events (to the first hover difference).
+
+### Passive mode: the proxy beside a native client (`e2e.py --audio-observer`, an experiment)
+
+A native client (`--binding native`, EnB-Next) writes its own audio log (`--audio` sets `MSS32LOG_FILE`, the client
+writes `audio.jsonl`). To compare that log line by line with what the real Miles DLL was asked, the same run can also
+load `mss32log` as a **watcher**: `MSS32LOG_PASSIVE=1` (off unless set; with it unset the proxy's log and answers are
+what they were, byte for byte, which `test_audio_observer.py` checks on a stand-in exe). In it every wrapped export
+forwards its arguments unchanged and returns the real DLL's answer and out-parameters; the proxy never answers by itself.
+
+**Files.** The proxy's log goes to `MSS32OBSERVER_FILE`, `<run folder>/audio-observer.jsonl`; in passive mode it never
+reads or writes `MSS32LOG_FILE`, the client's own. Nothing that reads a run's audio log reads the observer's: the
+readers take `audio.jsonl` (`audiolog.LOG_NAME`) and nothing globs `*.jsonl`. The header carries `"passive":1`.
+
+**Every place the proxy answers by itself or changes behaviour, and what passive mode does:**
+
+| place (`mss32log.c`) | default | passive |
+| --- | --- | --- |
+| `D3D8SHOT_CLOCK=virtual*`: position, length and loop-count answers (`AIL_sample_ms_position`, `AIL_sample_loop_count`, `AIL_stream_ms_position`, `AIL_stream_loop_count`, `AIL_3D_sample_offset` / `_length` / `_loop_count`), the model behind them (`Virt_*`, `Handles`), and the extra Miles queries that fill it (`Virt_Sample_Meta`, `Virt_3D_Meta`) | answers from the virtual clock | off, whatever `D3D8SHOT_CLOCK` says: Miles' answer and out-parameters come back untouched |
+| logged `pos_ms` / `len_ms` / `pos` / `len` on `stop`, `end`, `close`, `pause`, `resume` (`Pos_Read`) | the model's under the virtual clock, else read from Miles just before the call | read from Miles just before the call (the one place the proxy makes a call the client did not: a read-only position query on the client's thread, before the forwarded call, as in the default real-clock mode) |
+| `AIL_background` | forwarded unchanged; under the virtual clock its calls are counted in `MSS32BACKGROUND_FILE` (`Background_Count`) | forwarded unchanged, nothing counted, no file (the proxy never invents its answer: it does not in the default mode either) |
+| real-time guard (`Miles_Realtime`, the naked thunks of `milesimports.py`) | writes the first call of each watched name to `MSS32GUARD_FILE` | nothing written (the thunks still jump to Miles with the caller's registers and flags) |
+| frame `f`, the report to the d3d8 proxy (`Frame_Look`, `Line_Start`, `Item_Unlogged`: `D3d8shot_Frame`, `D3d8shot_Audio_Item`) | looked up in `d3d8.dll` | never looked up: no `f` on any line, header `frames` 0, no item reported |
+| early window and dialog hooks (`Early_Dialogs`, `D3D8SHOT_DESKTOP=off`: the exe's `DialogBoxParamA` / `MessageBoxA` answered IDOK, windows shown without activation and moved off-screen, `SetFocus` given back) | patches the exe's imports | not installed |
+| the last error (`GetLastError`) after a logged call | the log file's own calls may leave theirs | the real call's (or the client's) is put back at the end of each logged event |
+| the log file name | `MSS32LOG_FILE` | `MSS32OBSERVER_FILE` (none set: nothing is logged) |
+
+What stays: the real DLL is loaded as `mss32r.dll`; the log is written under the proxy's lock with one `WriteFile` per
+event, so watching costs real time on the client's thread (no virtual-clock model hides it); only calls from the main
+exe's image are logged (`From_Exe`, C-AUD-3), Miles' own providers are not; the proxy reads the client's buffers to hash a
+loaded sample (`Kv_Content`, a read, behind `__try`).
+
+**Frames and clocks in a native run.** There is no d3d8 proxy in a native run, so the proxy has no frame: it writes
+none rather than a wrong one. `t` (ms since the log opened) and `tick` (`GetTickCount`) are real time and each log has its
+own. The two logs are lined up by **event order** (`audiolog.py observer`), and the native frame of a lined-up native
+event is shown beside an observer-only one ("after native f=...") so a difference can be placed in a frame.
+
+**Run, then compare:**
+
+```
+python tools/harness/clientlock.py NAME --wait 60 -- python tools/harness/e2e.py --instance INST --det --audio --audio-observer \
+    --out OUT --exe NATIVE_CLIENT.exe --binding native --testserver SERVER run SCENARIO       # the client lock, as detrun
+python tools/harness/audiolog.py observer SESSION_FOLDER SESSION_FOLDER    # or NATIVE.jsonl OBSERVER.jsonl
+```
+
+`--audio-observer` is for `run` with `--binding native` only (shim and retail are refused: their proxy is the audio log) and
+needs a built proxy (`audiolog.py build`; the proxy is the same DLL). The run is an **experiment**: `result-*.json` and the
+`--manifest` carry `audio_observer` (the proxy's SHA-256); `baseline.py capture` refuses it, `verify` and `compare-runs` print
+`AUDIO-OBSERVER: passive mss32log <sha8>` and `verify --exact`'s RES token is `EXPERIMENT` (as for `--front`); detrun does
+not pass the switch on.
+
+`audiolog.py observer NATIVE OBSERVER [--examples N] [--float-tol X]` lines up the events both logs have, in order (by event
+and handle; where they part it looks 64 events ahead for the way back), and per event kind counts: **equal**, **-0 against
+0** (the VC6 proxy prints -0.0 as 0, the native client prints -0: its own count, in neither "equal" nor "differ"),
+**different** field values (first examples shown) and **only in one** log (an event, or a whole kind). It lists what it did
+not compare: frames, `i` / `t` / `tick`, and positions and lengths (`pos`, `len`, `pos_ms`, `len_ms`: the native log holds a
+model's, Miles holds real ones). Exit 0 SAME or SAME EXCEPT -0, 1 DIFFERENT, 2 NOT COMPARABLE (an observer log without the
+passive header, or the two swapped) or NOTHING COMPARED (no event lined up: never SAME).
 
 ## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
 

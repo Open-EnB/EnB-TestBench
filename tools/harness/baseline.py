@@ -953,6 +953,9 @@ def det_run_check(job):
     man = read_json(job['manifest'])
     if man.get('front'):
         return None, 'an e2e --front run (antprox in front of the test server) is an experiment: never stored'
+    if man.get('audio_observer'):
+        return None, ('an e2e --audio-observer run (the passive audio proxy beside a native client) is an experiment: '
+                      'never stored')
     rows = man['scenarios']
     bad = [r for r in rows if r['verdict'] != 'PASS'
            or not os.path.exists(os.path.join(r['out'] or '', f'result-{r["name"]}.json'))]
@@ -3549,6 +3552,7 @@ def verify_run(args):
         return 3
     results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), indexed_shots(dirs)
     front_notice(results, 'baseline verify --run: ')
+    observer_notice(results, 'baseline verify --run: ')
     for d in dirs:                      # a stored run's packets.json is the same reading, kept
         if os.path.isfile(os.path.join(d, 'packets.json')):
             packets.update(read_json(os.path.join(d, 'packets.json')))
@@ -4436,6 +4440,24 @@ def front_notice(results, who='', out=print):
     return rec
 
 
+def run_observer(results):
+    """The `audio_observer` record (audiolog.observer_record) of a run whose results carry one (e2e --audio-observer: the
+    passive audio proxy beside a native client, an experiment), else None."""
+    for r in (results or {}).values():
+        if isinstance(r, dict) and r.get('audio_observer'):
+            return r['audio_observer']
+    return None
+
+
+def observer_notice(results, who='', out=print):
+    """Prints `AUDIO-OBSERVER: ...` for a run with the audio_observer record; the record, or None."""
+    rec = run_observer(results)
+    if rec:
+        import audiolog
+        out(f'{who}{audiolog.observer_label(rec)} (an experiment: not a gate result)')
+    return rec
+
+
 def _res_refused(rc, run, why):
     """verify --exact stopped before comparing: still end with the runner's RES line (resline.py)."""
     import resline
@@ -4612,6 +4634,7 @@ def verify_exact_run(args):
         return _res_refused(2, args.run, 'unsupported-contract')
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     front_rec = front_notice(results, 'baseline verify --exact --run: ')
+    observer_rec = observer_notice(results, 'baseline verify --exact --run: ')
     run_dlls = run_dlls_of(dirs, man)
     if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
@@ -4799,8 +4822,10 @@ def verify_exact_run(args):
                            ([f'missed={missed}'] if missed else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
-                           + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else []),
-                           experiment=bool(front_rec)), flush=True)
+                           + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
+                           + ([f'audio-observer={(observer_rec.get("proxy_sha256") or "unknown")[:8]}']
+                              if observer_rec else []),
+                           experiment=bool(front_rec or observer_rec)), flush=True)
     return rc
 
 
@@ -4817,6 +4842,7 @@ def compare_runs_cmd(args):
         return 2
     for side, run in (('first run: ', la), ('second run: ', lb)):
         front_notice(run['results'], f'baseline compare-runs: {side}')
+        observer_notice(run['results'], f'baseline compare-runs: {side}')
     if not la['results']:
         print(f'baseline: no result-*.json in {a_arg}')
         return 1
