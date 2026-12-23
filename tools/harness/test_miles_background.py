@@ -48,8 +48,14 @@ int main(int argc, char **argv)
         return 2;
     ((T)GetProcAddress(m, "_AIL_startup@0"))();
     for (k = 0; k < n; k++) {
-        SetLastError(1234);
-        printf("%ld%s ", ((T)GetProcAddress(m, "_AIL_background@0"))(), GetLastError() == 1234 ? "" : "!");
+        {
+            T bg = (T)GetProcAddress(m, "_AIL_background@0");
+            long r;
+            SetLastError(1234);
+            r = bg();
+            DWORD err = GetLastError();         /* read after the call, not as a printf argument beside it */
+            printf("%ld%s ", r, err == 1234 ? "" : "!");
+        }
     }
     fflush(stdout);
     TerminateProcess(GetCurrentProcess(), 0);
