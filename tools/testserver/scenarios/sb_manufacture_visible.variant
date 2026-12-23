@@ -1,0 +1,34 @@
+; sb_manufacture's recorded conversation with only some manufacturing categories visible (conv_variant.py;
+; docs/test-server.md section 12, 'Variants of a recording'). The game's rule: a category's button is there only if
+; the character has the building skill and knows a recipe in it, which the server says as the Visible flags of the
+; character's ManufacturingLab.PrimaryCategories. The recording has all 50 set (empty slots too), in one message:
+; Net-7's answer to the first click in the window (the create, 796 bytes at 856 ms, carries none).
+;
+; Visible.P.C = primary P's category C, its subcategories 0-4: recorded > this variant.
+;   0.0 Weapons      01010  Projectile, Ammo: visible by children other than its first
+;   0.1 Systems      00000  hidden
+;   0.2 Core         10100  Reactor, Shield (not Engine): Reactor, the recording's own path, stays
+;   0.3 Consumables  10000  the last named category of Items
+;   0.4 (unnamed)    00000
+;   1.x Components   00000  a primary category with no visible child
+; So Items shows categories 0, 2, 3 (1,0,1,1,0) and Core shows subcategories 0, 2 (1,0,1,0,0): neither pattern
+; reads the same one element off, or at twice the element size.
+[Variant]
+Base=sb_manufacture
+
+[Message.visible]
+Session=antprox#1
+Ms=76671
+Name=AUX_DATA
+Opcode=0x001b
+Sha256=970d301ebd274b738ff2b25de4f8ce77ad7ff2eb7d4ff8b962bf456a75b7f2d3
+Visible.0.0=11111 > 01010
+Visible.0.1=11111 > 00000
+Visible.0.2=11111 > 10100
+Visible.0.3=11111 > 10000
+Visible.0.4=11111 > 00000
+Visible.1.0=11111 > 00000
+Visible.1.1=11111 > 00000
+Visible.1.2=11111 > 00000
+Visible.1.3=11111 > 00000
+Visible.1.4=11111 > 00000

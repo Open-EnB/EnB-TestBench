@@ -27,6 +27,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'tools', 'harness'))
+sys.path.insert(0, HERE)
+import conv_variant     # noqa: E402
 EXE = os.environ.get('TESTSERVER_EXE') or os.path.join(HERE, 'build', 'Release', 'testserver.exe')
 KEY = os.path.join(HERE, 'keys', 'test_rsa.ini')
 CMAKE_CANDIDATES = (
@@ -36,11 +38,20 @@ CMAKE_CANDIDATES = (
 
 
 CONV_DIR = os.path.join(REPO, '.work', 'testserver', 'conv')
+VARIANT_DIR = os.path.join(REPO, '.work', 'testserver', 'variant')
 
 
 def conversation_file(name):
     """A recorded conversation (docs/test-server.md section 12): .work/testserver/conv/NAME.conv, else the store's
-    inputs/conversations/NAME.conv."""
+    inputs/conversations/NAME.conv. A variant of one (scenarios/NAME.variant, conv_variant.py) is made from its base
+    into .work/testserver/variant/NAME.conv."""
+    variant = conv_variant.variant_path(name)
+    if variant:
+        try:
+            base = conv_variant.load(variant)['base']
+            return conv_variant.build(variant, conversation_file(base), os.path.join(VARIANT_DIR, name + '.conv'))
+        except conv_variant.VariantError as e:
+            raise SystemExit(f'{name}: the variant is refused: {e}') from None
     local = os.path.join(CONV_DIR, name + '.conv')
     if os.path.isfile(local):
         return local

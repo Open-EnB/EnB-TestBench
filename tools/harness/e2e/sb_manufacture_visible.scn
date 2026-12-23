@@ -1,0 +1,79 @@
+# Station, on the test server only (live/sb_manufacture_visible: sb_manufacture's recording with only some
+# categories visible, tools/testserver/scenarios/sb_manufacture_visible.variant; test-server.md section 12). Named
+# only: the real server says other flags. Visible: Items (Weapons, Core, Consumables; not Systems), Core (Reactor,
+# Shield; not Engine). Hidden: Components. A column's buttons hold the visible children only, packed from the top.
+#
+# Button places (client pixels at 1280x1024): the clicks on visible buttons are sb_manufacture's; the other rows of a
+# column are 102.4 apart (420, 523, 625, 727, 829), measured from the changed boxes of a retail diagnostic's shots
+# of the unchanged recording (all five shown). TO BE CONFIRMED BY RETAIL, as is the level-2 column icon at 792,262:
+# nobody has run this scenario yet.
+#
+# What the server sees: only the last column's click sends (MANUFACTURE_ITEM_CATAGORY 0x007a with the subcategory's
+# ID; the window's opening is the same name at 0x0079). Reactor is 120 (0x78), Shield 122 (0x7a); any other ID fails.
+# A click on a hidden button that did something, or a button that stands for another child, ends at another ID or
+# none. The shots, compared with retail's, are what shows the count, the order and the icons.
+name: starbase manufacturing: hidden categories have no button
+timeout: 300
+include _sb_home
+walk-to -47,30
+walk-to -44,38
+face 8 tol 4
+wait-quiet proxy 1.0 within 20
+click 617,525 until antprox 'received MANUFACTURE_ITEM_CATAGORY' every 2 within 20
+wait-quiet proxy 1.0 within 20
+# from here: no subcategory but Reactor and Shield is ever asked for
+expect-no antprox 'received MANUFACTURE_ITEM_CATAGORY 0x007a, 8 bytes[^|]*\| [0-9a-f]{8}(?!00000078|0000007a)'
+# the computer (the root): the server's answer carries the Visible flags
+click 460,263
+expect-event antprox 'received MANUFACTURE_ACTION' within 10
+wait-quiet proxy 1.0 within 20
+click 598,285
+expect-event antprox 'received MANUFACTURE_ACTION' within 10
+wait-quiet proxy 1.0 within 20
+# level 0: one button (Items)
+shot vis_level0
+expect-ink vis_level0 520,400,140,60 300
+# hidden: the second row (Components)
+click 569,523
+wait-quiet proxy 1.0 within 20
+shot vis_level0_hidden
+click 569,420
+wait-quiet proxy 1.0 within 20
+# level 1: three buttons (Weapons, Core, Consumables)
+shot vis_level1
+# hidden: the fifth and fourth rows
+click 661,829
+wait-quiet proxy 1.0 within 20
+click 661,727
+wait-quiet proxy 1.0 within 20
+shot vis_level1_hidden
+# the second button is Core (the second category, Systems, is hidden)
+click 661,523
+wait-quiet proxy 1.0 within 20
+# level 2: two buttons (Reactor, Shield)
+shot vis_level2
+# hidden: the fourth and third rows (the fourth first: with all five shown it is an unnamed slot, ID -1)
+click 784,727
+wait-quiet proxy 1.0 within 20
+click 784,625
+wait-quiet proxy 1.0 within 20
+shot vis_level2_hidden
+# the first button: Reactor, as sb_manufacture: its item list
+click 784,420
+expect-event antprox 'received MANUFACTURE_ITEM_CATAGORY 0x007a, 8 bytes[^|]*\| [0-9a-f]{8}00000078' within 10
+wait-quiet proxy 1.0 within 20
+shot vis_list
+# the level-2 icon (above the column): the column again, then its second button: Shield, not Engine
+click 792,262
+expect-event antprox 'received MANUFACTURE_ACTION' within 10
+wait-quiet proxy 1.0 within 20
+shot vis_level2_again
+click 784,523
+expect-event antprox 'received MANUFACTURE_ITEM_CATAGORY 0x007a, 8 bytes[^|]*\| [0-9a-f]{8}0000007a' within 10
+wait-quiet proxy 1.0 within 20
+shot vis_shield
+click 858,221
+expect-event antprox 'received MANUFACTURE_ACTION' within 10
+wait-quiet proxy 1.0 within 20
+walk-to -47,30
+walk-to -48,5

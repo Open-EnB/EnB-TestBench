@@ -1002,6 +1002,36 @@ Not moved on 2026-12-16, each for its own reason (all taken up on 2026-12-17: "T
   (Net-7's name refusals), the created character's entry, and the Creator's `Avatar<N>.dat`; `ts_charcreate` covers
   UI-01's path.
 
+### Variants of a recording (2026-12-22)
+
+A scenario that needs a server state the recording does not have, but that differs from it in a few field values,
+takes a **variant**, not a second recording: `tools/testserver/scenarios/NAME.variant` names the base conversation,
+one or more of its server messages (session, time, opcode, name and the payload's SHA-256) and the fields to change,
+each with its recorded value. `--testserver live/NAME` builds `.work/testserver/variant/NAME.conv` from the base
+(`conv_variant.py`); any other payload or recorded value, or a message not found exactly once, refuses the run. A
+name without a `.variant` file is served as before, byte for byte. The C++ server is not changed. Only the
+`Visible` flags of the ManufacturingLab's categories can be changed today.
+
+**Where sb_manufacture carries them.** `ManufacturingLab.PrimaryCategories` is 2 primaries of 5 categories of 5
+subcategories, each subcategory `Name`, `ID`, `Visible` (EnB-Next's `aux_manufacturing_lab_schema`). The manufacturing
+object is GameID `0xC0000006`. Every AUX_DATA of it in sb_manufacture and sb_manufacture_make decodes with that
+schema to the last byte.
+
+| Message (session antprox#1) | What it says of the categories |
+|---|---|
+| the create, 856 ms, 796 bytes | names and IDs; **no `Visible` value** (the client's default: false) |
+| 76671 ms, 152 bytes: Net-7's answer to the first click in the window | `Visible` for all 50, every one `01` (the unnamed slots too) |
+| the other five | nothing |
+
+In the 152-byte payload (offsets from the payload's first byte, the GameID), primary `p`, category `c`, subcategory
+`s` is the byte at `19 + 68p + 13c + 2s`: 19 to 79 for primary 0, 87 to 147 for primary 1.
+
+**sb_manufacture_visible** sets 43 of them to `00` (the variant file's header gives the pattern and why). Its
+conversation is otherwise sb_manufacture's. Scenario `tools/harness/e2e/sb_manufacture_visible.scn`, named only. Not
+run on any client yet: retail twice first (`detrun.py sb_manufacture_visible --det --retail 2 --ours 0 --testserver
+live/sb_manufacture_visible`), which also has to confirm the places of the buttons the recording never showed
+hidden. Nothing is stored for it.
+
 ### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
 
 Recordings: 34 runs against Net-7 (one each, `--db-snapshot` 6 or 7, Net-7 restarted after each space run). Stored:

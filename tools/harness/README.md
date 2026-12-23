@@ -1053,6 +1053,10 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   X,Y` and `up X,Y` (the left button pressed / moved there held and let go: a drag; the item windows move an item
   on the button-up). `compare` now counts each scenario's packets from its own first step (the proxy's `mark
   NAME`), so a session's first scenario no longer includes the login.
+  `sb_manufacture_visible` (2026-12-22, test server only, named only: `live/sb_manufacture_visible`, a variant of
+  sb_manufacture's recording with some categories hidden, test-server.md section 12, 'Variants of a recording'): the
+  tree again with a shot after each step, clicks on visible and on hidden buttons; only Reactor and Shield may be
+  asked of the server. Not yet run on retail.
   Results: retail passes all seven `sb_*`; ours (wt/H1 after its ui_manu / sbaseview / ui_analyze fixes) passes
   all seven with no stand-in hit, and every scenario sends the SAME packets as retail (sb_buysell 9, sb_jobs 4,
   sb_manufacture 7, sb_refinery 8, sb_dismantle 5, sb_vendor 7, sb_talk 5). Before the fixes ours crashed
