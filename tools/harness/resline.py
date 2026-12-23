@@ -16,7 +16,7 @@ NOTHING_COMPARED = 'nothing-compared'     # the fail item of a run with nothing 
 def res_line(rc, same, total, fails, run, notes=(), experiment=False):
     """experiment: a run with antprox in front (e2e --front, RS56): never a gate result, so the token is EXPERIMENT
     whatever the exit code (the counts and the exit code are the tool's, unchanged)."""
-    word = ('EXPERIMENT' if experiment else 'NOT COMPARED' if not total and fails == [NOTHING_COMPARED]
+    word = ('EXPERIMENT' if experiment else 'NOT COMPARED' if rc == 2 and not total and fails == [NOTHING_COMPARED]
             else 'PASS' if rc == 0 and total else 'FAIL')
     tail = ''.join(f' {n}' for n in notes if n)
     return f'RES {word} {same}/{total} exit={rc} fail=[{",".join(fails)}] run={run}{tail}'

@@ -47,6 +47,10 @@ class ResLine(unittest.TestCase):
                          'RES EXPERIMENT 0/0 exit=2 fail=[nothing-compared] run=o')
         # no caller gets a PASS over 0 items
         self.assertEqual(resline.res_line(0, 0, 0, [], 'o'), 'RES FAIL 0/0 exit=0 fail=[] run=o')
+        # NOT COMPARED is exit 2 only: any other code with 0/0 is a FAIL, whatever the fail item says
+        for rc in (0, 1, 3):
+            self.assertEqual(resline.res_line(rc, 0, 0, [resline.NOTHING_COMPARED], 'o'),
+                             f'RES FAIL 0/0 exit={rc} fail=[nothing-compared] run=o')
 
     def test_batch_rc_with_comparisons(self):
         same = ('a', 'ours-1 vs ours-2', 'SAME', '')
