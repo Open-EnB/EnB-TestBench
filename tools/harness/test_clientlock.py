@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -299,36 +300,89 @@ class DeskguardTest(unittest.TestCase):
         self.assertEqual(w.summary(), 'desktop: TOUCHED (foreground 2, on_screen 10 of 10 samples)')
         self.assertTrue(w.touched())
 
-    def _incident(self, give_back, refused=0):
-        """The user's window 7 in front, then the client's 9 (refused: that many hand-backs fail) -> (calls, log)."""
+    @staticmethod
+    def _sample(fg, client):
+        return {'foreground': client, 'fg': fg, 'fg_pid': 1 if client else 5, 'focus': client, 'capture': False,
+                'clipped': False, 'clip': None, 'windows': [], 'on_screen': False}
+
+    def _foreground(self, samples, result=lambda n: True, give_back=True, users=(7,)):
+        """The (window, a client's?) samples through Watch._foreground -> (hand-backs, log); users: the windows that
+        can be the user's; the desktop is window 99."""
         calls, log = [], []
 
         class User32:
-            def IsWindow(self, h):
-                return h == 7
+            @staticmethod
+            def GetShellWindow():
+                return 99
 
-        def hand_back(u, client, last):
-            calls.append((client, last))
-            return len(calls) > refused
+        def hand_back(u, client, to):
+            calls.append((client, to))
+            return result(len(calls))
         w = deskguard.Watch({1}, log.append, give_back=give_back)
-        with mock.patch('deskguard.hand_back', hand_back):
-            for s in [{'foreground': False, 'fg': 7}, {'foreground': False, 'fg': 0}] \
-                    + [{'foreground': True, 'fg': 9}] * (refused + 1) + [{'foreground': False, 'fg': 7}]:
-                w._foreground(User32(), s)
+        with mock.patch('deskguard.hand_back', hand_back), \
+                mock.patch('deskguard.users_window', lambda u, h: h in users):
+            for fg, client in samples:
+                w._foreground(User32, self._sample(fg, client))
         return calls, log
 
     def test_foreground_is_handed_back(self):
-        calls, log = self._incident(True)
+        calls, log = self._foreground([(7, False), (0, False), (9, True), (7, False)])
         self.assertEqual(calls, [(9, 7)])
         self.assertEqual(log, ['desktop: a client had the foreground; handing it back to 0x7: done'])
 
-    def test_a_refused_hand_back_is_tried_again_and_logged_once(self):
-        calls, log = self._incident(True, refused=2)
+    def test_a_refused_hand_back_is_tried_again_and_each_result_logged_once(self):
+        calls, log = self._foreground([(7, False)] + [(9, True)] * 3, lambda n: n > 2)
         self.assertEqual(calls, [(9, 7)] * 3)
-        self.assertEqual(log, ['desktop: a client had the foreground; handing it back to 0x7: refused'])
+        self.assertEqual([line.rsplit(' ', 1)[1] for line in log], ['refused', 'done'])
+
+    def test_refusals_slow_down_to_one_a_second(self):
+        calls, log = self._foreground([(7, False)] + [(9, True)] * 100, lambda n: False)
+        self.assertEqual((len(calls), len(log)), (5 + 5, 1))             # 5 s of samples: 5 at once, then 1 a second
+
+    def test_another_runs_client_is_never_the_users_window(self):
+        calls, _ = self._foreground([(7, False), (8, False), (9, True)])  # 8: off every monitor
+        self.assertEqual(calls, [(9, 7)])
+
+    def test_the_desktop_when_the_users_window_is_unknown(self):
+        calls, log = self._foreground([(9, True)])
+        self.assertEqual(calls, [(9, 99)])
+        self.assertIn('the desktop', log[0])
 
     def test_a_client_in_use_keeps_the_foreground(self):
-        self.assertEqual(self._incident(False), ([], []))
+        self.assertEqual(self._foreground([(7, False), (9, True)], give_back=False), ([], []))
+
+    def _run_with(self, hand_back):
+        """Watch's own thread over a client in front, with this hand_back -> (summary, touched, log)."""
+        log = []
+        with mock.patch('deskguard._user32', mock.Mock()), mock.patch('deskguard.hand_back', hand_back), \
+                mock.patch('deskguard.users_window', lambda u, h: True), \
+                mock.patch('deskguard.sample', lambda u, pids: self._sample(9, True)):
+            w = deskguard.Watch({1}, log.append, interval=0.01, give_back=True).start()
+            time.sleep(0.2)
+            return w.stop(), w.touched(), log
+
+    def test_an_incident_is_reported_when_the_hand_back_raises(self):
+        def raises(*_):
+            raise OSError('no')
+        summary, touched, log = self._run_with(raises)
+        self.assertTrue(touched)
+        self.assertIn('TOUCHED (foreground', summary)
+        self.assertTrue(any('failed: OSError' in line for line in log))
+
+    def test_an_incident_is_reported_when_the_hand_back_never_returns(self):
+        free = threading.Event()
+        self.addCleanup(free.set)
+        summary, touched, log = self._run_with(lambda *_: free.wait(20))
+        self.assertTrue(touched)
+        self.assertIn('still waiting', summary)
+        self.assertIn('TOUCHED (foreground 1', summary)
+        self.assertTrue(log[0].startswith('desktop: foreground, focus'))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+    def test_users_window(self):
+        u = deskguard._user32()
+        self.assertFalse(deskguard.users_window(u, 0))
+        self.assertFalse(deskguard.users_window(u, 0x7FFFFFF0))           # no such window
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
     def test_sample_of_no_pid_is_untouched(self):
