@@ -1478,6 +1478,9 @@ class Session:
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         if self.binding == 'native':
             self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
+            if getattr(args, 'draw_proxy', False):      # removed at close, as the shim's proxy is
+                self.proxy = self.inst.use_draw_proxy(env, self.out)
+                self.note(f'draw proxy: {self.proxy}, sha256 {clientrun_sha256(self.proxy)}')
         else:
             self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
         self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
@@ -4069,6 +4072,28 @@ def server_mismatch(ours, retail):
     return None
 
 
+def clientrun_sha256(path):
+    import clientrun
+    return clientrun._sha256_file(path)
+
+
+def draw_proxy_refusal(args):
+    """Why --draw-proxy cannot be honoured, or None. Retail and client-exact are refused with --binding native
+    before this; they are refused here too, whatever the binding."""
+    if not getattr(args, 'draw_proxy', False):
+        return None
+    if args.command != 'run':
+        return 'for run only'
+    if getattr(args, 'retail', False) or os.path.basename(args.exe or '').lower() == 'client-exact.exe':
+        return 'refused for retail / client-exact'
+    if args.binding != 'native':
+        return 'needs --binding native (the shim binding has the d3d8shot proxy and its own draw logs)'
+    import clientrun
+    if not os.path.exists(clientrun.DRAW_PROXY):
+        return f'{clientrun.DRAW_PROXY} missing: python tools/harness/run_reference.py build-log'
+    return None
+
+
 def main(argv=None):
     del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
     del READONLY_RESULTS[:]
@@ -4128,6 +4153,10 @@ def main(argv=None):
     ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
                     help='harness-client binding: shim (d3d8.dll/mss32.dll proxies, default) or native (-HARNESS, '
                          'no proxy DLLs, file-backed framemap; contract 1.8 TB-3)')
+    ap.add_argument('--draw-proxy', action='store_true',
+                    help='run --binding native only: the log-only d3d8 proxy (run_reference.py build-log) beside the '
+                         'exe as d3d8.dll, the client\'s D3D8Log_Frame frames logged to dev_NAME_<frame>.json in the run '
+                         'folder; removed at close (README.md)')
     ap.add_argument('--camera-track', action='store_true',
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
@@ -4212,6 +4241,10 @@ def main(argv=None):
                 clientrun.window_tag(args.exe), args.retail):
             print('e2e: --binding native refused for retail / client-exact (shim-only binaries)')
             return 2
+    why = draw_proxy_refusal(args)
+    if why:
+        print(f'e2e --draw-proxy: {why}')
+        return 2
     if args.read_only:
         # refused before anything is lifted, copied or denied: retail, client-exact, another kind, no test server
         import clientrun

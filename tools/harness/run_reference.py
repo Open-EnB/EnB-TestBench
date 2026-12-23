@@ -1,6 +1,7 @@
 """Runs the ORIGINAL VIDTEST.EXE on the host and saves its frames: the M2 reference (M2.1, D48).
 
     python tools/harness/run_reference.py build [--pool 1]     # d3d8shot.c -> build/d3d8shot/d3d8.dll (VC6 VM)
+    python tools/harness/run_reference.py build-log [--pool 1] # the log-only proxy -> build/d3d8log/d3d8.dll
     python tools/harness/run_reference.py run [--every 50] [--frames 1,30] [--max 120] [--timeout 300]
                                               [--dump 500,900] [--out DIR] [--exe PATH]
                                               [-- extra VIDTEST arguments]
@@ -48,6 +49,51 @@ SOURCES = ('d3d8shot.c', 'd3d8shot_ui.c', 'd3d8shot_state.c', 'd3d8shot_panel.c'
 # by their plain names (LINK adds the underscore; '=_D3D8Shot_Event' fails, LNK2001)
 DEF = ('LIBRARY d3d8\r\nEXPORTS\r\n    Direct3DCreate8=_Direct3DCreate8@4\r\n    D3d8shot_Frame=_D3d8shot_Frame@0\r\n'
        '    D3d8shot_Audio_Item=_D3d8shot_Audio_Item@4\r\n    D3D8Shot_Event\r\n    D3D8Shot_State\r\n')
+
+# The log-only proxy (README.md "The log-only d3d8 proxy"): the same d3d8shot.c compiled with /DD3D8LOG_ONLY, the
+# draw log and nothing else, for a native client that loads d3d8.dll itself
+LOG_DLL_DIR = os.path.join(REPO, 'build', 'd3d8log')
+LOG_DLL = os.path.join(LOG_DLL_DIR, 'd3d8.dll')
+LOG_SOURCES = ('d3d8shot.c', 'd3d8shot_rgba8.h')
+LOG_DEF = 'LIBRARY d3d8\r\nEXPORTS\r\n    Direct3DCreate8=_Direct3DCreate8@4\r\n    D3D8Log_Frame\r\n'
+
+
+def build_log(pool):
+    import vc6
+    import importer as I
+    os.makedirs(LOG_DLL_DIR, exist_ok=True)
+    if os.path.exists(LOG_DLL):
+        os.remove(LOG_DLL)
+    for f in LOG_SOURCES:
+        shutil.copy(os.path.join(HERE, f), os.path.join(LOG_DLL_DIR, f))
+    open(os.path.join(LOG_DLL_DIR, 'd3d8log.def'), 'w', newline='').write(LOG_DEF)
+
+    def go():
+        w = vc6.WORK + '\\d3d8log'
+        vc6.run_bat([f'if exist "{w}" rmdir /s /q "{w}"', f'mkdir "{w}"'])
+        for f in LOG_SOURCES + ('d3d8log.def',):
+            vc6.scp(os.path.join(LOG_DLL_DIR, f), vc6.remote(w + '\\' + f))
+        # kernel32 alone: a user32, ole32 or wininet call in the log-only build would fail the link
+        vc6.run_bat([f'cd /d "{w}"',
+                     'cl /nologo /c /MT /O2 /Gy /W3 /DD3D8LOG_ONLY d3d8shot.c > build.log 2>&1',
+                     'link /nologo /dll /machine:ix86 /opt:ref /def:d3d8log.def /out:d3d8.dll d3d8shot.obj '
+                     'kernel32.lib >> build.log 2>&1',
+                     'dumpbin /exports d3d8.dll > exports.txt 2>&1'])
+        for f in ('d3d8.dll', 'build.log', 'exports.txt'):
+            try:
+                vc6.scp(vc6.remote(w + '\\' + f), os.path.join(LOG_DLL_DIR, f))
+            except BaseException as e:      # noqa: BLE001 - report what the VM produced
+                print(f'{f}: not copied ({e})')
+        vc6.ssh(f'cmd /c rmdir /s /q "{w}"', check=False)
+
+    if pool:
+        with I.pool_lease(pool):
+            go()
+    else:
+        go()
+    print(open(os.path.join(LOG_DLL_DIR, 'build.log'), encoding='latin1').read().strip()[-1500:])
+    if not os.path.exists(LOG_DLL):
+        raise SystemExit('build-log: no d3d8.dll')
 
 
 def build(pool):
@@ -164,7 +210,7 @@ def run(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('command', choices=['build', 'run'])
+    ap.add_argument('command', choices=['build', 'build-log', 'run'])
     ap.add_argument('--pool', type=int, default=1)
     ap.add_argument('--every', type=int, default=50)
     ap.add_argument('--frames', default='1,10,30')
@@ -177,6 +223,8 @@ def main():
     a = ap.parse_args()
     if a.command == 'build':
         build(a.pool)
+    elif a.command == 'build-log':
+        build_log(a.pool)
     else:
         run(a)
 
