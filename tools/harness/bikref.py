@@ -5,6 +5,8 @@ ffmpeg, frame for frame, and the frame-hash manifest a native decoder is checked
                                             decode with both and report; also writes the manifest
     python tools/harness/bikref.py manifest [--bik FILE] [--dll PATH] [--out DIR]     Bink only
     python tools/harness/bikref.py check REFERENCE.json CANDIDATE.json                two manifests
+    python tools/harness/bikref.py prove [--bik FILE] [--dll PATH]
+                                            bink_rgb against the DLL's converter over every (Y, U, V)
 
 Without --bik: every .bik (distinct content) under machine.py's client_data and ea_data Data folders and the retail
 install. The DLL is retail_install's release\\binkw32.dll. Both are read in place. Output in .work/movie/ (game
@@ -15,8 +17,9 @@ The manifest ("enb-movie-manifest" 1): width, height, frame_count, rate / rate_d
 movie's own (n-1)*rate_div/rate), y, u, v, rgb565, bgrx, audio_bytes}], audio {rate, channels, format, samples (per
 channel), sha256 of the whole PCM}. Every frame hash is FNV-1a 64 of the visible pixels, rows top down, no padding:
 y (w x h), u and v (w/2 x h/2: Cb and Cr), rgb565 (little endian, what the client uploads and what movie.jsonl's
-"copy" hashes), bgrx (bytes B, G, R, 0). A native decoder writes the same file for the fields it has; check compares
-those, names the ones it lacks as NOT COMPARED and never uses a tolerance.
+"copy" hashes), bgrx (bytes B, G, R, 0). A native decoder writes the same file for the fields it has; width, height,
+frame_count, rate and rate_div must be there; check compares the rest it has, names the ones it lacks as NOT
+COMPARED and never uses a tolerance. Another frame count or numbering is a DIFF.
 
 compare reports, per frame, PSNR per channel (null: equal) and the maximum absolute error, for:
     planes       ffmpeg's decoded Y, U, V against Bink's own planes
@@ -24,8 +27,9 @@ compare reports, per frame, PSNR per channel (null: equal) and the maximum absol
     swscale      ffmpeg's own bgra and rgb565le output
     matrices     BT.601 / BT.709, limited / full range, chroma replicated or interpolated, rounded (every Nth frame)
 and for the audio: sample counts, offset, SNR and the samples that differ by more than one step of 16 bits.
-Exit 0 (a report, not a gate: it sets no threshold); 2 when nothing could be compared. check: 0 SAME, 1 DIFF,
-2 NOT COMPARABLE.
+Exit 0 (a report, not a gate: it sets no threshold); 2 when a comparison is not whole: nothing to compare, ffmpeg
+failed or complained, a frame short or over, another packet count, or less audio than Bink's (more is reported).
+check: 0 SAME, 1 DIFF, 2 NOT COMPARABLE. prove: 0 equal everywhere, 1 a difference, 2 NOT COMPARABLE.
 """
 import argparse
 import hashlib
@@ -45,9 +49,14 @@ SRC = os.path.join(HERE, 'bikdump.c')
 HELPER_DIR = os.path.join(REPO, 'build', 'bikdump')
 OUT = os.path.join(REPO, '.work', 'movie')
 FORMAT = 'enb-movie-manifest'
-FRAME_FIELDS = ('y', 'u', 'v', 'rgb565', 'bgrx', 'audio_bytes')
+FRAME_FIELDS = ('t', 'y', 'u', 'v', 'rgb565', 'bgrx', 'audio_bytes')
+PIXEL_FIELDS = ('y', 'u', 'v', 'rgb565', 'bgrx')
 HEAD_FIELDS = ('width', 'height', 'frame_count', 'rate', 'rate_div')
-AUDIO_FIELDS = ('rate', 'channels', 'samples', 'sha256')
+AUDIO_FIELDS = ('rate', 'channels', 'bits', 'format', 'samples', 'sha256')
+# Bink's conversion in the DLL's own constants (_YUV_init's, over 32768): luma, R from V, G from U and V, B from U
+KY, KRV, KGU, KGV, KBU = 38154, 52299, 12837, 26639, 66101
+# prove's layouts: (which of the triple's parts runs fastest, rotation of Y over the 2x2 block, blocks shifted)
+LAYOUTS = (('y', 0, 0), ('uv', 1, 1), ('y', 2, 2), ('uv', 3, 3))
 
 
 class NotComparable(Exception):
@@ -57,20 +66,27 @@ class NotComparable(Exception):
 # ------------------------------------------------------------------ Bink's conversion, restated
 
 def bink_rgb(y, u, v):
-    """Bink 1.0's YUV -> RGB as binkw32.dll (SHA-256 8a7afe9b...) does it, found by matching its 32-bit output
-    against its own planes: BT.601 limited range in truncating tables, the luma term clamped at 0 only (not at 235),
-    each chroma term truncated toward zero on its own, the sum clamped to 0..255. numpy arrays (chroma already at
-    full size: each sample covers its 2x2 block); returns (r, g, b) int32. The 565 form is its truncation."""
-    import numpy as np
-    yt = np.maximum(0, np.floor(1.164383 * (y.astype(np.float64) - 16))).astype(np.int32)
-    cu = u.astype(np.float64) - 128
-    cv = v.astype(np.float64) - 128
+    """Bink 1.0's YUV -> RGB as binkw32.dll (SHA-256 8a7afe9b...) does it, in integers. numpy arrays (chroma already
+    at full size: each sample covers its 2x2 block); returns (r, g, b) int32. With T(x) = x / 32768 truncated toward
+    zero, each chroma term on its own:
 
-    def t(x):
-        return np.trunc(x).astype(np.int32)
-    return (np.clip(yt + t(1.596027 * cv), 0, 255),
-            np.clip(yt - t(0.391762 * cu) - t(0.812968 * cv), 0, 255),
-            np.clip(yt + t(2.017253 * cu), 0, 255))
+        yt = (max(0, Y - 16) * 38154) >> 15                 (no clamp at 235)
+        R = clamp(yt + T(52299 * (V - 128)))
+        G = clamp(yt - T(12837 * (U - 128)) - T(26639 * (V - 128)))
+        B = clamp(yt + T(66101 * (U - 128)))                clamp: to 0..255
+
+    565 is its truncation. `bikref.py prove` compares it with the DLL's converter over all 2^24 (Y, U, V)."""
+    import numpy as np
+    yt = (np.maximum(y.astype(np.int32) - 16, 0) * KY) >> 15
+    cu = u.astype(np.int32) - 128
+    cv = v.astype(np.int32) - 128
+
+    def term(k, c):
+        x = k * c
+        return np.where(x < 0, -((-x) >> 15), x >> 15)
+    return (np.clip(yt + term(KRV, cv), 0, 255),
+            np.clip(yt - term(KGU, cu) - term(KGV, cv), 0, 255),
+            np.clip(yt + term(KBU, cu), 0, 255))
 
 
 def to565(r, g, b):
@@ -147,23 +163,29 @@ def summarize(per_frame):
 
 def audio_compare(bink, other, rate, max_lag=1 << 16):
     """BINK int16 [n, ch] against OTHER float [n, ch] in int16 units: counts, the lag (samples OTHER is behind, by
-    cross-correlation of the first channel), SNR and the differences after OTHER is rounded and clipped to 16 bits."""
+    cross-correlation of the first channel; 0 for a silent one), SNR (None when equal, or Bink's is silent: see
+    'silent') and the differences after OTHER is rounded and clipped to 16 bits."""
     import numpy as np
-    n = min(len(bink), len(other))
+    if bink.shape[1:] != other.shape[1:]:
+        raise NotComparable(f'audio: {bink.shape[1:]} channels against {other.shape[1:]}')
+    n = min(len(bink), len(other), 1 << 22)
+    if not n:
+        raise NotComparable('NOTHING COMPARED: an empty audio track')
     size = 1
-    while size < min(n, 1 << 22) * 2:
+    while size < n * 2:
         size *= 2
-    a = bink[:size // 2, 0].astype(np.float64)
-    c = other[:size // 2, 0].astype(np.float64)
+    a = bink[:n, 0].astype(np.float64)
+    c = other[:n, 0].astype(np.float64)
     x = np.fft.irfft(np.fft.rfft(c, size) * np.conj(np.fft.rfft(a, size)), size)
-    lags = np.r_[0:max_lag, -max_lag:0]
+    reach = min(max_lag, n - 1)
+    lags = np.r_[0:reach + 1, -reach:0]
     lag = int(lags[np.argmax(x[lags])])
     a = bink[max(-lag, 0):].astype(np.float64)
     c = other[max(lag, 0):].astype(np.float64)
     m = min(len(a), len(c))
     a, c = a[:m], np.clip(np.floor(c[:m] + 0.5), -32768, 32767)
     d = a - c
-    noise = float(np.sum(d * d))
+    noise, signal = float(np.sum(d * d)), float(np.sum(a * a))
     over = np.nonzero(np.max(np.abs(d), axis=1) > 1)[0]
     ranges = []
     for i in over.tolist():
@@ -172,8 +194,8 @@ def audio_compare(bink, other, rate, max_lag=1 << 16):
         else:
             ranges.append([i, i])
     return {'bink_samples': len(bink), 'other_samples': len(other), 'compared': m, 'offset': lag,
-            'snr_db': None if noise == 0 else round(10 * math.log10(float(np.sum(a * a)) / noise), 2),
-            'max_abs': int(np.max(np.abs(d))) if m else 0, 'differ': int(np.count_nonzero(d)),
+            'snr_db': None if not noise or not signal else round(10 * math.log10(signal / noise), 2),
+            'silent': not signal, 'max_abs': int(np.max(np.abs(d))), 'differ': int(np.count_nonzero(d)),
             'over_one_step': int(np.count_nonzero(np.abs(d) > 1)),
             'over_one_step_seconds': [[round(s / rate, 3), round(e / rate, 3)] for s, e in ranges[:20]]}
 
@@ -183,42 +205,44 @@ def audio_compare(bink, other, rate, max_lag=1 << 16):
 def check(ref, cand):
     """(mismatches [str], compared [field], not_compared [field]) of a candidate manifest against the reference."""
     for m in (ref, cand):
-        if m.get('format') != FORMAT or m.get('version') != 1:
+        if not isinstance(m, dict) or m.get('format') != FORMAT or m.get('version') != 1:
             raise NotComparable(f'not an {FORMAT} 1')
-    bad, compared, missing = [], [], []
-    for k in HEAD_FIELDS:
-        if k not in cand:
-            missing.append(k)
-        elif ref[k] != cand[k]:
-            bad.append(f'{k}: {ref[k]} != {cand[k]}')
-    rf, cf = ref['frames'], cand.get('frames') or []
-    if not rf or not cf:
-        raise NotComparable('NOTHING COMPARED: no frames')
-    if len(rf) != len(cf) or [f['n'] for f in rf] != [f.get('n') for f in cf]:
-        bad.append(f'frames: {len(rf)} != {len(cf)} (or other frame numbers)')
+        frames = m.get('frames')
+        if not isinstance(frames, list) or not frames or not all(isinstance(f, dict) for f in frames):
+            raise NotComparable('NOTHING COMPARED: no frames')
+        if not isinstance(m.get('audio', {}), dict):
+            raise NotComparable('audio is not an object')
+        lacks = [k for k in HEAD_FIELDS if m.get(k) is None]
+        if lacks:
+            raise NotComparable(f'header without {", ".join(lacks)}')
+    bad = [f'{k}: {ref[k]} != {cand[k]}' for k in HEAD_FIELDS if ref[k] != cand[k]]
+    compared, missing = [], []
+    rf, cf = ref['frames'], cand['frames']
+    if [f.get('n') for f in rf] != [f.get('n') for f in cf]:
+        bad.append(f'frames: {len(rf)} != {len(cf)}, or other frame numbers')
     else:
         for k in FRAME_FIELDS:
-            have = [k in f for f in rf]
-            got = [k in f for f in cf]
+            have = [f.get(k) is not None for f in rf]
+            got = [f.get(k) is not None for f in cf]
             if not all(have) or not any(got):
                 missing.append(k)
                 continue
             if not all(got):
                 bad.append(f'{k}: only {sum(got)} of {len(cf)} frames have it')
                 continue
-            diff = [a['n'] for a, b in zip(rf, cf) if a[k] != b[k]]
+            diff = [a.get('n') for a, b in zip(rf, cf) if a[k] != b[k]]
             compared.append(k)
             if diff:
                 bad.append(f'{k}: {len(diff)} of {len(rf)} frames differ, first {diff[0]}')
-    ra, ca = ref.get('audio') or {}, cand.get('audio') or {}
+    ra, ca = ref.get('audio', {}), cand.get('audio', {})
     for k in AUDIO_FIELDS:
-        if k not in ra or k not in ca:
+        if ra.get(k) is None or ca.get(k) is None:
             missing.append('audio.' + k)
         else:
             compared.append('audio.' + k)
             if ra[k] != ca[k]:
                 bad.append(f'audio.{k}: {ra[k]} != {ca[k]}')
-    if not any(k in compared for k in ('y', 'u', 'v', 'rgb565', 'bgrx')):
+    if not bad and not any(k in compared for k in PIXEL_FIELDS):
         raise NotComparable('NOTHING COMPARED: no pixel field in both')
     return bad, compared, missing
 
@@ -283,9 +307,56 @@ def probe(bik):
     return json.loads(r.stdout)
 
 
-def ffmpeg_raw(bik, pix_fmt):
+def ffmpeg_raw(bik, pix_fmt, err):
     return subprocess.Popen(['ffmpeg', '-v', 'error', '-i', bik, '-map', '0:v:0', '-fps_mode', 'passthrough',
-                             '-f', 'rawvideo', '-pix_fmt', pix_fmt, '-'], stdout=subprocess.PIPE)
+                             '-f', 'rawvideo', '-pix_fmt', pix_fmt, '-'], stdout=subprocess.PIPE, stderr=err)
+
+
+def against_ffmpeg(exe, dll, bik, work, pix_fmt, size, on_frame):
+    """One pass in lockstep: the helper's decode beside ffmpeg's frames of PIX_FMT (SIZE bytes each), so at most the
+    two run. on_frame(n, ffmpeg's bytes, 565, bgrx, planes). Raises NotComparable unless ffmpeg gave exactly Bink's
+    frames, exited 0 and said nothing. Returns decode's figures."""
+    log = os.path.join(work, f'ffmpeg-{pix_fmt}.err')
+    with open(log, 'wb') as err:
+        ff = ffmpeg_raw(bik, pix_fmt, err)
+
+        def frame(n, *bink):
+            data = ff.stdout.read(size)
+            if len(data) != size:
+                raise NotComparable(f'ffmpeg {pix_fmt}: frame {n} is {len(data)} bytes of {size}')
+            on_frame(n, data, *bink)
+
+        try:
+            meta = decode(exe, dll, bik, work, frame)
+            if ff.stdout.read(1):
+                raise NotComparable(f'ffmpeg {pix_fmt}: more than Bink\'s {meta[2]} frames')
+            code = ff.wait()
+        finally:
+            ff.kill()
+            ff.stdout.close()
+            ff.wait()
+    with open(log, errors='replace') as f:
+        said = f.read().strip()
+    if code or said:
+        raise NotComparable(f'ffmpeg {pix_fmt}: exit {code}: {said[-300:]}')
+    return meta
+
+
+def ffmpeg_audio(bik, channels, samples):
+    """ffmpeg's float PCM of the first audio track: at least Bink's SAMPLES a channel, whole, exit 0 and silent."""
+    r = subprocess.run(['ffmpeg', '-v', 'error', '-i', bik, '-map', '0:a:0', '-f', 'f32le', '-'], capture_output=True,
+                       check=False)
+    said = r.stderr.decode(errors='replace').strip()
+    if r.returncode or said:
+        raise NotComparable(f'ffmpeg audio: exit {r.returncode}: {said[-300:]}')
+    if len(r.stdout) % (4 * channels) or len(r.stdout) < samples * 4 * channels:
+        raise NotComparable(f'ffmpeg audio: {len(r.stdout)} bytes, short of Bink\'s {samples} samples a channel')
+    return r.stdout
+
+
+def check_packets(pts, frames):
+    if len(pts) != frames:
+        raise NotComparable(f'ffprobe: {len(pts)} video packets against Bink\'s {frames} frames')
 
 
 def decode(exe, dll, bik, work, on_frame):
@@ -358,21 +429,20 @@ def run_compare(exe, dll, bik, every, work):
     import numpy as np
     w, h = bik_size(bik)
     cw, ch = w // 2, h // 2
-    procs = {f: ffmpeg_raw(bik, f) for f in ('yuv420p', 'bgra', 'rgb565le')}
     per = {}
-    counts = {'ffmpeg_frames_short': 0}
 
     def add(key, value):
         per.setdefault(key, []).append(value)
 
-    def frame(n, r565, bgrx, planes):
-        yuv = procs['yuv420p'].stdout.read(w * h + 2 * cw * ch)
-        rgb = procs['bgra'].stdout.read(w * h * 4)
-        s565 = procs['rgb565le'].stdout.read(w * h * 2)
-        if len(yuv) != w * h + 2 * cw * ch or len(rgb) != w * h * 4 or len(s565) != w * h * 2:
-            counts['ffmpeg_frames_short'] += 1
-            return
-        f = np.frombuffer(yuv, np.uint8)
+    def pixels(bgrx):
+        full = np.frombuffer(bgrx, np.uint8).reshape(h, w, 4)
+        return tuple(full[..., k].astype(np.int32) for k in (2, 1, 0))
+
+    def words(r565):
+        return expand565(np.frombuffer(r565, '<u2').reshape(h, w).astype(np.int32))
+
+    def yuv(n, data, r565, bgrx, planes):
+        f = np.frombuffer(data, np.uint8)
         b = np.frombuffer(planes, np.uint8)
         y = f[:w * h].reshape(h, w)
         u = f[w * h:w * h + cw * ch].reshape(ch, cw)
@@ -380,17 +450,11 @@ def run_compare(exe, dll, bik, every, work):
         add('planes', {'y': list(error(y, b[:w * h].reshape(h, w))),
                        'u': list(error(u, b[w * h + cw * ch:].reshape(ch, cw))),
                        'v': list(error(v, b[w * h:w * h + cw * ch].reshape(ch, cw)))})
-        full = np.frombuffer(bgrx, np.uint8).reshape(h, w, 4)
-        want = tuple(full[..., k].astype(np.int32) for k in (2, 1, 0))
-        k565 = np.frombuffer(r565, '<u2').reshape(h, w).astype(np.int32)
-        want565 = expand565(k565)
+        want, want565 = pixels(bgrx), words(r565)
         u2, v2 = upsample(u, False), upsample(v, False)
         got = bink_rgb(y, u2, v2)
         add('bink_tables', rgb_error(got, want))
         add('bink_tables_565', rgb_error(expand565(to565(*got)), want565))
-        sw = np.frombuffer(rgb, np.uint8).reshape(h, w, 4)
-        add('swscale', rgb_error(tuple(sw[..., k] for k in (2, 1, 0)), want))
-        add('swscale_565', rgb_error(expand565(np.frombuffer(s565, '<u2').reshape(h, w).astype(np.int32)), want565))
         add('bink_565_truncates_32', rgb_error(expand565(to565(*want)), want565))
         if (n - 1) % every == 0:
             for bil in (False, True):
@@ -399,26 +463,105 @@ def run_compare(exe, dll, bik, every, work):
                     add(f'matrix {name} chroma={"bilinear" if bil else "nearest"}',
                         rgb_error(matrix_rgb(y, cu, cv, name), want))
 
-    try:
-        meta = decode(exe, dll, bik, work, frame)
-        extra = {f: len(p.stdout.read()) for f, p in procs.items()}
-    finally:
-        for p in procs.values():
-            p.kill()
-            p.stdout.close()
-            p.wait()
-    frames = meta[2]
+    def bgra(n, data, r565, bgrx, planes):
+        add('swscale', rgb_error(pixels(data), pixels(bgrx)))
+
+    def rgb565(n, data, r565, bgrx, planes):
+        add('swscale_565', rgb_error(words(data), words(r565)))
+
+    meta = None
+    for pix_fmt, size, on_frame in (('yuv420p', w * h + 2 * cw * ch, yuv), ('bgra', w * h * 4, bgra),
+                                    ('rgb565le', w * h * 2, rgb565)):
+        got = against_ffmpeg(exe, dll, bik, work, pix_fmt, size, on_frame)
+        if meta is not None and got != meta:
+            raise NotComparable('the helper did not decode the same twice')
+        meta = got
+    frames, rate, div = meta[2], meta[3], meta[4]
     info = probe(bik)
     video = next(s for s in info['streams'] if s['codec_type'] == 'video')
     pts = [float(p['pts_time']) for p in info['packets'] if p['stream_index'] == video['index']]
-    rate, div = meta[3], meta[4]
-    report = {'frames': {'bink': frames, 'ffmpeg': frames - counts['ffmpeg_frames_short']
-                         + extra['yuv420p'] // (w * h + 2 * cw * ch), 'ffprobe_video_packets': len(pts)},
+    check_packets(pts, frames)
+    report = {'frames': {'bink': frames, 'ffmpeg': frames, 'ffprobe_video_packets': len(pts)},
               'timestamps': {'rate': rate, 'rate_div': div, 'max_abs_difference_s':
-                             round(max((abs(t - k * div / rate) for k, t in enumerate(pts)), default=0), 9)},
+                             round(max(abs(t - k * div / rate) for k, t in enumerate(pts)), 9)},
               'kept_565_buffer_equals_a_full_copy': sum(r[6] for r in meta[5]),
               'summary': {k: summarize(v) for k, v in per.items()}, 'candidates_every': every, 'per_frame': per}
     return meta, report
+
+
+# ------------------------------------------------------------------ the rule, over every input
+
+def synth_frames(w, h):
+    """The frames one layout needs to send all 2^24 (Y, U, V): one triple per luma pixel."""
+    return -(-(1 << 22) // ((w // 2) * (h // 2)))
+
+
+def synth_planes(layout, frame, w, h):
+    """Frame FRAME (0 based) of a layout: (Y [h, w], U, V [h/2, w/2]). A block's four Y are four consecutive values
+    and one (U, V); over synth_frames frames every triple is sent (the last frame's tail repeats the first)."""
+    import numpy as np
+    order, rot, shift = layout
+    cw, ch = w // 2, h // 2
+    blocks = (np.arange(cw * ch) + frame * cw * ch - shift) % (1 << 22)
+    if order == 'y':                    # Y changes from block to block, (U, V) every 64
+        pair, k = blocks // 64, blocks % 64
+    else:                               # (U, V) changes from block to block
+        pair, k = blocks % 65536, blocks // 65536
+    u = (pair >> 8).astype(np.uint8).reshape(ch, cw)
+    v = (pair & 255).astype(np.uint8).reshape(ch, cw)
+    y = np.zeros((h, w), np.uint8)
+    for q, (dy, dx) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
+        y[dy::2, dx::2] = (4 * k + (q + rot) % 4).reshape(ch, cw)
+    return y, u, v
+
+
+def prove(convert, w, h, layouts=LAYOUTS, frames=None):
+    """CONVERT(y, u, v) -> (565 words [h, w], bgrx [h, w, 4]) against bink_rgb over the layouts, a frame at a time.
+    {'pixels', 'mismatch_32', 'mismatch_565', 'first': [(layout, Y, U, V, got, want)]}."""
+    import numpy as np
+    out = {'pixels': 0, 'mismatch_32': 0, 'mismatch_565': 0, 'first': []}
+    for li, layout in enumerate(layouts):
+        for n in range(frames or synth_frames(w, h)):
+            y, u, v = synth_planes(layout, n, w, h)
+            words, bgrx = convert(y, u, v)
+            u2, v2 = upsample(u, False), upsample(v, False)
+            want = bink_rgb(y, u2, v2)
+            got = tuple(bgrx[..., k].astype(np.int32) for k in (2, 1, 0))
+            bad = (got[0] != want[0]) | (got[1] != want[1]) | (got[2] != want[2]) | (bgrx[..., 3] != 0)
+            out['pixels'] += y.size
+            out['mismatch_32'] += int(bad.sum())
+            out['mismatch_565'] += int((words != to565(*want)).sum())
+            for j, i in np.argwhere(bad)[:max(0, 10 - len(out['first']))].tolist():
+                out['first'].append((li, int(y[j, i]), int(u2[j, i]), int(v2[j, i]),
+                                     tuple(int(c[j, i]) for c in got), tuple(int(c[j, i]) for c in want)))
+    return out
+
+
+def run_prove(exe, dll, bik, work):
+    """prove() with the DLL's converter (bikdump convert) as CONVERT."""
+    import numpy as np
+    w, h = bik_size(bik)
+    with open(os.path.join(work, 'convert.err'), 'wb') as err:
+        p = subprocess.Popen([exe, 'convert', dll, bik], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+
+        def convert(y, u, v):
+            p.stdin.write(y.tobytes() + u.tobytes() + v.tobytes())
+            p.stdin.flush()
+            words = np.frombuffer(read_exact(p.stdout, w * h * 2, 'bikdump convert'), '<u2').reshape(h, w)
+            bgrx = np.frombuffer(read_exact(p.stdout, w * h * 4, 'bikdump convert'), np.uint8).reshape(h, w, 4)
+            return words, bgrx
+
+        try:
+            out = prove(convert, w, h)
+            p.stdin.close()
+            code = p.wait()
+        finally:
+            p.kill()
+            p.stdout.close()
+            p.wait()
+    if code:
+        raise NotComparable(f'bikdump convert: exit {code}')
+    return out
 
 
 def movies():
@@ -468,6 +611,9 @@ def main(argv=None):
         if name == 'compare':
             s.add_argument('--candidates-every', type=int, default=16,
                            help='the matrix candidates are measured on every Nth frame (default 16; 1: all)')
+    pr = sub.add_parser('prove')
+    pr.add_argument('--bik')
+    pr.add_argument('--dll')
     c = sub.add_parser('check')
     c.add_argument('reference')
     c.add_argument('candidate')
@@ -479,7 +625,7 @@ def main(argv=None):
             with open(a.candidate, encoding='utf-8') as f:
                 cand = json.load(f)
             bad, compared, missing = check(ref, cand)
-        except (NotComparable, OSError, ValueError, KeyError) as e:
+        except (NotComparable, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             print(f'MANIFEST NOT COMPARABLE: {e}')
             return 2
         note = f' compared={",".join(compared)}' + (f' NOT COMPARED={",".join(missing)}' if missing else '')
@@ -492,6 +638,19 @@ def main(argv=None):
         print('bikref: NOTHING COMPARED: no .bik found')
         return 2
     exe = helper()
+    if a.cmd == 'prove':
+        try:
+            with tempfile.TemporaryDirectory() as work:
+                got = run_prove(exe, dll, os.path.abspath(biks[0]), work)
+        except (NotComparable, OSError) as e:
+            print(f'RULE NOT COMPARABLE: {e}')
+            return 2
+        diff = got['mismatch_32'] or got['mismatch_565']
+        print(f'RULE {"DIFF" if diff else "SAME"} pixels={got["pixels"]} layouts={len(LAYOUTS)} (every (Y,U,V) in '
+              f'each) mismatch_32={got["mismatch_32"]} mismatch_565={got["mismatch_565"]} dll={sha256_file(dll)[:16]}')
+        for row in got['first']:
+            print(f'  layout {row[0]} YUV {row[1:4]} dll {row[4]} rule {row[5]}')
+        return 1 if diff else 0
     status = 0
     for bik in biks:
         bik = os.path.abspath(bik)
@@ -511,11 +670,12 @@ def main(argv=None):
                   f'{os.path.join(a.out, stem + ".manifest.json")}')
             if report is None:
                 continue
-            if audio and audio[2]['bits'] == 16:
+            if audio:
                 import numpy as np
+                if audio[2]['bits'] != 16:
+                    raise NotComparable(f'audio: {audio[2]["bits"]}-bit, not compared')
                 ch = audio[2]['channels']
-                other = subprocess.run(['ffmpeg', '-v', 'error', '-i', bik, '-map', '0:a:0', '-f', 'f32le', '-'],
-                                       capture_output=True, check=True).stdout
+                other = ffmpeg_audio(bik, ch, manifest['audio']['samples'])
                 report['audio'] = audio_compare(np.frombuffer(audio[0], '<i2').reshape(-1, ch),
                                                 np.frombuffer(other, '<f4').reshape(-1, ch) * 32768.0,
                                                 audio[2]['rate'])
