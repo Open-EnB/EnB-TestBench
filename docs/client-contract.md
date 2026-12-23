@@ -1,8 +1,13 @@
 # The harness-client contract
 
-**Version 1.8 (2026-12-21; 1.7 of 2026-12-19 revised; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.9 (2026-12-22, DRAFT: not reviewed, not approved, not tagged; 1.8 of 2026-12-21 revised; changes in
+section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
+
+**Marks in this draft** (each is settled and removed before the tag): *relayed, to be confirmed by the owner*: a
+decision another agent passed on as the owner's; *open question Qn*: a decision asked for in section 15's list;
+*pending*: evidence still to come; *gap*: not known yet. "Proposed" keeps its meaning: agreed text, not built.
 
 ## 0. What this is, and why
 
@@ -72,8 +77,10 @@ at start-up, and the harness compares only the declared layers.
 | network | C-NET | both message directions byte-exact, by the masks (O-NET) |
 | state | C-STA | the state log, per frame (O-STA) |
 | draw | C-DRW | the draw log (O-DRW) |
-| audio | C-AUD | the audio items with their frames (O-AUD-1); their values (O-AUD-2) |
+| audio | C-AUD | the audio items with their frames (O-AUD-1); their values (O-AUD-2). From 1.9 a native client may declare it (C-AUD-7) |
 | pixels | C-CAP-1 images | shot pixels (O-PIX) |
+
+The movie log (section 10.6) and the camera channel (C-CAP-7) are in no profile.
 
 The portable client is expected to grow in the table's order. The shim declares core, network, draw (in its device
 form, C-DRW-1), audio and pixels, and state, without the optional `rng`, for retail and client-exact through the
@@ -83,8 +90,8 @@ implemented, by the gate request that asks for its state layer to be compared, r
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.8", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
-| C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.8 profiles core,network,...`. | proposed |
+| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.9", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
+| C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.9 profiles core,network,...`. | proposed |
 | C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | proposed (harness) |
 | C-DCL-5 | A client that differs from retail on purpose in bytes it sends declares each such deviation in `contract.json`, under `"deviations": [...]` (optional; absent or empty: none). An entry has exactly these keys: `message` (the message's name), `opcode` (`"0x0002"`), `size` (the payload's wire size), `field` (its name), `bytes` (`[offset, length]` in the payload), `rule` (what the build sends: `zeroed_after_nul`, zeros after a string field's first NUL; or `zeroed`, the named bytes are zero), `against` (some of `retail`, `client-exact`) and `reference` (the client's own record of the deviation: its migration ledger row and the commit). The harness refuses an entry that is not of this form, says so, and leaves its difference a DIFF. A new rule is a minor version (section 15). Applied and reported as O-0.6 says. | a native client's; the shim writes none (appendix A has the interim table). The harness reads it: `deviations.py:run_build` |
@@ -126,8 +133,8 @@ version (section 15).
 | `D3D8SHOT_INPUT`, `D3D8SHOT_INPUT_TAG` | `1` | `use_proxy` | core | Virtual input only, tagged input only (C-INP). |
 | `D3D8SHOT_DESKTOP` | `off` | `use_proxy` | core | The desktop rules (C-PRC-1 to C-PRC-3). |
 | `D3D8SHOT_TITLE_TAG` | text | `use_proxy` (`clientrun.window_tag`) | core | The title tag (C-PRC-7). |
-| `D3D8SHOT_CAMERAMAP` | v1 on Windows: a mapping name | e2e `Session` | core, pilot scenarios only | View matrices (section 10.5). |
-| `MSS32LOG_FILE` | file | `Inst.use_audio_log` (`--audio`) | audio | The audio log (C-AUD). |
+| `D3D8SHOT_CAMERAMAP` | v1 on Windows: a mapping name | e2e `Session` | core, pilot scenarios only | View matrices (C-CAP-7, section 10.5). |
+| `MSS32LOG_FILE` | file | `Inst.use_audio_log` (`--audio`); e2e for the native binding | audio | The audio log (C-AUD). A native client reads it only under `-HARNESS` (C-ACT-2, C-AUD-7). |
 | `ENB_DATA_ROOT` | folder | the launcher | core | The game data root, read-only (C-PRC-8). Proposed (native). |
 | `ENB_USER_ROOT` | folder | the launcher; e2e `Session`, for the client kinds the harness lists as honouring the roots, decided before launch by the client's kind (`clientrun.window_tag`), from a list in the harness's build and kind configuration that test-status.md records (`clientrun.USER_ROOT_KINDS`, today `next-transitional`; `contract.json` is written after launch, so it cannot decide this): `userroots.py` (T1, PR #82), appendix C 1. Retail's and client-exact's launch environment is unchanged: an inherited `ENB_USER_ROOT`, `ENB_TEMP_ROOT` or `ENB_CREATOR_DIR` is not passed to them, nor to any kind not listed | core | The user and output root: settings, logs, chat, crash reports and every other file the client writes (C-PRC-8). Required for a native client (proposed (native)); a shim-bound client MAY honour it. e2e gives it a fresh, empty folder outside the instance, with the instance's lifetime: a launch that restores a pristine instance (`clientrun.Inst.prepare(restore=True)`, the default, `--separate` included, where each scenario is a launch of its own) gets fresh roots (`RUN\user`, `RUN\temp`); where the instance carries over (`--no-restore`), so do the roots, named in the instance's `.user_roots.json`, because the user root is the instance's writable state. |
 | `ENB_TEMP_ROOT` | folder | as `ENB_USER_ROOT` | core | The temporary-files root (C-PRC-8). Required for a native client (proposed (native)); a shim-bound client MAY honour it. Fresh, with the same lifetime as `ENB_USER_ROOT`. |
@@ -350,20 +357,61 @@ those patterns, and e2e derives load lines as the probe lines come, in PRs #62 a
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DRW-1 | Device form, shim only. `shot_NAME_FFFFF.json` with `"format": "d3d8shot-drawlog 1"` (appendix B.5): the D3D8 draw calls of the shot's frame with textures by content hash, views, projections, world matrices, 34 render states, 13 stage states for stages 0-1, and texture matrices. `baseline.py:drawlog_exact_diff` compares it. | shim: `Log_Draw`, `Write_Draw_Log`, `Hash_Texture`, `Log_Tex_Matrices`, `Tex_Life` |
-| C-DRW-2 | Semantic form, both bindings: `sem_NAME_FFFFF.json` with `"format": "enb-semdraw 1"`, defined in section 13.3 so that it can be derived from the device form and also emitted natively above SDL_GPU. | proposed |
-| C-DRW-3 | Floats are logged exactly: every float in the semantic form is its IEEE-754 binary32 bits as 8 hex digits, with a decimal MAY alongside. The device form's `%.7g` (`Fmt_Float`) does not round-trip every float; see O-DRW-3. | proposed |
+| C-DRW-1 | Device form, shim only. `shot_NAME_FFFFF.json` with `"format": "d3d8shot-drawlog 2"` (appendix B.5; format 1, without the exact bits, is still read): the D3D8 draw calls of the shot's frame with textures by content hash, views, projections, world matrices, 34 render states, 13 stage states for stages 0-1, and texture matrices. `baseline.py:drawlog_exact_diff` compares it. | shim: `Log_Draw`, `Write_Draw_Log`, `Hash_Texture`, `Log_Tex_Matrices`, `Tex_Life` |
+| C-DRW-2 | Semantic form, both bindings: `sem_NAME_FFFFF.json` with `"format": "enb-semdraw 1"`, defined in section 13.3 so that it can be derived from the device form and also emitted natively above SDL_GPU. The file format in full is `tools/harness/semdraw.md`. | proposed: derivation and comparison in TestBench #137 (`semdraw.py`, open); no native log exists |
+| C-DRW-3 | Floats are logged exactly: every float in the semantic form is its IEEE-754 binary32 bits as 8 hex digits, with a decimal MAY alongside. The device form writes the bits beside its `%.7g` decimals from format 2 on (O-DRW-3). | device form: built (PR #18); semantic form: TestBench #137 (open) |
 
 ### 10.3 The audio log (audio)
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-AUD-1 | JSON lines go to `MSS32LOG_FILE`. Line 0 is the header (`ev` `log`). Keys come in a fixed order: `i`, `t`, `tick`, `f`, `ev`, then the event's fields. `t` and `tick` are real time and not compared; `f` is the frame being drawn and is present on every line. | shim: `mss32log.c:Line_Start`, `Header` |
+| C-AUD-1 | JSON lines go to `MSS32LOG_FILE`. Line 0 is the header (`ev` `log`). Keys come in a fixed order: `i`, `t`, `tick`, `f`, `ev`, then the event's fields. `t` and `tick` are never compared: they are real time in a native client's log. `f` is the frame being drawn and is present on every line. | shim: `mss32log.c:Line_Start`, `Header` |
 | C-AUD-2 | Handles are ids by kind in creation order (`d` driver, `p` 3D provider, `f` filter, `l` listener, `s` 2D sample, `t` 3D sample, `m` stream, `u` unseen). Sounds are named by content: a memory sample as `hash:size` (FNV-1a 64 of the loaded bytes; a 3D sample's size is its RIFF length), a stream by its file name. Events that start, stop or change a sound carry `snd`. The events and their fields are listed in `tools/harness/README.md`, "Audio log". | shim: `Kv_New`, `Kv_H`, `Kv_Content`, `Kv_Snd` |
 | C-AUD-3 | Only the game's own audio calls are logged, not the middleware's internal ones. | shim: `From_Exe`, `Want` |
 | C-AUD-4 | The harness cuts the log per scenario by `f` against the result's `frame_end` and `frame_input` (`baseline.py:audio_slices`). It compares the **items**, `open`, `start`, `stop`, `end`, `pause`, `resume` and `close`, exactly, each with handle kind, sound, the loop count at a start, and frame (`audio_exact_items`, `audio_exact_diff`). It also compares the **values** the game sets and reads, with their frames: the position and length an item reports (`pos_ms` and `len_ms`, or a 3D sample's `pos` and `len`); the integer settings `volume`, `pan`, `rate`, `loop`, `loop_block`, `seek` and `seek_ms`, each as its changes per handle and sound (a value repeated on the same handle for the same sound is not a new value); and the 3D floats (`position`, `orientation`, `velocity`, `distances`, `cone`, and `effects`, the 3D sample's effects (reverb) level) by a digest per frame. Values are deterministic under the virtual clock (C-CLK, C-AUD-5). A stored summary that keeps no values (schema 1) gives NOTHING COMPARED for them, never SAME (C-DCL-4): the scenario reads `SAME (audio values NOTHING COMPARED)`. | the harness: items and values built (`baseline.py`: the store's audio summary schema 2, `audio_values_diff`, in `verify --exact` and `compare-runs`; PR #81, issue #77) |
-| C-AUD-5 | The playback state game code reads (position, length, loops left) is a function of the virtual clock, the sound's length, its rate and its loop count, never of the device. | shim: `Pos_Read`, `Virt_Progress`, `Virt_Transition` under `D3D8SHOT_CLOCK=virtual*` (sample and stream ms position, 3D sample offset and length, loop count) |
-| C-AUD-6 | Status queries and end-of-sound notifications are also computed from the virtual clock, and are delivered at frame points. | proposed. The shim forwards `AIL_sample_status`, `AIL_stream_status`, `AIL_3D_sample_status` and `AIL_register_EOS_callback` to the real Miles (naked thunks in `mss32log.c`), so they run on real time; test-plan phase 5 is half done |
+| C-AUD-5 | The playback state game code reads (position, length, loops left) is a function of the virtual clock, the sound's length, its rate and its loop count, never of the device. **The model is normative (1.9):** the positions and remaining loops in a log are those of the model written below the table, which is the proxy's, and not what a sound library answers. A native client computes them by it, on any backend. Lengths, formats, native rates and which sounds are refused are facts of the sound as Miles 6.1a answers them, not of the model. | shim: `Pos_Read`, `Virt_Progress`, `Virt_Transition` under `D3D8SHOT_CLOCK=virtual*` (sample and stream ms position, 3D sample offset and length, loop count) |
+| C-AUD-6 | No playback status or end-of-sound that game code observes comes from real time. A client meets this in one of two ways: (a) it asks for none (it calls no status query, registers no end-of-sound callback and reads no other real-time playback state), and its game code derives the end of a sound from the virtual clock and the sound's length; or (b) what it asks for is computed from the virtual clock and delivered at frame points. | (a), for retail, client-exact and EnB-Next's transitional client: their import tables hold no Miles status function and no `AIL_register_*`. The static check `milesimports.py` and a run-time guard in the proxy, which fails a run that calls one, are TestBench #139 (open). The proxy still forwards those functions unchanged |
+| C-AUD-7 | **Native audio log (1.9).** A native client MAY write the log itself, to `MSS32LOG_FILE`, only under `-HARNESS`, at the interface through which its game code reaches the sound library, and then declares `audio`. It declares `audio` only in a run in which it writes the log, with the virtual clock on; otherwise the layer reads NOT DECLARED (C-DCL-4). The log meets C-AUD-1 to C-AUD-6 and C-AUD-8. Its header names the writer. A float that is a negative zero is written `0`, as the reference logs have it (below). These lines are not compared, may be absent and may differ: `startup`, `shutdown`, `preference`, `provider_enum`, the trial `provider_open` and `provider_close` calls and the provider's id, `speaker_type`, filter lines, and `driver_open`'s own fields and id. None of them is an item or a value of C-AUD-4, so the harness compares them for no client. | native; met in evidence by EnB-Next's M3 build (below). The harness accepts the declaration today (`baseline.py:CONTRACT_PROFILES`) |
+| C-AUD-8 | **The mixer's busy state (1.9; proposed).** Under the virtual clock, a question whether the sound library's background service is running (`AIL_background`) is answered no (0). On the real clock the library answers. | proposed: TestBench #144 (draft, stacked on #139; the call is still made and its non-zero answers counted). The proxy on main forwards Miles' own answer. Native: EnB-Next's M3 answers no at its seam |
+
+**The position model (C-AUD-5).** `mss32log.c`'s `Virt_Progress` and `Virt_Transition` are its executable form. EnB-Next
+measured real Miles 6.1a against it (its `docs/engineering/phase-5-miles-semantics.md`, "Where TestBench's proxy
+differs"):
+
+| Case | The model (normative) | Real Miles, as EnB-Next measured it |
+|---|---|---|
+| Position | elapsed virtual ms, truncated | steps of 8 ms, a few ms ahead |
+| 3D offset | smooth | steps of 16,384 bytes |
+| Rate changed while playing | elapsed time is scaled, the length stays | PCM: the millisecond scale itself changes |
+| Rate 0 | counts as normal speed | stands still |
+| At the end | 0 loops remain | 1 |
+| A start | returns to 0 | a stream keeps its sought position |
+| A seek past the end | clamped to the length | not clamped |
+| A tagged MP3's start; an MP3 loop's length | 0; the reported length | 131 ms; the decoded length |
+
+A client that logged real Miles' values would therefore read DIFF. According to EnB-Next no game decision reads these
+values: they reach the log, not play. The log cannot show a difference between the model and what a player hears.
+
+**Why a negative zero is written `0`.** `mss32log.c` is built with VC6, whose `printf` writes -0.0 as `0` (a VC6 build of
+the logger over a stub library reproduces it). So every stored reference has lost that sign, and a log that kept it
+would differ from them in the listener's orientation. The sign of a zero in a 3D float is therefore not observable in
+this layer, for any client. The value a client passes to its sound library keeps its sign.
+
+**Why the busy state is answered no.** `AIL_background` returns a process-wide counter that, read from Miles'
+disassembly, is non-zero while its service thread runs. WWAudio's delayed-release thread skips a pass while it is
+non-zero (`wwaudio/Threads.cpp:220`), and a pass frees sound objects, which can release attached render objects (section
+7, "Why it is not harmless by default"). So the frame of a release can depend on real time, which C-CLK-19 forbids.
+
+**Evidence for C-AUD-7 (EnB-Next's M3).**
+
+- Build m3c-ceac8038f, native, its own log: `verify --exact` against `next-transitional-6de744a8` reads 26/26 in each of
+  three runs, audio declared, `draw` NOT DECLARED.
+- An earlier build of the same step (m3-d47507891), with TestBench's passive proxy (#147) logging the real Miles calls
+  in the same run, compared in order: login 204 of 205 lined-up events equal, `world_entry` with `play1` 93,668 of
+  96,971, `sp_combat` 57,935 of 61,534. In each run one event differs, `driver_open`'s `api`; the rest (0, 3,302 and
+  3,598) differ only by -0 against 0. The passive log has no frames, and the values of positions and lengths were not
+  compared, because Miles' own are not the model's. Events only one log has: the kinds C-AUD-7 lists and, in
+  `sp_combat`, some of the observer's last lines.
 
 ### 10.4 The state log (state)
 
@@ -391,7 +439,7 @@ counts `audio` by its row's rule itself.
 | `task` | `"login"` while the kernel's current task is the login task, `"client"` while it is the game's client task, else `"none"`. |
 | `view` | Which of these views is current: in the login task `"CharacterViewClass"` (its character view); in the client task the client's current view, one of `"MainViewClass"`, `"MenuViewClass"`, `"StarbaseViewClass"`, `"Movie3DViewClass"`, `"ScriptedMovieViewClass"` or `"LoadingViewClass"`. These names are fixed, not derived: the class-name rule below does not apply to `view`. Any other view, no view, no task, or a writer that cannot tell: `"none"`. |
 | `ship` | The player's ship as drawn: `{"pos": [x, y, z], "rot": [9 floats, row-major], "vel": [x, y, z]}`, `pos` and `rot` from its render object's transform (`rot` the 3x3, `pos` the translation column). **null** outside the main view (any task but the client task, or another view current, or none); during a sector handoff (the client initialising a sector); whenever the loading view is drawn, which is decided as drawn, not as simulated: while the loading view is loading, retail's `SpaceClientClass::Render` draws only it, so the null stretch starts at the first loading-screen frame (checked against frame shots); and while the avatar or its render object does not exist. |
-| `ship.vel` | Per axis, (pos − the pos of the previous line written) / Δms, in units per virtual ms. Δms is the integer difference of this line's `ms` and that line's, converted once to binary32 (exact, below 2^24). The difference of the positions is the IEEE-754 binary32 difference of the two binary32 values, and the result is the correctly rounded binary32 quotient of it and Δms (round to nearest even). The result is `00000000` on the first line written; on the first line after a line whose ship was null, absent or malformed; when `ms` did not move, went backwards or moved by 2^24 or more; when either position is not finite; when the result is not finite; and for a component of magnitude below 2^-126, or −0 (a subnormal is not reproduced bit for bit everywhere: a native client may flush it, FTZ / DAZ). The shim computes the difference and the quotient at 53-bit precision and rounds each once to binary32, which gives the correctly rounded results (at 24-bit precision the x87 would round a quotient at the subnormal boundary twice). **Only written lines count**: a sparse capture (`D3D8SHOT_FRAMES` alone, or a range that starts after frame 1) gets 0 on its first ship line and, after a gap, the average over the gap. Under the shim the proxy computes it (`D3D8Shot_State`, `State_Vel`) for every writer, the retail hook and a client the shim binds alike: such a client sends three hex floats there, whose value is ignored (the hook sends zeros). A ship that is not exactly null or an object whose `pos` and `vel` are three hex floats each is malformed: it keeps the `vel` it was passed, is noted in `state_diag.txt`, and the next ship starts afresh. A writer that does not go through the proxy computes `vel` itself by this rule. Retail logs written before PR #75, whose hook tracked every Present, differ from it on `vel` wherever the capture was sparse. |
+| `ship.vel` | Per axis, (pos − the pos of the previous line written) / Δms, in units per virtual ms. Δms is the integer difference of this line's `ms` and that line's, converted once to binary32 (exact, below 2^24). The difference of the positions is the IEEE-754 binary32 difference of the two binary32 values, and the result is the correctly rounded binary32 quotient of it and Δms (round to nearest even). The result is `00000000` on the first line written; on the first line after a line whose ship was null, absent or malformed; when `ms` did not move, went backwards or moved by 2^24 or more; when either position is not finite; when the result is not finite; and for a component of magnitude below 2^-126, or −0 (a subnormal is not reproduced bit for bit everywhere: a native client may flush it, FTZ / DAZ). The shim computes the difference and the quotient at 53-bit precision and rounds each once to binary32, which gives the correctly rounded results (at 24-bit precision the x87 would round a quotient at the subnormal boundary twice). **Only written lines count**: a sparse capture (`D3D8SHOT_FRAMES` alone, or a range that starts after frame 1) gets 0 on its first ship line and, after a gap, the average over the gap. Under the shim the proxy computes it (`D3D8Shot_State`, `State_Vel`) for every writer, the retail hook and a client the shim binds alike: such a client sends three hex floats there, whose value is ignored (the hook sends zeros). A ship that is not exactly null or an object whose `pos` and `vel` are three hex floats each is malformed: it keeps the `vel` it was passed, is noted in `state_diag.txt`, and the next ship starts afresh. A writer that does not go through the proxy computes `vel` itself by this rule. Retail logs written before PR #75, whose hook tracked every Present, differ from it on `vel` wherever the capture was sparse. **Logs written through the proxy before TestBench #148** can be one bit off in a component: VC6 dropped the rounding of the difference (8 of 36,416 moving components in the P3b `sp_*` logs). The rule is unchanged, and a native writer that follows it is right. Affected: a comparison of such a log with a natively written one, or with one from a proxy that has #148. Two logs from the old proxy carry the same error and still compare equal. `statelog.py vel` (#148, open) recomputes the field from a log's own positions. |
 | `target` | The game object id of the main view's current target (`MainViewClass::Get_Target_Object`); null without one, or without a client task. |
 | `ui.windows` | The current view's active interface objects, in its list order (`ViewClass::Process`'s), each by its class name (below). |
 | `ui.focus` | The gadget with the keyboard focus (`TextGadgetClass::_ActiveUI`), else the gadget holding the left button (`LeftStuckOn`): its tooltip name, or its class name (below) when it has none or an empty one; null without either. |
@@ -415,7 +463,21 @@ The camera channel (`D3D8SHOT_CAMERAMAP`; the block's layout is `tools/harness/c
 `frame N view K of M: 16 floats` lines, published every 2nd frame point before the hold) serves e2e's pilot steps
 (`walk-to`, `face`, `pose`): live, or by frame in lock-step (`framepilot.py`). No file is written at a frame point
 (a file rewritten every other frame was scanned by the host's on-access scanner each time); e2e writes `camera.txt`,
-the last publication, when the session closes. A native client that runs pilot scenarios publishes the same block.
+the last publication, when the session closes.
+
+| ID | Obligation | Shim |
+|---|---|---|
+| C-CAP-7 | The camera channel is optional and in no profile. A native client that runs pilot scenarios MUST publish the same block under `D3D8SHOT_CAMERAMAP` (1.8 said so without an ID). For a client that does not, a pilot scenario is NOT RUN: it is named in the report, never counted as a pass, and never replaced by another client's result. | built. Native: EnB-Next's M3 builds before m3c-ceac8038f published none, and the scenarios that walk could not run on them; m3c runs `sb_talk`, `sp_flight`, `sp_warp` and `sp_dock` |
+
+### 10.6 The movie log (in no profile; proposed)
+
+Test plan C16, MV-01 and MV-02. The log records which movie frame the player sees at which client frame.
+
+| ID | Obligation | Shim |
+|---|---|---|
+| C-MOV-1 | Native form. Under `-HARNESS` the client writes `movie.jsonl` in the run folder, created when it first opens a movie: one JSON object a line, first `i` (from 0, the header, `ev` `log`), then `f` (the frame being drawn, C-FRM-1), `ev` and the event's fields. `open`: `file` (base name, lower case), `ok` and, when it opened, `w`, `h`, `frames`, `rate`, `rate_div`. `frame`: `n` (the movie's frame, from 1), `hash`. `volume`: `v`. `close`: `n`, the last frame presented, 0 if none; a movie that did not open gets no `close`. | another form, C-MOV-3 |
+| C-MOV-2 | A `frame` line is written at a present whose movie frame number or picture is another than at the last present. A frame decoded and never presented gets no line. `hash` is FNV-1a 64 of the visible picture in RGB565, little endian, rows top-down, no padding: `rgb565` of `bikref.py`'s manifest. | - |
+| C-MOV-3 | Shim form: `binkw32log.c` (`e2e.py` / `detrun.py --movie`, off by default) forwards every export of the game's `binkw32.dll` and logs the calls (`open`, `wait`, `do_frame`, `next_frame`, `copy` with its hash, `close` and others); its head comment has the schema. | proposed: TestBench #141 (open) |
 
 ## 11. Network (network)
 
@@ -448,7 +510,7 @@ alternative 4.
 | C-PRC-5 | No single-instance stop. A client that honours the user-file roots (C-PRC-8) and has given up the named mutex (every native client; EnB-Next's transitional client from its Phase 3 step A2) never stops because another instance runs. **Two locks in its Settings base**: a **gate G** and **presence P** (on Windows both byte ranges of `enb.lock`; on POSIX, P on `enb.lock` and G on the Settings directory). A client tries P exclusive, or switches P between exclusive and shared, only while it holds G, so no client can take P exclusive during another's switch and nobody holds P exclusive outside G. G is held only for the check, the cleanup or the rotation. A client never runs without holding P shared, and opens its own session files (diagnostics log, client log) only once it holds P shared. **Start-up**, at mount, before anything changes its user folders: (1) take G exclusive (blocking); (2) try P exclusive (non-blocking); (3) if that succeeded, clean up (stale `*.enbtmp`, its diagnostics log, crash-report and connection-log retention), release P and take P shared; if it failed for contention, take P shared (immediate, since only a G holder holds P exclusive) and skip the cleanup; (4) release G. P stays shared for the process's life and is released by the OS when the process ends (a crash or kill included). **Rotation** of the client log: (1) take G; (2) release P shared; (3) try P exclusive (non-blocking); (4) if that succeeded, rotate and release P exclusive; in either case take P shared; (5) release G. (Windows' `LockFileEx` cannot convert a lock in place, so P is released before it is taken in the other mode, here and at start-up.) A client that skips cleanup or rotation runs normally (no window, no line, no exit code). A lock error other than contention during rotation skips the rotation, and the client keeps or retakes P shared before it releases G, so P shared is never released except under G. If it cannot hold P shared, it stops with exit 73 (C-ACT-5: the loss of the presence lock), writing C-PRC-8's line on its channel, `enb: user folder setup failed: <Settings folder>: <os error code> <text>`. **Windows:** `enb.lock` opened with `GENERIC_READ|GENERIC_WRITE`, share `FILE_SHARE_READ|FILE_SHARE_WRITE`, `OPEN_ALWAYS`, no delete-on-close; G is byte 0 and P byte 1, both by `LockFileEx`; a try uses `LOCKFILE_FAIL_IMMEDIATELY`, and contention is `ERROR_LOCK_VIOLATION`. With these share flags a second instance never gets a sharing violation. **POSIX:** P is `flock` on `enb.lock`, opened `O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW` and never unlinked; G is `flock` on the Settings directory's fd (`O_RDONLY|O_DIRECTORY|O_CLOEXEC`); a try is `LOCK_EX|LOCK_NB`, contention is `EWOULDBLOCK`, `EINTR` is retried, and the exclusive-to-shared conversion happens under G. **Exit 73** (C-PRC-8), at start-up and mount: a Settings base that can't be set up; an `enb.lock` that can't be opened or created; on POSIX, the Settings directory's fd for G that can't be opened; a lock or unlock call that fails for any reason other than contention (any `LockFileEx` error but `ERROR_LOCK_VIOLATION` on a try, any `UnlockFileEx` error, any `flock` errno but `EWOULDBLOCK` on a `LOCK_NB` try or any on `LOCK_UN`, after retrying `EINTR`). Every wait is a blocking lock call, never a finite `WaitForSingleObject`, so C-CLK-18 is unaffected. `enb.lock` stays on disk after exit on every platform; it is the client's own output file, which the output-files diff ignores (test plan C4). Under the harness each instance's roots are its own (section 3), so each instance always cleans up. A client that keeps its named mutex (retail, client-exact, the transitional client before A2) has it made per launch by the harness. In 1.5 the check's name came from `ENB_INSTANCE_LOCK` (withdrawn, section 3). | shim: retail and client-exact on disk, not in-process: `clientrun.Inst._own_mutex` renames `enb_mutex_lock` in the instance's copy of the exe at every launch (a copy without the name is left alone). `enb.lock`: met (`next-transitional`, Phase 3 G3, EnB-Next `b3-83a8804e8`); the output-files diff ignoring `settings/enb.lock`: built (`outfiles.py:112,325`). Native: proposed |
 | C-PRC-6 | Process ownership. The harness puts the client and its test server in a kill-on-close job (Windows `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: `clientrun.job`, `to_job`). The client MUST NOT leave the job: no breakaway, no relaunch of itself, no detached child process. On Linux and macOS the harness uses a process group or a session it kills at exit, and the client MUST NOT `setsid` or daemonize. | shim: a harness property (`run.py` start, `clientrun.Inst.kill_stale`, `guard_relaunch`). Non-Windows: proposed |
 | C-PRC-7 | The title tag: when `D3D8SHOT_TITLE_TAG` is set, the title bar reads `<title> [<tag>]` (the tag alone for an empty title), set without running game code and absent from shots. The tags are `client-exact`, `retail-ea`, `retail-net7`, `next-transitional` and `next-portable` (`clientrun.window_tag`). | shim: `Title_Window`, `Title_Apply` (`DefWindowProcW(WM_SETTEXT)` directly) |
-| C-PRC-8 | The host is left as it was. There are no registry or system writes. Output goes only into the instance's own folders or, when set, `ENB_USER_ROOT` and `ENB_TEMP_ROOT` (section 3), never the host profile; when `ENB_CREATOR_DIR` is set it is read-only to the client (the Creator's files are only read from it, never written there) (measured for a client writing in place, as retail and client-exact do: `enb_client.log` and `chat.log` in its folder; `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output`). The client reads its settings only from the instance and from what it wrote under `ENB_USER_ROOT` while the instance lasted (section 3); the harness restores the instance to its pristine state before each start unless told not to (`clientrun.Inst.prepare`). A native client takes its roots from configuration and touches no other folder: `ENB_DATA_ROOT` (the game data, read-only), `ENB_USER_ROOT` (settings, logs, chat and every other file it writes), `ENB_TEMP_ROOT` (temporary files) and `ENB_CREATOR_DIR` (the Creator's files, read only). A shim-bound client MAY honour `ENB_USER_ROOT`, `ENB_TEMP_ROOT` and `ENB_CREATOR_DIR`. When it does, it puts what it writes under `ENB_USER_ROOT` and `ENB_TEMP_ROOT`, reads the Creator's files only from `ENB_CREATOR_DIR` (never the host's Common AppData), and logs its load and write events under retail's logical names, wherever the file lands (section 9.1). **The fallback** (EnB-Next U3, the step of its phase-2 user-files design, section 9, that ends in-place writes): a harness run of such a client with `D3D8SHOT_*` set and no `ENB_USER_ROOT` gets the same layout under `D3D8SHOT_DIR\user\` (`settings`, `data`, `cache`, `logs`, `crashes`, `temp`; that design, section 3), with Temp `ENB_TEMP_ROOT` and the Creator's folder `ENB_CREATOR_DIR` when they are set, never the host profile and never the instance. `D3D8SHOT_DIR\user\` MUST NOT exist when the client mounts: if anything is there (a folder from an earlier run, a file, a link), the client leaves it alone, reads nothing from it and writes nothing anywhere, and stops as below, with the already-exists error for a folder (183 on Windows), or the OS error that refused a file or link there. It is a safety net; e2e setting the roots is the primary path (section 3, appendix C 1). There is no legacy in-place mode: a shim-bound client that honours the roots never writes in place under the harness. **A setup failure stops the client** (EnB-Next U3a, the follow-up step that defines this exit): a failed mount, or a required writable user base (under `ENB_USER_ROOT`, `ENB_TEMP_ROOT` or the fallback) that cannot be resolved, created or written at setup, is never a fallback to the instance or the host profile. The client checks at start-up in every mode (a player, `ENB_USER_ROOT`, the fallback) and, under the harness, shows no window (C-ACT-5's exception). It exits with code **73**, after writing one line, `enb: user folder setup failed: <folder>: <os error code> <text>`, to the inherited standard error handle (when it is valid), as one buffer ending in `\r\n`, and also to `OutputDebugStringA`. `<folder>` is UTF-8 and, when it names a folder, ends in a separator. It is one of: the first required base that failed (for example `<ENB_USER_ROOT>\settings\`), never the user root alone; the fallback's `D3D8SHOT_DIR\user\` when it is not fresh (reported through `enb_vfs_user_check`, as a base's failure); the exe or data root a failed mount could not open; `(none)` for a base with no folder at all (no `D3D8SHOT_DIR`), `(not known)` when a failed mount recorded no folder, or `(too long to show)` when the folder does not fit the client's buffer. `<os error code>` is decimal, 0 when no OS error decided it. `<text>` is the system's message for that error without its final period, else a description of what decided it (`no folder was found for the Settings files`), else `unknown error`; the line never ends in a space. This excludes the optional, read-only Creator base (an unset or missing `ENB_CREATOR_DIR` means avatar reads find nothing) and write errors after setup, which are failed writes (`write: TARGET = failed`). Informative, outside the contract (C-ACT-1): in player mode the client shows a message box naming the same folder and error, then also exits with code 73; the code is not the harness's alone. **Temporaries:** at mount the client (one that holds `enb.lock`: only under the gate, while it holds the presence lock exclusive, C-PRC-5) deletes leftover `*.enbtmp` files from each of the game's own writable bases (Settings, Data, Cache, Logs and Crashes) and from the Temp base only when it is the game's own (`ENB_TEMP_ROOT`; `temp\` under `ENB_USER_ROOT` or under the fallback's `D3D8SHOT_DIR\user\`; `%TEMP%\Earth & Beyond\`). It skips any shared base, so a shared system temp is never swept, and it never follows a link. **The harness** (T1, PR #82; `userroots.py`), three separate rules: (1) e2e sets the roots only for the listed kinds (section 3, appendix C 1), and strips an inherited `ENB_USER_ROOT`, `ENB_TEMP_ROOT` or `ENB_CREATOR_DIR` for retail, client-exact and every unlisted kind; (2) the handles: retail and client-exact (e2e's `inst.retail`) launch with no handle redirection, as before, while every other client e2e starts under `--testserver`, unlisted kinds included, gets its stderr in a file of the run's, `RUN\client-stderr.txt`, with stdin and stdout on NUL (under antprox the client inherits antprox's handles, so its stderr is in `antprox.out`, whose `enb: ` lines e2e quotes); (3) e2e reports a client's early exit at once as a clear failure with its exit code (73 named `user folder setup failed`) and its stderr text, at most 64 KiB, never as a hang or a timeout. Measured (TestBench's validation run of EnB-Next #88 under `ENB_USER_ROOT`): under fresh roots every layer read SAME against the same client writing in place; the events kept `data:client\output\...` and `exe:chat.log`; the install and `ClientPOC\Data` stayed byte-for-byte unchanged. Measured (TestBench's gate of u3-ae72e7339, EnB-Next U3, merged 353ad9f41, after U3a's on u3a-2d2a8fbe7, merged 46b805a5f): under e2e's roots the default set, three runs, read every layer SAME, audio values included, and the instance gained only `release\authlogin.log` and the harness's own files; the fallback launch (no `ENB_USER_ROOT`) left the instance hash-identical and wrote nothing in the host profile; with `D3D8SHOT_DIR\user\` already there the client exited 73 with error 183 and the line verbatim. **Post-registry configuration (`settings/client.ini`, EnB-Next Phase 4, owner decision D2).** Once registry reads (`Render\`, `Render\DMap`, `Sound\`, `WWAudio\Disabled`) are retired, `settings/client.ini` is a reserved client-owned file in the Settings base (`ENB_USER_ROOT\settings\client.ini`), excluded from the game VFS (never emits `load:` or `write:` events). It is read once at start-up and **never auto-created on read** (so a fresh `ENB_USER_ROOT` stays clean for `outfiles.py` unless settings are explicitly saved). When absent, built-in defaults apply — equivalent to `next-transitional-401f72e0`'s recorded `Render\` and `Sound\` values (`1280x1024`, windowed, `32`-bit color/texture depth, `PolyBudget=30000`, `StarBudget=2000`, `LandPolyBudget=28000`, `LandLOD=7`, `TextureReduction=0`, `TextureFilter=2`, `44100 Hz / 16-bit / stereo / volumes 100`, where `WWAudio` clamps `401f72e0`'s recorded `cinematic volume=24800` to the same `1.0` as `100`) — and under the harness `ENB_BACKBUFFER` (C-HST-1) and `ENB_GPU_ADAPTER` (C-HST-6) override `[Display]` while `WindowMode` defaults to `windowed`. **One known third-party write:** retail's `authlogin.dll`, which the transitional client loads until EnB-Next's Phase 3 step A2 removes it, writes `release\authlogin.log` into the instance. It is ignored for testing, and the read-only run (T4, built: `readonly.py`, `e2e.py` / `detrun.py --read-only`) allows that one file, write-only, for a client that loads `authlogin.dll`. The exception is the transitional client's, not retail's: retail and client-exact write in place by design, and the read-only run refuses them. It ends with A2: for a build that no longer loads `authlogin.dll`, a write of `release\authlogin.log` is an instance write like any other (proposed (harness): the read-only run allows the file today for every client it runs; the allow is to be kept only for an instance whose copy holds `authlogin.dll`). Retail keeps `Data\client\output` through the instance copy. | shim: `D3D8SHOT_NOREGISTER` (the program's `GetProcAddress("DllRegisterServer")` gets a no-op: `No_Register_Server`); detnet's registration key. The user-file roots: the client's (EnB-Next's transitional client from its PR #88; the fallback, the stop on a setup failure and the Temp sweep from U3a and U3). e2e's setting of the roots and the early-exit report: the harness's (`userroots.py`, e2e `Session`; T1, PR #82), appendix C 1. The read-only run: built (harness), T4 (TestBench #86: `readonly.py`, `e2e.py` / `detrun.py --read-only`); its allow of `release\authlogin.log` kept to a client that loads `authlogin.dll`: proposed (harness) |
+| C-PRC-8 | The host is left as it was. There are no registry or system writes. Output goes only into the instance's own folders or, when set, `ENB_USER_ROOT` and `ENB_TEMP_ROOT` (section 3), never the host profile; when `ENB_CREATOR_DIR` is set it is read-only to the client (the Creator's files are only read from it, never written there) (measured for a client writing in place, as retail and client-exact do: `enb_client.log` and `chat.log` in its folder; `login.ini`, `shortcut.ini` and `player*_options.ini` in `Data\client\output`). The client reads its settings only from the instance and from what it wrote under `ENB_USER_ROOT` while the instance lasted (section 3); the harness restores the instance to its pristine state before each start unless told not to (`clientrun.Inst.prepare`). A native client takes its roots from configuration and touches no other folder: `ENB_DATA_ROOT` (the game data, read-only), `ENB_USER_ROOT` (settings, logs, chat and every other file it writes), `ENB_TEMP_ROOT` (temporary files) and `ENB_CREATOR_DIR` (the Creator's files, read only). A shim-bound client MAY honour `ENB_USER_ROOT`, `ENB_TEMP_ROOT` and `ENB_CREATOR_DIR`. When it does, it puts what it writes under `ENB_USER_ROOT` and `ENB_TEMP_ROOT`, reads the Creator's files only from `ENB_CREATOR_DIR` (never the host's Common AppData), and logs its load and write events under retail's logical names, wherever the file lands (section 9.1). **The fallback** (EnB-Next U3, the step of its phase-2 user-files design, section 9, that ends in-place writes): a harness run of such a client with `D3D8SHOT_*` set and no `ENB_USER_ROOT` gets the same layout under `D3D8SHOT_DIR\user\` (`settings`, `data`, `cache`, `logs`, `crashes`, `temp`; that design, section 3), with Temp `ENB_TEMP_ROOT` and the Creator's folder `ENB_CREATOR_DIR` when they are set, never the host profile and never the instance. `D3D8SHOT_DIR\user\` MUST NOT exist when the client mounts: if anything is there (a folder from an earlier run, a file, a link), the client leaves it alone, reads nothing from it and writes nothing anywhere, and stops as below, with the already-exists error for a folder (183 on Windows), or the OS error that refused a file or link there. It is a safety net; e2e setting the roots is the primary path (section 3, appendix C 1). There is no legacy in-place mode: a shim-bound client that honours the roots never writes in place under the harness. **A setup failure stops the client** (EnB-Next U3a, the follow-up step that defines this exit): a failed mount, or a required writable user base (under `ENB_USER_ROOT`, `ENB_TEMP_ROOT` or the fallback) that cannot be resolved, created or written at setup, is never a fallback to the instance or the host profile. The client checks at start-up in every mode (a player, `ENB_USER_ROOT`, the fallback) and, under the harness, shows no window (C-ACT-5's exception). It exits with code **73**, after writing one line, `enb: user folder setup failed: <folder>: <os error code> <text>`, to the inherited standard error handle (when it is valid), as one buffer ending in `\r\n`, and also to `OutputDebugStringA`. `<folder>` is UTF-8 and, when it names a folder, ends in a separator. It is one of: the first required base that failed (for example `<ENB_USER_ROOT>\settings\`), never the user root alone; the fallback's `D3D8SHOT_DIR\user\` when it is not fresh (reported through `enb_vfs_user_check`, as a base's failure); the exe or data root a failed mount could not open; `(none)` for a base with no folder at all (no `D3D8SHOT_DIR`), `(not known)` when a failed mount recorded no folder, or `(too long to show)` when the folder does not fit the client's buffer. `<os error code>` is decimal, 0 when no OS error decided it. `<text>` is the system's message for that error without its final period, else a description of what decided it (`no folder was found for the Settings files`), else `unknown error`; the line never ends in a space. This excludes the optional, read-only Creator base (an unset or missing `ENB_CREATOR_DIR` means avatar reads find nothing) and write errors after setup, which are failed writes (`write: TARGET = failed`). Informative, outside the contract (C-ACT-1): in player mode the client shows a message box naming the same folder and error, then also exits with code 73; the code is not the harness's alone. **Temporaries:** at mount the client (one that holds `enb.lock`: only under the gate, while it holds the presence lock exclusive, C-PRC-5) deletes leftover `*.enbtmp` files from each of the game's own writable bases (Settings, Data, Cache, Logs and Crashes) and from the Temp base only when it is the game's own (`ENB_TEMP_ROOT`; `temp\` under `ENB_USER_ROOT` or under the fallback's `D3D8SHOT_DIR\user\`; `%TEMP%\Earth & Beyond\`). It skips any shared base, so a shared system temp is never swept, and it never follows a link. **The harness** (T1, PR #82; `userroots.py`), three separate rules: (1) e2e sets the roots only for the listed kinds (section 3, appendix C 1), and strips an inherited `ENB_USER_ROOT`, `ENB_TEMP_ROOT` or `ENB_CREATOR_DIR` for retail, client-exact and every unlisted kind; (2) the handles: retail and client-exact (e2e's `inst.retail`) launch with no handle redirection, as before, while every other client e2e starts under `--testserver`, unlisted kinds included, gets its stderr in a file of the run's, `RUN\client-stderr.txt`, with stdin and stdout on NUL (under antprox the client inherits antprox's handles, so its stderr is in `antprox.out`, whose `enb: ` lines e2e quotes); (3) e2e reports a client's early exit at once as a clear failure with its exit code (73 named `user folder setup failed`) and its stderr text, at most 64 KiB, never as a hang or a timeout. Measured (TestBench's validation run of EnB-Next #88 under `ENB_USER_ROOT`): under fresh roots every layer read SAME against the same client writing in place; the events kept `data:client\output\...` and `exe:chat.log`; the install and `ClientPOC\Data` stayed byte-for-byte unchanged. Measured (TestBench's gate of u3-ae72e7339, EnB-Next U3, merged 353ad9f41, after U3a's on u3a-2d2a8fbe7, merged 46b805a5f): under e2e's roots the default set, three runs, read every layer SAME, audio values included, and the instance gained only `release\authlogin.log` and the harness's own files; the fallback launch (no `ENB_USER_ROOT`) left the instance hash-identical and wrote nothing in the host profile; with `D3D8SHOT_DIR\user\` already there the client exited 73 with error 183 and the line verbatim. **Post-registry configuration (`settings/client.ini`, EnB-Next Phase 4, owner decision D2).** Once registry reads (`Render\`, `Render\DMap`, `Sound\`, `WWAudio\Disabled`) are retired, `settings/client.ini` is a reserved client-owned file in the Settings base (`ENB_USER_ROOT\settings\client.ini`), excluded from the game VFS (never emits `load:` or `write:` events). It is read once at start-up and **never auto-created on read** (so a fresh `ENB_USER_ROOT` stays clean for `outfiles.py` unless settings are explicitly saved). When absent, built-in defaults apply — equivalent to `next-transitional-401f72e0`'s recorded `Render\` and `Sound\` values (`1280x1024`, windowed, `32`-bit color/texture depth, `PolyBudget=30000`, `StarBudget=2000`, `LandPolyBudget=28000`, `LandLOD=7`, `TextureReduction=0`, `TextureFilter=2`, `volumes 100` and, while the client plays through Miles, `44100 Hz / 16-bit / stereo`, where `WWAudio` clamps `401f72e0`'s recorded `cinematic volume=24800` to the same `1.0` as `100`) — and under the harness `ENB_BACKBUFFER` (C-HST-1) and `ENB_GPU_ADAPTER` (C-HST-6) override `[Display]` while `WindowMode` defaults to `windowed`. **Audio settings (1.9; EnB-Next Phase 5 step M5, its decision D9; *relayed, to be confirmed by the owner*):** from the step at which the client leaves Miles, the sample rate, the sample width, stereo and `SpeakerType` are no longer settings: they are neither used, written nor shown, and an old file that holds them still loads. `DeviceName` names an output of the new backend, empty (the default) for the system default, and a stored Miles provider name counts as empty. Volumes and enable keys keep their meaning. **One known third-party write:** retail's `authlogin.dll`, which the transitional client loads until EnB-Next's Phase 3 step A2 removes it, writes `release\authlogin.log` into the instance. It is ignored for testing, and the read-only run (T4, built: `readonly.py`, `e2e.py` / `detrun.py --read-only`) allows that one file, write-only, for a client that loads `authlogin.dll`. The exception is the transitional client's, not retail's: retail and client-exact write in place by design, and the read-only run refuses them. It ends with A2: for a build that no longer loads `authlogin.dll`, a write of `release\authlogin.log` is an instance write like any other (proposed (harness): the read-only run allows the file today for every client it runs; the allow is to be kept only for an instance whose copy holds `authlogin.dll`). Retail keeps `Data\client\output` through the instance copy. | shim: `D3D8SHOT_NOREGISTER` (the program's `GetProcAddress("DllRegisterServer")` gets a no-op: `No_Register_Server`); detnet's registration key. The user-file roots: the client's (EnB-Next's transitional client from its PR #88; the fallback, the stop on a setup failure and the Temp sweep from U3a and U3). e2e's setting of the roots and the early-exit report: the harness's (`userroots.py`, e2e `Session`; T1, PR #82), appendix C 1. The read-only run: built (harness), T4 (TestBench #86: `readonly.py`, `e2e.py` / `detrun.py --read-only`); its allow of `release\authlogin.log` kept to a client that loads `authlogin.dll`: proposed (harness) |
 | C-PRC-9 | A first-chance fault is logged in the event log as `CRASH: code C at A (address X) stack: ...` followed by `CRASH regs: ...`. Scenarios assert `expect-no CRASH`. | shim: `Safe_Crash_Log` |
 | C-PRC-10 | The harness kills the client by pid; the client is not asked to exit. Every log is usable at any moment: lines are flushed as written, and cumulative files are rewritten periodically. | shim: `Log` flushes each line; `Write_Census` runs every 300 presents; mss32log writes each line with `WriteFile` |
 | C-PRC-11 | A client that takes `network.ini` and `auth.ini` off the program's `CreateFileA` (into a file layer of its own, where the shim no longer sees the opens) first takes its servers from harness configuration (C-NET-1, C-NET-9). A client that takes the Character and Starship Creator's files off it first reads them from `ENB_CREATOR_DIR`, and keeps its other user files under `ENB_USER_ROOT` (C-PRC-8). The two halves are independent. Until then those opens stay on the program's `CreateFileA`, where the shim serves them. When EnB-Next's transitional client moves them is its decision record 0003's phase table. Harness (proposed): under the network profile, a shim run that relies on the shim's rewrite (no `ENB_NET_PROFILE=test`, and its servers not read natively from harness configuration, C-NET-1, C-NET-9) is refused when its `detnet.log` does not show both files `served from memory`. A shim-bound client that has moved to harness configuration is not refused. The harness tells the two apart by what it launched: it sets `ENB_NET_PROFILE=test` itself for a client it runs under the test profile (section 3), so a run with it set is never refused, and a network-profile run without it is refused when its `detnet.log` lacks the rewrite of both files (proposed, harness). Under the test profile the client reads neither file (C-NET-9): met by `next-transitional` (Phase 3 G3, EnB-Next `b3-83a8804e8`), which meets this obligation's first half. The read-only run (T4) today requires `network.ini` served from memory in every run, and `auth.ini` only when the run opened it; under the test profile it is to assert instead that neither file is opened (proposed (harness)). | shim: detnet's rewrite (C-NET-1 (shim), appendix A) and `D3D8SHOT_CREATOR_DIR` reach only the program's imports. A Creator path the redirect cannot map fails closed (`d3d8shot.c:Creator_Path`); an open that bypasses the program's imports is not seen at all, which is why the client moves first. `creator_path.h`'s `Creator_Map` maps only a path that holds `\Character and Starship Creator\`; any other path passes through unchanged. So with `ENB_CREATOR_DIR` set (section 3) the client's own Creator opens, which name that folder, bypass the redirect; e2e points both variables at one folder, so they reach the same files. A client that honours the user-file roots opens its per-user files through the program's `CreateFileW`, logged as probe lines (C-EVT-6) and outside detnet's rewrite, which stays on `CreateFileA`; `network.ini` and `auth.ini` are never written, so their reads stay on `CreateFileA` |
@@ -503,9 +565,8 @@ The portable client is compared with retail layer by layer, and with itself exac
 - **O-0.7** Against retail, a client whose arithmetic or renderer is its own (every client but client-exact, which
   must equal retail in every layer) is compared exactly only on the discrete layers: message bytes, with float fields
   by O-NET-4; discrete state (O-STA-2); load and write events (O-EVT-1); audio event names and frames (O-AUD-1) and integer values (O-AUD-2); draw
-  counts, states and textures, with draw order compared only in submission order where no depth sort intervenes
-  (O-DRW-4). Floats and pixels differ by design (C-HST-7). They carry no tolerance fitted to the observed deltas:
-  where one is compared against retail at all (O-NET-4, O-PIX-3), its tolerance is derived from how the
+  counts, states, textures and draw order (O-DRW-4). Floats and pixels differ by design (C-HST-7). They carry no tolerance fitted to the observed deltas:
+  where one is compared against retail or another renderer at all (O-NET-4, O-PIX-4), its tolerance is derived from how the
   implementations differ, reviewed, and kept as reference data in the store, never in this contract or a scenario.
 - **O-0.8** Every discrete difference against retail is fixed or attributed. Different arithmetic can flip a float
   decision (a frustum, LOD or distance test, a depth sort) and so change a discrete result. Such an attribution names
@@ -521,6 +582,7 @@ The portable client is compared with retail layer by layer, and with itself exac
 | O-NET-2 | The only bytes left out are those in `pktmask.MASKS`: by message, at its wire size, by field and rule (`after_nul`, `pointer_pair`). A row needs both kinds of evidence: the retail client never wrote the bytes, and no server reads them. Masked bytes are counted on every line. A native client's bytes in a masked field are not compared either. A build's declared deviations are not masks: they are compared, and reported (O-0.6). | `pktmask.py`; test-server.md section 10 |
 | O-NET-3 | The server's `t=` per line (the virtual ms of the sync that served it) is compared by `logcmp.py --time`, not by `compare-runs`. | `tools/testserver/logcmp.py` |
 | O-NET-4 | Floats on the wire. Against retail and client-exact, a float field is compared by its value, field by field, under a reviewed per-field rule keyed by message and field like `pktmask.MASKS` (for example within a stated number of ulps, or a bound derived from the field's arithmetic), kept as reviewed reference data with its evidence and never fitted to the observed deltas (O-0.7). Every other byte of the message stays byte-exact, and a float field with no reviewed rule is compared byte-exact, so its difference stays a DIFF until a rule is reviewed. Run to run and between clients of one build, every byte, float fields included, stays exact. | proposed (no rule exists) |
+| O-NET-5 | **The gate record's end (1.9; proposed; *open question Q2*).** `detnet_gate.txt` (section 14) is compared up to the last scenario's `frame_end`, under O-EVT-4's conditions and with its report. A row's FRAMES counts the frames presented when the sync was sent, so the row belongs to frame FRAMES + 1 and is compared when FRAMES < `frame_end`. The messages themselves (O-NET-1) are not bounded. | `g4cmp.py` compares every row today; the bound is proposed (harness) |
 
 ### 13.2 Game state (state)
 
@@ -534,11 +596,14 @@ The portable client is compared with retail layer by layer, and with itself exac
 
 ### 13.3 The semantic draw log (draw, proposed)
 
+`tools/harness/semdraw.md` (TestBench #137, open) is the file format in full, with the numbers, the null rule and a
+worked example; this section holds what it must mean. Where #137 says more than 1.8 did, the table says so (1.9).
+
 The device draw log identifies a draw by D3D8 state, which only a D3D8 client has. The semantic log identifies what was
 drawn, by content, so that a log from retail through the proxy and a log emitted natively above SDL_GPU can be compared
 directly. A native client emits it where its renderer receives a draw from the game's scene layer (mesh, material,
-transforms), before any backend translation and before batching. The shim derives it from the device form, plus two additions to the
-device form that are proposed.
+transforms), before any backend translation and before batching. The shim derives it from the device form (format 2,
+whose floats are exact) plus one addition, the `rgba8` texture hash.
 
 One object for each draw, in submission order, grouped by layer:
 
@@ -549,16 +614,31 @@ One object for each draw, in submission order, grouped by layer:
 | `layout` | Vertex attributes in a canonical order (`pos3`, `pos4t`, `nrm3`, `col0`, `col1`, `uvN:dims`) | `fvf` |
 | `mesh` | `{"name": the asset name (`CONTAINER.MESH`) or null, "hash": a content hash of the index data and the canonicalized vertex attributes, or null when not captured}` | `name`: none in the device log; `hash`: the draw dump (`D3D8SHOT_DUMP`), when present |
 | `world`, `view`, `proj` | The matrices the game set, in D3D's convention (row vectors, left-handed, clip z in [0, 1]), as hex bits | `world`, `views[view]`, `projections[proj]` (proposed: hex in the device log) |
-| `tex` | Per stage, the texture's id in the log's texture table: `{"w", "h", "form", "hash", "src": the asset name or null}`. For a block-compressed format that the client keeps as it is (DXT1-5, BC1-3), `form` is `bc` and `hash` is FNV-1a 64 of level 0's compressed block bytes, row of blocks by row: these bytes are the same in retail's D3D surface and in the asset when the format passes through. For a format the client converts (palette, 16-bit, luminance), `form` is `rgba8` and `hash` is FNV-1a 64 of level 0 decoded to RGBA8, rows top-down. The form used is always recorded. | `tex` and `textures[]`. For DXT formats the device log's `hash` already is the `bc` hash (`Hash_Texture` hashes level 0's block rows, pitch padding left out); the `rgba8` hash of the converted formats is proposed |
+| `tex` | Per stage, the texture's id in the log's texture table: `{"w", "h", "form", "hash", "src": the asset name or null}`. For a block-compressed format that the client keeps as it is (DXT1-5, BC1-3), `form` is `bc` and `hash` is FNV-1a 64 of level 0's compressed block bytes, row of blocks by row: these bytes are the same in retail's D3D surface and in the asset when the format passes through. For every uncompressed format, 32-bit ones included (1.9; 1.8 named the converted ones), `form` is `rgba8` and `hash` is FNV-1a 64 of level 0 decoded to RGBA8, rows top-down. The form used is always recorded. Narrow channels widen by bit replication; no alpha reads 255. A palette, volume or cube texture has `form` and `hash` null. An optional `raw` `{format, hash}`, the shim's only, keeps the D3D format and the device's own hash. | `tex` and `textures[]`. For DXT formats the device log's `hash` already is the `bc` hash (`Hash_Texture` hashes level 0's block rows, pitch padding left out); the `rgba8` hash is TestBench #137, and no stored log holds it |
 | `texm` | Per transformed stage: `{"s", "count", "src": "uv0".."uv7" or "camera_normal" or "camera_pos" or "camera_reflect", "m": 16 hex}` | `texm` (`ttf`, `tci`, `m`) |
-| `mat` | The material, normalized: blend (`src,dst,op` or `off`), alpha test (`func,ref` or `off`), depth (`func,write` or `off`), cull, fog (`mode,start,end,color` or `off`), lighting and material sources, colour write mask, and per stage colour and alpha op and args, address modes and filters | `rs` and `ts` (the names in `render_states` and `stage_states`) |
+| `mat` | The material, with every value as the game set it, also where the device ignores it: blend (`src,dst,op` or `off`), alpha test (`func,ref` or `off`), depth (`func,write` or `off`), cull, fog (`mode,start,end,color` or `off`), lighting and material sources, colour write mask, and per stage colour and alpha op and args, address modes and filters; and `other` (1.9): fill, shade, z bias, texture factor, stencil, specular, dither, normalized normals | `rs` and `ts` (the names in `render_states` and `stage_states`) |
+| `i`; `null` | `i` is the draw's place in the frame over both layers. `null` means not captured and never counts as equal | - |
+
+**Proposed additions, in no file yet.** Agreed between the coordinators for a follow-up to #137: `form` `bc1`, `bc2` and
+`bc3` in place of `bc`, so that DXT1, DXT2/3 and DXT4/5 differ; a cube texture's hash over its six faces; `form` `v8u8`;
+a bump basis in `layout`. Asked for by EnB-Next (its Phase 6 design, section 10): the optional keys `program`, `lights`,
+`material`, `bump`, `viewport` and `target`. All of them make the comparison stricter. A key outside `semdraw.md` makes
+a log NOT COMPARABLE, so each waits for its PR.
 
 | ID | Rule |
 |---|---|
-| O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. |
+| O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. So too between two backends of one build. The device comparison's two reviewed exceptions apply to shim-derived logs: the texture-matrix columns the device never reads (`drawmask.py`) and the skin block's order (rule #37). |
 | O-DRW-2 | Withdrawn in 1.2; replaced by O-DRW-4. In 1.1: draws paired in order within a layer against retail, floats within reviewed reference data. |
-| O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form SHOULD gain hex alongside its decimals (proposed). |
-| O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching), except where the game orders them by a depth sort on float distances: those draws are compared as a multiset by identity, and their order is reported. Counts, states, layouts, materials and textures compare exactly; float fields (matrices, texture matrices, fog and material floats) are not compared exactly (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. A depth-sorted run is marked by an optional `sort: depth` on its draws, set by the client at the scene layer (C-DRW-2; proposed: EnB-Next shapes it in its Phase 6 renderer design); until a log carries it, no draws are excepted and order compares as written. Retail's log, derived from the device form, cannot carry the mark: the native run's marked range defines the slice of retail's draws it is paired with (the same positions in submission order within the layer). A draw's identity in that multiset is built from discrete fields the semantic log has: the textures' content hashes per stage, `topo`, `prims` and `verts`, `layout`, and the `mat` block's discrete fields (its fog values and every other float, as in the rest of this row, are left out). `mesh` is not part of it, because retail's `mesh.name` is null and its `mesh.hash` exists only with the draw dump (`D3D8SHOT_DUMP`). |
+| O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form writes the bits beside its decimals (format 2, PR #18). |
+| O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching). Counts, order, states, layouts, materials and textures compare exactly; float fields (matrices, texture matrices, fog and material floats) are not compared exactly (O-0.7), and how the two layers interleave is not compared. A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. **1.9 removes 1.8's exception for depth-sorted draws**, with its `sort: depth` mark: no order is excepted any more (*pending: the rerun below*). |
+| O-DRW-5 | **Verdicts (1.9; proposed, #137).** `SAME` (exit 0): everything compared and equal. `DIFF` (1): something differs. `NOT COMPARABLE` (2): a log is missing, malformed or foreign, or holds no draw. `INCOMPLETE` (2): nothing differs, but a required field (`layout`; a texture's `w`, `h`, `form` or `hash`) was null. `PARTIAL` (3): nothing differs, and only the mode's expected omissions were not compared: `mesh.name`, `mesh.hash` and a texture's `src`, and against retail also the floats and the layers' interleaving. The last line names every omission and everything that passed by a rule. A comparison against retail never reads SAME, because retail's log cannot name a mesh or an asset. Only SAME passes a gate. Whether PARTIAL may count is *open question Q1*, not a rule. |
+
+**Evidence for removing the depth-sort exception.** The client turns the engine's sorter off
+(`WW3D::Enable_Sorting(false)`, `main_client.cpp`). In the default set, 18,252 draws of retail and
+`next-transitional-6de744a8`, paired by position, are the same draws in the same order. In the wide set, retail against
+EnB-Next's P3b build, 241 shot pairs taken at the same frame show none reordered. Another 99 pairs were taken at
+different frames, because the two runs had schedules of their own, and count for nothing. *Pending:* a rerun of those
+scenarios on one schedule. If it shows a reordered draw, the removal is withdrawn or the draw attributed (O-0.8).
 
 ### 13.4 Pixels (pixels) and audio (audio)
 
@@ -566,17 +646,56 @@ One object for each draw, in submission order, grouped by layer:
 |---|---|
 | O-PIX-1 | Shots are compared exact to the pixel, run to run and between clients of one build (`baseline.py:shot_exact_diff`, with `shot_mask.txt`'s rectangles only). |
 | O-PIX-2 | Withdrawn in 1.2; replaced by O-PIX-3. In 1.1: against retail, the store's spread metrics (`noise.json`, `ssim.py`) learned from retail's own runs. |
-| O-PIX-3 | Against retail, a client whose renderer or arithmetic is its own differs in pixels by design (O-0.7). Its shots are judged only once its draw log's discrete fields are exact against the same reference, with per-scene tolerances that are reviewed, attributed (rasterization rules, filtering, gamma) and kept as reference data in the store, never fitted to make a scene pass (test plan G6). The old method's metrics (`noise.json`, `ssim.py`) may serve as such reference data only under that review. |
+| O-PIX-3 | Withdrawn in 1.9; replaced by O-PIX-4 (*relayed, to be confirmed by the owner*; if the owner declines, O-PIX-3 stays). In 1.8: against retail, the shots of a client with a renderer or arithmetic of its own judged, once its draw log's discrete fields were exact, with reviewed per-scene tolerances (test plan G6). |
+| O-PIX-4 | (*Relayed, to be confirmed by the owner.*) A client with a renderer of its own is compared in pixels with the D3D8 renderer of the same client on a controlled test scene (test plan G6, RD-07), cell by cell, not on gameplay shots. Each cell's threshold is set before any result is seen, from a stated cause and the spread between known-good D3D8 renderers, reviewed, and kept as reference data in the store; a cell whose answer can be computed is exact. Gameplay shots of such a client are compared exactly with its own runs (O-PIX-1), and against retail through the draw log (O-DRW-4); their pixels against retail are reported, not judged. |
 | O-AUD-1 | The C-AUD-4 items are compared exact, with their frames, in every comparison. |
 | O-AUD-2 | The C-AUD-4 values are compared exact, with their frames, within one client: run to run and against its own earlier baseline (O-0.2). Against retail, the integer settings and an item's position and length are discrete results of the client's arithmetic, so a difference is fixed or attributed (O-0.8); the 3D floats are not compared exactly against retail (O-0.7). Built: the store's audio summary schema 2 (PR #81); a declaring build (`next-transitional`, `next-portable`) against retail or client-exact has its 3D floats left out and said so (`baseline.py:floats_across_clients`), while client-exact against retail, and a client against itself, compare them. The stored references `next-transitional-c70ae740` and `retail-249f8524` hold the values (re-captured, `baselines-det` 51dbc67). |
+| O-AUD-3 | **Intended audio differences (1.9; proposed; the differences *relayed, to be confirmed by the owner*).** When EnB-Next's client leaves Miles for a backend of its own, three groups of sounds change on purpose: 12 float WAV files that Miles refuses play; three variable-rate MP3 files (`a51_t000_mix_1`, `a51_a000_mix_1`, `a51_b000_mix_1`) play to their real end; `tadao_laugh_sound` (`ad_tada_tag.mp3` at pitch 0.75, for which Miles gives rate 0) plays. Each is an entry in a reviewed table (O-0.6, 4) that names the sound's content `hash:size`, its logged name, the fields that may differ (accepted or refused, length, rate, positions, the frame of its end), the clients it holds against and the ledger row. A stream is logged by file name (C-AUD-2), so the harness checks that file's content in the game data against the entry. The `tadao_laugh_sound` entry holds only for the changed rate: the same file played at its normal rate has no entry. A covered difference is reported, never plain SAME. Between builds of one client an entry covers nothing (O-0.2, O-0.6, 2): a baseline that plays such a sound is re-baselined (test plan 7.2). Every other difference stays a DIFF, also one that follows from a covered one, such as another sound losing its voice: that is attributed (O-0.8). The table's hashes come from game files and are kept in the private store. |
 
 ### 13.5 Load events (core)
 
 | ID | Rule |
 |---|---|
-| O-EVT-1 | Load and write events are compared per frame, as multisets: (NAME casefolded, ok or missing, SIZE, HASH) for each `load:` line and (TARGET casefolded, ok or failed) for each `write:` line, run to run and between clients alike, against retail too. A NAME may be an absolute host path only for a direct open of a file named on the command line (section 9.1, NAME); such a NAME, an `abs:` SRC and an `abs:` TARGET are compared by their last path component, and every such occurrence is reported. A load from a writable root is compared as section 9.1 says. A client logging probe lines (C-EVT-6 (a)) is compared on the events the harness derives from them (`loadevents.py`). |
+| O-EVT-1 | Load and write events are compared per frame, as multisets: (NAME casefolded, ok or missing, SIZE, HASH) for each `load:` line and (TARGET casefolded, ok or failed) for each `write:` line, run to run and between clients alike, against retail too. A NAME may be an absolute host path only for a direct open of a file named on the command line (section 9.1, NAME); such a NAME, an `abs:` SRC and an `abs:` TARGET are compared by their last path component, and every such occurrence is reported. A load from a writable root is compared as section 9.1 says. A client logging probe lines (C-EVT-6 (a)) is compared on the events the harness derives from them (`loadevents.py`). Where a session's last scenario ends: O-EVT-4. |
 | O-EVT-2 | Within one client (run to run, and between builds of one client), SRC is compared too: the same multisets with SRC added. |
 | O-EVT-3 | A client that logs load events (C-EVT-6 (b)) has its probe layer reported NOT COMPARED: its `CreateFileA` lines, which the shim still logs, are neither compared nor derived into events. Which binding a client logs is its declaration (C-DCL-1 `"file_events"`); a binary under the shim writes none, so the harness takes it from the run's event log (appendix A, "File events (interim declaration)"): the transitional client's step-1 build, which logs through `D3D8Shot_Event`, is binding (b). |
+| O-EVT-4 | **The end of a session's last scenario (1.9; proposed; *open question Q2*).** A scenario's load and write events are those stamped from its `frame_start` up to the next scenario's `frame_start`. The last scenario, also the only one of a session, has no next one; today it runs on into the frames the client draws while the harness kills it. It ends at its `frame_end`: an event stamped with frame F is compared when F <= `frame_end`, the bound O-STA-4 gives the state log. **Conditions:** both runs gave a result for every scenario they started, their scenario frame ranges are equal, and both presented `frame_end` (the frame record's last row). If one fails, nothing is bounded and every event is compared as in 1.8. **Report:** when either run has events after the bound, the verdict line gives each run's count of them and its last presented frame. When the events differ in a frame that both runs presented, it adds `TAIL DIFFERS` with the first such frame, and the runner passes that on as a FLAG. **Not bounded:** health (barrier timeouts, given-up holds, late steps, lost gate bytes) and `CRASH` lines. |
+
+**Why the last scenario needs an end.** The harness ends a session with `taskkill /F` (C-PRC-10), and each run draws a
+different number of frames before it dies. In one pair of `sb_talk` (m3c-ceac8038f, `frame_end` 6838), run 1 reached
+frame 6897 and logged a load at 6891; run 2 was killed at 6869. That read DIFF. In the default set (`frame_end` 37558) a
+gate row at FRAMES 37596 is in a run that reached frame 37604 and not in one that died at 37571.
+
+**What the bound could hide.** A wrong or missing load or sync that shows only after the last step of a session, for
+example the late effect of a scenario's last click. It matters most for scenarios run alone, where every scenario is the
+last. The report line keeps such a difference visible, but it would no longer fail a run.
+
+**The narrower rule (Q2).** Compare every event of the frames both runs presented, also after `frame_end`, and leave out
+only what lies past the shorter run's last frame. `g4cmp.py` already treats the frame record so (section 14). Measured
+for this draft on 107 pairs of EnB-Next's working runs (67 native, 40 through the shim): in the 7,640 frames both runs
+drew after `frame_end`, the state lines, the 93 load events and the 78 gate rows are all equal. The only differences
+after `frame_end`, in one pair for the load events and three for the gate rows, lie past the shorter run's last frame. In
+44 retail pairs (most of them stored) the 665 shared frames hold 18 probe lines, all equal, and no gate row. So the
+narrower rule explains every known case and hides less.
+
+### 13.6 Movies (in no profile; proposed)
+
+| ID | Rule |
+|---|---|
+| O-MOV-1 | Between runs of one client, and between its builds, the movie logs are exact: every line in order, with its client frame, movie frame number, hash and fields (`i` left out). A run asked for this comparison without a log is NOT COMPARABLE. |
+| O-MOV-2 | **The picture.** Every logged hash equals the `rgb565` hash of the same movie frame in the manifest of an offline decode by the game's own Bink (`bikref.py`, TestBench #142, merged). No tolerance, for another decoder too: FFmpeg's planes equal Bink's, and Bink's colour rule is known in integers for all 2^24 inputs. This replaces the test plan's PSNR. |
+| O-MOV-3 | **The schedule against retail.** The sequence of (client frame, movie frame) at each change of the presented picture equals retail's, which is derived from the shim form's `copy` events. |
+| O-MOV-4 | **The last frame. *Gap:*** whether retail ever shows the movie's last frame is being checked and is not decided here. EnB-Next's M3 presents frames 1 to 1,151 of 1,152 and closes with `n` 1151. Its movie notes say the last frame was never shown; for retail that is unproven. Until retail's log exists, nobody claims O-MOV-3 at the movie's end. Also not observed on retail: a movie that fails to open. |
+| O-MOV-5 | **The sound** is not in this log, nor in the audio log or the state log's `audio` count (Bink plays it outside Miles). FFmpeg's decode is accepted as faithful to Bink's although some samples differ (*relayed, to be confirmed by the owner*). A client's decode is checked offline: the same number of samples, offset 0, equal to the decode of a recorded FFmpeg version. |
+
+**Harness state.** `bikref.py` is built. `movielog.py` (#141, open) reads the shim form only: reading the native form,
+O-MOV-3's derivation and a native `check` are to build.
+
+**Evidence, and one unexplained difference.** Read for this draft from the logs of EnB-Next's native builds, which still
+play through Bink: in `_det_idle` of m3c-ceac8038f all 1,151 pictures equal the offline decode, and both runs give the
+same frames. Of 94 logs read, 92 equal the decode throughout. In two (`sb_talk` run 1 and `ts_account` run 2 of
+m3c-ceac8038f) movie frames 2 to 4 still show frame 1's picture and frames 6 to 8 frame 5's. The other run of each pair
+does not, so O-MOV-1 fails there. The cause is not known. No allowance is proposed. No retail movie log was read.
 
 ## 14. Conformance
 
@@ -607,7 +726,7 @@ with EnB-Next's first core run.
 | T-NET-2 | network | the default set (26 scenarios) on `--testserver replay`, 3 runs | Exact, every pair. |
 | T-STA-1 | state | T-NET-1 and T-NET-2 with `ENB_STATE_LOG` | The state logs are exact. |
 | T-DRW-1 | draw | T-CORE and T-NET runs | The draw logs are exact (the semantic form for a native client). |
-| T-AUD-1 | audio | T-CORE-2, T-NET-1, T-NET-2 with `--audio` | The audio items are exact, with frames; their values exact within the client (O-AUD-2). |
+| T-AUD-1 | audio | T-CORE-2, T-NET-1, T-NET-2 with `--audio`; for a native client with its own log (C-AUD-7) | The audio items are exact, with frames; their values exact within the client (O-AUD-2). |
 | T-PIX-1 | pixels | every run above | The shots are exact. |
 | T-HST-1 | core (C-HST-7) | T-CORE-1 to T-CORE-3 and T-NET-1, one build run on two of its platforms | Exact against each other in every declared layer. Proposed: it needs a second platform (test plan C18). |
 
@@ -626,23 +745,36 @@ window, the same x86 transitional binary is launched in two clean modes — `--b
 copied in) and `--binding native` (`-HARNESS`, **no** proxy DLLs copied in; the two are never mixed in one process) —
 across `T-CORE-1..4` and `T-NET-1..2` (`T-CORE-0` / `_det_idle_nomovie` is a native-only 3-run self-exactness check,
 since the shim has no `ENB_NO_MOVIE` switch). In Phase 4, native declares `core`, `network`, `state` and `pixels`
-(`draw` and `audio` are omitted and report `NOT DECLARED`, C-DCL-4). For 1:1 parity across bindings:
+(`draw` and `audio` are omitted and report `NOT DECLARED`, C-DCL-4; from 1.9 it may declare `audio`, C-AUD-7). For 1:1
+parity across bindings:
 
 - **Load-event emission start:** `-HARNESS` config, user-root confinement and the virtual clock initialize at process
   entry (C-ACT-4), while native `load:` / `write:` event-log emission starts at `WW3D::Init` (matching the shim's
   `D3D8Shot_Event` resolution point).
 - **Compared columns / fields:** `detclock_frames.txt` compares `(N, virtual_ms)` only (shim hook-diagnostic columns
-  2–8 are excluded); `hold.txt` compares `(N, L)` and health (`0` given-up holds; `real_ms` is wall time);
+  2–8 are excluded; the end of a session below); `hold.txt` is checked in each run, not compared (below);
   `detclock.json` compares native `spin_advances` and `spin_frames` against shim `detclock.json` `spin_advances` and
   `detclock_frames.txt` column 5 (0-based); `gadgets_ID.txt` compares `INDEX`, `LIST`, `ID`, `BITS2C`, `ROBJNAME`,
   `TIPNAME`, `TIPTEXT`, `LABEL`, `FRONT` and `HIT` (excluding pointer/vtable columns `PTR`, `VT`, `IFACE`, `IFACEVT`,
   `ROBJVT`); `detnet_gate.txt` compares `(frame, virtual_ms, cumulative_sent_bytes, protocol, per-connection_byte_counts)`
-  with OS-assigned ephemeral local ports normalized to first-seen per-protocol connection IDs.
+  with OS-assigned ephemeral local ports normalized to first-seen per-protocol connection IDs, up to O-NET-5's bound.
+- **The end of the frame record (1.9; EnB-TestBench#135, built in PR #134).** When both runs are complete and their
+  scenario frame ranges are equal, `detclock_frames.txt` must number its frames 1, 2, ... without a gap and reach the last
+  `frame_end` in both. Every frame both runs hold is compared, those after `frame_end` included. Only the number of frames
+  past the shorter run's last may differ, and it is reported. (PR #134 records an approval by the owner of 2026-12-21:
+  *relayed, to be confirmed by the owner*.)
+- **`hold.txt` (1.9; proposed; EnB-TestBench#135; *open question Q3*).** 1.8 compared `(N, L)` between the runs. That
+  cannot hold, even for one client: the harness raises the limit in real time, so whether the client waits at a frame
+  point, and which limit it reads when it goes on, depends on the host. Three runs of m3c-ceac8038f that are equal in
+  every other compared layer hold 193, 197 and 201 times; runs 1 and 2 share 151 of those frames and read another limit
+  at 17 of them. Instead each run is checked alone: every row is well formed, N rises, the limit is one that releases
+  frame N + 1 (L <= 0 or N + 1 <= L, C-HLD-2), and there is no given-up hold and no late step. That a hold changes
+  nothing the client computes (C-CLK-16) is shown by the frame record and the other layers being equal.
 
 ## 15. Versioning
 
-- **The version** is `MAJOR.MINOR`. This document is 1.8, and the declaration's `contract` field is the version as
-  a string (`"1.8"`, C-DCL-1).
+- **The version** is `MAJOR.MINOR`. This document is 1.9 (draft), and the declaration's `contract` field is the version as
+  a string (`"1.9"`, C-DCL-1).
 - **A change** is made by a TestBench PR that edits this document and its changelog below, in lockstep with EnB-Next
   (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
   is marked withdrawn, with the version in which it was withdrawn (except a refinement in place, next).
@@ -1038,6 +1170,59 @@ server); this document and the harness's readers do not need it.
   behaviour already met by all clients under test (`D3D8SHOT_MSGPORT`/`MSGWAIT`, `C-CLK-8`, `C-CLK-12`), adds a
   bounded relaxation for `next-transitional` (`C-PRC-3`), or refines obligations for the native `-HARNESS` binding
   (which no client declares yet). A client that conforms to 1.7 still conforms.
+- 1.9 (**draft of 2026-12-22**, not approved): EnB-Next's Phase 5 (audio, movies) and the draw and pixel rules its Phase
+  6 needs, with the follow-ups of EnB-TestBench#135. To be paired with a revision of EnB-Next's decision record 0003. The
+  evidence stands beside each rule.
+  - **Native audio** (C-AUD-7, new; C-AUD-1, C-AUD-5 clarified; section 2). Why: the client no longer loads the proxies,
+    so its audio had no evidence. References: none changes.
+  - **C-AUD-6 refined in place**: no client under test asks Miles for status or end-of-sound. The clients that declare
+    `audio` meet it: their import tables show it. References: none changes.
+  - **C-AUD-8, new** (`AIL_background`). The client no longer skips a release pass because Miles happened to be busy. That
+    could move the frame in which a sound object is freed and, with it, an attached render object: draws, particles and
+    the random sequence after them, load events, `stop` and `close` items. *Pending:* no client has run with the counter
+    or the changed answer. Before the proxies are rebuilt for captures: build #139 (forwards and counts) and #144
+    (answers 0); run retail and the held transitional build twice on each, on the default set and on scenarios with many
+    3D sounds; compare each run with the stored reference (`verify --exact`) and the two proxies with each other
+    (`compare-runs`); report the non-zero counts. All SAME: the references stand. Any DIFF: attributed, then a re-capture
+    under test plan 7.2 with the owner's approval. If every count is 0, the runs say nothing about the changed answer,
+    and the report says so. An indirect sign: m3c-ceac8038f answers 0 and equals the reference on the default set.
+  - **Semantic draw log** (sections 10.2, 13.3; O-DRW-5, new) as #137 has it; C-DRW-1, C-DRW-3, O-DRW-3 and appendix B.5
+    now name the device log's format 2, built since PR #18. References: the stored device logs have no `rgba8` hash, so a
+    semantic comparison with them reads INCOMPLETE at best, never SAME.
+  - **O-DRW-4 refined in place**: the depth-sort exception removed (stricter; *pending*). No client declares a semantic
+    log. References: none changes; the stored pairs compared so far meet it.
+  - **The movie log** (C-MOV-1 to C-MOV-3, O-MOV-1 to O-MOV-5, new), in no profile. References: none holds a movie log.
+  - **C-CAP-7, new ID** for 1.8's sentence on the camera channel. References: none changes.
+  - **The end of a session's last scenario** (O-EVT-4, O-NET-5, new). References: stored runs are not touched; a stored
+    pair that is equal stays equal.
+  - **`ship.vel`**: no rule changes; a note on logs from before #148. References: no stored reference holds a state log
+    (PR #148's finding).
+  - **O-AUD-3, new** (intended audio differences); **C-PRC-8**: the audio settings that go. References: the transitional
+    reference keeps Miles' behaviour. Not yet searched: whether a stored or wide scenario plays one of these sounds, and
+    which stored shots show the settings that go; such shots are re-baselined under test plan 7.2.
+  - **O-PIX-3 withdrawn for O-PIX-4** (the controlled scene). References: retail's shots stay stored, and stay exact for
+    retail and client-exact.
+  - **Section 14**: the frame record's end (built), `hold.txt` checked per run (EnB-TestBench#135).
+  - C-DCL-1, C-DCL-2 and appendix B.2's examples say 1.9.
+
+  **Why it is minor** (to be confirmed in review). The new obligations bind a native client that declares `audio` or runs
+  pilot scenarios, or are proposed for the shim, whose proposed obligations are excepted (C-DCL-3). C-AUD-6 is met by
+  every client that declares `audio`. O-DRW-4 is tightened for a log no client declares. The rest adds optional logs,
+  relaxes a comparison or clarifies. A client that conforms to 1.8 still conforms.
+
+  **Open questions for the owner.**
+  - **Q1. May `PARTIAL` count at a gate against retail?** A comparison with retail can never read SAME, because retail's
+    log has no mesh or asset names and floats are left out by design. Recommendation: yes, only for `--discrete` against
+    a log derived from retail, only with exactly O-DRW-5's omissions, reported as `PARTIAL` with their list and never as
+    SAME, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts.
+  - **Q2. Where does a session's last scenario end?** At `frame_end` (O-EVT-4 and O-NET-5 as written), or at the last
+    frame both runs presented? Recommendation: the second. It explains every known case and still judges all frames both
+    runs drew.
+  - **Q3. `hold.txt`: checked per run instead of compared?** Recommendation: yes; the comparison fails between equal runs.
+  - **Q4. The relayed decisions**: the intended audio differences (O-AUD-3), the audio settings that go (C-PRC-8),
+    FFmpeg's movie sound (O-MOV-5), the frame record's end (section 14), the controlled scene (O-PIX-4) and, in the test
+    plan, provisional baselines (7.2), G6 and RD-06. G5's later timing is a proposal, not a relayed decision.
+  - **Q5. The request to store new captures** with the `rgba8` hash (test plan 7.2).
 
 ## Appendix A. The shim binding for retail and the exact image
 
@@ -1123,6 +1308,9 @@ for every `virtual*` run. A variable already set wins, and an empty one turns it
 - `D3D8SHOT_CURSOR=off`: the real-clock runs' cursor guard.
 - `D3D8SHOT_NOREGISTER`: retail's BrowserEngine COM registration.
 - `D3D8SHOT_DIALOGS`: debugging.
+- `BINKW32LOG_FILE`: the movie proxy's log (C-MOV-3; TestBench #141, open).
+- `MSS32LOG_PASSIVE`, `MSS32OBSERVER_FILE`: the passive Miles logger beside a native client (TestBench #147, open): an
+  experiment, never a gate result.
 - `TZ=UTC0`: set by `use_proxy`.
 - `DETNET_GATE=0`: `run.py`'s switch for the gate.
 - The harness's own: `ENB_E2E_*` (frames, offset, quantum, hold, lease, stable, audio), `ENB_OWN_MUTEX`,
@@ -1130,7 +1318,11 @@ for every `virtual*` run. A variable already set wins, and an empty one turns it
 
 **What the shim does not cover:**
 
-- status queries and end-of-sound callbacks run on real time (C-AUD-6);
+- Miles' status queries and end-of-sound callbacks, which no client under test calls, are forwarded and run on real
+  time (C-AUD-6; the guard of TestBench #139 fails a run that calls one);
+- `AIL_background` answers from Miles' real-time service (C-AUD-8, until TestBench #144 is built in);
+- logged positions and remaining loops are the model's, not Miles' (C-AUD-5's table), and the sign of a zero is lost
+  (C-AUD-7);
 - system modules and system threads read the real clock;
 - Miles' and Bink's threads run on real time, measured harmless for draws;
 - reads before d3d8.dll loads are covered only by the cases listed above.
@@ -1157,7 +1349,7 @@ form below after the `%10lu [@F ]` prefix:
 | `frame N: mark NAME`, `frame N: trigger NAME ...`, `frame N: saved PATH (WxH, format F)`, `frame N: draw log PATH: ...` | `Trigger_Mark`, `Frame_Present`, `Save_Back_Buffer`, `Write_Draw_Log` |
 | `CRASH: ...`, `CRASH regs: ...` | `Safe_Crash_Log` |
 | `API("CAPTION", "TEXT", type 0xT) from MODULE: not shown (D69), IDOK returned` (API `MessageBoxA`, `MessageBoxW`, `MessageBoxExA` or `MessageBoxIndirectA`; MODULE the calling module, TestBench #99), `DialogBoxParamA(...): not shown (D69), IDOK returned` | `Safe_Box_Log`, `Safe_DialogBoxParamA` |
-| `contract: 1.8 profiles ...` | proposed (C-DCL-2) |
+| `contract: 1.9 profiles ...` | proposed (C-DCL-2) |
 
 The shim also logs set-up lines at start (`input: hooked ...`, `desktop: ...`, `schedule: frame map ...`). Those come
 before any wait is anchored. A native client MAY log its own set-up lines before its first frame.
@@ -1177,7 +1369,7 @@ e2e writes the file as `.tmp` and renames it into place (`e2e.py` `_trigger`).
 
 **B.5 The device draw log** (C-DRW-1; `Write_Draw_Log`).
 
-- Top-level keys: `format` (`"d3d8shot-drawlog 1"`), `texture_matrices`, `shot`, `frame`.
+- Top-level keys: `format` (`"d3d8shot-drawlog 2"`), `texture_matrices`, `shot`, `frame`.
 - `counts`: `draws`, `DIP`, `DP`, `DPUP`, `DIPUP`, `views`, `projections`, `textures`, `lost`.
 - `texture_life`: `created`, `released`, `live`, `untracked`, `kinds_lost`, `kinds[]`.
 - `render_states[34]` and `stage_states[13]`: the names.
@@ -1187,7 +1379,8 @@ e2e writes the file as `.tmp` and renames it into place (`e2e.py` `_trigger`).
 - `sets[]`: `{draw, view or proj: index}`.
 - `draws[]`: `i`, `call`, `prim`, `prims`, `verts`, `stride`, `fvf`, `tex[2]`, `view`, `proj`, `world[16]`, `rs[34]`,
   `ts[2][13]`, and `texm[]` of `{s, ttf, tci, m[16]}`.
-- Floats are `%.7g`, with `null` for a non-finite value.
+- Floats are `%.7g`, with `null` for a non-finite value, and from format 2 on also their binary32 bits as 8 hex digits,
+  which are what is compared.
 
 **B.6 The audio log**: `tools/harness/README.md`, "Audio log" (the schema), and `baseline.py:audio_summary` (the
 stored form).
@@ -1215,16 +1408,21 @@ e2e.py, detrun.py and the comparisons keep their logic. The launch code and a fe
    cross-client pair, compare messages byte-exact from `GLOBAL_CONNECT` on, the sign-in by its fields and a `ServerInfo` request reported, not compared (O-NET-1),
    float fields by O-NET-4's reviewed rules; the step-anchored pairing (O-0.5); the state log (today
    `statelog.py compare`, on its own); for two builds of one client across a sign-in change, the sign-in's HTTP lines listed wherever they fall (O-NET-1). The same-client split at the first `GLOBAL_CONNECT` (O-NET-1, test plan G2) is built (`verify --exact --split-at GLOBAL_CONNECT`, PR #100). The load events per frame (section 13.5) are built (PR #63), and so are the audio values (C-AUD-4, O-AUD-2: the summary's schema 2, PR #81).
-4. A reader and comparer for `sem_*.json`.
+4. A reader and comparer for `sem_*.json` (TestBench #137, open); its follow-up fields (section 13.3), and `sort` removed
+   (O-DRW-4).
 5. `_det_idle_nomovie` (T-CORE-0) with EnB-Next's first core run. The scenarios' file patterns on `load:` and
    `write:` lines and e2e's load events (derived as the lines come, or a binding (b) client's own, its `CreateFileA`
    lines left out of the waits and of `wait-quiet`) are built (PRs #62, #65).
 6. The shim:
    - write `contract.json` and the `contract:` line;
-   - add hex floats to the device draw log;
-   - the `rgba8` hash for the formats a native client converts (section 13.3);
-   - audio status and end-of-sound notifications from the virtual clock (C-AUD-6).
+   - the `rgba8` hash (section 13.3; TestBench #137, open); hex floats in the device draw log are built (PR #18);
+   - the guard on Miles' real-time functions (C-AUD-6; TestBench #139, open) and `AIL_background`'s answer (C-AUD-8;
+     #144, draft).
 7. Non-Windows equivalents of the job object, `deskguard.py` and the client lock (`clientlock.py`'s paths).
+8. Comparator changes 1.9 proposes, each its own PR with an integrity review: the end of the last scenario for load
+   events and gate rows (O-EVT-4, O-NET-5); `hold.txt` checked per run (section 14); the table of intended audio
+   differences (O-AUD-3); the native movie log and retail's schedule (section 13.6); the marking of a provisional
+   baseline (test plan 7.2).
 
 ## Appendix D. Resolutions of the open design questions
 
@@ -1252,15 +1450,15 @@ appendix at the pinned tag. Where a position changes an obligation, the body abo
    the events. The scenarios match load and write lines (section 9). Gadget names come from the game data and carry
    over (C-UI-2). In 1.1 this item kept the probe lines (C-EVT-2, withdrawn in 1.2).
 7. **Draw matching.** The semantic log is emitted at the scene layer before batching, in submission order, so it is
-   compared in order within a layer, except draws the game depth-sorts, with a per-layer multiset as a diagnostic
-   fallback (O-DRW-4; O-DRW-2 in 1.1). `mesh` carries
+   compared in order within a layer, with a per-layer multiset as a diagnostic fallback (O-DRW-4; O-DRW-2 in 1.1; the
+   exception for depth-sorted draws removed in 1.9, EnB-Next having withdrawn its request for it). `mesh` carries
    both the asset name and a content hash of the canonicalized attributes. Textures by form, per section 13.3.
 8. **Draws-stable.** EnB-Next emits it, with a 2D layer and creation serials in a deterministic order; the signature
    needs only to be self-consistent (C-EVT-5).
 9. **The message server.** EnB-Next implements `msgserv` (C-EVT-4), so no ready line is needed; if a later minor version adds one,
    the client emits both.
 10. **Audio.** OpenAL Soft through a loopback device. Position, status and end-of-sound come from a virtual-clock
-    model and are delivered at frame points (C-AUD-5, C-AUD-6). Sounds are named by a hash of the exact MIX bytes
+    model (C-AUD-5, C-AUD-6); the game asks the device for none of them. Sounds are named by a hash of the exact MIX bytes
     before decode, matching Miles' `hash:size` (C-AUD-2).
 11. **Floats.** The client's arithmetic is its own, deterministic and bit-identical across its platforms (C-HST-7);
     the build rules are EnB-Next's decision record 0003's. Against retail only the discrete layers are compared
@@ -1268,5 +1466,6 @@ appendix at the pinned tag. Where a position changes an obligation, the body abo
     discrete difference is fixed or attributed to the specific float decision (O-0.8). Floats on the wire are compared
     by field under reviewed rules (O-NET-4). Reproducing VC6's x87 arithmetic is not a goal. In 1.1 this item made the
     transitional client, built `/arch:IA32` (x87), the bit-level comparator for retail.
-12. **Movies.** No Bink before EnB-Next's Phase 5. Core gets a movie-free control, T-CORE-0 (`_det_idle_nomovie`,
+12. **Movies.** From Phase 5: FFmpeg's Bink decoder with Bink's own colour rule, compared by section 13.6. No Bink in the
+    portable client before that. Core gets a movie-free control, T-CORE-0 (`_det_idle_nomovie`,
     proposed), skipped natively by `ENB_NO_MOVIE`; retail has no such switch (section 14).
