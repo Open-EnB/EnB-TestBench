@@ -109,6 +109,7 @@ class Check(unittest.TestCase):
         image = pe({'mss32.dll': CLEAN + ['_AIL_background@0', '_AIL_sample_status@4']})
         self.assertEqual(milesimports.check(image)[:2], ('FAIL', ['import:AIL_sample_status']))
 
+    @mock.patch.object(milesimports, 'UNDECIDED', ('AIL_background',))
     def test_an_undecided_name_held_for_get_proc_address(self):
         for extra in (b'_AIL_background@0\0', b'\0AIL_background\0'):
             image = pe({'mss32.dll': CLEAN}, extra=extra)
