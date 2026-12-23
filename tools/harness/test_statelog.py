@@ -475,5 +475,60 @@ class Compare(Files):
         o = obj(1, 0, ui={'windows': ['MainViewClass', None], 'focus': None, 'cursor': [0, 0]})
         self.assertEqual(len(statelog.check_object(o)), 1)
 
+
+class Vel(Files):
+    """statelog.py vel: C-STA-1's ship.vel recomputed exactly."""
+
+    @staticmethod
+    def ship(pos, vel=None):
+        return {'pos': pos, 'rot': ['00000000'] * 9, 'vel': vel or ['00000000'] * 3}
+
+    def run_vel(self, *objs):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = statelog.main(['vel', self.write('state.jsonl', ''.join(json.dumps(o) + '\n' for o in objs))])
+        return code, out.getvalue()
+
+    def test_literal_values(self):
+        # 1 / 17, 100 / 17 and -2 / 17 as binary32, worked out apart from statelog
+        self.assertEqual(statelog.vel_of([ONE, '42c80000', 'c0000000'], 33, (['00000000'] * 3, 16)),
+                         ['3d70f0f1', '40bc3c3c', 'bdf0f0f1'])
+
+    def test_the_difference_is_rounded_before_the_division(self):
+        # the unrounded difference over 17 gives 4360bd6d and 4302f35f; numpy's float32 agrees with the rule
+        self.assertEqual(statelog.vel_of(['456eb1c0', '450b37d9', ONE], 17, (['bfbc1b64', '3faa248b', ONE], 0)),
+                         ['4360bd6c', '4302f35e', '00000000'])
+
+    def test_right_and_wrong(self):
+        a, b = obj(1, 0, ship=self.ship(['00000000'] * 3)), [ONE] * 3
+        good, off = ['3d70f0f1'] * 3, ['3d70f0f1', '3d70f0f0', '3d70f0f1']
+        self.assertEqual(self.run_vel(a, obj(2, 17, ship=self.ship(b, good)))[0], 0)
+        code, text = self.run_vel(a, obj(2, 17, ship=self.ship(b, off)))
+        self.assertEqual(code, 1)
+        self.assertIn('frame 2: ship.vel y 3d70f0f0, C-STA-1 gives 3d70f0f1', text)
+
+    def test_zero_cases(self):
+        z, far = ['00000000'] * 3, ['7f800000', ONE, ONE]
+        self.assertEqual(statelog.vel_of([ONE] * 3, 5, None), z)                        # no ship on the line before
+        self.assertEqual(statelog.vel_of([ONE] * 3, 5, (z, 5)), z)                      # ms did not move
+        self.assertEqual(statelog.vel_of([ONE] * 3, 1 << 24, (z, 0)), z)
+        self.assertEqual(statelog.vel_of(far, 5, (z, 0)), z)                            # a position not finite
+        self.assertEqual(statelog.vel_of(['7f7fffff'] * 3, 1, (['ff7fffff'] * 3, 0)), z)        # the result not finite
+        self.assertEqual(statelog.vel_of(['00800000'] * 3, 2, (z, 0)), z)               # subnormal
+        self.assertEqual(statelog.vel_of([ONE] * 3, 5, ([ONE] * 3, 0)), z)
+
+    def test_a_line_without_a_ship_starts_afresh(self):
+        still = obj(1, 0, ship=self.ship(['00000000'] * 3))
+        code, _ = self.run_vel(still, obj(2, 17, ship=None), obj(3, 34, ship=self.ship([ONE] * 3)))
+        self.assertEqual(code, 2)                                                       # right, but nothing moved
+        code, _ = self.run_vel(still, obj(2, 17, ship=None), obj(3, 34, ship=self.ship([ONE] * 3, ['3d70f0f1'] * 3)))
+        self.assertEqual(code, 1)
+
+    def test_nothing_checked_is_not_ok(self):
+        code, text = self.run_vel(obj(1, 0, ship=None))
+        self.assertEqual(code, 2)
+        self.assertIn('NOTHING CHECKED', text)
+
+
 if __name__ == '__main__':
     unittest.main()
