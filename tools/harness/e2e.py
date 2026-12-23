@@ -3571,7 +3571,10 @@ def crash_end(expect_crash, crashed, fail):
 
 def verdict(res):
     """PASS / FAIL / XFAIL (expected-fail, and it failed only on a `stand-in` step: every other step held) / XPASS
-    (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not."""
+    (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not.
+    A recorded real-time Miles call (fail_miles_realtime) is FAIL whatever else the result says."""
+    if res.get('miles_realtime'):
+        return 'FAIL'
     if res['passed']:
         return 'XPASS' if res['expected_fail'] else 'PASS'
     if res['expected_fail'] and (res['failure'] or '').startswith(STANDIN_HIT):
@@ -3596,6 +3599,7 @@ def fail_miles_realtime(out, results):
     why = f'real-time Miles call(s): {", ".join(names)} ({MILES_GUARD_LOG}, contract C-AUD-6)'
     for res in results:
         res['passed'] = False
+        res['miles_realtime'] = names
         res['failure'] = why if not res.get('failure') else f'{res["failure"]}; {why}'
         with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
             json.dump(res, f, indent=1)

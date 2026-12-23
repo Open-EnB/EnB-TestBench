@@ -94,7 +94,7 @@ D __declspec(naked) void __stdcall AIL_DLS_close(int a0, int a1) { __asm jmp dwo
 static FARPROC p_AIL_DLS_compact;
 D __declspec(naked) void __stdcall AIL_DLS_compact(int a0) { __asm jmp dword ptr [p_AIL_DLS_compact] }
 static FARPROC p_AIL_DLS_get_info;
-D __declspec(naked) void __stdcall AIL_DLS_get_info(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_DLS_get_info] }
+D __declspec(naked) void __stdcall AIL_DLS_get_info(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 1 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_DLS_get_info] }
 static FARPROC p_AIL_DLS_get_reverb;
 D __declspec(naked) void __stdcall AIL_DLS_get_reverb(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_DLS_get_reverb] }
 static FARPROC p_AIL_DLS_load_file;
@@ -124,11 +124,11 @@ D __declspec(naked) void __stdcall AIL_WAV_info(int a0, int a1) { __asm jmp dwor
 static FARPROC p_AIL_XMIDI_master_volume;
 D __declspec(naked) void __stdcall AIL_XMIDI_master_volume(int a0) { __asm jmp dword ptr [p_AIL_XMIDI_master_volume] }
 static FARPROC p_AIL_active_3D_sample_count;
-D __declspec(naked) void __stdcall AIL_active_3D_sample_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 1 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_active_3D_sample_count] }
+D __declspec(naked) void __stdcall AIL_active_3D_sample_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 2 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_active_3D_sample_count] }
 static FARPROC p_AIL_active_sample_count;
-D __declspec(naked) void __stdcall AIL_active_sample_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 2 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_active_sample_count] }
+D __declspec(naked) void __stdcall AIL_active_sample_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 3 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_active_sample_count] }
 static FARPROC p_AIL_active_sequence_count;
-D __declspec(naked) void __stdcall AIL_active_sequence_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 3 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_active_sequence_count] }
+D __declspec(naked) void __stdcall AIL_active_sequence_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 4 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_active_sequence_count] }
 static FARPROC p_AIL_allocate_3D_sample_handle;
 static FARPROC p_AIL_allocate_file_sample;
 D __declspec(naked) void __stdcall AIL_allocate_file_sample(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_allocate_file_sample] }
@@ -138,13 +138,13 @@ D __declspec(naked) void __stdcall AIL_allocate_sequence_handle(int a0) { __asm 
 static FARPROC p_AIL_auto_service_stream;
 D __declspec(naked) void __stdcall AIL_auto_service_stream(int a0, int a1) { __asm jmp dword ptr [p_AIL_auto_service_stream] }
 static FARPROC p_AIL_auto_update_3D_position;
-D __declspec(naked) void __stdcall AIL_auto_update_3D_position(int a0, int a1) { __asm jmp dword ptr [p_AIL_auto_update_3D_position] }
+D __declspec(naked) void __stdcall AIL_auto_update_3D_position(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 5 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_auto_update_3D_position] }
 static FARPROC p_AIL_background;
 D __declspec(naked) void __stdcall AIL_background(void) { __asm jmp dword ptr [p_AIL_background] }
 static FARPROC p_AIL_branch_index;
 D __declspec(naked) void __stdcall AIL_branch_index(int a0, int a1) { __asm jmp dword ptr [p_AIL_branch_index] }
 static FARPROC p_AIL_channel_notes;
-D __declspec(naked) void __stdcall AIL_channel_notes(int a0, int a1) { __asm jmp dword ptr [p_AIL_channel_notes] }
+D __declspec(naked) void __stdcall AIL_channel_notes(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 6 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_channel_notes] }
 static FARPROC p_AIL_close_3D_listener;
 static FARPROC p_AIL_close_3D_object;
 D __declspec(naked) void __stdcall AIL_close_3D_object(int a0) { __asm jmp dword ptr [p_AIL_close_3D_object] }
@@ -164,7 +164,7 @@ D __declspec(naked) void __stdcall AIL_compress_ASI(int a0, int a1, int a2, int 
 static FARPROC p_AIL_compress_DLS;
 D __declspec(naked) void __stdcall AIL_compress_DLS(int a0, int a1, int a2, int a3, int a4) { __asm jmp dword ptr [p_AIL_compress_DLS] }
 static FARPROC p_AIL_controller_value;
-D __declspec(naked) void __stdcall AIL_controller_value(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_controller_value] }
+D __declspec(naked) void __stdcall AIL_controller_value(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 7 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_controller_value] }
 static FARPROC p_AIL_create_wave_synthesizer;
 D __declspec(naked) void __stdcall AIL_create_wave_synthesizer(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_create_wave_synthesizer] }
 static FARPROC p_AIL_debug_printf;
@@ -178,7 +178,7 @@ D __declspec(naked) void __stdcall AIL_delay(int a0) { __asm jmp dword ptr [p_AI
 static FARPROC p_AIL_destroy_wave_synthesizer;
 D __declspec(naked) void __stdcall AIL_destroy_wave_synthesizer(int a0) { __asm jmp dword ptr [p_AIL_destroy_wave_synthesizer] }
 static FARPROC p_AIL_digital_CPU_percent;
-D __declspec(naked) void __stdcall AIL_digital_CPU_percent(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 4 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_digital_CPU_percent] }
+D __declspec(naked) void __stdcall AIL_digital_CPU_percent(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 8 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_digital_CPU_percent] }
 static FARPROC p_AIL_digital_configuration;
 D __declspec(naked) void __stdcall AIL_digital_configuration(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_digital_configuration] }
 static FARPROC p_AIL_digital_handle_reacquire;
@@ -186,7 +186,7 @@ D __declspec(naked) void __stdcall AIL_digital_handle_reacquire(int a0) { __asm 
 static FARPROC p_AIL_digital_handle_release;
 D __declspec(naked) void __stdcall AIL_digital_handle_release(int a0) { __asm jmp dword ptr [p_AIL_digital_handle_release] }
 static FARPROC p_AIL_digital_latency;
-D __declspec(naked) void __stdcall AIL_digital_latency(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 5 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_digital_latency] }
+D __declspec(naked) void __stdcall AIL_digital_latency(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 9 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_digital_latency] }
 static FARPROC p_AIL_digital_master_volume;
 D __declspec(naked) void __stdcall AIL_digital_master_volume(int a0) { __asm jmp dword ptr [p_AIL_digital_master_volume] }
 static FARPROC p_AIL_end_3D_sample;
@@ -228,13 +228,13 @@ D __declspec(naked) void __stdcall AIL_filter_stream_attribute(int a0, int a1, i
 static FARPROC p_AIL_find_DLS;
 D __declspec(naked) void __stdcall AIL_find_DLS(int a0, int a1, int a2, int a3, int a4, int a5) { __asm jmp dword ptr [p_AIL_find_DLS] }
 static FARPROC p_AIL_get_DirectSound_info;
-D __declspec(naked) void __stdcall AIL_get_DirectSound_info(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 6 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_get_DirectSound_info] }
+D __declspec(naked) void __stdcall AIL_get_DirectSound_info(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 10 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_get_DirectSound_info] }
 static FARPROC p_AIL_get_input_info;
 D __declspec(naked) void __stdcall AIL_get_input_info(int a0) { __asm jmp dword ptr [p_AIL_get_input_info] }
 static FARPROC p_AIL_get_preference;
 D __declspec(naked) void __stdcall AIL_get_preference(int a0) { __asm jmp dword ptr [p_AIL_get_preference] }
 static FARPROC p_AIL_get_timer_highest_delay;
-D __declspec(naked) void __stdcall AIL_get_timer_highest_delay(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 7 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_get_timer_highest_delay] }
+D __declspec(naked) void __stdcall AIL_get_timer_highest_delay(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 11 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_get_timer_highest_delay] }
 static FARPROC p_AIL_init_sample;
 static FARPROC p_AIL_init_sequence;
 D __declspec(naked) void __stdcall AIL_init_sequence(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_init_sequence] }
@@ -249,7 +249,7 @@ D __declspec(naked) void __stdcall AIL_load_sample_buffer(int a0, int a1, int a2
 static FARPROC p_AIL_lock;
 D __declspec(naked) void __stdcall AIL_lock(void) { __asm jmp dword ptr [p_AIL_lock] }
 static FARPROC p_AIL_lock_channel;
-D __declspec(naked) void __stdcall AIL_lock_channel(int a0) { __asm jmp dword ptr [p_AIL_lock_channel] }
+D __declspec(naked) void __stdcall AIL_lock_channel(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 12 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_lock_channel] }
 static FARPROC p_AIL_lock_mutex;
 D __declspec(naked) void __stdcall AIL_lock_mutex(void) { __asm jmp dword ptr [p_AIL_lock_mutex] }
 static FARPROC p_AIL_map_sequence_channel;
@@ -267,7 +267,7 @@ D __declspec(naked) void __stdcall AIL_midiOutOpen(int a0, int a1, int a2) { __a
 static FARPROC p_AIL_minimum_sample_buffer_size;
 D __declspec(naked) void __stdcall AIL_minimum_sample_buffer_size(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_minimum_sample_buffer_size] }
 static FARPROC p_AIL_ms_count;
-D __declspec(naked) void __stdcall AIL_ms_count(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 8 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_ms_count] }
+D __declspec(naked) void __stdcall AIL_ms_count(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 13 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_ms_count] }
 static FARPROC p_AIL_open_3D_listener;
 static FARPROC p_AIL_open_3D_object;
 D __declspec(naked) void __stdcall AIL_open_3D_object(int a0) { __asm jmp dword ptr [p_AIL_open_3D_object] }
@@ -278,7 +278,7 @@ static FARPROC p_AIL_open_digital_driver;
 static FARPROC p_AIL_open_filter;
 D __declspec(naked) void __stdcall AIL_open_filter(int a0, int a1) { __asm jmp dword ptr [p_AIL_open_filter] }
 static FARPROC p_AIL_open_input;
-D __declspec(naked) void __stdcall AIL_open_input(int a0) { __asm jmp dword ptr [p_AIL_open_input] }
+D __declspec(naked) void __stdcall AIL_open_input(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 14 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_open_input] }
 static FARPROC p_AIL_open_stream;
 static FARPROC p_AIL_open_stream_by_sample;
 static FARPROC p_AIL_pause_stream;
@@ -301,7 +301,7 @@ D __declspec(naked) void __stdcall AIL_quick_load_mem(int a0, int a1) { __asm jm
 static FARPROC p_AIL_quick_ms_length;
 D __declspec(naked) void __stdcall AIL_quick_ms_length(int a0) { __asm jmp dword ptr [p_AIL_quick_ms_length] }
 static FARPROC p_AIL_quick_ms_position;
-D __declspec(naked) void __stdcall AIL_quick_ms_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 9 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_quick_ms_position] }
+D __declspec(naked) void __stdcall AIL_quick_ms_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 15 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_quick_ms_position] }
 static FARPROC p_AIL_quick_play;
 D __declspec(naked) void __stdcall AIL_quick_play(int a0, int a1) { __asm jmp dword ptr [p_AIL_quick_play] }
 static FARPROC p_AIL_quick_set_ms_position;
@@ -317,7 +317,7 @@ D __declspec(naked) void __stdcall AIL_quick_shutdown(void) { __asm jmp dword pt
 static FARPROC p_AIL_quick_startup;
 D __declspec(naked) void __stdcall AIL_quick_startup(int a0, int a1, int a2, int a3, int a4) { __asm jmp dword ptr [p_AIL_quick_startup] }
 static FARPROC p_AIL_quick_status;
-D __declspec(naked) void __stdcall AIL_quick_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 10 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_quick_status] }
+D __declspec(naked) void __stdcall AIL_quick_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 16 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_quick_status] }
 static FARPROC p_AIL_quick_type;
 D __declspec(naked) void __stdcall AIL_quick_type(int a0) { __asm jmp dword ptr [p_AIL_quick_type] }
 static FARPROC p_AIL_quick_unload;
@@ -337,7 +337,7 @@ D __declspec(naked) void __stdcall AIL_redbook_pause(int a0) { __asm jmp dword p
 static FARPROC p_AIL_redbook_play;
 D __declspec(naked) void __stdcall AIL_redbook_play(int a0, int a1, int a2) { __asm jmp dword ptr [p_AIL_redbook_play] }
 static FARPROC p_AIL_redbook_position;
-D __declspec(naked) void __stdcall AIL_redbook_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 11 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_redbook_position] }
+D __declspec(naked) void __stdcall AIL_redbook_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 17 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_redbook_position] }
 static FARPROC p_AIL_redbook_resume;
 D __declspec(naked) void __stdcall AIL_redbook_resume(int a0) { __asm jmp dword ptr [p_AIL_redbook_resume] }
 static FARPROC p_AIL_redbook_retract;
@@ -345,11 +345,11 @@ D __declspec(naked) void __stdcall AIL_redbook_retract(int a0) { __asm jmp dword
 static FARPROC p_AIL_redbook_set_volume;
 D __declspec(naked) void __stdcall AIL_redbook_set_volume(int a0, int a1) { __asm jmp dword ptr [p_AIL_redbook_set_volume] }
 static FARPROC p_AIL_redbook_status;
-D __declspec(naked) void __stdcall AIL_redbook_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 12 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_redbook_status] }
+D __declspec(naked) void __stdcall AIL_redbook_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 18 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_redbook_status] }
 static FARPROC p_AIL_redbook_stop;
 D __declspec(naked) void __stdcall AIL_redbook_stop(int a0) { __asm jmp dword ptr [p_AIL_redbook_stop] }
 static FARPROC p_AIL_redbook_track;
-D __declspec(naked) void __stdcall AIL_redbook_track(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 13 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_redbook_track] }
+D __declspec(naked) void __stdcall AIL_redbook_track(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 19 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_redbook_track] }
 static FARPROC p_AIL_redbook_track_info;
 D __declspec(naked) void __stdcall AIL_redbook_track_info(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_redbook_track_info] }
 static FARPROC p_AIL_redbook_tracks;
@@ -357,33 +357,33 @@ D __declspec(naked) void __stdcall AIL_redbook_tracks(int a0) { __asm jmp dword 
 static FARPROC p_AIL_redbook_volume;
 D __declspec(naked) void __stdcall AIL_redbook_volume(int a0) { __asm jmp dword ptr [p_AIL_redbook_volume] }
 static FARPROC p_AIL_register_3D_EOS_callback;
-D __declspec(naked) void __stdcall AIL_register_3D_EOS_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 14 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_3D_EOS_callback] }
+D __declspec(naked) void __stdcall AIL_register_3D_EOS_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 20 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_3D_EOS_callback] }
 static FARPROC p_AIL_register_EOB_callback;
-D __declspec(naked) void __stdcall AIL_register_EOB_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 15 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_EOB_callback] }
+D __declspec(naked) void __stdcall AIL_register_EOB_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 21 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_EOB_callback] }
 static FARPROC p_AIL_register_EOF_callback;
-D __declspec(naked) void __stdcall AIL_register_EOF_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 16 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_EOF_callback] }
+D __declspec(naked) void __stdcall AIL_register_EOF_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 22 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_EOF_callback] }
 static FARPROC p_AIL_register_EOS_callback;
-D __declspec(naked) void __stdcall AIL_register_EOS_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 17 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_EOS_callback] }
+D __declspec(naked) void __stdcall AIL_register_EOS_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 23 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_EOS_callback] }
 static FARPROC p_AIL_register_ICA_array;
-D __declspec(naked) void __stdcall AIL_register_ICA_array(int a0, int a1) { __asm jmp dword ptr [p_AIL_register_ICA_array] }
+D __declspec(naked) void __stdcall AIL_register_ICA_array(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 24 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_ICA_array] }
 static FARPROC p_AIL_register_SOB_callback;
-D __declspec(naked) void __stdcall AIL_register_SOB_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 18 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_SOB_callback] }
+D __declspec(naked) void __stdcall AIL_register_SOB_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 25 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_SOB_callback] }
 static FARPROC p_AIL_register_beat_callback;
-D __declspec(naked) void __stdcall AIL_register_beat_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 19 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_beat_callback] }
+D __declspec(naked) void __stdcall AIL_register_beat_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 26 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_beat_callback] }
 static FARPROC p_AIL_register_event_callback;
-D __declspec(naked) void __stdcall AIL_register_event_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 20 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_event_callback] }
+D __declspec(naked) void __stdcall AIL_register_event_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 27 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_event_callback] }
 static FARPROC p_AIL_register_prefix_callback;
-D __declspec(naked) void __stdcall AIL_register_prefix_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 21 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_prefix_callback] }
+D __declspec(naked) void __stdcall AIL_register_prefix_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 28 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_prefix_callback] }
 static FARPROC p_AIL_register_sequence_callback;
-D __declspec(naked) void __stdcall AIL_register_sequence_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 22 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_sequence_callback] }
+D __declspec(naked) void __stdcall AIL_register_sequence_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 29 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_sequence_callback] }
 static FARPROC p_AIL_register_stream_callback;
-D __declspec(naked) void __stdcall AIL_register_stream_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 23 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_stream_callback] }
+D __declspec(naked) void __stdcall AIL_register_stream_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 30 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_stream_callback] }
 static FARPROC p_AIL_register_timbre_callback;
-D __declspec(naked) void __stdcall AIL_register_timbre_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 24 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_timbre_callback] }
+D __declspec(naked) void __stdcall AIL_register_timbre_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 31 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_timbre_callback] }
 static FARPROC p_AIL_register_timer;
-D __declspec(naked) void __stdcall AIL_register_timer(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 25 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_timer] }
+D __declspec(naked) void __stdcall AIL_register_timer(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 32 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_timer] }
 static FARPROC p_AIL_register_trigger_callback;
-D __declspec(naked) void __stdcall AIL_register_trigger_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 26 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_trigger_callback] }
+D __declspec(naked) void __stdcall AIL_register_trigger_callback(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 33 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_register_trigger_callback] }
 static FARPROC p_AIL_release_3D_sample_handle;
 static FARPROC p_AIL_release_all_timers;
 D __declspec(naked) void __stdcall AIL_release_all_timers(void) { __asm jmp dword ptr [p_AIL_release_all_timers] }
@@ -401,9 +401,9 @@ static FARPROC p_AIL_resume_sample;
 static FARPROC p_AIL_resume_sequence;
 D __declspec(naked) void __stdcall AIL_resume_sequence(int a0) { __asm jmp dword ptr [p_AIL_resume_sequence] }
 static FARPROC p_AIL_sample_buffer_info;
-D __declspec(naked) void __stdcall AIL_sample_buffer_info(int a0, int a1, int a2, int a3, int a4) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 27 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_buffer_info] }
+D __declspec(naked) void __stdcall AIL_sample_buffer_info(int a0, int a1, int a2, int a3, int a4) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 34 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_buffer_info] }
 static FARPROC p_AIL_sample_buffer_ready;
-D __declspec(naked) void __stdcall AIL_sample_buffer_ready(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 28 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_buffer_ready] }
+D __declspec(naked) void __stdcall AIL_sample_buffer_ready(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 35 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_buffer_ready] }
 static FARPROC p_AIL_sample_granularity;
 D __declspec(naked) void __stdcall AIL_sample_granularity(int a0) { __asm jmp dword ptr [p_AIL_sample_granularity] }
 static FARPROC p_AIL_sample_loop_count;
@@ -413,11 +413,11 @@ D __declspec(naked) void __stdcall AIL_sample_pan(int a0) { __asm jmp dword ptr 
 static FARPROC p_AIL_sample_playback_rate;
 D __declspec(naked) void __stdcall AIL_sample_playback_rate(int a0) { __asm jmp dword ptr [p_AIL_sample_playback_rate] }
 static FARPROC p_AIL_sample_position;
-D __declspec(naked) void __stdcall AIL_sample_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 29 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_position] }
+D __declspec(naked) void __stdcall AIL_sample_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 36 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_position] }
 static FARPROC p_AIL_sample_reverb;
 D __declspec(naked) void __stdcall AIL_sample_reverb(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_sample_reverb] }
 static FARPROC p_AIL_sample_status;
-D __declspec(naked) void __stdcall AIL_sample_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 30 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_status] }
+D __declspec(naked) void __stdcall AIL_sample_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 37 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sample_status] }
 static FARPROC p_AIL_sample_user_data;
 D __declspec(naked) void __stdcall AIL_sample_user_data(int a0, int a1) { __asm jmp dword ptr [p_AIL_sample_user_data] }
 static FARPROC p_AIL_sample_volume;
@@ -427,23 +427,23 @@ D __declspec(naked) void __stdcall AIL_send_channel_voice_message(int a0, int a1
 static FARPROC p_AIL_send_sysex_message;
 D __declspec(naked) void __stdcall AIL_send_sysex_message(int a0, int a1) { __asm jmp dword ptr [p_AIL_send_sysex_message] }
 static FARPROC p_AIL_sequence_loop_count;
-D __declspec(naked) void __stdcall AIL_sequence_loop_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 31 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_loop_count] }
+D __declspec(naked) void __stdcall AIL_sequence_loop_count(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 38 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_loop_count] }
 static FARPROC p_AIL_sequence_ms_position;
-D __declspec(naked) void __stdcall AIL_sequence_ms_position(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 32 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_ms_position] }
+D __declspec(naked) void __stdcall AIL_sequence_ms_position(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 39 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_ms_position] }
 static FARPROC p_AIL_sequence_position;
-D __declspec(naked) void __stdcall AIL_sequence_position(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 33 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_position] }
+D __declspec(naked) void __stdcall AIL_sequence_position(int a0, int a1, int a2) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 40 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_position] }
 static FARPROC p_AIL_sequence_status;
-D __declspec(naked) void __stdcall AIL_sequence_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 34 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_status] }
+D __declspec(naked) void __stdcall AIL_sequence_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 41 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_status] }
 static FARPROC p_AIL_sequence_tempo;
-D __declspec(naked) void __stdcall AIL_sequence_tempo(int a0) { __asm jmp dword ptr [p_AIL_sequence_tempo] }
+D __declspec(naked) void __stdcall AIL_sequence_tempo(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 42 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_tempo] }
 static FARPROC p_AIL_sequence_user_data;
 D __declspec(naked) void __stdcall AIL_sequence_user_data(int a0, int a1) { __asm jmp dword ptr [p_AIL_sequence_user_data] }
 static FARPROC p_AIL_sequence_volume;
-D __declspec(naked) void __stdcall AIL_sequence_volume(int a0) { __asm jmp dword ptr [p_AIL_sequence_volume] }
+D __declspec(naked) void __stdcall AIL_sequence_volume(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 43 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_sequence_volume] }
 static FARPROC p_AIL_serve;
 D __declspec(naked) void __stdcall AIL_serve(void) { __asm jmp dword ptr [p_AIL_serve] }
 static FARPROC p_AIL_service_stream;
-D __declspec(naked) void __stdcall AIL_service_stream(int a0, int a1) { __asm jmp dword ptr [p_AIL_service_stream] }
+D __declspec(naked) void __stdcall AIL_service_stream(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 44 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_service_stream] }
 static FARPROC p_AIL_set_3D_orientation;
 static FARPROC p_AIL_set_3D_position;
 static FARPROC p_AIL_set_3D_provider_preference;
@@ -484,7 +484,7 @@ static FARPROC p_AIL_set_digital_master_volume;
 static FARPROC p_AIL_set_error;
 D __declspec(naked) void __stdcall AIL_set_error(int a0) { __asm jmp dword ptr [p_AIL_set_error] }
 static FARPROC p_AIL_set_file_async_callbacks;
-D __declspec(naked) void __stdcall AIL_set_file_async_callbacks(int a0, int a1, int a2, int a3, int a4) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 35 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_set_file_async_callbacks] }
+D __declspec(naked) void __stdcall AIL_set_file_async_callbacks(int a0, int a1, int a2, int a3, int a4) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 45 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_set_file_async_callbacks] }
 static FARPROC p_AIL_set_file_callbacks;
 D __declspec(naked) void __stdcall AIL_set_file_callbacks(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_set_file_callbacks] }
 static FARPROC p_AIL_set_filter_DLS_preference;
@@ -575,7 +575,7 @@ D __declspec(naked) void __stdcall AIL_stop_sequence(int a0) { __asm jmp dword p
 static FARPROC p_AIL_stop_timer;
 D __declspec(naked) void __stdcall AIL_stop_timer(int a0) { __asm jmp dword ptr [p_AIL_stop_timer] }
 static FARPROC p_AIL_stream_info;
-D __declspec(naked) void __stdcall AIL_stream_info(int a0, int a1, int a2, int a3, int a4) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 36 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_stream_info] }
+D __declspec(naked) void __stdcall AIL_stream_info(int a0, int a1, int a2, int a3, int a4) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 46 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_stream_info] }
 static FARPROC p_AIL_stream_loop_count;
 static FARPROC p_AIL_stream_ms_position;
 static FARPROC p_AIL_stream_pan;
@@ -583,11 +583,11 @@ D __declspec(naked) void __stdcall AIL_stream_pan(int a0) { __asm jmp dword ptr 
 static FARPROC p_AIL_stream_playback_rate;
 D __declspec(naked) void __stdcall AIL_stream_playback_rate(int a0) { __asm jmp dword ptr [p_AIL_stream_playback_rate] }
 static FARPROC p_AIL_stream_position;
-D __declspec(naked) void __stdcall AIL_stream_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 37 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_stream_position] }
+D __declspec(naked) void __stdcall AIL_stream_position(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 47 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_stream_position] }
 static FARPROC p_AIL_stream_reverb;
 D __declspec(naked) void __stdcall AIL_stream_reverb(int a0, int a1, int a2, int a3) { __asm jmp dword ptr [p_AIL_stream_reverb] }
 static FARPROC p_AIL_stream_status;
-D __declspec(naked) void __stdcall AIL_stream_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 38 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_stream_status] }
+D __declspec(naked) void __stdcall AIL_stream_status(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 48 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_stream_status] }
 static FARPROC p_AIL_stream_user_data;
 D __declspec(naked) void __stdcall AIL_stream_user_data(int a0, int a1) { __asm jmp dword ptr [p_AIL_stream_user_data] }
 static FARPROC p_AIL_stream_volume;
@@ -601,7 +601,7 @@ D __declspec(naked) void __stdcall AIL_unlock_mutex(void) { __asm jmp dword ptr 
 static FARPROC p_AIL_update_3D_position;
 D __declspec(naked) void __stdcall AIL_update_3D_position(int a0, int a1) { __asm jmp dword ptr [p_AIL_update_3D_position] }
 static FARPROC p_AIL_us_count;
-D __declspec(naked) void __stdcall AIL_us_count(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 39 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_us_count] }
+D __declspec(naked) void __stdcall AIL_us_count(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 49 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_us_count] }
 static FARPROC p_AIL_waveOutClose;
 static FARPROC p_AIL_waveOutOpen;
 static FARPROC p_DLSClose;
@@ -609,13 +609,13 @@ D __declspec(naked) void __cdecl DLSClose(void) { __asm jmp dword ptr [p_DLSClos
 static FARPROC p_DLSCompactMemory;
 D __declspec(naked) void __cdecl DLSCompactMemory(void) { __asm jmp dword ptr [p_DLSCompactMemory] }
 static FARPROC p_DLSGetInfo;
-D __declspec(naked) void __cdecl DLSGetInfo(void) { __asm jmp dword ptr [p_DLSGetInfo] }
+D __declspec(naked) void __cdecl DLSGetInfo(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 50 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_DLSGetInfo] }
 static FARPROC p_DLSLoadFile;
 D __declspec(naked) void __cdecl DLSLoadFile(void) { __asm jmp dword ptr [p_DLSLoadFile] }
 static FARPROC p_DLSLoadMemFile;
 D __declspec(naked) void __cdecl DLSLoadMemFile(void) { __asm jmp dword ptr [p_DLSLoadMemFile] }
 static FARPROC p_DLSMSSGetCPU;
-D __declspec(naked) void __stdcall DLSMSSGetCPU(int a0) { __asm jmp dword ptr [p_DLSMSSGetCPU] }
+D __declspec(naked) void __stdcall DLSMSSGetCPU(int a0) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 51 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_DLSMSSGetCPU] }
 static FARPROC p_DLSMSSOpen;
 D __declspec(naked) void __cdecl DLSMSSOpen(void) { __asm jmp dword ptr [p_DLSMSSOpen] }
 static FARPROC p_DLSSetAttribute;
@@ -628,7 +628,7 @@ static FARPROC p_DllMain;
 static FARPROC p_RIB_alloc_provider_handle;
 D __declspec(naked) void __cdecl RIB_alloc_provider_handle(void) { __asm jmp dword ptr [p_RIB_alloc_provider_handle] }
 static FARPROC p_RIB_enumerate_interface;
-D __declspec(naked) void __cdecl RIB_enumerate_interface(void) { __asm jmp dword ptr [p_RIB_enumerate_interface] }
+D __declspec(naked) void __cdecl RIB_enumerate_interface(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 52 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_RIB_enumerate_interface] }
 static FARPROC p_RIB_enumerate_providers;
 D __declspec(naked) void __stdcall RIB_enumerate_providers(int a0, int a1, int a2) { __asm jmp dword ptr [p_RIB_enumerate_providers] }
 static FARPROC p_RIB_error;
@@ -658,9 +658,9 @@ D __declspec(naked) void __stdcall RIB_provider_user_data(int a0, int a1) { __as
 static FARPROC p_RIB_register_interface;
 D __declspec(naked) void __cdecl RIB_register_interface(void) { __asm jmp dword ptr [p_RIB_register_interface] }
 static FARPROC p_RIB_request_interface;
-D __declspec(naked) void __cdecl RIB_request_interface(void) { __asm jmp dword ptr [p_RIB_request_interface] }
+D __declspec(naked) void __cdecl RIB_request_interface(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 53 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_RIB_request_interface] }
 static FARPROC p_RIB_request_interface_entry;
-D __declspec(naked) void __cdecl RIB_request_interface_entry(void) { __asm jmp dword ptr [p_RIB_request_interface_entry] }
+D __declspec(naked) void __cdecl RIB_request_interface_entry(void) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 54 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_RIB_request_interface_entry] }
 static FARPROC p_RIB_set_provider_system_data;
 D __declspec(naked) void __stdcall RIB_set_provider_system_data(int a0, int a1, int a2) { __asm jmp dword ptr [p_RIB_set_provider_system_data] }
 static FARPROC p_RIB_set_provider_user_data;
@@ -669,8 +669,8 @@ static FARPROC p_RIB_type_string;
 D __declspec(naked) void __cdecl RIB_type_string(void) { __asm jmp dword ptr [p_RIB_type_string] }
 static FARPROC p_RIB_unregister_interface;
 D __declspec(naked) void __cdecl RIB_unregister_interface(void) { __asm jmp dword ptr [p_RIB_unregister_interface] }
-static const char *const Realtime_Names[] = {"AIL_3D_sample_status", "AIL_active_3D_sample_count", "AIL_active_sample_count", "AIL_active_sequence_count", "AIL_digital_CPU_percent", "AIL_digital_latency", "AIL_get_DirectSound_info", "AIL_get_timer_highest_delay", "AIL_ms_count", "AIL_quick_ms_position", "AIL_quick_status", "AIL_redbook_position", "AIL_redbook_status", "AIL_redbook_track", "AIL_register_3D_EOS_callback", "AIL_register_EOB_callback", "AIL_register_EOF_callback", "AIL_register_EOS_callback", "AIL_register_SOB_callback", "AIL_register_beat_callback", "AIL_register_event_callback", "AIL_register_prefix_callback", "AIL_register_sequence_callback", "AIL_register_stream_callback", "AIL_register_timbre_callback", "AIL_register_timer", "AIL_register_trigger_callback", "AIL_sample_buffer_info", "AIL_sample_buffer_ready", "AIL_sample_position", "AIL_sample_status", "AIL_sequence_loop_count", "AIL_sequence_ms_position", "AIL_sequence_position", "AIL_sequence_status", "AIL_set_file_async_callbacks", "AIL_stream_info", "AIL_stream_position", "AIL_stream_status", "AIL_us_count"};
-#define REALTIME_COUNT 40
+static const char *const Realtime_Names[] = {"AIL_3D_sample_status", "AIL_DLS_get_info", "AIL_active_3D_sample_count", "AIL_active_sample_count", "AIL_active_sequence_count", "AIL_auto_update_3D_position", "AIL_channel_notes", "AIL_controller_value", "AIL_digital_CPU_percent", "AIL_digital_latency", "AIL_get_DirectSound_info", "AIL_get_timer_highest_delay", "AIL_lock_channel", "AIL_ms_count", "AIL_open_input", "AIL_quick_ms_position", "AIL_quick_status", "AIL_redbook_position", "AIL_redbook_status", "AIL_redbook_track", "AIL_register_3D_EOS_callback", "AIL_register_EOB_callback", "AIL_register_EOF_callback", "AIL_register_EOS_callback", "AIL_register_ICA_array", "AIL_register_SOB_callback", "AIL_register_beat_callback", "AIL_register_event_callback", "AIL_register_prefix_callback", "AIL_register_sequence_callback", "AIL_register_stream_callback", "AIL_register_timbre_callback", "AIL_register_timer", "AIL_register_trigger_callback", "AIL_sample_buffer_info", "AIL_sample_buffer_ready", "AIL_sample_position", "AIL_sample_status", "AIL_sequence_loop_count", "AIL_sequence_ms_position", "AIL_sequence_position", "AIL_sequence_status", "AIL_sequence_tempo", "AIL_sequence_volume", "AIL_service_stream", "AIL_set_file_async_callbacks", "AIL_stream_info", "AIL_stream_position", "AIL_stream_status", "AIL_us_count", "DLSGetInfo", "DLSMSSGetCPU", "RIB_enumerate_interface", "RIB_request_interface", "RIB_request_interface_entry"};
+#define REALTIME_COUNT 55
 static const struct { const char *name; FARPROC *p; } Table[] = {
     {"@stream_background@0", &p_stream_background},
     {"_AIL_3D_orientation@28", &p_AIL_3D_orientation},

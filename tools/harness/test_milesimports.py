@@ -95,6 +95,33 @@ class Check(unittest.TestCase):
                          ('NOT-COMPARABLE', ['no-mss32-import']))
         self.assertEqual(milesimports.check(b'junk')[0], 'NOT-COMPARABLE')
 
+    def test_an_undecided_import_is_never_a_pass(self):
+        image = pe({'mss32.dll': CLEAN + ['_AIL_background@0']})
+        self.assertEqual(milesimports.check(image)[:2], ('NOT-COMPARABLE', ['undecided:AIL_background']))
+        image = pe({'mss32.dll': CLEAN + ['_AIL_background@0', '_AIL_sample_status@4']})
+        self.assertEqual(milesimports.check(image)[:2], ('FAIL', ['import:AIL_sample_status']))
+
+    def test_malformed_images_are_not_comparable(self):
+        good = pe({'mss32.dll': CLEAN})
+        self.assertEqual(milesimports.check(good)[0], 'PASS')
+        opt = 0x58
+
+        def patched(at, fmt, value):
+            image = bytearray(good)
+            struct.pack_into(fmt, image, at, value)
+            return bytes(image)
+        dirs = struct.unpack_from('<I', good, opt + 96 + 8)[0] - 0x1000 + 0x200
+        bound = patched(dirs, '<I', 0)          # no original thunk ...
+        bound = bytearray(bound)
+        struct.pack_into('<I', bound, dirs + 4, 0x12345678)        # ... and bound (a time stamp)
+        for why, image in (
+                ('section past the end', patched(opt + 224 + 16, '<I', 0x100000)),
+                ('directories past the optional header', patched(opt + 92, '<I', 200)),
+                ('bound without an original thunk', bytes(bound))):
+            verdict, items, _ = milesimports.check(image)
+            self.assertEqual(verdict, 'NOT-COMPARABLE', why)
+            self.assertTrue(items[0].startswith('unreadable: '), (why, items))
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             good, bad, none = (os.path.join(tmp, n) for n in ('good.exe', 'bad.exe', 'none.exe'))
@@ -117,6 +144,25 @@ class Check(unittest.TestCase):
             self.assertTrue(line.startswith('RES NOT-COMPARABLE 0/1 exit=2 fail=[none.exe:no-mss32-import] '), line)
 
 
+class Classified(unittest.TestCase):
+    """Every export the proxy forwards with a plain or a watched thunk, __cdecl, __fastcall, DLS and RIB names too,
+    is in exactly one of NAMES, UNDECIDED or NOT_WATCHED."""
+
+    def test_every_forwarded_thunk_is_classed_once(self):
+        with open(audiolog.SRC, encoding='utf-8') as f:
+            src = f.read()
+        block = re.search(r'/\* GENERATED-BEGIN.*?GENERATED-END \*/', src, re.S).group(0)
+        thunks = re.findall(r'^D __declspec\(naked\) void __\w+ (\w+)\(', block, re.M)
+        self.assertEqual(len(thunks), len(re.findall(r'__declspec\(naked\)', block)))
+        self.assertEqual(len(thunks), len(re.findall(r'^static FARPROC p_', block, re.M)) - len(audiolog.logged_names()))
+        skipped = [n for text in milesimports.NOT_WATCHED.values() for n in text.split()]
+        classed = list(milesimports.NAMES) + list(milesimports.UNDECIDED) + skipped
+        self.assertEqual(sorted(set(thunks) - set(classed)), [], 'forwarded, in no list')
+        self.assertEqual(sorted(set(classed) - set(thunks)), [], 'listed, not a forwarded export')
+        self.assertEqual(len(classed), len(set(classed)), 'in two lists')
+        self.assertEqual(milesimports.UNDECIDED, ('AIL_background',), 'nothing else may wait undecided')
+
+
 class Guard(unittest.TestCase):
     """mss32log.c's generated block guards exactly the list (regenerate with audiolog.py gen)."""
 
@@ -126,7 +172,7 @@ class Guard(unittest.TestCase):
         block = re.search(r'/\* GENERATED-BEGIN.*?GENERATED-END \*/', src, re.S).group(0)
         guarded = {}
         for line in block.splitlines():
-            m = re.match(r'D __declspec\(naked\) void __stdcall (\w+)\(.*push (\d+) __asm call Miles_Realtime ', line)
+            m = re.match(r'D __declspec\(naked\) void __\w+ (\w+)\(.*push (\d+) __asm call Miles_Realtime ', line)
             if m:
                 guarded[m.group(1)] = int(m.group(2))
                 self.assertIn(f'jmp dword ptr [p_{m.group(1)}]', line)

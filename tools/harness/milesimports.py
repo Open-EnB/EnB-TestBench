@@ -14,7 +14,8 @@ GetProcAddress by name). Not in the list, and why:
 An import by ordinal fails too: what it names cannot be told.
 
 The last line is the RES line (resline.py): exit 0 PASS, 1 FAIL (the imports named), 2 NOT-COMPARABLE (a file
-that cannot be read as a PE32 image, or that imports no mss32: nothing was checked, never a pass).
+that cannot be read as a PE32 image, or that imports no mss32: nothing was checked, never a pass), or that imports a
+name in UNDECIDED (not decided, never a pass).
 
 The same list is mss32log.c's run-time guard (audiolog.py gen): a call of one of these from the main exe, however
 it was looked up, is written to MSS32GUARD_FILE and fails the run.
@@ -43,9 +44,81 @@ REALTIME = {
                  'AIL_get_DirectSound_info'),
     'count or clock': ('AIL_active_sample_count', 'AIL_active_3D_sample_count', 'AIL_active_sequence_count',
                        'AIL_ms_count', 'AIL_us_count', 'AIL_digital_CPU_percent', 'AIL_digital_latency',
-                       'AIL_get_timer_highest_delay'),
+                       'AIL_get_timer_highest_delay', 'AIL_DLS_get_info', 'DLSGetInfo', 'DLSMSSGetCPU'),
+    'service and sequencer': ('AIL_service_stream', 'AIL_auto_update_3D_position', 'AIL_open_input',
+                              'AIL_register_ICA_array', 'AIL_channel_notes', 'AIL_controller_value',
+                              'AIL_sequence_tempo', 'AIL_sequence_volume', 'AIL_lock_channel'),
+    # a provider's own entry points, which would go round the guard
+    'provider interface': ('RIB_request_interface', 'RIB_request_interface_entry', 'RIB_enumerate_interface'),
 }
 NAMES = tuple(n for group in REALTIME.values() for n in group)
+# Undecided, neither watched nor exempt: a real-time read that retail itself imports. AIL_background returns Miles'
+# process-wide count of background (timer thread) service in progress, and WWAudio's delayed-release thread skips a
+# pass while it is non-zero. Watching it would fail every run, so it waits for the owner of gate G5(c); an exe that
+# imports it is NOT-COMPARABLE, never PASS, and the run-time guard does not record it.
+UNDECIDED = ('AIL_background',)
+# every other export the proxy forwards to the real Miles, with why it is not watched (test_milesimports.py fails on a
+# forwarded export that is in none of these lists)
+NOT_WATCHED = {
+    'starts, stops or orders something; hands the game no state that moves on its own': '''
+        stream_background AIL_serve AIL_auto_service_stream AIL_delay AIL_lock AIL_unlock AIL_lock_mutex
+        AIL_unlock_mutex AIL_release_channel AIL_request_EOB_ASI_reset AIL_load_sample_buffer AIL_start_sequence
+        AIL_stop_sequence AIL_end_sequence AIL_resume_sequence AIL_start_timer AIL_stop_timer AIL_start_all_timers
+        AIL_stop_all_timers AIL_release_timer_handle AIL_release_all_timers AIL_update_3D_position AIL_midiOutOpen
+        AIL_midiOutClose AIL_send_channel_voice_message AIL_send_sysex_message AIL_redbook_play AIL_redbook_pause
+        AIL_redbook_resume AIL_redbook_stop AIL_redbook_eject AIL_redbook_retract AIL_quick_play AIL_quick_halt
+        AIL_quick_load_and_play AIL_quick_set_ms_position''',
+    'stores a value the caller gives (a processor or a file callback is Miles calling out, with no playback state)': '''
+        AIL_set_3D_provider_preference AIL_set_3D_sample_info AIL_set_3D_sample_loop_block
+        AIL_set_3D_sample_obstruction AIL_set_3D_sample_occlusion AIL_set_3D_sample_preference AIL_set_3D_user_data
+        AIL_set_DLS_processor AIL_set_DirectSound_HWND AIL_set_XMIDI_master_volume AIL_set_digital_driver_processor
+        AIL_set_error AIL_set_file_callbacks AIL_set_filter_DLS_preference AIL_set_filter_preference
+        AIL_set_filter_stream_preference AIL_set_input_state AIL_set_redist_directory AIL_set_sample_address
+        AIL_set_sample_adpcm_block_size AIL_set_sample_loop_block AIL_set_sample_reverb AIL_set_sample_type
+        AIL_set_sample_user_data AIL_set_sequence_loop_count AIL_set_sequence_ms_position AIL_set_sequence_tempo
+        AIL_set_sequence_user_data AIL_set_sequence_volume AIL_set_stream_processor AIL_set_stream_reverb
+        AIL_set_stream_user_data AIL_set_timer_divisor AIL_set_timer_frequency AIL_set_timer_period
+        AIL_set_timer_user AIL_quick_set_reverb AIL_quick_set_speed AIL_quick_set_volume AIL_redbook_set_volume
+        AIL_DLS_set_reverb DLSSetAttribute''',
+    'returns a value the caller or the driver set, which playback does not move': '''
+        AIL_3D_orientation AIL_3D_position AIL_3D_velocity AIL_3D_room_type AIL_3D_sample_cone
+        AIL_3D_sample_distances AIL_3D_sample_effects_level AIL_3D_sample_obstruction AIL_3D_sample_occlusion
+        AIL_3D_sample_playback_rate AIL_3D_sample_volume AIL_3D_speaker_type AIL_3D_user_data AIL_sample_pan
+        AIL_sample_playback_rate AIL_sample_volume AIL_sample_reverb AIL_sample_user_data AIL_sequence_user_data
+        AIL_stream_pan AIL_stream_playback_rate AIL_stream_volume AIL_stream_reverb AIL_stream_user_data
+        AIL_digital_master_volume AIL_XMIDI_master_volume AIL_redbook_volume AIL_DLS_get_reverb AIL_get_preference
+        AIL_HWND AIL_last_error AIL_file_error''',
+    'describes a driver, provider, filter or format, not a playing sound (provider attributes by name: the shipped '
+    'providers were not searched for one that moves)': '''
+        AIL_3D_provider_attribute AIL_3D_sample_attribute AIL_filter_attribute AIL_filter_sample_attribute
+        AIL_filter_stream_attribute AIL_filter_DLS_attribute AIL_enumerate_3D_provider_attributes
+        AIL_enumerate_3D_sample_attributes AIL_enumerate_filter_attributes AIL_enumerate_filter_sample_attributes
+        AIL_MMX_available AIL_digital_configuration AIL_sample_granularity AIL_minimum_sample_buffer_size
+        AIL_get_input_info AIL_true_sequence_channel AIL_redbook_id AIL_redbook_tracks AIL_redbook_track_info
+        AIL_quick_type AIL_quick_ms_length AIL_quick_handles''',
+    'opens, closes, loads or allocates on the caller\'s request': '''
+        AIL_DLS_open AIL_DLS_close AIL_DLS_compact AIL_DLS_load_file AIL_DLS_load_memory AIL_DLS_unload DLSMSSOpen
+        DLSClose DLSCompactMemory DLSLoadFile DLSLoadMemFile DLSUnloadFile DLSUnloadAll AIL_MIDI_handle_reacquire
+        AIL_MIDI_handle_release AIL_allocate_file_sample AIL_allocate_sequence_handle AIL_release_sequence_handle
+        AIL_init_sequence AIL_branch_index AIL_map_sequence_channel AIL_close_3D_object AIL_open_3D_object
+        AIL_close_XMIDI_driver AIL_open_XMIDI_driver AIL_close_filter AIL_open_filter AIL_close_input
+        AIL_digital_handle_reacquire AIL_digital_handle_release AIL_primary_digital_driver
+        AIL_create_wave_synthesizer AIL_destroy_wave_synthesizer AIL_quick_startup AIL_quick_shutdown AIL_quick_load
+        AIL_quick_load_mem AIL_quick_copy AIL_quick_unload AIL_redbook_open AIL_redbook_open_drive
+        AIL_redbook_close''',
+    'works on the caller\'s own data, files or memory': '''
+        AIL_MIDI_to_XMI AIL_WAV_file_write AIL_WAV_info AIL_compress_ADPCM AIL_compress_ASI AIL_compress_DLS
+        AIL_decompress_ADPCM AIL_decompress_ASI AIL_extract_DLS AIL_filter_DLS_with_XMI AIL_find_DLS AIL_list_DLS
+        AIL_list_MIDI AIL_merge_DLS_with_XMI AIL_process_digital_audio AIL_size_processed_digital_audio
+        AIL_file_read AIL_file_size AIL_file_type AIL_file_write AIL_mem_alloc_lock AIL_mem_free_lock AIL_debug_printf
+        AIL_sprintf''',
+    'the plug-in registry: providers, types and their data, no sound\'s state': '''
+        RIB_alloc_provider_handle RIB_enumerate_providers RIB_error RIB_find_file_dec_provider RIB_find_file_provider
+        RIB_find_files_provider RIB_find_provider RIB_free_provider_handle RIB_free_provider_library
+        RIB_load_application_providers RIB_load_provider_library RIB_provider_library_handle
+        RIB_provider_system_data RIB_provider_user_data RIB_register_interface RIB_set_provider_system_data
+        RIB_set_provider_user_data RIB_type_string RIB_unregister_interface''',
+}
 # answered from the virtual clock by mss32log.c (contract C-AUD-5); reported, never a failure
 VIRTUAL = ('AIL_sample_ms_position', 'AIL_stream_ms_position', 'AIL_3D_sample_offset', 'AIL_3D_sample_length',
            'AIL_sample_loop_count', 'AIL_stream_loop_count', 'AIL_3D_sample_loop_count')
@@ -66,13 +139,19 @@ def imports(data):
         raise ValueError('no PE header')
     nsec, optsize = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
     opt = pe + 24
+    if optsize < 96 or opt + optsize + 40 * nsec > len(data):
+        raise ValueError('the optional header or the section table is cut short')
     if struct.unpack_from('<H', data, opt)[0] != 0x10B:
         raise ValueError('not a PE32 image')
     base = struct.unpack_from('<I', data, opt + 28)[0]
     ndirs = struct.unpack_from('<I', data, opt + 92)[0]
+    if 96 + 8 * ndirs > optsize:
+        raise ValueError(f'{ndirs} data directories do not fit the optional header of {optsize} bytes')
     secs = []
     for k in range(nsec):
         vsize, va, rsize, raw = struct.unpack_from('<IIII', data, opt + optsize + 40 * k + 8)
+        if rsize and raw + rsize > len(data):
+            raise ValueError(f'section {k}\'s data reaches past the end of the file')
         secs.append((va, max(vsize, rsize), raw, rsize))
 
     def off(rva):
@@ -100,10 +179,12 @@ def imports(data):
     if imp:
         o = off(imp)
         while True:
-            lookup, _, _, name, iat = struct.unpack_from('<IIIII', data, o)
+            lookup, stamp, _, name, iat = struct.unpack_from('<IIIII', data, o)
             o += 20
             if not name:
                 break
+            if stamp and not lookup:     # bound: the address table holds addresses, the names are nowhere else
+                raise ValueError(f'{text(name)}: a bound import with no original thunk')
             out.setdefault(text(name), []).extend(thunks(lookup or iat, 0))
     delay = struct.unpack_from('<I', data, opt + 96 + 8 * 13)[0] if ndirs > 13 else 0
     if delay:
@@ -120,12 +201,9 @@ def imports(data):
 
 def names_in_image(data):
     """The REALTIME names the image holds as whole strings, decorated or not."""
-    found = set()
-    for m in re.finditer(rb'(?<![\w])_?((?:AIL)_\w+?)(?:@\d+)?\0', data):
-        name = m.group(1).decode('ascii')
-        if name in NAMES:
-            found.add(name)
-    return found
+    names = b'|'.join(n.encode('ascii') for n in NAMES)
+    return {m.group(1).decode('ascii')
+            for m in re.finditer(rb'(?<![0-9A-Za-z])_?(' + names + rb')(?:@\d+)?\0', data)}
 
 
 def check(data):
@@ -142,6 +220,9 @@ def check(data):
         return 'FAIL', fails, imported
     if not miles:
         return 'NOT-COMPARABLE', ['no-mss32-import'], imported
+    undecided = [f'undecided:{n}' for n in imported if n in UNDECIDED]
+    if undecided:
+        return 'NOT-COMPARABLE', undecided, imported
     return 'PASS', [], imported
 
 
@@ -170,7 +251,7 @@ def main(argv=None):
         elif verdict == 'FAIL':
             fails += [f'{label}:{i}' for i in items]
         else:
-            unchecked += [f'{label}:{i.split(":")[0]}' for i in items]
+            unchecked += [f'{label}:{i if i.startswith("undecided:") else i.split(":")[0]}' for i in items]
     run = ';'.join(a.exe)
     if fails:
         print(resline.res_line(1, clean, len(a.exe), fails + unchecked, run))

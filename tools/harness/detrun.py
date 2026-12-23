@@ -32,7 +32,7 @@ run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scena
 first differences. 'SAME (N declared deviation(s))' (deviations.py) is counted apart from SAME and is no DIFF.
 
 The last line is the RES line (resline.py) and the exit code: 0 everything compared SAME and every run exited 0; 1 a
-DIFF or a run that exited non-zero; 2 nothing compared (one run in the batch: `RES NOT COMPARED 0/0`, never a pass;
+DIFF, a run that exited non-zero or one that made a real-time Miles call (miles-realtime:LABEL); 2 nothing compared (one run in the batch: `RES NOT COMPARED 0/0`, never a pass;
 its folder can still be verified against a stored reference), and also a stale build, refused before any run.
 """
 import argparse
@@ -601,25 +601,29 @@ def main(argv=None):
     print(format_table(args.scenarios, retail_labels, ours_labels, pair_results), flush=True)
 
     rows = build_table_rows(args.scenarios, retail_labels, ours_labels, pair_results)
-    rc = batch_rc(rows, run_rcs)
-    leaked = [label for label, _ in runs if any(v for k, v in run_health(run_dirs[label]).items() if k != 'sessions')]
-    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front)), flush=True)
+    health = {label: run_health(run_dirs[label]) for label, _ in runs}
+    guarded = [label for label, h in health.items() if h['miles_realtime']]
+    rc = batch_rc(rows, run_rcs, guarded)
+    leaked = [label for label, h in health.items() if any(v for k, v in h.items() if k != 'sessions')]
+    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded), flush=True)
     return rc
 
 
-def batch_rc(rows, run_rcs):
-    """The batch's exit code: 1 a DIFF or a run that exited non-zero, else 2 when there was nothing to compare, else 0."""
-    if any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
+def batch_rc(rows, run_rcs, guarded=()):
+    """The batch's exit code: 1 a DIFF, a run that exited non-zero or one in which the Miles guard fired (guarded: its
+    labels), else 2 when there was nothing to compare, else 0."""
+    if guarded or any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
         return 1
     return 0 if rows else 2
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
     fails = [f'{sc}({pair.replace(" vs ", "~")})' for sc, pair, verdict, _ in rows if not is_same(verdict)]
     fails += [f'exit:{label}' for label, r in run_rcs.items() if r != 0]
+    fails += [f'miles-realtime:{label}' for label in guarded]
     if not rows and not fails:
         fails = [resline.NOTHING_COMPARED]
     notes = [f'leak={",".join(leaked)}'] if leaked else []
