@@ -224,6 +224,9 @@
 **   min..min+count-1 (relative to the base vertex index), stride bytes each.
 ** DrawPrimitive and the UP calls of those frames are only counted in the log.
 **
+** A second DLL from this source, /DD3D8LOG_ONLY (run_reference.py build-log -> build/d3d8log/d3d8.dll; README.md): the
+** draw log alone, for a client that loads d3d8.dll itself and has its own clock, input and files. Its entry points are
+** at the end of this file.
 ** C89 for VC6; no SDK headers: the few D3D8 types and vtable slots used are declared here.
 */
 
@@ -233,8 +236,16 @@
 #include <string.h>
 #include <float.h>
 #include <errno.h>
+#ifndef D3D8LOG_ONLY
 #include "detclock.h"		/* the clock layer (D3D8SHOT_CLOCK, test-plan section 11) */
 #include "fpuwatch.h"		/* the x87 control word watch (D3D8SHOT_FPUWATCH) */
+#else
+/* The log-only build (/DD3D8LOG_ONLY; its entry points are at the end of this file): the draw log and nothing else */
+static int				LogAsked = 0;		/* D3D8Log_Frame asked for the frame being drawn */
+static int				DrawsSeen = 0;		/* draw calls of the frame being drawn */
+static int				BufFailed = 0;		/* a Buf_Add ran out of memory: the log is not whole */
+static int				LogWritten = 0;		/* Write_Draw_Log wrote the whole file */
+#endif
 
 /* IDirect3D8 slot 15 CreateDevice; IDirect3DDevice8 slots 15 Present, 16 GetBackBuffer,
    27 CreateImageSurface, 28 CopyRects; IDirect3DSurface8 slots 2 Release, 8 GetDesc,
@@ -357,6 +368,7 @@ static void Ui_Request(void);
 static void Log(const char *format, ...);
 static void Patch(void **slot, void *value);
 
+#ifndef D3D8LOG_ONLY
 /* ASLR rebasing for client.exe virtual-address switches (D3D8SHOT_DRAWTAG_SKIN, D3D8SHOT_LODTRACE_AT,
    D3D8SHOT_DRAWTRACE_PEEK, D3D8SHOT_STATEHOOK): delta = loaded_exe_base - disk_ImageBase (0 when not relocated, so
    non-ASLR builds keep every address bit-identical). */
@@ -394,6 +406,7 @@ static DWORD Rebase_Exe(DWORD addr)
 {
 	return addr ? addr + (DWORD)ExeDelta : 0;
 }
+#endif	/* D3D8LOG_ONLY */
 #define SLOT_SETTRANSFORM		37
 #define SLOT_SETTEXTURE			61
 #define SLOT_DRAWPRIMITIVE		70
@@ -486,6 +499,7 @@ static int				StackSetCount = 0, StackSetNext = 0;
 
 static void StackAt_Set(const float *m, DWORD *frame_ra);
 
+#ifndef D3D8LOG_ONLY
 static int Dumping(int frame)
 {
 	int i;
@@ -584,6 +598,7 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_IB(void *dev, UINT len, DWORD usage
 	return hr;
 }
 
+#endif	/* D3D8LOG_ONLY */
 /* The camera channel (D3D8SHOT_CAMERAMAP): a named shared memory block the harness creates and reads (camchan.py;
    the layout is its too). Two text slots: the newest is slot Count & 1, and Count is raised only after the slot is
    complete, so a reader that sees Count unchanged after copying a slot has a whole one, and a program killed while
@@ -601,15 +616,20 @@ static int ViewCount = 0, ViewSets = 0;
 static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, const float *m)
 {
 	int k = state == 256 ? 0 : state == 2 ? 1 : state == 3 ? 2 : -1;
+#ifndef D3D8LOG_ONLY
 	if (Fpuwatch_On) {
 		DWORD ra;
 		FPUWATCH_RA(ra);
 		Fpuwatch_Check("SetTransform", ra);
 		if (state == 3) Fpuwatch_Projection(m, Presented + 1, ra);
 	}
+#endif	/* D3D8LOG_ONLY */
 	if (k >= 0 && m) memcpy(Matrices[k], m, sizeof(Matrices[k]));
+#ifndef D3D8LOG_ONLY
 	if (StackWantCount && k == 0 && m && LogFrame && Presented + 1 == LogFrame) StackAt_Set(m, (DWORD *)&dev - 1);
+#endif	/* D3D8LOG_ONLY */
 	if (LogFrame && m && (k == 1 || k == 2) && Presented + 1 == LogFrame) Log_Set(state, m);
+#ifndef D3D8LOG_ONLY
 	if (TexLog && LogFrame && m && state >= 16 && state <= 23 && Presented + 1 == LogFrame) {
 		/* D3D8SHOT_TEXLOG with a draw-logged frame: every SetTransform of a texture stage (the draw log has each
 		** draw's state only) */
@@ -623,9 +643,11 @@ static HRESULT STDMETHODCALLTYPE Hook_Set_Transform(void *dev, DWORD state, cons
 		for (i = 0; i < ViewCount; i++) if (!memcmp(Views[i], m, sizeof(Views[i]))) break;
 		if (i == ViewCount && ViewCount < 4) memcpy(Views[ViewCount++], m, sizeof(Views[0]));
 	}
+#endif	/* D3D8LOG_ONLY */
 	return RealSetTransform(dev, state, m);
 }
 
+#ifndef D3D8LOG_ONLY
 static HRESULT STDMETHODCALLTYPE Hook_Set_Texture(void *dev, DWORD stage, void *tex)
 {
 	Calls[0]++;
@@ -686,16 +708,20 @@ static void Close_Dump(void)
 ** are saved as tex_<frame>_<pointer>.dds: a DDS header and level 0's blocks as the program sees them
 ** (tools/harness/texname.py names a file by them; a recoloured texture keeps its source's indices).
 */
+#endif	/* D3D8LOG_ONLY */
 #define SLOT_TEX_LOCKRECT		16
 #define SLOT_TEX_UNLOCKRECT		17
 typedef HRESULT (STDMETHODCALLTYPE *TexLockRectType)(void *, UINT, LockedRect *, const RECT *, DWORD);
 typedef HRESULT (STDMETHODCALLTYPE *TexUnlockRectType)(void *, UINT);
+#ifndef D3D8LOG_ONLY
 static void *			SavedTextures[256];
 static int				SavedTextureCount = 0;
 
+#endif	/* D3D8LOG_ONLY */
 #define SLOT_TEX_GETSURFACELEVEL	15
 typedef HRESULT (STDMETHODCALLTYPE *GetSurfaceLevelType)(void *, UINT, void **);
 
+#ifndef D3D8LOG_ONLY
 /* a DXT texture's level 0 as a .dds file (managed textures only: LockRect READONLY) */
 static void Save_Texture_Dds(void *tex, const SurfaceDesc *d)
 {
@@ -829,6 +855,7 @@ static void Write_Texture(void *dev, void *tex)
 	fwrite(rec, sizeof(rec), 1, DumpFile);
 }
 
+#endif	/* D3D8LOG_ONLY */
 /*
 ** The device state at a dumped draw, read back with the Get calls: the runtime keeps a per-device
 ** copy of the device vtable and rewrites some of its slots after CreateDevice (SetTexture,
@@ -887,6 +914,7 @@ static void Query_State(void *dev)
 	if (obj) ((ReleaseType)VT(obj, SLOT_RELEASE))(obj);
 }
 
+#ifndef D3D8LOG_ONLY
 /* the material and the enabled lights at a dumped draw, written to d3d8shot.log (D3DMATERIAL8 17 floats,
 ** D3DLIGHT8 26 dwords) */
 #define SLOT_GETMATERIAL		43
@@ -916,6 +944,7 @@ static void Log_Lights(void *dev, int draw)
 	Log("%s\n", line);
 }
 
+#endif	/* D3D8LOG_ONLY */
 /*
 ** The draw log (D3D8SHOT_DRAWLOG=1; tools/harness/e2e.py sets it for every session; test-plan C3). A trigger shot
 ** is then taken one frame later than without it: the trigger seen at Present N arms frame N+1, every draw call of
@@ -1000,6 +1029,9 @@ static void Buf_Add(Buf *b, const char *format, ...)
 		{
 			int cap = b->Cap ? b->Cap * 2 : 1 << 16;
 			char *t = (char *)realloc(b->Text, cap);
+#ifdef D3D8LOG_ONLY
+			if (!t) BufFailed = 1;
+#endif
 			if (!t) return;
 			b->Text = t;
 			b->Cap = cap;
@@ -1162,6 +1194,7 @@ static void Log_Tex_Matrices(void *dev, Buf *b)
 
 static void StackAt_Log(int frame, int draw);
 
+#ifndef D3D8LOG_ONLY
 /* D3D8SHOT_DRAWTAG_SKIN=START,END (hex; detswitches.py sets it from detcensus.py barrier): the code range of
    DX8SkinFVFCategoryContainer::Render. A logged draw made while a return address into it is on the stack (a scan of
    the live stack above the draw hook, at most 2048 words, to the thread's stack base) gets "skin":1 in the draw log:
@@ -1183,6 +1216,7 @@ static int Skin_Caller(void)
 	return 0;
 }
 
+#endif	/* D3D8LOG_ONLY */
 static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UINT stride)
 {
 	static const char *calls[4] = { "DIP", "DP", "DPUP", "DIPUP" };
@@ -1191,7 +1225,9 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 	char t[32];
 	DWORD fog[2] = { 0, 0 };	/* FOGSTART, FOGEND as read: rs_bits */
 	Query_State(dev);
+#ifndef D3D8LOG_ONLY
 	if (StackWantCount) StackAt_Log(LogFrame, LogDrawCount);
+#endif	/* D3D8LOG_ONLY */
 	v = Log_Matrix(LogViews, &LogViewCount, Matrices[1]);
 	p = Log_Matrix(LogProjs, &LogProjCount, Matrices[2]);
 	t0 = Log_Texture(dev, Textures[0]);
@@ -1226,7 +1262,9 @@ static void Log_Draw(void *dev, int call, UINT type, UINT prims, UINT verts, UIN
 	}
 	Buf_Add(&LogDraws, "]");
 	Log_Tex_Matrices(dev, &LogDraws);
+#ifndef D3D8LOG_ONLY
 	if (Skin_Caller()) Buf_Add(&LogDraws, ",\"skin\":1");
+#endif	/* D3D8LOG_ONLY */
 	Buf_Add(&LogDraws, "}");
 	LogDrawCount++;
 	LogCalls[call]++;
@@ -1243,6 +1281,11 @@ static void Start_Draw_Log(int frame)
 
 static void Tex_Life(Buf *b, int frame);
 
+#ifdef D3D8LOG_ONLY
+#define DRAWLOG_PREFIX	"dev"
+#else
+#define DRAWLOG_PREFIX	"shot"
+#endif
 static void Write_Draw_Log(int frame)
 {
 	Buf b;
@@ -1280,12 +1323,18 @@ static void Write_Draw_Log(int frame)
 	for (i = 0; i < LogProjCount; i++) { if (i) Buf_Add(&b, ",\n"); Buf_Bits(&b, LogProjs[i], 16); }
 	Buf_Add(&b, "],\n\"sets\":[\n%s],\n\"draws\":[\n%s]}\n", LogSets.Text ? LogSets.Text : "",
 		LogDraws.Text ? LogDraws.Text : "");
-	_snprintf(name, sizeof(name) - 1, "%s\\shot_%s_%05d.json", Dir, TriggerName, frame);
+	_snprintf(name, sizeof(name) - 1, "%s\\" DRAWLOG_PREFIX "_%s_%05d.json", Dir, TriggerName, frame);
 	name[sizeof(name) - 1] = 0;
 	fp = b.Text ? fopen(name, "wb") : NULL;
 	if (fp) {
+#ifdef D3D8LOG_ONLY
+		LogWritten = fwrite(b.Text, b.Len, 1, fp) == 1 && !BufFailed;
+		if (fclose(fp)) LogWritten = 0;
+		if (!LogWritten) DeleteFileA(name);
+#else
 		fwrite(b.Text, b.Len, 1, fp);
 		fclose(fp);
+#endif
 	}
 	Log("frame %d: draw log %s: %d draws (DIP %d, DP %d, DPUP %d, DIPUP %d), %d textures, %d views, %d projections, "
 		"%d lost, %d bytes\n", frame, fp ? name : "NOT WRITTEN", LogDrawCount, LogCalls[0], LogCalls[1], LogCalls[2],
@@ -1294,6 +1343,7 @@ static void Write_Draw_Log(int frame)
 	LogFrame = 0;
 }
 
+#ifndef D3D8LOG_ONLY
 /* The draws-stable event (D3D8SHOT_STABLE=FRAMES[,MS[,KIND]], 2026-12-14): each frame's draw calls give a
    signature (the sum of each draw's FNV-1a over its call, primitive type, primitive and vertex counts and stage-0
    texture, so the draws' order does not count;
@@ -1839,13 +1889,26 @@ static void Lod_Init(const char *range, const char *dir)
 		LodExit);
 }
 
+#endif	/* D3D8LOG_ONLY */
+#ifdef D3D8LOG_ONLY
+/* LogFrame is set every frame, so that the frame's view and projection sets are kept from its start; its draws are
+   logged only when asked */
+#define LOGGING()	(LogAsked && LogFrame && Presented + 1 == LogFrame)
+#else
 #define LOGGING()	(LogFrame && Presented + 1 == LogFrame)
+#endif
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT minidx, UINT count, UINT start, UINT prims)
 {
 	int frame = Presented + 1;
+#ifndef D3D8LOG_ONLY
 	FPUWATCH_HOOK("DrawIndexedPrimitive");
+#endif	/* D3D8LOG_ONLY */
+#ifdef D3D8LOG_ONLY
+	DrawsSeen++;
+#endif
 	if (LOGGING()) Log_Draw(dev, 0, type, prims, count, 0);
+#ifndef D3D8LOG_ONLY
 	if (TraceOn) Trace_Draw(dev, 0, type, prims, count, 0, minidx, NULL, NULL, start);
 	if (StableFrames) Stable_Draw(0, type, prims, count);
 	if (Dumping(frame)) {
@@ -1896,37 +1959,59 @@ static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed(void *dev, UINT type, UINT mi
 	} else if (DumpFile) {
 		Close_Dump();
 	}
+#endif	/* D3D8LOG_ONLY */
 	return RealDrawIndexed(dev, type, minidx, count, start, prims);
 }
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive(void *dev, UINT type, UINT start, UINT prims)
 {
+#ifndef D3D8LOG_ONLY
 	FPUWATCH_HOOK("DrawPrimitive");
+#endif	/* D3D8LOG_ONLY */
+#ifdef D3D8LOG_ONLY
+	DrawsSeen++;
+#endif
 	if (LOGGING()) Log_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0);
+#ifndef D3D8LOG_ONLY
 	if (TraceOn) Trace_Draw(dev, 1, type, prims, Prim_Verts(type, prims), 0, start, NULL, NULL, 0);
 	if (StableFrames) Stable_Draw(1, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
+#endif	/* D3D8LOG_ONLY */
 	return RealDrawPrimitive(dev, type, start, prims);
 }
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Primitive_UP(void *dev, UINT type, UINT prims, const void *data, UINT stride)
 {
+#ifndef D3D8LOG_ONLY
 	FPUWATCH_HOOK("DrawPrimitiveUP");
+#endif	/* D3D8LOG_ONLY */
+#ifdef D3D8LOG_ONLY
+	DrawsSeen++;
+#endif
 	if (LOGGING()) Log_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride);
+#ifndef D3D8LOG_ONLY
 	if (TraceOn) Trace_Draw(dev, 2, type, prims, Prim_Verts(type, prims), stride, 0, data, NULL, 0);
 	if (StableFrames) Stable_Draw(2, type, prims, Prim_Verts(type, prims));
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
+#endif	/* D3D8LOG_ONLY */
 	return RealDrawPrimitiveUP(dev, type, prims, data, stride);
 }
 
 static HRESULT STDMETHODCALLTYPE Hook_Draw_Indexed_UP(void *dev, UINT type, UINT minidx, UINT count, UINT prims,
 	const void *idx, UINT fmt, const void *data, UINT stride)
 {
+#ifndef D3D8LOG_ONLY
 	FPUWATCH_HOOK("DrawIndexedPrimitiveUP");
+#endif	/* D3D8LOG_ONLY */
+#ifdef D3D8LOG_ONLY
+	DrawsSeen++;
+#endif
 	if (LOGGING()) Log_Draw(dev, 3, type, prims, count, stride);
+#ifndef D3D8LOG_ONLY
 	if (TraceOn) Trace_Draw(dev, 3, type, prims, count, stride, minidx, data, idx, fmt);
 	if (StableFrames) Stable_Draw(3, type, prims, count);
 	if (Dumping(Presented + 1)) { Open_Dump(Presented + 1); DumpOther++; }
+#endif	/* D3D8LOG_ONLY */
 	return RealDrawIndexedUP(dev, type, minidx, count, prims, idx, fmt, data, stride);
 }
 
@@ -2009,12 +2094,14 @@ static ULONG STDMETHODCALLTYPE Hook_Tex_Release(void *tex)
 			if (e->Kind >= 1) TexKinds[e->Kind - 1].Released++;
 			TexReleased++;
 			e->Kind = -1;
+#ifndef D3D8LOG_ONLY
 			if (TexLog) {
 				EnterCriticalSection(&LogLock);
 				fprintf(TexLog, "%d released obj %08lX serial %d\n", Presented, (DWORD)tex, e->Serial);
 				fflush(TexLog);
 				LeaveCriticalSection(&LogLock);
 			}
+#endif	/* D3D8LOG_ONLY */
 		}
 	}
 	return n;
@@ -2029,6 +2116,7 @@ static FILE *			TexLog = NULL;
 static DWORD			TexMainTid = 0;
 static DWORD			ImageLo = 0, ImageHi = 0;
 
+#ifndef D3D8LOG_ONLY
 static int Looks_Like_Image_Return(DWORD a)
 {
 	unsigned char *b = (unsigned char *)a;
@@ -2127,11 +2215,14 @@ static void Tex_Log(DWORD *frame_ra, UINT w, UINT h, UINT levels, UINT format, U
 	LeaveCriticalSection(&LogLock);
 }
 
+#endif	/* D3D8LOG_ONLY */
 static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, UINT levels, DWORD usage, UINT format,
 	UINT pool, void **tex)
 {
 	HRESULT hr;
+#ifndef D3D8LOG_ONLY
 	FPUWATCH_HOOK("CreateTexture");
+#endif	/* D3D8LOG_ONLY */
 	hr = RealCreateTexture(dev, w, h, levels, usage, format, pool, tex);
 	if (SUCCEEDED(hr) && tex && *tex) {
 		void **vtbl = *(void ***)*tex;
@@ -2144,7 +2235,9 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, 
 			TexVtblCount++;
 			Patch(&vtbl[SLOT_RELEASE], (void *)Hook_Tex_Release);
 		}
+#ifndef D3D8LOG_ONLY
 		if (TraceFile) Trace_Forget(*tex);
+#endif	/* D3D8LOG_ONLY */
 		e = Tex_Find(*tex, 1);
 		TexCreated++;
 		if (e) {
@@ -2153,7 +2246,9 @@ static HRESULT STDMETHODCALLTYPE Hook_Create_Texture(void *dev, UINT w, UINT h, 
 		}
 		else TexUntracked++;
 		if (kind >= 0) TexKinds[kind].Created++;
+#ifndef D3D8LOG_ONLY
 		if (TexLog) Tex_Log((DWORD *)&dev - 1, w, h, levels, format, pool, kind, *tex, TexCreated);
+#endif	/* D3D8LOG_ONLY */
 	}
 	return hr;
 }
@@ -2174,6 +2269,7 @@ static void Tex_Life(Buf *b, int frame)
 		TexCreated - TexReleased, TexKindCount);
 }
 
+#ifndef D3D8LOG_ONLY
 static void Hook_Dump(void *dev)
 {
 	HOOK(dev, SLOT_SETTRANSFORM, RealSetTransform, SetTransformType, Hook_Set_Transform);
@@ -2190,6 +2286,7 @@ static void Hook_Dump(void *dev)
 	if (!Presented) Log("draw dump hooks installed (%d frames)\n", DumpCount);
 }
 
+#endif	/* D3D8LOG_ONLY */
 /* the draw log's hooks (D3D8SHOT_DRAWLOG): the draw calls and SetTransform, no buffer shadows */
 static void Hook_Draw_Log(void *dev)
 {
@@ -2215,6 +2312,7 @@ static void Log(const char *format, ...)
 	vfprintf(LogFile, format, va);
 	va_end(va);
 	fflush(LogFile);
+#ifndef D3D8LOG_ONLY
 	if (StampFile) {
 		int kind = Detclock_Thread_Kind();
 		if (kind && kind != 'm') fprintf(StampFile, "%10lu @%d/%c ", GetTickCount(), Presented + 1, kind);
@@ -2224,9 +2322,11 @@ static void Log(const char *format, ...)
 		va_end(va);
 		fflush(StampFile);
 	}
+#endif	/* D3D8LOG_ONLY */
 	LeaveCriticalSection(&LogLock);
 }
 
+#ifndef D3D8LOG_ONLY
 /* The D3D8Shot_Event export (the header): a client's 'load: ' / 'write: ' line into this log, with Log()'s lock and
    frame stamps. Exported by name (run_reference.py's .def). */
 #define EVENT_MAX 1024
@@ -2769,6 +2869,7 @@ out:
 	LeaveCriticalSection(&StateLock);
 }
 
+#endif	/* D3D8LOG_ONLY */
 static void Patch(void **slot, void *value)
 {
 	DWORD old;
@@ -2776,6 +2877,8 @@ static void Patch(void **slot, void *value)
 	*slot = value;
 	VirtualProtect(slot, sizeof(void *), old, &old);
 }
+
+#ifndef D3D8LOG_ONLY
 
 static int FrameLog = 0;		/* the pending draw log is a listed frame's, not a trigger's */
 static int Listed(int frame)
@@ -4418,3 +4521,163 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 #include "detnet.c"
 #include "d3d8shot_panel.c"	/* after detnet.c: its Dn_Slot, Dn_Hook and <wininet.h> */
 
+#else	/* D3D8LOG_ONLY */
+
+/*
+** The log-only build's entry points (README.md "The log-only d3d8 proxy"). Exports: Direct3DCreate8 and
+**   void __cdecl D3D8Log_Frame(int frame, const char *name)
+** which the client calls on its render thread before the first draw of frame FRAME (the Present count + 1) to have
+** that frame logged as <D3D8LOG_DIR>\dev_NAME_FFFFF.json ("d3d8shot-drawlog 2", the writer above). NAME is cleaned as
+** a trigger's is. A call that cannot be honoured writes dev_NAME_FFFFF.error with one line saying why, and no log. An
+** accepted call writes that .error file too ("no Present closed this log") and removes it once the log is written, so
+** a client that dies in the frame leaves it. Without D3D8LOG_DIR nothing is hooked: the system's d3d8.dll only.
+*/
+static int				LogOn = 0;				/* D3D8LOG_DIR set and its log open: hooks are installed */
+static void *			LogDevice = NULL;
+static int				KeepError = 0;			/* the frame's .error file records a refused call: not removed */
+
+static void Dev_Path(char *path, const char *name, int frame, const char *ext)
+{
+	_snprintf(path, MAX_PATH - 1, "%s\\dev_%s_%05d.%s", Dir, name, frame, ext);
+	path[MAX_PATH - 1] = 0;
+}
+
+static void Dev_Error(const char *name, int frame, const char *why)
+{
+	char path[MAX_PATH];
+	FILE *fp;
+	Dev_Path(path, name, frame, "error");
+	fp = fopen(path, "w");
+	if (fp) {
+		fprintf(fp, "%s\n", why);
+		fclose(fp);
+	}
+	Log("frame %d: %s: %s%s\n", frame, name, why, fp ? "" : " (the .error file could not be written)");
+}
+
+void __cdecl D3D8Log_Frame(int frame, const char *name)
+{
+	char clean[64], path[MAX_PATH], why[200];
+	int i;
+	if (!LogOn) return;
+	for (i = 0; name && i < (int)sizeof(clean) - 1; i++) {	/* a file name: letters, digits, '-' and '_' only */
+		char c = name[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) break;
+		clean[i] = c;
+	}
+	clean[i] = 0;
+	if (!clean[0]) strcpy(clean, "shot");
+	why[0] = 0;
+	if (!LogDevice) {
+		strcpy(why, "no device yet");
+	} else if (frame != Presented + 1) {
+		_snprintf(why, sizeof(why) - 1, "called for frame %d, but the frame being drawn is %d (Presents counted + 1)",
+			frame, Presented + 1);
+	} else if (LogAsked && strcmp(clean, TriggerName)) {
+		_snprintf(why, sizeof(why) - 1, "a log of this frame is already open under the name %s", TriggerName);
+	} else if (DrawsSeen) {
+		_snprintf(why, sizeof(why) - 1, "%d draws of this frame were made before the call", DrawsSeen);
+		if (LogAsked) LogAsked = 0;		/* the same name again: no log */
+	}
+	why[sizeof(why) - 1] = 0;
+	if (why[0]) {
+		Dev_Error(clean, frame, why);
+		return;
+	}
+	if (LogAsked) return;				/* the same name again, before any draw */
+	strcpy(TriggerName, clean);
+	Hook_Draw_Log(LogDevice);			/* again: the runtime rewrites slots of its vtable copy */
+	Dev_Path(path, clean, frame, "error");
+	KeepError = GetFileAttributesA(path) != (DWORD)-1;
+	if (!KeepError) Dev_Error(clean, frame, "no Present closed this log");
+	LogAsked = 1;
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_Present(void *dev, const RECT *src, const RECT *dst, HWND wnd, const void *dirty)
+{
+	Presented++;
+	if (LogAsked) {
+		char path[MAX_PATH];
+		LogWritten = 0;
+		Write_Draw_Log(Presented);
+		if (!LogWritten) {
+			Dev_Error(TriggerName, Presented, "the log could not be written whole");
+		} else if (!KeepError) {
+			Dev_Path(path, TriggerName, Presented, "error");
+			DeleteFileA(path);
+		}
+		LogAsked = 0;
+	}
+	DrawsSeen = 0;
+	BufFailed = 0;
+	Start_Draw_Log(Presented + 1);
+	Hook_Draw_Log(dev);					/* again: the runtime rewrites slots of its vtable copy */
+	return RealPresent(dev, src, dst, wnd, dirty);
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_Create_Device(void *d3d, UINT adapter, UINT type, HWND wnd, DWORD flags,
+	void *params, void **device)
+{
+	HRESULT hr = RealCreateDevice(d3d, adapter, type, wnd, flags, params, device);
+	Log("CreateDevice(adapter %u, type %u, flags %08lX) = %08lX\n", adapter, type, flags, hr);
+	if (SUCCEEDED(hr) && device && *device) {
+		void **slot = &VT(*device, SLOT_PRESENT);
+		if (*slot != (void *)Hook_Present) {
+			RealPresent = (PresentType)*slot;
+			Patch(slot, (void *)Hook_Present);
+		}
+		LogDevice = *device;
+		Start_Draw_Log(Presented + 1);
+		Hook_Draw_Log(*device);
+	}
+	return hr;
+}
+
+static void Init(void)
+{
+	char path[MAX_PATH];
+	DWORD n = GetSystemDirectoryA(path, MAX_PATH);
+	if (!n || n > MAX_PATH - 16) return;
+	strcat(path, "\\d3d8.dll");
+	Real = LoadLibraryA(path);
+	if (!Real) return;
+	RealCreate = (CreateType)GetProcAddress(Real, "Direct3DCreate8");
+	n = GetEnvironmentVariableA("D3D8LOG_DIR", Dir, sizeof(Dir));
+	if (!n || n >= sizeof(Dir) - 90) return;			/* room for \dev_NAME_FFFFF.error */
+	_snprintf(path, sizeof(path) - 1, "%s\\d3d8log.log", Dir);
+	path[sizeof(path) - 1] = 0;
+	InitializeCriticalSection(&LogLock);
+	LogFile = fopen(path, "a");
+	if (!LogFile) return;
+	LogOn = 1;
+	Log("d3d8log: the draw log alone (D3D8LOG_DIR)\n");
+}
+
+void * WINAPI Direct3DCreate8(UINT version)
+{
+	void *d3d;
+	if (!Real) Init();
+	if (!RealCreate) return NULL;
+	d3d = RealCreate(version);
+	if (d3d && LogOn) {
+		void **slot = &VT(d3d, SLOT_CREATEDEVICE);
+		Log("Direct3DCreate8(%u) = %p\n", version, d3d);
+		if (*slot != (void *)Hook_Create_Device) {
+			RealCreateDevice = (CreateDeviceType)*slot;
+			Patch(slot, (void *)Hook_Create_Device);
+		}
+	}
+	return d3d;
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH) {
+		/* Stay loaded: the hooked vtable slots point here, and a program may free its d3d8.dll while D3D objects are
+		   still used */
+		char self[MAX_PATH];
+		if (GetModuleFileNameA(inst, self, sizeof(self))) LoadLibraryA(self);
+	}
+	return TRUE;
+}
+#endif	/* D3D8LOG_ONLY */

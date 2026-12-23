@@ -1825,6 +1825,30 @@ event that has such a field in one log only is a difference). Exit 0 SAME or SAM
 an object without `ev`: named by line, the table still printed) or NOTHING COMPARED (no event lined up: never SAME).
 detrun refuses `--audio-observer` and every abbreviation of it.
 
+## The log-only d3d8 proxy (`--draw-proxy`; G5 (a))
+
+For a native client (`--binding native`: EnB-Next's `-HARNESS` build, its own clock, input, files and hold) that loads
+`d3d8.dll` by name, so that its own semantic draw log can be checked against ours in one run. The full proxy cannot be
+used there. `run_reference.py build-log` compiles the same `d3d8shot.c` with `/DD3D8LOG_ONLY` to
+`build/d3d8log/d3d8.dll`. It exports `Direct3DCreate8` and `void __cdecl D3D8Log_Frame(int frame, const char *name)`,
+imports kernel32 only, and hooks CreateDevice, Present and the draw log's calls. No clock, network, input, desktop,
+state log, shots or skin tag (`"skin":1`). Without `D3D8LOG_DIR` it hooks nothing.
+
+The client calls `D3D8Log_Frame` on the render thread before the first draw of the frame to log; the frame's number is
+the Present count + 1, which the DLL counts itself. It writes to `D3D8LOG_DIR`: `d3d8log.log`, and per frame
+`dev_NAME_FFFFF.json` ("d3d8shot-drawlog 2", the full proxy's writer, `rgba8` included; NAME cleaned as a trigger's).
+`dev_NAME_FFFFF.error` (one line) means there is no log: a wrong frame number, another name already open for the
+frame, draws made before the call, or no Present after it (the file is written at the call and removed once the log is
+whole). `semdraw.py derive` takes `dev_*.json` as it takes `shot_*.json`; an `.error` file is carried into its output
+as `sem_NAME_FFFFF.error`, and `semdraw.py compare` of a folder or file with one is NOT COMPARABLE. A folder that
+holds none cannot show a call the client never made: the frames expected are the reader's to check.
+`sets` holds the whole frame's VIEW / PROJECTION sets, those before the call included.
+
+`e2e.py run --binding native --draw-proxy` copies the DLL into the instance as `d3d8.dll`, sets `D3D8LOG_DIR` to the
+run folder and removes the DLL at close (a run that dies first leaves it; the next native run removes it).
+`detrun.py --binding native --retail 0 --draw-proxy` passes it on. Refused for retail, client-exact and the shim
+binding. Without the option nothing changes. Tests: `test_d3d8log.py`.
+
 ## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
 
 For one-off questions about a running client (an object's contents at a frame, who writes an address, a watchpoint,

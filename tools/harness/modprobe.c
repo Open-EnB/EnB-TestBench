@@ -5,6 +5,9 @@
 ** before each Present. Usage: modprobe [plain|block] [FRAMES]. block reserves the DLL's preferred base first, so the
 ** loader relocates it: two runs load it at two bases. No D3D headers (VC6 has none): the few vtable slots by index.
 ** Exit 0, or 2..6 at the step that failed. Built by run_reference.py build. C89 for VC6.
+** modprobe draw: for tools/harness/test_d3d8log.py, beside the log-only d3d8 proxy (run_reference.py build-log): frames
+** 1..6 each draw two textured triangles (DrawPrimitiveUP, DrawIndexedPrimitiveUP) with D3D8Log_Frame called as the
+** test says at Draw_Frames; frame 6 ends without its Present. Exit 7: the DLL has no D3D8Log_Frame.
 */
 #include <windows.h>
 #include <stdio.h>
@@ -32,6 +35,53 @@ static DWORD Preferred_Base(const char *path)
 	pe = *(DWORD *)(h + 0x3C);
 	if (pe + 0x40 > n) return 0;
 	return *(DWORD *)(h + pe + 24 + 28);		/* OptionalHeader.ImageBase */
+}
+
+typedef void (__cdecl *LogFrameType)(int, const char *);
+typedef HRESULT (WINAPI *CallType)(void *);
+typedef HRESULT (WINAPI *SetTransformType)(void *, DWORD, const float *);
+typedef HRESULT (WINAPI *CreateTextureType)(void *, UINT, UINT, UINT, DWORD, UINT, UINT, void **);
+typedef HRESULT (WINAPI *LockType)(void *, UINT, void *, const RECT *, DWORD);
+typedef HRESULT (WINAPI *UnlockType)(void *, UINT);
+typedef HRESULT (WINAPI *SetTextureType)(void *, DWORD, void *);
+typedef HRESULT (WINAPI *SetShaderType)(void *, DWORD);
+typedef HRESULT (WINAPI *DrawUPType)(void *, UINT, UINT, const void *, UINT);
+typedef HRESULT (WINAPI *DrawIndexedUPType)(void *, UINT, UINT, UINT, UINT, const void *, UINT, const void *, UINT);
+
+typedef struct { float x, y, z, rhw; DWORD color; float u, v; } Vertex;
+
+static int Draw_Frames(void *dev, LogFrameType log)
+{
+	static const float identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	static const Vertex tri[3] = { { 1, 1, 0.5f, 1, 0xFFFF0000, 0, 0 }, { 30, 1, 0.5f, 1, 0xFF00FF00, 1, 0 },
+		{ 1, 30, 0.5f, 1, 0xFF0000FF, 0, 1 } };
+	static const unsigned short idx[3] = { 0, 1, 2 };
+	static const DWORD texels[4] = { 0xFFFF0000, 0xFF00FF00, 0x800000FF, 0xFFFFFFFF };		/* A8R8G8B8, 2 x 2 */
+	void *tex = NULL;
+	struct { INT pitch; unsigned char *bits; } lr;
+	int f, y;
+	if (((CreateTextureType)SLOT(dev, 20))(dev, 2, 2, 1, 0, 21, 1, &tex) != 0 || !tex) return 6;
+	if (((LockType)SLOT(tex, 16))(tex, 0, &lr, NULL, 0) != 0) return 6;
+	for (y = 0; y < 2; y++) memcpy(lr.bits + y * lr.pitch, texels + 2 * y, 8);
+	((UnlockType)SLOT(tex, 17))(tex, 0);
+	for (f = 1; f <= 6; f++) {
+		if (f == 2) log(2, "one two");		/* cleaned to "one": logged */
+		if (f == 3) log(99, "wrong");		/* not the frame being drawn */
+		if (f == 5) { log(5, "a"); log(5, "b"); }	/* "a" logged, "b" refused */
+		if (f == 6) log(6, "dies");			/* no Present follows */
+		((CallType)SLOT(dev, 34))(dev);		/* BeginScene */
+		((SetTransformType)SLOT(dev, 37))(dev, 2, identity);
+		((SetTransformType)SLOT(dev, 37))(dev, 3, identity);
+		((SetTextureType)SLOT(dev, 61))(dev, 0, tex);
+		((SetShaderType)SLOT(dev, 76))(dev, 0x144);		/* XYZRHW | DIFFUSE | TEX1 */
+		((DrawUPType)SLOT(dev, 72))(dev, 4, 1, tri, sizeof(Vertex));
+		if (f == 4) log(4, "late");			/* after a draw */
+		((DrawIndexedUPType)SLOT(dev, 73))(dev, 4, 0, 3, 1, idx, 101, tri, sizeof(Vertex));
+		((CallType)SLOT(dev, 35))(dev);		/* EndScene */
+		if (f < 6) ((PresentType)SLOT(dev, 15))(dev, NULL, NULL, NULL, NULL);
+	}
+	((ReleaseType)SLOT(tex, 2))(tex);
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -68,6 +118,13 @@ int main(int argc, char **argv)
 	pp[5] = 1;											/* D3DSWAPEFFECT_DISCARD */
 	pp[6] = (DWORD)w; pp[7] = TRUE;						/* the window, windowed */
 	if (((CreateDeviceType)SLOT(d3d8, 15))(d3d8, 0, 1, w, 0x20, pp, &dev) != 0 || !dev) return 6;
+	if (argc > 1 && !strcmp(argv[1], "draw")) {
+		LogFrameType log = (LogFrameType)GetProcAddress(d3d, "D3D8Log_Frame");
+		if (!log) return 7;
+		i = Draw_Frames(dev, log);
+		if (i) return i;
+		frames = 0;
+	}
 	for (i = 1; i <= frames; i++) {
 		work(i);
 		((PresentType)SLOT(dev, 15))(dev, NULL, NULL, NULL, NULL);
