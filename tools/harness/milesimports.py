@@ -201,10 +201,10 @@ def imports(data):
 
 
 def names_in_image(data):
-    """The REALTIME names the image holds as whole strings, decorated or not."""
-    names = b'|'.join(n.encode('ascii') for n in NAMES)
+    """The watched (NAMES) and UNDECIDED names the image holds as whole strings, decorated or not."""
+    names = b'|'.join(n.encode('ascii') for n in NAMES + UNDECIDED)
     return {m.group(1).decode('ascii')
-            for m in re.finditer(rb'(?<![0-9A-Za-z])_?(' + names + rb')(?:@\d+)?\0', data)}
+            for m in re.finditer(rb'(?<![0-9A-Za-z_])_?(' + names + rb')(?:@\d+)?\0', data)}
 
 
 def check(data):
@@ -216,14 +216,16 @@ def check(data):
     miles = [n for dll, names in table.items() if dll.lower().startswith('mss32') for n in names]
     imported = sorted({plain(n) for n in miles})
     fails = [f'import:{n}' for n in imported if n in NAMES or n.startswith('#')]
-    fails += [f'string:{n}' for n in sorted(names_in_image(data)) if n not in imported]
+    held = [n for n in sorted(names_in_image(data)) if n not in imported]      # for a GetProcAddress by name
+    fails += [f'string:{n}' for n in held if n in NAMES]
     if fails:
         return 'FAIL', fails, imported
-    if not miles:
-        return 'NOT-COMPARABLE', ['no-mss32-import'], imported
-    undecided = [f'undecided:{n}' for n in imported if n in UNDECIDED]
+    undecided = ([f'undecided:{n}' for n in imported if n in UNDECIDED]
+                 + [f'undecided-string:{n}' for n in held if n in UNDECIDED])
     if undecided:
         return 'NOT-COMPARABLE', undecided, imported
+    if not miles:
+        return 'NOT-COMPARABLE', ['no-mss32-import'], imported
     return 'PASS', [], imported
 
 
@@ -252,7 +254,7 @@ def main(argv=None):
         elif verdict == 'FAIL':
             fails += [f'{label}:{i}' for i in items]
         else:
-            unchecked += [f'{label}:{i if i.startswith("undecided:") else i.split(":")[0]}' for i in items]
+            unchecked += [f'{label}:{i if i.startswith("undecided") else i.split(":")[0]}' for i in items]
     run = ';'.join(a.exe)
     if fails:
         print(resline.res_line(1, clean, len(a.exe), fails + unchecked, run))

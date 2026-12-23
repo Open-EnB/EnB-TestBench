@@ -2,6 +2,7 @@
 stub mss32r.dll and called by a stand-in exe: no game files, no Miles, no sound."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -125,6 +126,20 @@ class Proxy(unittest.TestCase):
     def answers(self, real):
         """What the exe gets under the virtual clock: Miles' own."""
         return [str(x) for x in real]
+
+
+class FrameBound(unittest.TestCase):
+    """A write past BgFrames' ten entries lands in the next statics and shows in no output (the print loop is bounded
+    on its own), so the bound of the write is read from the source."""
+
+    def test_every_write_is_inside_the_bound(self):
+        with open(os.path.join(HERE, 'mss32log.c'), encoding='utf-8') as f:
+            src = f.read()
+        self.assertIn('static long BgFrames[BG_FIRST];', src)
+        writes = [m.start() for m in re.finditer(r'BgFrames\[[^\]]*\]\s*=[^=]', src)]
+        self.assertEqual(len(writes), 1)
+        guarded = re.search(r'if \(BgNonzero < BG_FIRST\) \{[^{}]*BgFrames\[BgNonzero\] =[^{}]*\}', src)
+        self.assertTrue(guarded and guarded.start() < writes[0] < guarded.end(), 'BgFrames written without the bound')
 
 
 class Note(unittest.TestCase):
