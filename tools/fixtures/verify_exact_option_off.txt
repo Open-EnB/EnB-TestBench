@@ -1,30 +1,30 @@
 ### same rc=0
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: SAME 4 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items), 0 database dumps, of the shots 0 fixed frames, load events equal (4, cross-client key; derived / derived), probe lines equal (24), audio values equal (0 changes, 0 positions, 0 float frames)  [retail-00000000/box-64x64/scn, 1 runs]
+scn: SAME 4 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items), 0 database dumps, of the shots 0 fixed frames, state: NOT COMPARED (no state.jsonl in either run), load events equal (4, cross-client key; derived / derived), probe lines equal (24), audio values equal (0 changes, 0 positions, 0 float frames)  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 1 of 1 scenarios the same as the baseline
 RES PASS 1/1 exit=0 fail=[] run=<TMP>\same
 ### signin rc=1
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: DIFF packets 6 vs 4: message 0: received auth#1 GET /ServerInfo vs received auth#1 GET /AuthLogin user=a; load events: 2 frame(s) differ (cross-client key), first 3: only first [], only second [('load', 'network.ini', 'ok', '?', '?')]; probe lines: 2 frame(s) differ, first 3: only first [], only second ['CreateFileA("..\\data\\client\\Font\\network.ini", R, disposition 3) = failed', 'CreateFileA("..\\data\\client\\art\\network.ini", R, disposition 3) = failed']  [retail-00000000/box-64x64/scn, 1 runs]
+scn: DIFF packets 6 vs 4: message 0: received auth#1 GET /ServerInfo vs received auth#1 GET /AuthLogin user=a; load events: 2 frame(s) differ (cross-client key), first 3: only first [], only second [('load', 'network.ini', 'ok', '?', '?')]; probe lines: 2 frame(s) differ, first 3: only first [], only second ['CreateFileA("..\\data\\client\\Font\\network.ini", R, disposition 3) = failed', 'CreateFileA("..\\data\\client\\art\\network.ini", R, disposition 3) = failed'] (state: NOT COMPARED (no state.jsonl in either run))  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 0 of 1 scenarios the same as the baseline
 RES FAIL 0/1 exit=1 fail=[scn] run=<TMP>\signin
 ### late rc=1
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: DIFF packets 6 vs 4: message 0: received auth#1 GET /ServerInfo vs received auth#1 GET /AuthLogin user=a; load events: 4 frame(s) differ (cross-client key), first 3: only first [], only second [('load', 'network.ini', 'ok', '?', '?')]; probe lines: 4 frame(s) differ, first 3: only first [], only second ['CreateFileA("..\\data\\client\\Font\\network.ini", R, disposition 3) = failed', 'CreateFileA("..\\data\\client\\art\\network.ini", R, disposition 3) = failed']  [retail-00000000/box-64x64/scn, 1 runs]
+scn: DIFF packets 6 vs 4: message 0: received auth#1 GET /ServerInfo vs received auth#1 GET /AuthLogin user=a; load events: 4 frame(s) differ (cross-client key), first 3: only first [], only second [('load', 'network.ini', 'ok', '?', '?')]; probe lines: 4 frame(s) differ, first 3: only first [], only second ['CreateFileA("..\\data\\client\\Font\\network.ini", R, disposition 3) = failed', 'CreateFileA("..\\data\\client\\art\\network.ini", R, disposition 3) = failed'] (state: NOT COMPARED (no state.jsonl in either run))  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 0 of 1 scenarios the same as the baseline
 RES FAIL 0/1 exit=1 fail=[scn] run=<TMP>\late
 ### msg rc=1
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: DIFF packets 6 vs 4: message 0: received auth#1 GET /ServerInfo vs received auth#1 GET /AuthLogin user=a; load events: 2 frame(s) differ (cross-client key), first 3: only first [], only second [('load', 'network.ini', 'ok', '?', '?')]; probe lines: 2 frame(s) differ, first 3: only first [], only second ['CreateFileA("..\\data\\client\\Font\\network.ini", R, disposition 3) = failed', 'CreateFileA("..\\data\\client\\art\\network.ini", R, disposition 3) = failed']  [retail-00000000/box-64x64/scn, 1 runs]
+scn: DIFF packets 6 vs 4: message 0: received auth#1 GET /ServerInfo vs received auth#1 GET /AuthLogin user=a; load events: 2 frame(s) differ (cross-client key), first 3: only first [], only second [('load', 'network.ini', 'ok', '?', '?')]; probe lines: 2 frame(s) differ, first 3: only first [], only second ['CreateFileA("..\\data\\client\\Font\\network.ini", R, disposition 3) = failed', 'CreateFileA("..\\data\\client\\art\\network.ini", R, disposition 3) = failed'] (state: NOT COMPARED (no state.jsonl in either run))  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 0 of 1 scenarios the same as the baseline
 RES FAIL 0/1 exit=1 fail=[scn] run=<TMP>\msg
 ### nogc rc=1
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: DIFF packets 3 vs 4: message 2: sent sector#1 LOGIN_OK (0x0001) 4 bytes | 00000000 vs received global#1 GLOBAL_CONNECT (0x006d) 3 bytes | 010203 (load events equal (4, cross-client key; derived / derived), probe lines equal (24))  [retail-00000000/box-64x64/scn, 1 runs]
+scn: DIFF packets 3 vs 4: message 2: sent sector#1 LOGIN_OK (0x0001) 4 bytes | 00000000 vs received global#1 GLOBAL_CONNECT (0x006d) 3 bytes | 010203 (state: NOT COMPARED (no state.jsonl in either run), load events equal (4, cross-client key; derived / derived), probe lines equal (24))  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 0 of 1 scenarios the same as the baseline
 RES FAIL 0/1 exit=1 fail=[scn] run=<TMP>\nogc
 ### noevents rc=0
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: SAME 1 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items), 0 database dumps, of the shots 0 fixed frames, load events equal (4, cross-client key; derived / derived), probe lines equal (24), audio values equal (0 changes, 0 positions, 0 float frames)  [retail-00000000/box-64x64/scn, 1 runs]
+scn: SAME 1 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items), 0 database dumps, of the shots 0 fixed frames, state: NOT COMPARED (no state.jsonl in either run), load events equal (4, cross-client key; derived / derived), probe lines equal (24), audio values equal (0 changes, 0 positions, 0 float frames)  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 1 of 1 scenarios the same as the baseline
 RES PASS 1/1 exit=0 fail=[] run=<TMP>\noevents

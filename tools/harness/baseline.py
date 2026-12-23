@@ -4124,7 +4124,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     never a plain SAME. SIDES names the two runs in that note (verify --exact: the run and the reference).
     When either run carries contract.json (C-DCL-4), undeclared layers are reported NOT DECLARED (never SAME, never
     NOTHING COMPARED, never a false DIFF); declared layers with no files on disk are reported NOTHING COMPARED
-    (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5).
+    (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5). With no
+    contract.json on either side, two state.jsonl are compared the same way; without both the summary says
+    'state: NOT COMPARED (...)': the layer is never left out silently.
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     for side, run in (('first', a), ('second', b)):
@@ -4273,21 +4275,23 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 diffs.append(f'audio values: {vdiff}')
             elif not vdiff:
                 values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
-    if has_contract:
-        if dec_state:
-            sa, sb = a.get('state_log'), b.get('state_log')
-            if sa and sb:
-                sv, sdetail = compare_state_logs(sa, sb, a.get('e2e_log'), b.get('e2e_log'))
-                if sv == 'SAME':
-                    notes.append(f'state: SAME ({sdetail})')
-                else:
-                    diffs.append(f'state: {sv} ({sdetail})')
-            elif sa or sb:
-                diffs.append('state: missing in ' + ('first run' if not sa else 'second run'))
+    if dec_state or not has_contract:
+        sa, sb = a.get('state_log'), b.get('state_log')
+        if sa and sb:
+            sv, sdetail = compare_state_logs(sa, sb, a.get('e2e_log'), b.get('e2e_log'))
+            if sv == 'SAME':
+                notes.append(f'state: SAME ({sdetail})')
             else:
-                diffs.append('state: NOTHING COMPARED')
+                diffs.append(f'state: {sv} ({sdetail})')
+        elif not has_contract:
+            where = 'either run' if not (sa or sb) else 'first run' if not sa else 'second run'
+            notes.append(f'state: NOT COMPARED (no state.jsonl in {where})')
+        elif sa or sb:
+            diffs.append('state: missing in ' + ('first run' if not sa else 'second run'))
         else:
-            notes.append('state: NOT DECLARED')
+            diffs.append('state: NOTHING COMPARED')
+    else:
+        notes.append('state: NOT DECLARED')
     if a['db'] or b['db']:
         d_ok, d_text = db_dump_verdict(a['db'], [b['db']])
         if d_ok is False:
