@@ -140,14 +140,38 @@ class Compare(Files):
         self.assertEqual(code, 0, out)
         self.assertIn('no close: compared to frame 9', out)
         self.assertIn('0 events after it not compared', out)
-        # the lower end bounds both, and what lies after it is counted
+        # what lies after the common end is counted
         c = self.write('c', movie(close=False), end=5)
-        code, out = self.run_main('compare', a, c)
+        code, out = self.run_main('compare', c, c)
         self.assertEqual(code, 0, out)
         self.assertIn('compared to frame 5', out)
         self.assertIn('2 events after it not compared', out)
         d = self.write('d', movie(close=False, hash2='cc'), end=9)
         self.assertEqual(self.run_main('compare', a, d)[0], 1)
+
+    def test_no_close_and_different_harness_ends(self):
+        # a run that failed early is not cut to: neither against a longer unclosed run nor against a complete one
+        a = self.write('a', movie(close=False), end=5)
+        for name, close in (('b', False), ('c', True)):
+            b = self.write(name, movie(close=close), end=9)
+            for pair in ((a, b), (b, a)):
+                code, out = self.run_main('compare', *pair)
+                self.assertEqual(code, 2, out)
+                self.assertIn('different frames', out)
+
+    def test_no_close_and_a_result_without_an_end(self):
+        for end in (None, True):
+            a = self.write('a', movie(close=False), end=5)
+            with open(os.path.join(a, 'result-second.json'), 'w') as f:
+                json.dump({'passed': False, 'frame_end': end}, f)
+            code, out = self.run_main('compare', a, a)
+            self.assertEqual(code, 2, out)
+            self.assertIn('no harness end frame', out)
+
+    def test_an_event_after_the_close_in_one_log(self):
+        a, b = self.write('a', movie()), self.write('b', movie() + [{**movie()[-1], 'i': len(movie()), 'f': 11, 'n': 0}])
+        code, out = self.run_main('compare', a, b)
+        self.assertEqual(code, 1, out)          # and the stray close does not make the log an unclosed one
 
     def test_no_close_and_a_log_that_stops_before_the_end(self):
         a = self.write('a', movie(close=False), end=20)

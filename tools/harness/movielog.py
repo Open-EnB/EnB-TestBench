@@ -186,7 +186,7 @@ def open_movies(path, events):
         if e.get('ev') == 'open' and e.get('ok'):
             n += 1
         elif e.get('ev') == 'close':
-            n -= 1
+            n -= n > 0                  # a close with nothing open (BinkClose(NULL)) closes nothing
         elif e.get('ev') == 'copy' and n <= 0:
             raise NotComparable(f'{path}: a copy at f={e.get("f")} with no movie open (lines lost)')
     return n
@@ -194,7 +194,8 @@ def open_movies(path, events):
 
 def harness_end(path):
     """The last frame the harness ran a run folder's client to (the largest frame_end of its result-*.json), or
-    None."""
+    None: no result, one that can't be read, or one without a frame_end (a scenario that did not get to its end), whose
+    session has no known end."""
     folder = path if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
     ends = []
     for name in glob.glob(os.path.join(glob.escape(folder), 'result-*.json')):
@@ -203,14 +204,16 @@ def harness_end(path):
                 end = json.load(f).get('frame_end')
         except (OSError, ValueError, AttributeError):
             return None
-        if type(end) is int:
-            ends.append(end)
+        if type(end) is not int:
+            return None
+        ends.append(end)
     return max(ends) if ends else None
 
 
 def bound(logs):
     """[(path, events)] of the two logs -> (events A, events B, note). With every movie closed: the logs whole and no
-    note. Else both cut at the lower harness end frame, which each run folder gives and each unclosed log reaches."""
+    note. Else both cut at the harness's end frame, which each run folder gives, which is the same in both and which each
+    unclosed log reaches: runs that ended at different frames are not cut to the shorter one."""
     unclosed = [open_movies(path, ev) for path, ev in logs]
     if not any(unclosed):
         return logs[0][1], logs[1][1], ''
@@ -222,7 +225,10 @@ def bound(logs):
         if n and ev[-1].get('f', 0) < end:
             raise NotComparable(f'{path}: no close, and the log stops at f={ev[-1].get("f")}, before the harness\'s '
                                 f'end frame {end}: cut')
-    last = min(ends)
+    if ends[0] != ends[1]:
+        raise NotComparable(f'no close in one of the logs, and the harness ended the runs at different frames '
+                            f'({ends[0]} and {ends[1]})')
+    last = ends[0]
     cut = [[ev[0]] + [e for e in ev[1:] if e['f'] <= last] for _, ev in logs]
     after = sum(len(ev) - len(c) for (_, ev), c in zip(logs, cut))
     return cut[0], cut[1], (f' (no close: compared to frame {last}, the harness\'s end; {after} events after it not '
