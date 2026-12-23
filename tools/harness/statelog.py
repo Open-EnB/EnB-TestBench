@@ -53,7 +53,7 @@ reason.
 
 vel: each line's ship.vel recomputed from the log's own pos and ms by C-STA-1's rule in exact arithmetic, whoever wrote
 it (the d3d8 proxy or a native client). Exit 0 all right, 1 a wrong one, 2 nothing to check (no line whose ship moved)
-or a line that does not parse. Opt-in: check does not call it.
+or a line it cannot use (no JSON object, f or ms not an integer, no ship, a malformed one). Opt-in: check does not call it.
 
   python tools/harness/statelog.py vel RUN\\state.jsonl
 """
@@ -537,13 +537,29 @@ def vel_of(pos, ms, last):
     return out
 
 
+def _vel_line(o):
+    """Why check_vel cannot use the object O (f, ms, ship as C-STA-1 has them), None when it can."""
+    if not _int(o.get('f')) or not _int(o.get('ms')):
+        return 'f or ms is not an integer'
+    if 'ship' not in o:
+        return 'no "ship"'
+    ship = o['ship']
+    if ship is not None and not (isinstance(ship, dict) and all(
+            isinstance(ship.get(k), list) and len(ship[k]) == 3 and all(is_hex_float(v) for v in ship[k])
+            for k in ('pos', 'vel'))):
+        return 'ship is not null or an object with pos and vel of three hex floats'
+    return None
+
+
 def check_vel(lines):
-    """(components that moved, [(frame, axis, logged, right)]) of read()'s LINES."""
-    last, moved, wrong = None, 0, []
-    for _, o, err in lines:
-        ship = None if err else o.get('ship')
-        if not (isinstance(ship, dict) and all(isinstance(ship.get(k), list) and len(ship[k]) == 3
-                                               and all(is_hex_float(v) for v in ship[k]) for k in ('pos', 'vel'))):
+    """(components that moved, [(frame, axis, logged, right)], [(line number, why)] not read) of read()'s LINES."""
+    last, moved, wrong, bad = None, 0, [], []
+    for i, o, err in lines:
+        why = err or _vel_line(o)
+        if why:
+            bad.append((i, why))
+        ship = None if why else o['ship']
+        if ship is None:
             last = None
             continue
         want = vel_of(ship['pos'], o['ms'], last)
@@ -552,13 +568,11 @@ def check_vel(lines):
             if have.lower() != right:
                 wrong.append((o['f'], 'xyz'[k], have, right))
         last = (ship['pos'], o['ms'])
-    return moved, wrong
+    return moved, wrong, bad
 
 
 def vel_main(path):
-    lines = read(path)
-    bad = [(i, e) for i, _, e in lines if e]
-    moved, wrong = check_vel(lines)
+    moved, wrong, bad = check_vel(read(path))
     for f, axis, have, right in wrong[:10]:
         print(f'{path}: frame {f}: ship.vel {axis} {have}, C-STA-1 gives {right}')
     for i, e in bad[:3]:

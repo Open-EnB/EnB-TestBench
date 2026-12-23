@@ -524,6 +524,19 @@ class Vel(Files):
         code, _ = self.run_vel(still, obj(2, 17, ship=None), obj(3, 34, ship=self.ship([ONE] * 3, ['3d70f0f1'] * 3)))
         self.assertEqual(code, 1)
 
+    def test_a_line_it_cannot_use_is_not_ok(self):
+        still = obj(1, 0, ship=self.ship(['00000000'] * 3))
+        good = obj(2, 17, ship=self.ship([ONE] * 3, ['3d70f0f1'] * 3))
+        self.assertEqual(self.run_vel(still, good)[0], 0)
+        after = obj(3, 34, ship=self.ship([ONE] * 3))
+        without = {k: v for k, v in after.items() if k != 'ship'}
+        for bad in (dict(after, ship=self.ship([ONE] * 3, ['NOTHEX!!', ONE, ONE])), without, dict(after, ship=5),
+                    dict(after, ship=self.ship([ONE] * 2)), dict(after, ms=True), dict(after, ms='34'),
+                    dict(after, f=None), {k: v for k, v in after.items() if k != 'ms'}):
+            code, text = self.run_vel(still, good, bad)
+            self.assertEqual(code, 2, bad)
+            self.assertIn('1 lines not read', text)
+
     def test_nothing_checked_is_not_ok(self):
         code, text = self.run_vel(obj(1, 0, ship=None))
         self.assertEqual(code, 2)
