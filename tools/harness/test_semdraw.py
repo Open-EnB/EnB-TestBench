@@ -162,6 +162,8 @@ class Compare(Case):
 
     def test_every_discrete_field_differs(self):
         a = self.named(self.derive(device_log()))
+        for t in a['textures']:
+            del t['raw']                    # the semantic fields alone
         changes = {
             'topo': lambda d, t: d.update(topo='tri_strip'),
             'verts': lambda d, t: d.update(verts=5),
@@ -197,31 +199,167 @@ class Compare(Case):
         res, done = semdraw.compare_paths(one, two, False)
         self.assertEqual(('DIFF', 1, {'missing log'}), (res.verdict(), done, set(res.diffs)))
 
-    def test_texture_without_rgba8_falls_back_to_the_device_hash(self):
-        old = self.derive(device_log(rgba8=False))
-        new = self.derive(device_log())
-        res = self.compare(old, new, False)
-        self.assertNotIn('tex0.hash', res.not_compared)
+    def test_texture_without_rgba8_is_never_same(self):
+        old, new = (self.named(self.derive(device_log(rgba8=r))) for r in (False, True))
+        res = self.compare(old, old, False)
+        self.assertEqual(('INCOMPLETE', ['tex0.hash'], 1),
+                         (res.verdict(), res.required(), res.relaxed['raw fallback']))
+        self.assertEqual('INCOMPLETE', self.compare(old, old, True).verdict())
+        self.assertEqual('INCOMPLETE', self.compare(old, new, False).verdict())
+        self.assertEqual({'tex0.hash'}, set(self.compare(old, new, True).diffs))     # one side null in --exact
         other = copy.deepcopy(new)
         other['textures'][1]['raw']['hash'] = '9' * 16
-        self.assertIn('tex0.hash', self.compare(old, other, False).diffs)
+        self.assertIn('tex0.hash', self.compare(old, other, False).diffs)           # the fallback still sees bytes
         native = copy.deepcopy(new)             # a native writer has no raw: nothing to compare an old log by
         del native['textures'][1]['raw']
         res = self.compare(old, native, False)
-        self.assertEqual((set(), 1), (set(res.diffs), res.not_compared['tex0.hash']))
+        self.assertEqual(('INCOMPLETE', set(), 0), (res.verdict(), set(res.diffs), res.relaxed['raw fallback']))
+
+    def test_palette_and_unknown_formats_have_no_form(self):
+        for fmt in (40, 41, 0, 999):
+            src = device_log()
+            src['textures'][1].update(format=fmt)
+            log = self.named(self.derive(src))
+            t = log['textures'][1]
+            self.assertEqual((None, None), (t['form'], t['hash']), fmt)
+            for exact in (True, False):
+                res = self.compare(log, log, exact)
+                self.assertEqual(('INCOMPLETE', ['tex0.form', 'tex0.hash'], 0),
+                                 (res.verdict(), res.required(), res.relaxed['raw fallback']), fmt)
+        bad = self.derive(device_log())
+        bad['textures'][1]['raw']['format'] = 41                                    # form rgba8 of a palette
+        with self.assertRaises(semdraw.Bad):
+            semdraw.validate(bad)
+
+    def test_exact_compares_the_device_format_and_bytes(self):
+        a = self.named(self.derive(device_log()))
+        self.assertEqual({'format': 0x35545844, 'hash': '1' * 16}, a['textures'][0]['raw'])
+        b = copy.deepcopy(a)
+        b['textures'][0]['raw']['format'] = 0x34545844                              # DXT4 against DXT5
+        self.assertEqual({'tex0.raw.format'}, set(self.compare(a, b, True).diffs))
+        res = self.compare(a, b, False)
+        self.assertEqual(('PARTIAL', 1), (res.verdict(), res.relaxed['block format']))
+        out = []
+        semdraw.report(res, 1, 'discrete', out.append)
+        self.assertIn('block formats differ (both bc, section 13.3): 1', out[-1])
+        b = copy.deepcopy(a)
+        b['textures'][1]['raw']['hash'] = '9' * 16
+        self.assertEqual({'tex0.raw.hash'}, set(self.compare(a, b, True).diffs))
+        b['textures'][1]['raw']['hash'] = None
+        self.assertEqual({'tex0.raw.hash'}, set(self.compare(a, b, True).diffs))
+        res = self.compare(b, b, True)
+        self.assertEqual(('INCOMPLETE', ['tex0.raw.hash']), (res.verdict(), res.required()))
+        del b['textures'][1]['raw']
+        self.assertEqual({'tex0.raw'}, set(self.compare(a, b, True).diffs))
+
+    def test_null_in_exact_and_shim_native(self):
+        shim = self.derive(device_log())
+        native = self.named(copy.deepcopy(shim))
+        for t in native['textures']:
+            t.pop('raw', None)
+        self.assertEqual({'mesh.name', 'mesh.hash', 'tex0.src', 'tex0.raw'}, set(self.compare(shim, native, True).diffs))
+        res, _ = semdraw.compare_paths(self.write(semdraw.dump(shim)), self.write(semdraw.dump(native)), True, True)
+        self.assertEqual(('PARTIAL', set()), (res.verdict(), set(res.diffs)))
+        native['layers']['3d'][0]['layout'] = None                                  # not a name: still a difference
+        native['textures'][0]['hash'] = None
+        res, _ = semdraw.compare_paths(self.write(semdraw.dump(shim)), self.write(semdraw.dump(native)), True, True)
+        self.assertEqual({'layout', 'tex0.hash'}, set(res.diffs))
+        with self.assertRaises(semdraw.Bad):
+            semdraw.compare_paths(self.write(semdraw.dump(shim)), self.write(semdraw.dump(shim)), False, True)
+
+    def test_required_null_on_both_sides_is_incomplete(self):
+        for change, field in ((lambda x: x['layers']['3d'][0].update(layout=None), 'layout'),
+                              (lambda x: x['textures'][0].update(w=None), 'tex0.w'),
+                              (lambda x: x['textures'][0].update(h=None), 'tex0.h'),
+                              (lambda x: x['textures'][0].update(form=None, hash=None, raw={'format': 0, 'hash': None}),
+                               'tex0.form')):
+            a = self.named(self.derive(device_log()))
+            change(a)
+            for exact in (True, False):
+                res = self.compare(a, a, exact)
+                self.assertEqual('INCOMPLETE', res.verdict(), field)
+                self.assertIn(field, res.required())
+            p = self.write(semdraw.dump(a))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(2, semdraw.main(['compare', '--discrete', p, p]))
+            self.assertIn('REQUIRED BUT NULL: ', out.getvalue())
+
+    def test_floats_fog_and_interleaving_are_recorded(self):
+        d = device_draw()
+        d['rs'] = [1 if n == 'FOGENABLE' else 0 for n in sorted(RS)]
+        a = self.named(self.derive(device_log([d, device_draw(view=0, tex=(1, -1))])))
+        self.assertEqual(2 * 3 * 16 + 2, self.compare(a, a, False).not_compared['floats'])
+        for key in ('start', 'end'):
+            b = copy.deepcopy(a)
+            b['layers']['3d'][0]['mat']['fog'][key] = '40000000'
+            self.assertEqual({f'mat.fog.{key}'}, set(self.compare(a, b, True).diffs))
+            self.assertEqual(set(), set(self.compare(a, b, False).diffs))
+        b = copy.deepcopy(a)
+        b['layers']['3d'][0]['i'], b['layers']['2d'][0]['i'] = 1, 0
+        self.assertEqual(1, self.compare(a, b, False).not_compared[semdraw.INTERLEAVE])
+        self.assertNotIn(semdraw.INTERLEAVE, self.compare(a, a, False).not_compared)
+        self.assertEqual({'i'}, set(self.compare(a, b, True).diffs))
+
+    def test_texm_fields_and_head(self):
+        a = self.named(self.derive(device_log()))
+        a['layers']['3d'][0]['texm'] = [{'s': 0, 'count': 2, 'projected': False, 'src': 'uv0', 'm': bits(IDENT)}]
+        for key, value in (('count', 3), ('projected', True), ('src', 'uv1')):
+            b = copy.deepcopy(a)
+            b['layers']['3d'][0]['texm'][0][key] = value
+            for exact in (True, False):
+                self.assertEqual({f'texm0.{key}'}, set(self.compare(a, b, exact).diffs), key)
+        b = copy.deepcopy(a)
+        b['layers']['3d'][0]['texm'] = []
+        self.assertEqual({'texm0'}, set(self.compare(a, b, False).diffs))
+        self.assertEqual({'texm0'}, set(self.compare(b, a, False).diffs))
+        for key, value in (('shot', 't'), ('frame', 8)):
+            b = copy.deepcopy(a)
+            b[key] = value
+            self.assertEqual({key}, set(self.compare(a, b, False).diffs))
+        b = copy.deepcopy(a)
+        b['layers']['3d'][0]['tex'] = [0, 0]                                        # stage 1
+        self.assertEqual({'tex1'}, set(self.compare(a, b, False).diffs))
+
+    def test_texm_count_and_flags_in_derivation(self):
+        flags = TS.index('TEXTURETRANSFORMFLAGS')
+
+        def log(stage_flags, ttf):
+            ts = [[0] * len(TS), [0] * len(TS)]
+            ts[0][flags] = stage_flags
+            return device_log([device_draw(ts=ts, texm=[{'s': 0, 'ttf': ttf, 'tci': 0, 'm': IDENT,
+                                                         'm_bits': bits(IDENT)}])])
+        self.derive(log(2, 2))
+        for bad in (log(3, 2), log(5, 5), log(256, 256), log(9, 9)):
+            with self.assertRaises(semdraw.Bad):
+                semdraw.derive(self.write(bad))
+        good = self.derive(log(2, 2))
+        for count in (0, 5):
+            x = copy.deepcopy(good)
+            x['layers']['3d'][0]['texm'][0]['count'] = count
+            with self.assertRaises(semdraw.Bad):
+                semdraw.validate(x)
 
     def test_unread_texm_columns(self):
-        a = self.derive(device_log())
+        a = self.named(self.derive(device_log()))
         a['layers']['3d'][0]['texm'] = [{'s': 0, 'count': 2, 'projected': False, 'src': 'uv0', 'm': bits(IDENT)}]
         b = copy.deepcopy(a)
         b['layers']['3d'][0]['texm'][0]['m'][3] = 'deadbeef'        # column 3: never read under COUNT2
-        self.assertNotIn('texm0.m', self.compare(a, b, True).diffs)
+        res = self.compare(a, b, True)
+        self.assertEqual('SAME', res.verdict())
+        out = []
+        semdraw.report(res, 1, 'exact', out.append)
+        self.assertIn('draw-log masked: texm unread columns 8 elements of 1 record in 1 draw log (1 differed)', out[-1])
         b['layers']['3d'][0]['texm'][0]['m'][1] = 'deadbeef'        # column 1: read
         self.assertIn('texm0.m', self.compare(a, b, True).diffs)
 
-    def three(self):
+    def three(self, **kw):
         """Three 3d draws that differ in prims."""
-        return self.derive(device_log([device_draw(prims=n) for n in (1, 2, 3)]))
+        return self.named(self.derive(device_log([device_draw(prims=n, **kw) for n in (1, 2, 3)])))
+
+    def skins(self):
+        d = {'fvf': 0x252, 'stride': 44, 'skin': 1,
+             'rs': [1 if n in ('ZENABLE', 'ZWRITEENABLE') else 0 for n in sorted(RS)]}
+        return self.three(**d)
 
     @staticmethod
     def swap(log, i, j):
@@ -236,22 +374,100 @@ class Compare(Case):
         for d in b['layers']['3d'][:2]:
             d['sort'] = 'depth'
         res = self.compare(a, b, False)
-        self.assertEqual(('PARTIAL', 3), (res.verdict(), res.draws))
-        self.assertEqual(2, res.notes['of those, in another order'])
+        self.assertEqual(('PARTIAL', 3, 2, 2), (res.verdict(), res.draws, res.relaxed['depth'],
+                                                res.relaxed['depth moved']))
+        out = []
+        semdraw.report(res, 1, 'discrete', out.append)
+        self.assertIn('depth-sorted: 2 draws compared as a multiset, 2 in another order', out[-1])
         self.assertEqual('DIFF', self.compare(a, b, True).verdict())        # exact: order and the mark count
+        marked = copy.deepcopy(a)
+        marked['layers']['3d'][0]['sort'] = 'depth'
+        self.assertEqual({'sort'}, set(self.compare(a, marked, True).diffs))
         b['layers']['3d'][0]['prims'] = 9                                   # not the same multiset
         self.assertEqual('DIFF', self.compare(a, b, False).verdict())
         c = self.swap(b, 0, 2)                                              # outside the run: order counts
         self.assertEqual('DIFF', self.compare(a, c, False).verdict())
 
-    def test_skin_reorder(self):
-        a = self.three()
-        b = self.swap(self.three(), 0, 1)
+    def test_depth_matching_is_not_greedy(self):
+        # a[0] matches either draw of b (its mesh name is null); a[1] only b[0]: taking b[0] for a[0] would fail a[1]
+        a = self.named(self.derive(device_log([device_draw(), device_draw()])))
+        b = copy.deepcopy(a)
+        a['layers']['3d'][0]['mesh']['name'] = None
+        b['layers']['3d'][0]['mesh']['name'] = 'C.ONE'
+        a['layers']['3d'][1]['mesh']['name'] = 'C.ONE'
+        b['layers']['3d'][1]['mesh']['name'] = 'C.TWO'
         for log in (a, b):
-            for d in log['layers']['3d'][:2]:
-                d['skin'] = True
+            for d in log['layers']['3d']:
+                d['sort'] = 'depth'
+        res = self.compare(a, b, False)
+        self.assertEqual((set(), 2), (set(res.diffs), res.relaxed['depth moved']))
+        # full matches first: with a free choice the pair with nothing null is taken
+        for d in a['layers']['3d']:
+            d['mesh']['name'] = 'C.M'
+        b['layers']['3d'][0]['mesh']['name'], b['layers']['3d'][1]['mesh']['name'] = None, 'C.M'
+        a['layers']['3d'] = a['layers']['3d'][:2]
+        res = self.compare(a, b, False)
+        self.assertEqual(1, res.not_compared['mesh.name'])
+        one = semdraw._match(semdraw.Result(False), a['layers']['3d'], a['textures'], b['layers']['3d'],
+                             b['textures'], range(2))
+        self.assertEqual(1, one[0][0])
+
+    def test_skin_reorder(self):
+        a = self.skins()
+        b = self.swap(self.skins(), 0, 1)
         res = self.compare(a, b, True)
-        self.assertEqual((set(), 2), (set(res.diffs), res.notes['skin draws in another order (#37)']))
+        self.assertEqual(('SAME', 2), (res.verdict(), res.relaxed['skin']))
+        out = []
+        semdraw.report(res, 1, 'exact', out.append)
+        self.assertIn('skin draw order (#37): 2 skin draws in another order in 1 logs', out[-1])
+        self.assertEqual('DIFF', self.compare(a, b, False).verdict())       # discrete: only sort: depth
+        for log in (a, b):                                                  # the same draws, unmarked
+            for d in log['layers']['3d']:
+                del d['skin']
+        self.assertEqual('DIFF', self.compare(a, b, True).verdict())
+
+    def test_skin_mark_alone_is_not_enough(self):
+        for change in (lambda d: d.update(topo='tri_strip'), lambda d: d.update(layout=['pos3']),
+                       lambda d: d['mat'].update(blend={'src': 5, 'dst': 6, 'op': 1}),
+                       lambda d: d['mat'].update(depth='off'),
+                       lambda d: d['mat']['depth'].update(write=0),
+                       lambda d: d['world'].__setitem__(12, '40000000'),
+                       lambda d: d.update(view=bits(IDENT))):
+            a, b = self.skins(), self.swap(self.skins(), 0, 1)
+            for log in (a, b):
+                for d in log['layers']['3d']:
+                    change(d)
+            self.assertEqual('DIFF', self.compare(a, b, True).verdict())
+
+    def test_skin_run_ends_at_a_camera_change_and_a_gap(self):
+        def two_cameras(log):
+            log['layers']['3d'][1]['proj'] = bits([2] + IDENT[1:])
+            return log
+
+        def gap(log):
+            log['layers']['3d'][1]['i'], log['layers']['3d'][2]['i'] = 2, 3
+            return log
+        a, b = two_cameras(self.skins()), two_cameras(self.skins())
+        self.swap(b, 0, 1)                      # the same draws, moved across the camera change
+        self.assertEqual('DIFF', self.compare(a, b, True).verdict())
+        d = self.skins()
+        e = self.swap(self.skins(), 0, 1)
+        for log in (d, e):
+            gap(log)
+            log['layers']['2d'] = [dict(self.derive(device_log([device_draw(view=0)]))['layers']['2d'][0], i=1,
+                                        mesh={'name': 'C.M', 'hash': '4' * 16}, tex=[0, None])]
+            log['counts'] = {'draws': 4, '3d': 3, '2d': 1}
+        self.assertEqual('DIFF', self.compare(d, e, True).verdict())
+
+    def test_empty_log_in_a_folder(self):
+        full, empty = self.derive(device_log()), self.derive(device_log([]))
+        folder = os.path.join(self.tmp.name, 'mixed')
+        os.makedirs(folder)
+        for name, log in (('sem_a.json', full), ('sem_b.json', empty)):
+            with open(os.path.join(folder, name), 'w') as fh:
+                fh.write(semdraw.dump(log))
+        with self.assertRaises(semdraw.Bad):
+            semdraw.compare_paths(folder, folder, True)
 
     def test_not_comparable(self):
         good = self.derive(device_log())

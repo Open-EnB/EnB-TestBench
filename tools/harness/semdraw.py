@@ -11,9 +11,13 @@ verdict, and the exit code says it too:
     SAME (0)            everything in the logs was compared and is equal
     DIFF (1)            something differs
     NOT COMPARABLE (2)  a log is missing, malformed or of another format, or there is nothing to compare
-    PARTIAL (3)         nothing compared differs, but part was not compared (the line says what): not a SAME (C-DCL-4).
-                        A discrete comparison never compares floats, and no log derived from the device form holds a
-                        mesh or an asset name, so neither can read SAME.
+    INCOMPLETE (2)      nothing compared differs, but a field the mode must compare was null (the line names it)
+    PARTIAL (3)         nothing compared differs, and only what the mode is expected to leave out was (EXPECTED): not
+                        a SAME (C-DCL-4). A discrete comparison never compares floats, and no log derived from the
+                        device form holds a mesh or an asset name, so neither can read SAME.
+
+The last line also says what passed by a rule. --shim-native, with --exact, is for a shim-derived log against a native
+one: a mesh or asset name that only one of them holds is then not compared instead of a difference.
 """
 import argparse
 import collections
@@ -130,11 +134,13 @@ def texture_of(t):
     out = {'w': t['w'], 'h': t['h'], 'form': None, 'hash': None, 'src': None}
     if t['type'] != 3:          # a volume or cube texture: the proxy reads no size and no level of it
         out['w'] = out['h'] = None
-    elif t['format'] in BLOCK_FORMATS:
+        return out
+    if t['format'] in BLOCK_FORMATS:
         out['form'], out['hash'] = 'bc', t['hash']
-    else:
+    elif t['format'] in _BPP:
         out['form'], out['hash'] = 'rgba8', t.get('rgba8')
-        out['raw'] = {'format': t['format'], 'hash': t['hash']}
+    # else a palette or unknown format: no form and no hash, the proxy cannot say what its texels are
+    out['raw'] = {'format': t['format'], 'hash': t['hash']}
     return out
 
 
@@ -166,6 +172,8 @@ def texm_of(entry, bits):
         if tci > 7:
             raise Bad(f'texture coordinate index {tci}: no such set')
         src = f'uv{tci}'
+    if not 1 <= ttf & 0xFF <= 4:
+        raise Bad(f'texture transform flags {ttf}: not 1 to 4 coordinates')
     return {'s': entry['s'], 'count': ttf & 0xFF, 'projected': bool(ttf & 0x100), 'src': src, 'm': list(bits)}
 
 
@@ -318,6 +326,9 @@ def validate(log):
             _keys(t['raw'], ('format', 'hash'), (), f'{what}.raw')
             _need(_int(t['raw']['format']), f'{what}.raw.format')
             _hash(t['raw']['hash'], f'{what}.raw')
+            of_form = {'bc': BLOCK_FORMATS, 'rgba8': _BPP}.get(t['form'])
+            _need(of_form is None or t['raw']['format'] in of_form,
+                  f'{what}: form {t["form"]} of device format {t["raw"]["format"]}')
     _keys(log['layers'], LAYERS, (), 'layers')
     _keys(log['counts'], ('draws',) + LAYERS, (), 'counts')
     seen = []
@@ -349,7 +360,8 @@ def validate(log):
             stage = -1
             for e in dr['texm']:
                 _keys(e, ('s', 'count', 'projected', 'src', 'm'), (), f'{what}.texm')
-                _need(_int(e['s']) and stage < e['s'] < 8 and _int(e['count']) and isinstance(e['projected'], bool)
+                _need(_int(e['s']) and stage < e['s'] < 8 and _int(e['count']) and 1 <= e['count'] <= 4
+                      and isinstance(e['projected'], bool)
                       and isinstance(e['src'], str) and _SRC.match(e['src']), f'{what}.texm')
                 stage = e['s']
                 _floats(e['m'], f'{what}.texm[{stage}].m')
@@ -388,14 +400,27 @@ def load(path):
 
 # -- comparison ----------------------------------------------------------------------------------------------------
 
+# What each mode is expected not to compare (PARTIAL). Anything else not compared is a required field that was null
+# (INCOMPLETE). semdraw.md, "Verdicts", says the same.
+INTERLEAVE = 'layer interleaving'
+_NAMES = ('mesh.name', 'mesh.hash', 'tex0.src', 'tex1.src')     # no log derived from the device form holds them
+EXPECTED = {'exact': _NAMES, 'discrete': _NAMES + ('floats', INTERLEAVE)}
+EXIT = {'SAME': 0, 'DIFF': 1, 'NOT COMPARABLE': 2, 'INCOMPLETE': 2, 'PARTIAL': 3}
+
+
 class Result:
-    def __init__(self):
+    def __init__(self, exact, native=False):
+        self.exact, self.native = exact, native     # native: --shim-native, exact only
         self.diffs = collections.Counter()      # field -> draws (or places) that differ
         self.first = {}                         # field -> the first such difference's text
         self.logs = collections.defaultdict(list)   # field -> the logs that differ in it (folders)
         self.not_compared = collections.Counter()
-        self.notes = collections.Counter()      # text -> count
+        self.relaxed = collections.Counter()    # what a rule let pass: relaxations() words it
+        self.mask = drawmask.new_report()       # the texture matrices' unread columns (#38)
         self.draws = 0                          # draws paired
+
+    def new(self):
+        return Result(self.exact, self.native)
 
     def diff(self, field, text, n=1):
         self.diffs[field] += n
@@ -407,26 +432,53 @@ class Result:
             if name:
                 self.logs[field].append(name)
         self.not_compared += other.not_compared
-        self.notes += other.notes
+        self.relaxed += other.relaxed
+        drawmask.add(self.mask, other.mask)
         self.draws += other.draws
+
+    def required(self):
+        """The fields not compared that this mode must compare."""
+        expected = EXPECTED['exact' if self.exact else 'discrete']
+        return sorted(k for k, n in self.not_compared.items() if n and k not in expected)
 
     def verdict(self):
         if self.diffs:
             return 'DIFF'
         if not self.draws:
             return 'NOT COMPARABLE'
-        return 'PARTIAL' if self.not_compared else 'SAME'
+        if self.required():
+            return 'INCOMPLETE'
+        return 'PARTIAL' if sum(self.not_compared.values()) else 'SAME'
+
+    def relaxations(self):
+        """What passed by a rule, as the last line says it."""
+        r, out = self.relaxed, []
+        if drawmask.report_text(self.mask):
+            out.append(drawmask.report_text(self.mask))
+        if r['skin']:
+            out.append(f'{baseline.SKIN_NOTE}: {r["skin"]} skin draws in another order in {r["skin logs"]} logs')
+        if r['depth']:
+            out.append(f'depth-sorted: {r["depth"]} draws compared as a multiset, {r["depth moved"]} in another order')
+        if r['raw fallback']:
+            out.append(f'raw-hash fallback (no rgba8 hash): {r["raw fallback"]} texture uses')
+        if r['block format']:
+            out.append(f'block formats differ (both bc, section 13.3): {r["block format"]} texture uses')
+        return out
 
 
 def _optional(res, field, a, b, where):
-    """A value a writer may not have (null): compared only when both do."""
+    """A value that may be null. --exact: null against a value is a difference (but for a name a native writer has and
+    the shim has not, under --shim-native). Null on both sides, or on one in --discrete, is not compared."""
     if a is None or b is None:
-        res.not_compared[field] += 1
+        if res.exact and (a is None) != (b is None) and not (res.native and field in _NAMES):
+            res.diff(field, f'{where}: {a} vs {b}')
+        else:
+            res.not_compared[field] += 1
     elif a != b:
         res.diff(field, f'{where}: {a} vs {b}')
 
 
-def _compare_texture(res, a, b, exact, where, stage):
+def _compare_texture(res, a, b, where, stage):
     f = f'tex{stage}'
     if a is None or b is None:
         if a is not b:
@@ -435,59 +487,67 @@ def _compare_texture(res, a, b, exact, where, stage):
         return
     for k in ('w', 'h', 'form'):
         _optional(res, f'{f}.{k}', a[k], b[k], where)
-    ra, rb = a.get('raw') or {}, b.get('raw') or {}
-    raw = bool(ra.get('hash') and rb.get('hash'))
-    if a['hash'] is not None and b['hash'] is not None and a['form'] == b['form']:
-        _optional(res, f'{f}.hash', a['hash'], b['hash'], where)
-        if exact and raw:           # one client's two runs: the same texture in the same device format
-            _optional(res, f'{f}.raw', f'{ra["format"]}:{ra["hash"]}', f'{rb["format"]}:{rb["hash"]}', where)
-    elif raw and ra['format'] == rb['format']:
-        # no rgba8 hash (a log from before it): the same device format and bytes give the same RGBA8
-        res.notes['textures compared by their device-format hash (no rgba8 in a log)'] += 1
-        _optional(res, f'{f}.hash', ra['hash'], rb['hash'], where)
-    elif a['form'] == b['form'] or a['form'] is None or b['form'] is None:
-        res.not_compared[f'{f}.hash'] += 1          # (two different forms: already a form difference)
     _optional(res, f'{f}.src', a['src'], b['src'], where)
+    ra, rb = a.get('raw'), b.get('raw')
+    if res.exact:               # one client: the device's own format and bytes too
+        if ra and rb:
+            if ra['format'] != rb['format']:
+                res.diff(f'{f}.raw.format', f'{where}: {ra["format"]} vs {rb["format"]}')
+            _optional(res, f'{f}.raw.hash', ra['hash'], rb['hash'], where)
+        elif (ra or rb) and not res.native:
+            res.diff(f'{f}.raw', f'{where}: in one log only')
+    elif a['form'] == b['form'] == 'bc' and ra and rb and ra['format'] != rb['format']:
+        res.relaxed['block format'] += 1
+    if a['hash'] is not None and b['hash'] is not None:
+        if a['form'] == b['form'] and a['hash'] != b['hash']:       # two forms: already a form difference
+            res.diff(f'{f}.hash', f'{where}: {a["hash"]} vs {b["hash"]}')
+        return
+    _optional(res, f'{f}.hash', a['hash'], b['hash'], where)        # a side without its hash: never equal
+    # the same convertible device format and bytes give the same RGBA8: a difference shows, equality proves nothing
+    # about a field that is null
+    if ra and rb and ra['hash'] and rb['hash'] and ra['format'] == rb['format'] and ra['format'] in _BPP:
+        res.relaxed['raw fallback'] += 1
+        if ra['hash'] != rb['hash']:
+            res.diff(f'{f}.hash', f'{where}: device-format hash {ra["hash"]} vs {rb["hash"]}')
 
 
-def _compare_mat(res, a, b, exact, where, path='mat'):
+def _compare_mat(res, a, b, where, path='mat'):
     if isinstance(a, dict) and isinstance(b, dict):
         for k in a:
-            _compare_mat(res, a[k], b[k], exact, where, f'{path}.{k}')
+            _compare_mat(res, a[k], b[k], where, f'{path}.{k}')
     elif isinstance(a, list):
         for n, (x, y) in enumerate(zip(a, b)):
-            _compare_mat(res, x, y, exact, where, f'{path}[{n}]')
-    elif path in ('mat.fog.start', 'mat.fog.end') and not exact:
+            _compare_mat(res, x, y, where, f'{path}[{n}]')
+    elif path in ('mat.fog.start', 'mat.fog.end') and not res.exact:
         res.not_compared['floats'] += 1
     elif a != b:
         res.diff(path, f'{where}: {a} vs {b}')
 
 
-def _compare_floats(res, field, a, b, exact, where, unread=frozenset()):
-    if not exact:
+def _compare_floats(res, field, a, b, where, unread=frozenset()):
+    if not res.exact:
         res.not_compared['floats'] += 16
         return
-    if unread:
-        res.notes['texm values the device never reads left out (drawmask, #38)'] += len(unread)
+    drawmask.count(res.mask, unread, a, b)
     for i, (x, y) in enumerate(zip(a, b)):
         if i not in unread and x != y:
             res.diff(field, f'{where}: [{i}] {x} vs {y}')
             return
 
 
-def compare_draw(res, a, ta, b, tb, exact, where):
+def compare_draw(res, a, ta, b, tb, where):
     """Draw A (its textures TA) against draw B, into RES."""
-    for k in ('topo', 'prims', 'verts') + (('i', 'sort') if exact else ()):
+    for k in ('topo', 'prims', 'verts') + (('i', 'sort') if res.exact else ()):
         if a.get(k) != b.get(k):
             res.diff(k, f'{where}: {a.get(k)} vs {b.get(k)}')
     _optional(res, 'layout', a['layout'], b['layout'], where)
     for k in ('name', 'hash'):
         _optional(res, f'mesh.{k}', a['mesh'][k], b['mesh'][k], where)
     for k in ('world', 'view', 'proj'):
-        _compare_floats(res, k, a[k], b[k], exact, where)
+        _compare_floats(res, k, a[k], b[k], where)
     for s in range(2):
         xa, xb = a['tex'][s], b['tex'][s]
-        _compare_texture(res, None if xa is None else ta[xa], None if xb is None else tb[xb], exact, where, s)
+        _compare_texture(res, None if xa is None else ta[xa], None if xb is None else tb[xb], where, s)
     ma, mb = {e['s']: e for e in a['texm']}, {e['s']: e for e in b['texm']}
     for s in sorted(set(ma) | set(mb)):
         if s not in ma or s not in mb:
@@ -499,12 +559,12 @@ def compare_draw(res, a, ta, b, tb, exact, where):
                 res.diff(f'texm{s}.{k}', f'{where}: {x[k]} vs {y[k]}')
         same = (x['count'], x['projected']) == (y['count'], y['projected'])
         unread = drawmask.texm_unread(x['count']) if same and not x['projected'] else frozenset()
-        _compare_floats(res, f'texm{s}.m', x['m'], y['m'], exact, where, unread)
-    _compare_mat(res, a['mat'], b['mat'], exact, where)
+        _compare_floats(res, f'texm{s}.m', x['m'], y['m'], where, unread)
+    _compare_mat(res, a['mat'], b['mat'], where)
 
 
 def _identity(dr, textures):
-    """A draw's discrete fields as text (O-DRW-4's identity, and texm's discrete fields): for multisets."""
+    """A draw's discrete fields as text (O-DRW-4's identity, and texm's discrete fields): for the count diagnostic."""
     mat = dict(dr['mat'], fog=dr['mat']['fog'] if dr['mat']['fog'] == 'off'
                else {k: v for k, v in dr['mat']['fog'].items() if k not in ('start', 'end')})
     tex = []
@@ -515,32 +575,49 @@ def _identity(dr, textures):
                        [[e['s'], e['count'], e['projected'], e['src']] for e in dr['texm']]], sort_keys=True)
 
 
-def _skin_reorder(res, a, b):
-    """B's layer with each run of skin draws (marked in both logs at the same places, one camera) put in A's order
-    when the run holds the same draws: baseline.py's rule #37, on the sem draws."""
+def _is_skin(dr):
+    """Rule #37's preconditions (baseline.py _skin_draw) as far as the sem form says them; the call and stride are
+    checked where the mark is made (derive)."""
+    def floats(name):
+        return tuple(baseline.float_of_bits(h) for h in dr[name])
+    if not dr.get('skin'):
+        return False
+    mat = dr['mat']
+    if (dr['topo'] != TOPOLOGIES[baseline.SKIN_PRIM - 1] or dr['layout'] != layout_of(baseline.SKIN_FVF)
+            or mat['blend'] != 'off' or mat['depth'] == 'off' or mat['depth']['write'] != 1):
+        return False
+    view = floats('view')
+    return (floats('world') == baseline._IDENTITY and view != baseline._IDENTITY
+            and any(view[k] != baseline._IDENTITY[k] for k in baseline._ROTATION))
+
+
+def _skin_reorder(res, a, ta, b, tb):
+    """B's layer with each run of skin draws (in both logs at the same places, consecutive in the frame, one camera)
+    put in A's order when the run holds the same draws: baseline.py's rule #37, on the sem draws. --exact only."""
+    if len(a) != len(b):
+        return b
     def key(dr, textures):
         return json.dumps([{k: v for k, v in dr.items() if k not in ('i', 'tex')},
                            [None if i is None else {k: v for k, v in textures[i].items() if k != 'id'}
                             for i in dr['tex']]], sort_keys=True)
 
-    def camera(dr):
-        return dr['view'], dr['proj']
-    (da, ta), (db, tb) = a, b
-    out, i = list(db), 0
-    while i < len(da) and i < len(db):
-        j, cam = i, (camera(da[i]), camera(db[i]))
-        while (j < len(da) and j < len(db) and da[j].get('skin') and db[j].get('skin')
-               and (camera(da[j]), camera(db[j])) == cam):
+    def camera(n):
+        return a[n]['view'], a[n]['proj'], b[n]['view'], b[n]['proj']
+    out, i = list(b), 0
+    while i < len(a):
+        j = i
+        while (j < len(a) and _is_skin(a[j]) and _is_skin(b[j]) and camera(j) == camera(i)
+               and (j == i or (a[j]['i'] == a[j - 1]['i'] + 1 and b[j]['i'] == b[j - 1]['i'] + 1))):
             j += 1
         if j > i:
-            ka, kb = [key(x, ta) for x in da[i:j]], [key(x, tb) for x in db[i:j]]
+            ka, kb = [key(x, ta) for x in a[i:j]], [key(x, tb) for x in b[i:j]]
             if ka != kb and sorted(ka) == sorted(kb):
                 left = list(range(i, j))
                 for n in range(i, j):
                     m = next(m for m in left if kb[m - i] == ka[n - i])
                     left.remove(m)
-                    out[n] = dict(db[m], i=db[n]['i'])
-                res.notes['skin draws in another order (#37)'] += sum(x != y for x, y in zip(ka, kb))
+                    out[n] = dict(b[m], i=b[n]['i'])
+                res.relaxed['skin'] += sum(x != y for x, y in zip(ka, kb))
         i = max(j, i + 1)
     return out
 
@@ -558,8 +635,46 @@ def _sorted_runs(a, b):
     return runs
 
 
-def _compare_layer(res, layer, a, b, ta, tb, exact):
-    b = _skin_reorder(res, (a, ta), (b, tb))
+def _match(res, a, ta, b, tb, places):
+    """A largest one-to-one matching of A's and B's draws at PLACES that do not differ: {place of A: (place of B, the
+    pair's Result)}. A draw's full matches are tried before those that leave a null uncompared, its own place first."""
+    edges = {}
+    for n in places:
+        found = []
+        for m in places:
+            if any(a[n][k] != b[m][k] for k in ('topo', 'prims', 'verts')):
+                continue
+            trial = res.new()
+            compare_draw(trial, a[n], ta, b[m], tb, '')
+            if not trial.diffs:
+                found.append((sum(trial.not_compared.values()), m != n, m, trial))
+        edges[n] = {m: trial for *_, m, trial in sorted(found, key=lambda e: e[:3])}
+    owner = {}                                      # place of B -> place of A
+    for start in places:                            # augmenting paths, breadth first
+        came, queue, seen = {}, [start], set()
+        for n in queue:
+            free = None
+            for m in edges[n]:
+                if m in seen:
+                    continue
+                seen.add(m)
+                came[m] = n
+                if m not in owner:
+                    free = m
+                    break
+                queue.append(owner[m])
+            if free is not None:
+                mine = {v: k for k, v in owner.items()}
+                while free is not None:
+                    n = came[free]
+                    owner[free], free = n, mine.get(n)
+                break
+    return {n: (m, edges[n][m]) for m, n in owner.items()}
+
+
+def _compare_layer(res, layer, a, b, ta, tb):
+    if res.exact:
+        b = _skin_reorder(res, a, ta, b, tb)
     if len(a) != len(b):
         ca = collections.Counter(_identity(x, ta) for x in a)
         cb = collections.Counter(_identity(x, tb) for x in b)
@@ -567,44 +682,38 @@ def _compare_layer(res, layer, a, b, ta, tb, exact):
                                    f'{sum((ca - cb).values())} only in the first, {sum((cb - ca).values())} only in '
                                    'the second)')
     paired = set()
-    for start, end in ([] if exact else _sorted_runs(a, b)):
-        left, moved = list(range(start, end)), 0
+    for start, end in ([] if res.exact else _sorted_runs(a, b)):
+        matched = _match(res, a, ta, b, tb, range(start, end))
         for n in range(start, end):
-            for m in left:
-                trial = Result()
-                compare_draw(trial, a[n], ta, b[m], tb, exact, '')
-                if not trial.diffs:
-                    res.add(trial)
-                    left.remove(m)
-                    moved += m != n
-                    break
+            if n in matched:
+                res.add(matched[n][1])
+                res.relaxed['depth moved'] += matched[n][0] != n
             else:
                 res.diff(f'{layer} depth-sorted run', f'{layer}[{n}]: no draw of the run {start}-{end - 1} matches it')
             paired.add(n)
         res.draws += end - start
-        res.notes['draws in depth-sorted runs, compared as a multiset'] += end - start
-        res.notes['of those, in another order'] += moved
+        res.relaxed['depth'] += end - start
     for n in range(min(len(a), len(b))):
         if n not in paired:
-            compare_draw(res, a[n], ta, b[n], tb, exact, f'{layer}[{n}]')
+            compare_draw(res, a[n], ta, b[n], tb, f'{layer}[{n}]')
             res.draws += 1
 
 
-def compare_logs(a, b, exact):
+def compare_logs(a, b, exact, native=False):
     """Two validated sem logs -> Result."""
-    res = Result()
+    res = Result(exact, native)
     for k in ('shot', 'frame'):
         if a[k] != b[k]:
             res.diff(k, f'{a[k]} vs {b[k]}')
     for layer in LAYERS:
-        _compare_layer(res, layer, a['layers'][layer], b['layers'][layer], a['textures'], b['textures'], exact)
+        _compare_layer(res, layer, a['layers'][layer], b['layers'][layer], a['textures'], b['textures'])
     if not exact:
         def mix(log):
             return [k for _, k in sorted((dr['i'], k) for k in LAYERS for dr in log['layers'][k])]
         if mix(a) != mix(b) and all(a['counts'][k] == b['counts'][k] for k in LAYERS):
-            res.not_compared['logs whose 2d and 3d draws interleave differently'] += 1
-    res.not_compared += collections.Counter()       # drop zeros
-    res.notes += collections.Counter()
+            res.not_compared[INTERLEAVE] += 1
+    res.mask['logs'] = 1 if res.mask['records'] else 0
+    res.relaxed['skin logs'] = 1 if res.relaxed['skin'] else 0
     return res
 
 
@@ -621,8 +730,10 @@ def _sem_files(path):
     return out
 
 
-def compare_paths(a, b, exact):
+def compare_paths(a, b, exact, native=False):
     """Two sem logs or two folders of them -> (Result, how many logs were compared). Raises Bad."""
+    if native and not exact:
+        raise Bad('--shim-native goes with --exact')
     if os.path.isdir(a) != os.path.isdir(b):
         raise Bad('compare two files or two folders')
     if not os.path.isdir(a):
@@ -630,12 +741,12 @@ def compare_paths(a, b, exact):
     else:
         fa, fb = _sem_files(a), _sem_files(b)
         pairs = [(n, fa.get(n), fb.get(n)) for n in sorted(set(fa) | set(fb))]
-    res, done = Result(), 0
+    res, done = Result(exact, native), 0
     for name, pa, pb in pairs:
         if pa is None or pb is None:
             res.diff('missing log', f'{name} is only in {a if pb is None else b}')
             continue
-        one = compare_logs(load(pa), load(pb), exact)
+        one = compare_logs(load(pa), load(pb), exact, native)
         if not one.draws and not one.diffs:
             raise Bad(f'{pa}: no draw in either log: nothing to compare')
         res.add(one, name)
@@ -648,11 +759,12 @@ def report(res, done, mode, out=print):
         out(f'DIFF {field}: {res.diffs[field]}: first {res.first[field]}')
         if res.logs.get(field):
             out(f'  in {len(res.logs[field])} logs: {", ".join(res.logs[field])}')
-    for text, n in sorted(res.notes.items()):
-        out(f'note: {text}: {n}')
-    skipped = ', '.join(f'{k} ({n})' for k, n in sorted(res.not_compared.items()))
-    out(f'{res.verdict()} {mode}: {done} logs, {res.draws} draws paired, {len(res.diffs)} fields differ; '
-        f'NOT COMPARED: {skipped or "nothing"}')
+    skipped = ', '.join(f'{k} ({n})' for k, n in sorted(res.not_compared.items()) if n)
+    line = (f'{res.verdict()} {mode}: {done} logs, {res.draws} draws paired, {len(res.diffs)} fields differ; '
+            f'NOT COMPARED: {skipped or "nothing"}')
+    if res.required():
+        line += f'; REQUIRED BUT NULL: {", ".join(res.required())}'
+    out(line + f'; relaxed: {"; ".join(res.relaxations()) or "nothing"}')
 
 
 # -- command line --------------------------------------------------------------------------------------------------
@@ -694,13 +806,15 @@ def derive_cmd(args):
 
 def compare_cmd(args):
     mode = 'exact' if args.exact else 'discrete'
+    if args.shim_native:
+        mode += ' shim-native'
     try:
-        res, done = compare_paths(args.a, args.b, args.exact)
+        res, done = compare_paths(args.a, args.b, args.exact, args.shim_native)
     except Bad as e:
         print(f'NOT COMPARABLE {mode}: {e}')
         return 2
     report(res, done, mode)
-    return {'SAME': 0, 'DIFF': 1, 'NOT COMPARABLE': 2, 'PARTIAL': 3}[res.verdict()]
+    return EXIT[res.verdict()]
 
 
 def main(argv=None):
@@ -714,6 +828,8 @@ def main(argv=None):
     g = c.add_mutually_exclusive_group(required=True)
     g.add_argument('--exact', action='store_true')
     g.add_argument('--discrete', action='store_true')
+    c.add_argument('--shim-native', action='store_true',
+                   help='--exact of a shim-derived log against a native one: one-sided mesh / asset names allowed')
     c.add_argument('a')
     c.add_argument('b')
     c.set_defaults(fn=compare_cmd)

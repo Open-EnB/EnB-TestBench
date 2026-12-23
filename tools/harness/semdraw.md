@@ -18,8 +18,9 @@ python tools/harness/semdraw.py compare --discrete A B        # against retail
 - **Numbers.** Every float is its IEEE-754 binary32 bits as 8 lower-case hex digits (`1.0` is `"3f800000"`, `-0.0` is
   `"80000000"`). Everything else is a whole number. D3D enums and states are D3D8's numeric values.
 - **Exactly these keys.** A missing or extra key makes the log NOT COMPARABLE. Optional keys are named below.
-- **`null` means not captured.** It is never compared and never counts as equal: the verdict says PARTIAL. A client
-  that can name a mesh or an asset writes it; one that cannot writes `null`, never a placeholder.
+- **`null` means not captured.** It never counts as equal ("Verdicts"). A client that can name a mesh or an asset
+  writes it; one that cannot writes `null`, never a placeholder. `layout`, a texture's `w`, `h`, `form` and `hash` are
+  required: with one of them null a comparison cannot pass.
 - **Order.** `i` is the draw's place in the frame, from 0, over both layers. `layers` holds the `3d` and the `2d`
   draws, each in submission order. `layer` is `2d` when `view` has an identity 3x3 and a non-zero z translation
   (element 14), else `3d`.
@@ -38,7 +39,10 @@ Top level: `format`, `shot` (the shot's name), `frame`, `counts` `{draws, 3d, 2d
   reads 0, 0, 0, A. `semdraw.py:rgba8_texel` is the executable definition. A palette texture has no hash.
 - The hash is 16 lower-case hex digits; FNV-1a 64 starts at `cbf29ce484222325`, prime `100000001b3`.
 - `raw` `{format, hash}` (**harness**, optional, the shim's only; a native client omits it): the D3DFORMAT and the
-  hash of the device's own bytes. It lets logs from before the `rgba8` capture still compare textures.
+  hash of the device's own bytes. `--exact` compares it, so DXT2 against DXT3 shows; `--discrete` notes a different
+  block format on its last line and does not fail on it (both are `bc`). Where an `rgba8` hash is null on both sides
+  (a log from before the capture), a different `raw` hash of the same format is a DIFF; an equal one passes nothing.
+- A palette, unknown or volume / cube texture has `form` and `hash` null in a shim-derived log.
 
 Each draw:
 
@@ -51,7 +55,7 @@ Each draw:
 | `mesh` | `{name, hash}`: `CONTAINER.MESH` or null; a content hash of 16 hex digits or null (its canonical form is not yet defined, so write null) |
 | `world`, `view`, `proj` | 16 floats each: D3D row vectors, left-handed, clip z in [0, 1] |
 | `tex` | two entries, stages 0 and 1: an id in `textures`, or null when the stage has none |
-| `texm` | one entry per stage (0-7) that transforms its coordinates, in stage order: `s`, `count` (1-4), `projected` (**harness**: D3DTTFF_PROJECTED), `src` (`uv0`..`uv7`, `camera_normal`, `camera_pos`, `camera_reflect`), `m` (16 floats) |
+| `texm` | one entry per stage (0-7) that transforms its coordinates, in stage order: `s`, `count` (1-4, nothing else), `projected` (**harness**: D3DTTFF_PROJECTED), `src` (`uv0`..`uv7`, `camera_normal`, `camera_pos`, `camera_reflect`), `m` (16 floats) |
 | `mat` | below |
 | `sort` | optional, `"depth"`: the game ordered this draw by a depth sort on float distances (O-DRW-4) |
 | `skin` | optional, `true`, **harness**, the shim's only: the skin renderer's block (baseline.py's rule #37) |
@@ -67,16 +71,39 @@ The values are what the game set, also where the device would ignore them (a sta
 
 ## Comparison
 
-`--exact` (O-DRW-1): every field of every draw in order, floats bit for bit. Two reviewed exceptions of the device
-comparison apply and are counted on the output: the texture matrices' columns the device never reads (`drawmask.py`),
-and the skin block's order (`skin` draws with one camera that hold the same draws).
+`--exact` (O-DRW-1): every field of every draw in order, floats bit for bit; a null against a value is a DIFF. Two
+reviewed exceptions of the device comparison apply: the texture matrices' columns the device never reads
+(`drawmask.py`), and the skin block's order (rule #37: `skin` draws that are opaque, Z-writing triangle lists of FVF
+0x252 with the identity world under a rotated view, consecutive in the frame, one camera, holding the same draws).
+
+`--exact --shim-native`: a shim-derived log against a native one. A `mesh.name`, `mesh.hash`, `tex` `src` or `raw`
+that only one side holds is not a difference; nothing else is relaxed.
 
 `--discrete` (O-DRW-4): counts, states, layouts, materials and textures, paired in submission order within a layer.
-Floats are not compared, and are counted as not compared. A run of places where either log marks `sort: depth` is
-compared as a multiset; the draws that moved are counted. How the two layers interleave is not compared.
+Floats are not compared. A run of places where either log marks `sort: depth` is compared as a multiset: a largest
+one-to-one matching of draws that do not differ. No other order is relaxed, the skin block's neither.
 
-Verdicts: `SAME`, `DIFF`, `NOT COMPARABLE`, `PARTIAL` (nothing compared differs, but something was not compared).
+## Verdicts
+
+The last line: the verdict, what was not compared, and what passed by a rule (`relaxed:` the masked matrix elements and
+how many differed, skin draws and depth-sorted draws in another order, textures compared by their device hash, block
+formats that differ).
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| `SAME` | 0 | everything compared and equal |
+| `DIFF` | 1 | something differs |
+| `NOT COMPARABLE` | 2 | a log is missing, malformed or foreign, or holds no draw |
+| `INCOMPLETE` | 2 | nothing differs, but a required field was null: the line names it |
+| `PARTIAL` | 3 | nothing differs, and only the mode's expected omissions were not compared |
+
+Expected omissions (`semdraw.py:EXPECTED`): `--exact`: `mesh.name`, `mesh.hash`, `tex0.src`, `tex1.src`, each null on
+both sides (or on one under `--shim-native`). `--discrete`: those, floats, and how the `3d` and `2d` draws interleave.
+Anything else not compared (`layout`, a texture's `w`, `h`, `form`, `hash`, a `raw` hash) is INCOMPLETE.
+
 `--discrete` never reads SAME, and neither does a comparison of logs derived from retail (no mesh, no asset name).
+A log derived from a device log written before the `rgba8` capture is INCOMPLETE wherever it draws an uncompressed
+texture.
 
 ## Worked example
 
