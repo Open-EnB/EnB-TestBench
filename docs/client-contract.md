@@ -6,7 +6,7 @@ changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: M
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
 **Marks in this draft** (each is settled and removed before the tag): *relayed, to be confirmed by the owner*: a
-decision another agent passed on as the owner's; *open question Qn*: a decision asked for in section 15's list;
+decision that EnB-Next's coordinator passed on as the owner's (another source is named where it applies); *open question Qn*: a decision asked for in section 15's list;
 *pending*: evidence still to come; *gap*: not known yet. "Proposed" keeps its meaning: agreed text, not built.
 
 ## 0. What this is, and why
@@ -582,7 +582,7 @@ The portable client is compared with retail layer by layer, and with itself exac
 | O-NET-2 | The only bytes left out are those in `pktmask.MASKS`: by message, at its wire size, by field and rule (`after_nul`, `pointer_pair`). A row needs both kinds of evidence: the retail client never wrote the bytes, and no server reads them. Masked bytes are counted on every line. A native client's bytes in a masked field are not compared either. A build's declared deviations are not masks: they are compared, and reported (O-0.6). | `pktmask.py`; test-server.md section 10 |
 | O-NET-3 | The server's `t=` per line (the virtual ms of the sync that served it) is compared by `logcmp.py --time`, not by `compare-runs`. | `tools/testserver/logcmp.py` |
 | O-NET-4 | Floats on the wire. Against retail and client-exact, a float field is compared by its value, field by field, under a reviewed per-field rule keyed by message and field like `pktmask.MASKS` (for example within a stated number of ulps, or a bound derived from the field's arithmetic), kept as reviewed reference data with its evidence and never fitted to the observed deltas (O-0.7). Every other byte of the message stays byte-exact, and a float field with no reviewed rule is compared byte-exact, so its difference stays a DIFF until a rule is reviewed. Run to run and between clients of one build, every byte, float fields included, stays exact. | proposed (no rule exists) |
-| O-NET-5 | **The gate record's end (1.9; proposed; *open question Q2*).** `detnet_gate.txt` (section 14) is compared up to the last scenario's `frame_end`, under O-EVT-4's conditions and with its report. A row's FRAMES counts the frames presented when the sync was sent, so the row belongs to frame FRAMES + 1 and is compared when FRAMES < `frame_end`. The messages themselves (O-NET-1) are not bounded. | `g4cmp.py` compares every row today; the bound is proposed (harness) |
+| O-NET-5 | **The gate record's end (1.9; proposed; *open question Q2*).** `detnet_gate.txt` (section 14) is compared up to the last common frame L, found as O-EVT-4 says, under its conditions and with its report. A row's FRAMES counts the frames presented when the sync was sent, so the row belongs to frame FRAMES + 1 and is compared when FRAMES < L. The messages themselves (O-NET-1) are not bounded. | `g4cmp.py` compares every row today; the bound is proposed (harness) |
 
 ### 13.2 Game state (state)
 
@@ -659,30 +659,37 @@ scenarios on one schedule. If it shows a reordered draw, the removal is withdraw
 | O-EVT-1 | Load and write events are compared per frame, as multisets: (NAME casefolded, ok or missing, SIZE, HASH) for each `load:` line and (TARGET casefolded, ok or failed) for each `write:` line, run to run and between clients alike, against retail too. A NAME may be an absolute host path only for a direct open of a file named on the command line (section 9.1, NAME); such a NAME, an `abs:` SRC and an `abs:` TARGET are compared by their last path component, and every such occurrence is reported. A load from a writable root is compared as section 9.1 says. A client logging probe lines (C-EVT-6 (a)) is compared on the events the harness derives from them (`loadevents.py`). Where a session's last scenario ends: O-EVT-4. |
 | O-EVT-2 | Within one client (run to run, and between builds of one client), SRC is compared too: the same multisets with SRC added. |
 | O-EVT-3 | A client that logs load events (C-EVT-6 (b)) has its probe layer reported NOT COMPARED: its `CreateFileA` lines, which the shim still logs, are neither compared nor derived into events. Which binding a client logs is its declaration (C-DCL-1 `"file_events"`); a binary under the shim writes none, so the harness takes it from the run's event log (appendix A, "File events (interim declaration)"): the transitional client's step-1 build, which logs through `D3D8Shot_Event`, is binding (b). |
-| O-EVT-4 | **The end of a session's last scenario (1.9; proposed; *open question Q2*).** A scenario's load and write events are those stamped from its `frame_start` up to the next scenario's `frame_start`. The last scenario, also the only one of a session, has no next one; today it runs on into the frames the client draws while the harness kills it. It ends at its `frame_end`: an event stamped with frame F is compared when F <= `frame_end`, the bound O-STA-4 gives the state log. **Conditions:** both runs gave a result for every scenario they started, their scenario frame ranges are equal, and both presented `frame_end` (the frame record's last row). If one fails, nothing is bounded and every event is compared as in 1.8. **Report:** when either run has events after the bound, the verdict line gives each run's count of them and its last presented frame. When the events differ in a frame that both runs presented, it adds `TAIL DIFFERS` with the first such frame, and the runner passes that on as a FLAG. **Not bounded:** health (barrier timeouts, given-up holds, late steps, lost gate bytes) and `CRASH` lines. |
+| O-EVT-4 | **The end of a session's last scenario (1.9; proposed; *open question Q2*).** A scenario's load and write events are those stamped from its `frame_start` up to the next scenario's `frame_start`. The last scenario, also the only one of a session, has no next one; today it runs on into the frames the client draws while the harness kills it. It ends at **the last common frame L**: an event stamped with frame F is compared when F <= L, and a difference there is a DIFF, also after `frame_end`. **L** comes from the frame record (C-FRM-4, `detclock_frames.txt`), whose rows are written and flushed one per frame point: it is the smaller of the two runs' last complete row numbers. It is never less than the last `frame_end`. **Reported, not compared:** the events after L. The verdict line gives L, each run's last row and each run's count of events after L. **When L cannot be used:** (1) a frame record that is missing, or whose rows are not numbered 1, 2, ... without a gap: NOT COMPARABLE. (2) A run without a result for every scenario it started, or whose record ends before the last `frame_end`: NOT COMPARABLE, except (3) a session that ended in the crash its scenario expects (`expect-crash`): nothing is bounded. (4) The runs' scenario frame ranges differ, or a frame up to L has another `virtual_ms` in the two records: nothing is bounded, and the line names the first such scenario or frame. "Nothing is bounded" means every event is compared as in 1.8, so the bound never excuses a difference between runs that had already parted. **Never bounded:** health (barrier timeouts, given-up holds, late steps, lost gate bytes) and `CRASH` lines. |
 
 **Why the last scenario needs an end.** The harness ends a session with `taskkill /F` (C-PRC-10), and each run draws a
 different number of frames before it dies. In one pair of `sb_talk` (m3c-ceac8038f, `frame_end` 6838), run 1 reached
 frame 6897 and logged a load at 6891; run 2 was killed at 6869. That read DIFF. In the default set (`frame_end` 37558) a
 gate row at FRAMES 37596 is in a run that reached frame 37604 and not in one that died at 37571.
 
-**What the bound could hide.** A wrong or missing load or sync that shows only after the last step of a session, for
-example the late effect of a scenario's last click. It matters most for scenarios run alone, where every scenario is the
-last. The report line keeps such a difference visible, but it would no longer fail a run.
+In both cases the shorter run never drew the frame in question.
 
-**The narrower rule (Q2).** Compare every event of the frames both runs presented, also after `frame_end`, and leave out
-only what lies past the shorter run's last frame. `g4cmp.py` already treats the frame record so (section 14). Measured
-for this draft on 107 pairs of EnB-Next's working runs (67 native, 40 through the shim): in the 7,640 frames both runs
-drew after `frame_end`, the state lines, the 93 load events and the 78 gate rows are all equal. The only differences
-after `frame_end`, in one pair for the load events and three for the gate rows, lie past the shorter run's last frame. In
-44 retail pairs (most of them stored) the 665 shared frames hold 18 probe lines, all equal, and no gate row. So the
-narrower rule explains every known case and hides less.
+**What the bound could hide.** Only what one run did in frames the other never presented, a few dozen frames at the end of
+a session. A wrong load or sync there is reported with its count, but it does not fail the run.
+
+**Evidence.** Measured for this draft on 107 pairs of EnB-Next's working runs (67 native, 40 through the shim): in the
+7,640 frames both runs drew after `frame_end`, the 93 load events and the 78 gate rows are all equal. The only
+differences after `frame_end`, in one pair for the load events and three for the gate rows, lie past L. In 44 retail pairs
+(most of them stored) the 665 common frames after `frame_end` hold 18 probe lines, all equal, and no gate row.
+
+**The alternative (Q2)** is to end the last scenario at its `frame_end`, as O-STA-4 does for the state log. It is simpler
+and hides more: every difference after the last step, also in frames both runs drew. No known case needs it.
+
+**Why the state log keeps `frame_end` in 1.9.** O-STA-4 is an approved rule that no known case asks to change, and its
+bound also covers the writer's notes (O-STA-5) and matches the audio log's cut (C-AUD-4). Moving it to L would be
+stricter, and the measurements favour it: the state lines are equal in all 7,640 common frames above. But for retail only
+five pairs with a state log, 35 common frames, could be measured (equal too). Recommended: measure more retail pairs, then
+move O-STA-4 to L in a later version, with the audio cut looked at in the same step.
 
 ### 13.6 Movies (in no profile; proposed)
 
 | ID | Rule |
 |---|---|
-| O-MOV-1 | Between runs of one client, and between its builds, the movie logs are exact: every line in order, with its client frame, movie frame number, hash and fields (`i` left out). A run asked for this comparison without a log is NOT COMPARABLE. |
+| O-MOV-1 | Between runs of one client, and between its builds, the movie logs are exact: every line in order, with its client frame, movie frame number, hash and fields (`i` left out). A run asked for this comparison without a log is NOT COMPARABLE. **When it is a gate (proposed by EnB-Next):** from its Phase 5 step M6, when its own player follows the frame in lockstep. Before that step the comparison of a native log is run and reported, with every difference, and is neither a pass nor a fail of a gate; the rule itself stays exact. |
 | O-MOV-2 | **The picture.** Every logged hash equals the `rgb565` hash of the same movie frame in the manifest of an offline decode by the game's own Bink (`bikref.py`, TestBench #142, merged). No tolerance, for another decoder too: FFmpeg's planes equal Bink's, and Bink's colour rule is known in integers for all 2^24 inputs. This replaces the test plan's PSNR. |
 | O-MOV-3 | **The schedule against retail.** The sequence of (client frame, movie frame) at each change of the presented picture equals retail's, which is derived from the shim form's `copy` events. |
 | O-MOV-4 | **The last frame. *Gap:*** whether retail ever shows the movie's last frame is being checked and is not decided here. EnB-Next's M3 presents frames 1 to 1,151 of 1,152 and closes with `n` 1151. Its movie notes say the last frame was never shown; for retail that is unproven. Until retail's log exists, nobody claims O-MOV-3 at the movie's end. Also not observed on retail: a movie that fails to open. |
@@ -691,11 +698,18 @@ narrower rule explains every known case and hides less.
 **Harness state.** `bikref.py` is built. `movielog.py` (#141, open) reads the shim form only: reading the native form,
 O-MOV-3's derivation and a native `check` are to build.
 
-**Evidence, and one unexplained difference.** Read for this draft from the logs of EnB-Next's native builds, which still
-play through Bink: in `_det_idle` of m3c-ceac8038f all 1,151 pictures equal the offline decode, and both runs give the
-same frames. Of 94 logs read, 92 equal the decode throughout. In two (`sb_talk` run 1 and `ts_account` run 2 of
-m3c-ceac8038f) movie frames 2 to 4 still show frame 1's picture and frames 6 to 8 frame 5's. The other run of each pair
-does not, so O-MOV-1 fails there. The cause is not known. No allowance is proposed. No retail movie log was read.
+**Evidence, and a difference between equal runs.** Read for this draft from the logs of EnB-Next's native builds, which
+still play through Bink: in `_det_idle` of m3c-ceac8038f all 1,151 pictures equal the offline decode, and both runs give
+the same frames. In two runs of m3c-ceac8038f (`sb_talk` run 1 and `ts_account` run 2) movie frames 2 to 4 still show
+frame 1's picture and frames 6 to 8 frame 5's; the other run of each pair does not. The movie frame numbers and their
+client frames are equal in both pairs. That is 2 of the 94 logs read for this draft; TestBench's coordinator confirmed the
+same two among 101.
+
+*Supposed cause, not proven; retail to be checked:* Bink decodes on its own real clock and, when it is late under load,
+leaves out the picture but not the count (EnB-Next's explanation). So the movie logs of a build that still plays through
+Bink can differ between runs that are otherwise equal. Nothing is allowed for it: such a pair reads DIFF. Whether
+retail's log shows the same, with Bink's clock virtual under the shim, is not known; no retail movie log was read. If it
+does, O-MOV-3's reference needs an answer of its own before it is used.
 
 ## 14. Conformance
 
@@ -761,9 +775,11 @@ parity across bindings:
 - **The end of the frame record (1.9; EnB-TestBench#135, built in PR #134).** When both runs are complete and their
   scenario frame ranges are equal, `detclock_frames.txt` must number its frames 1, 2, ... without a gap and reach the last
   `frame_end` in both. Every frame both runs hold is compared, those after `frame_end` included. Only the number of frames
-  past the shorter run's last may differ, and it is reported. (PR #134 records an approval by the owner of 2026-12-21:
-  *relayed, to be confirmed by the owner*.)
-- **`hold.txt` (1.9; proposed; EnB-TestBench#135; *open question Q3*).** 1.8 compared `(N, L)` between the runs. That
+  past the shorter run's last may differ, and it is reported. (TestBench's own PR #134 and issue #135 record an approval
+  by the owner of 2026-12-21; not relayed by EnB-Next, and *to be confirmed by the owner* too.)
+- **`hold.txt` (1.9; proposed; EnB-TestBench#135; *open question Q3*).** Until 1.9 is approved, 1.8's rule holds:
+  `(N, L)` is compared between the runs. TestBench's recent gates left this check out (`g4cmp.py --checks` without
+  `holds`): an omission of those gates, not a change of the rule. That comparison
   cannot hold, even for one client: the harness raises the limit in real time, so whether the client waits at a frame
   point, and which limit it reads when it goes on, depends on the host. Three runs of m3c-ceac8038f that are equal in
   every other compared layer hold 193, 197 and 201 times; runs 1 and 2 share 151 of those frames and read another limit
@@ -1193,8 +1209,8 @@ server); this document and the harness's readers do not need it.
     log. References: none changes; the stored pairs compared so far meet it.
   - **The movie log** (C-MOV-1 to C-MOV-3, O-MOV-1 to O-MOV-5, new), in no profile. References: none holds a movie log.
   - **C-CAP-7, new ID** for 1.8's sentence on the camera channel. References: none changes.
-  - **The end of a session's last scenario** (O-EVT-4, O-NET-5, new). References: stored runs are not touched; a stored
-    pair that is equal stays equal.
+  - **The end of a session's last scenario** (O-EVT-4, O-NET-5, new): the last frame both runs presented. References:
+    stored runs are not touched; a stored pair that is equal stays equal, the expected crash included (O-EVT-4 (3)).
   - **`ship.vel`**: no rule changes; a note on logs from before #148. References: no stored reference holds a state log
     (PR #148's finding).
   - **O-AUD-3, new** (intended audio differences); **C-PRC-8**: the audio settings that go. References: the transitional
@@ -1215,13 +1231,14 @@ server); this document and the harness's readers do not need it.
     log has no mesh or asset names and floats are left out by design. Recommendation: yes, only for `--discrete` against
     a log derived from retail, only with exactly O-DRW-5's omissions, reported as `PARTIAL` with their list and never as
     SAME, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts.
-  - **Q2. Where does a session's last scenario end?** At `frame_end` (O-EVT-4 and O-NET-5 as written), or at the last
-    frame both runs presented? Recommendation: the second. It explains every known case and still judges all frames both
-    runs drew.
+  - **Q2. Where does a session's last scenario end?** As drafted, at the last frame both runs presented (O-EVT-4,
+    O-NET-5). The alternative is its `frame_end`, which hides more. Recommendation: as drafted.
   - **Q3. `hold.txt`: checked per run instead of compared?** Recommendation: yes; the comparison fails between equal runs.
-  - **Q4. The relayed decisions**: the intended audio differences (O-AUD-3), the audio settings that go (C-PRC-8),
-    FFmpeg's movie sound (O-MOV-5), the frame record's end (section 14), the controlled scene (O-PIX-4) and, in the test
-    plan, provisional baselines (7.2), G6 and RD-06. G5's later timing is a proposal, not a relayed decision.
+  - **Q4. The relayed decisions.** EnB-Next's coordinator passed each of these on as the owner's: the 12 float WAV files,
+    the three variable-rate MP3 files and `tadao_laugh_sound` (O-AUD-3); the audio settings that go (C-PRC-8); FFmpeg's
+    movie sound (O-MOV-5); the controlled scene (O-PIX-4, G6); and, in the test plan, provisional baselines (7.2) and the
+    display's gamma ramp (RD-06). From TestBench's own PR #134, not relayed: the frame record's end (section 14). G5's
+    later timing and M6 as the movie gate's start are proposals, not relayed decisions.
   - **Q5. The request to store new captures** with the `rgba8` hash (test plan 7.2).
 
 ## Appendix A. The shim binding for retail and the exact image
