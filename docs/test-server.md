@@ -1027,10 +1027,10 @@ In the 152-byte payload (offsets from the payload's first byte, the GameID), pri
 `s` is the byte at `19 + 68p + 13c + 2s`: 19 to 79 for primary 0, 87 to 147 for primary 1.
 
 **sb_manufacture_visible** sets 43 of them to `00` (the variant file's header gives the pattern and why). Its
-conversation is otherwise sb_manufacture's. Scenario `tools/harness/e2e/sb_manufacture_visible.scn`, named only. Not
-run on any client yet: retail twice first (`detrun.py sb_manufacture_visible --det --retail 2 --ours 0 --testserver
-live/sb_manufacture_visible`), which also has to confirm the places of the buttons the recording never showed
-hidden. Nothing is stored for it.
+conversation is otherwise sb_manufacture's. Scenario `tools/harness/e2e/sb_manufacture_visible.scn`, named only.
+Retail passes 2 of 2 and the two runs are equal (2026-12-22): one, three and two buttons, packed from the top, and
+the hidden rows do nothing. Nothing is stored for it: run retail in the same batch as the client under test
+(`detrun.py sb_manufacture_visible --det --retail 1 --ours 1 --testserver live/sb_manufacture_visible`).
 
 ### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
 

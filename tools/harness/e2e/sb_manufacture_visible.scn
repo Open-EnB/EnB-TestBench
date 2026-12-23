@@ -5,8 +5,10 @@
 #
 # Button places (client pixels at 1280x1024): the clicks on visible buttons are sb_manufacture's; the other rows of a
 # column are 102.4 apart (420, 523, 625, 727, 829), measured from the changed boxes of a retail diagnostic's shots
-# of the unchanged recording (all five shown). TO BE CONFIRMED BY RETAIL, as is the level-2 column icon at 792,262:
-# nobody has run this scenario yet.
+# of the unchanged recording. Retail 2 of 2 (2026-12-22), measured from the shots: one, three and two buttons in the
+# three columns, packed from the top; no hidden row draws or does anything (only the pointer moves). With all flags
+# set the second to fourth rows of level 1 and the second and third of level 2 do hold buttons; the fifth of level 1
+# and the fourth of level 2 (unnamed slots) draw nothing even then, so the clicks there are only a sanity check.
 #
 # What the server sees: only the last column's click sends (MANUFACTURE_ITEM_CATAGORY 0x007a with the subcategory's
 # ID; the window's opening is the same name at 0x0079). Reactor is 120 (0x78), Shield 122 (0x7a); any other ID fails.
@@ -52,7 +54,7 @@ click 661,523
 wait-quiet proxy 1.0 within 20
 # level 2: two buttons (Reactor, Shield)
 shot vis_level2
-# hidden: the fourth and third rows (the fourth first: with all five shown it is an unnamed slot, ID -1)
+# hidden: the fourth and third rows (the fourth first: with all flags set it is an unnamed slot, ID -1)
 click 784,727
 wait-quiet proxy 1.0 within 20
 click 784,625
