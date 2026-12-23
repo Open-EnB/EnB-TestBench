@@ -13,6 +13,10 @@ of the user's windows. The client's own reads of the cursor, keyboard and foregr
   and each visible top-level window of the watched processes: where it is and whether any of it is on a monitor.
   Each change is a line in its log ('desktop: ...'); summary() counts the samples in which a watched process held
   the foreground, the focus or the capture, clipped the cursor, or had a window on screen.
+- Watch(pids, give_back=True) also hands the foreground back to the window that had it when a watched process gets it
+  (an off-screen run: whatever the user types would go to the client). The samples still count: the run's summary says
+  TOUCHED. e2e.py asks for it only when the client is kept off the desktop (D3D8SHOT_DESKTOP=off), never when
+  somebody uses the client's window.
 - launch_flags() is what clientrun's and run.py's Popen of a client pass: STARTUPINFO with SW_SHOWNOACTIVATE (the
   first ShowWindow of the program does not activate it) and, with the proxy's D3D8SHOT_NOACTIVATE=1, the
   program's later ShowWindow / SetWindowPos / SetFocus / SetCapture / ReleaseCapture / MoveWindow calls keep it
@@ -56,6 +60,9 @@ def _user32():
     u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     u.IsWindowVisible.argtypes = [wintypes.HWND]
     u.IsIconic.argtypes = [wintypes.HWND]
+    u.IsWindow.argtypes = [wintypes.HWND]
+    u.SetForegroundWindow.argtypes = [wintypes.HWND]
+    u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     u.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
     u.MonitorFromRect.restype = wintypes.HANDLE
     u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
@@ -95,6 +102,19 @@ def windows_of(u, pids):
     return out
 
 
+def hand_back(u, client, last):
+    """The foreground goes from a client's window to last, the window that had it. True when it left the client."""
+    me = ctypes.windll.kernel32.GetCurrentThreadId()
+    tid = u.GetWindowThreadProcessId(client, None)
+    joined = bool(u.AttachThreadInput(me, tid, True))     # Windows lets the foreground's own thread pass it on
+    try:
+        u.SetForegroundWindow(last)
+    finally:
+        if joined:
+            u.AttachThreadInput(me, tid, False)
+    return u.GetForegroundWindow() != client
+
+
 def sample(u, pids):
     """One look at the desktop: a dict of what the watched pids hold."""
     fg = u.GetForegroundWindow()
@@ -111,6 +131,7 @@ def sample(u, pids):
     wins = windows_of(u, pids)
     return {
         'foreground': fg_pid in pids,
+        'fg': fg or 0,
         'fg_pid': fg_pid,
         'focus': window_pid(u, focus) in pids,
         'capture': window_pid(u, capture) in pids,
@@ -127,10 +148,13 @@ COUNTED = ('foreground', 'focus', 'capture', 'clipped', 'on_screen')
 class Watch:
     """Polls the desktop in a thread while a run's clients live; pids is a set (add to it as clients start)."""
 
-    def __init__(self, pids, log=None, interval=0.05):
+    def __init__(self, pids, log=None, interval=0.05, give_back=False):
         self.pids = set(pids)
         self.log = log              # a callable taking one line, or None
         self.interval = interval
+        self.give_back = give_back  # hand the foreground back when a watched process gets it
+        self._user_fg = 0           # the last foreground window that was not a watched process's
+        self._handed = False        # this incident is logged
         self.counts = dict.fromkeys(COUNTED, 0)
         self.samples = 0
         self.first = {}             # what -> the first sample's wall time it was seen
@@ -143,12 +167,25 @@ class Watch:
         if self.log:
             self.log(line)
 
+    def _foreground(self, u, s):
+        """One sample's foreground: remembered while it is the user's, handed back when a client has it."""
+        if not s['foreground']:
+            self._user_fg = s['fg'] or self._user_fg
+            self._handed = False
+        elif self.give_back and self._user_fg and u.IsWindow(self._user_fg):
+            done = hand_back(u, s['fg'], self._user_fg)
+            if not self._handed:
+                self._say(f'desktop: a client had the foreground; handing it back to 0x{self._user_fg:X}: '
+                          f'{"done" if done else "refused"}')
+            self._handed = True
+
     def _run(self):
         try:
             u = _user32()
             while not self._stop.is_set():
                 s = sample(u, self.pids)
                 self.samples += 1
+                self._foreground(u, s)
                 for k in COUNTED:
                     if s[k]:
                         self.counts[k] += 1
