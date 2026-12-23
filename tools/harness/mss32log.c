@@ -39,6 +39,11 @@
 ** report a call from the main exe, however it was looked up (import or GetProcAddress), to the file
 ** MSS32GUARD_FILE names: one line per name, at its first call. e2e fails a run that has one. A run that calls none
 ** writes nothing: no file, and the log unchanged.
+**
+** AIL_background (undecided, being measured): forwarded unchanged. Under the virtual clock the exe's calls, their
+** non-zero answers and the frames of the first ten of those are counted in the file MSS32BACKGROUND_FILE names, one
+** line rewritten at every counted call (the client is killed at a run's end), from AIL_startup on. Nothing goes to
+** the audio log, no run fails on it, and the audio lock is not taken: the caller is WWAudio's delayed-release thread.
 */
 
 #define WIN32_LEAN_AND_MEAN
@@ -140,7 +145,6 @@ D __declspec(naked) void __stdcall AIL_auto_service_stream(int a0, int a1) { __a
 static FARPROC p_AIL_auto_update_3D_position;
 D __declspec(naked) void __stdcall AIL_auto_update_3D_position(int a0, int a1) { __asm pushfd __asm pushad __asm push dword ptr [esp + 36] __asm push 5 __asm call Miles_Realtime __asm popad __asm popfd __asm jmp dword ptr [p_AIL_auto_update_3D_position] }
 static FARPROC p_AIL_background;
-D __declspec(naked) void __stdcall AIL_background(void) { __asm jmp dword ptr [p_AIL_background] }
 static FARPROC p_AIL_branch_index;
 D __declspec(naked) void __stdcall AIL_branch_index(int a0, int a1) { __asm jmp dword ptr [p_AIL_branch_index] }
 static FARPROC p_AIL_channel_notes;
@@ -1603,11 +1607,66 @@ static void Kv_Pos(const Pos *p)
     Kv_I(p->kind == 3 ? "len" : "len_ms", p->total);
 }
 
+/* ---- AIL_background's answers, counted (see the top of the file) */
+
+#define BG_FIRST 10
+static CRITICAL_SECTION BgLock;         /* this count's own, never the audio Lock */
+static HANDLE BgFile = INVALID_HANDLE_VALUE;
+static unsigned long BgCalls, BgNonzero;
+static long BgFrames[BG_FIRST];
+
+/* A call from caller counted (answer: Miles' own), or with call 0 only the file written (calls=0: measured). */
+static void Background_Count(void *caller, int call, long answer)
+{
+    DWORD err = GetLastError(), n, w;
+    char path[MAX_PATH], line[256];
+    int len, k;
+    if (VirtualAudio == 1 && From_Exe(caller)) {
+        EnterCriticalSection(&BgLock);
+        if (call) {
+            BgCalls++;
+            if (answer) {
+                if (BgNonzero < BG_FIRST) {
+                    Frame_Look();
+                    BgFrames[BgNonzero] = Frame ? (long)Frame() : -1;
+                }
+                BgNonzero++;
+            }
+        }
+        if (BgFile == INVALID_HANDLE_VALUE) {
+            n = GetEnvironmentVariableA("MSS32BACKGROUND_FILE", path, sizeof(path));
+            if (n > 0 && n < sizeof(path))
+                BgFile = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, CREATE_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, 0);
+        }
+        if (BgFile != INVALID_HANDLE_VALUE) {
+            len = sprintf(line, "calls=%lu nonzero=%lu frames=", BgCalls, BgNonzero);
+            for (k = 0; k < (int)BgNonzero && k < BG_FIRST; k++)
+                len += sprintf(line + len, k ? ",%ld" : "%ld", BgFrames[k]);
+            len += sprintf(line + len, "\n");
+            SetFilePointer(BgFile, 0, 0, FILE_BEGIN);       /* the counts only grow: the line never gets shorter */
+            WriteFile(BgFile, line, (DWORD)len, &w, 0);
+        }
+        LeaveCriticalSection(&BgLock);
+    }
+    SetLastError(err);
+}
+
+D long __stdcall AIL_background(void)
+{
+    void *c; long r;
+    CALLER(c);
+    r = ((T_l_v)R(AIL_background))();
+    Background_Count(c, 1, r);
+    return r;
+}
+
 D long __stdcall AIL_startup(void)
 {
     void *c; long r;
     CALLER(c);
     r = ((T_l_v)R(AIL_startup))();
+    Background_Count(c, 0, 0);
     if (Ev("startup", c)) { Kv_I("ret", r); Ev_End(); }
     return r;
 }
@@ -2763,6 +2822,7 @@ D BOOL __stdcall DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         return TRUE;
     DisableThreadLibraryCalls(inst);
     InitializeCriticalSection(&Lock);
+    InitializeCriticalSection(&BgLock);
     Check_Virtual_Audio();
     GetModuleFileNameA(inst, path, sizeof(path) - 16);
     slash = strrchr(path, '\\');

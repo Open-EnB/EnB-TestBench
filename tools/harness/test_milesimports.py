@@ -153,8 +153,11 @@ class Classified(unittest.TestCase):
             src = f.read()
         block = re.search(r'/\* GENERATED-BEGIN.*?GENERATED-END \*/', src, re.S).group(0)
         thunks = re.findall(r'^D __declspec\(naked\) void __\w+ (\w+)\(', block, re.M)
+        counted = ['AIL_background']        # written out to count its answers (still forwarded): undecided
+        self.assertTrue(set(counted) <= audiolog.logged_names())
         self.assertEqual(len(thunks), len(re.findall(r'__declspec\(naked\)', block)))
         self.assertEqual(len(thunks), len(re.findall(r'^static FARPROC p_', block, re.M)) - len(audiolog.logged_names()))
+        thunks += counted
         skipped = [n for text in milesimports.NOT_WATCHED.values() for n in text.split()]
         classed = list(milesimports.NAMES) + list(milesimports.UNDECIDED) + skipped
         self.assertEqual(sorted(set(thunks) - set(classed)), [], 'forwarded, in no list')

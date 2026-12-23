@@ -323,6 +323,33 @@ def run_health(run_dir):
     return h
 
 
+def run_background(run_dir):
+    """AIL_background's counts over a run's sessions (mss32log.c's miles_background.txt): (calls, non-zero answers,
+    the frames of the first ten of those), or None when no session has the file (not measured). A note, never a
+    verdict: not part of run_health."""
+    calls, nonzero, frames, seen = 0, 0, [], False
+    for name in sorted(os.listdir(run_dir)) if os.path.isdir(run_dir) else ():
+        try:
+            with open(os.path.join(run_dir, name, 'miles_background.txt'), encoding='ascii', errors='replace') as f:
+                m = re.match(r'calls=(\d+) nonzero=(\d+) frames=([-\d,]*)$', f.readline().strip())
+        except OSError:
+            continue
+        if not m:
+            continue
+        seen = True
+        calls, nonzero = calls + int(m[1]), nonzero + int(m[2])
+        frames += [int(x) for x in m[3].split(',') if x]
+    return (calls, nonzero, frames[:10]) if seen else None
+
+
+def background_line(label, got):
+    if got is None:
+        return f'detrun: {label}: AIL_background not measured (no miles_background.txt)'
+    calls, nonzero, frames = got
+    return (f'detrun: {label}: AIL_background: {calls} call(s), {nonzero} non-zero'
+            + (f' (first at frames {", ".join(map(str, frames))})' if frames else ''))
+
+
 def health_line(label, h):
     bad = {k: v for k, v in h.items() if k != 'sessions' and v}
     return (f'detrun: {label}: {h["sessions"]} session(s), '
@@ -585,6 +612,7 @@ def main(argv=None):
     print(f'detrun: {load.summary_line()}', flush=True)
     for label, _ in runs:
         print(health_line(label, run_health(run_dirs[label])), flush=True)
+        print(background_line(label, run_background(run_dirs[label])), flush=True)
     run_rcs = {label: rc for label, (rc, _) in results.items()}
     print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time, '
           f'{busy_seconds(spans):.1f}s of it with a client of this batch running (the waits for the lock left out; '
@@ -605,7 +633,10 @@ def main(argv=None):
     guarded = [label for label, h in health.items() if h['miles_realtime']]
     rc = batch_rc(rows, run_rcs, guarded)
     leaked = [label for label, h in health.items() if any(v for k, v in h.items() if k != 'sessions')]
-    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded), flush=True)
+    background = {label: run_background(run_dirs[label]) for label, _ in runs}
+    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
+                      background=[f'{label}:{got[1]}/{got[0]}' for label, got in background.items() if got and got[1]]),
+          flush=True)
     return rc
 
 
@@ -617,7 +648,7 @@ def batch_rc(rows, run_rcs, guarded=()):
     return 0 if rows else 2
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=()):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
@@ -627,6 +658,8 @@ def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()
     if not rows and not fails:
         fails = [resline.NOTHING_COMPARED]
     notes = [f'leak={",".join(leaked)}'] if leaked else []
+    if background:          # LABEL:non-zero answers/calls of AIL_background, for the runs that had one
+        notes.append(f'background={",".join(background)}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 

@@ -1497,11 +1497,9 @@ class Session:
                                                        clientrun.AUDIO_PROXY)
         if why:
             self.note(why)
-        env.pop('MSS32GUARD_FILE', None)
         if self.audio_proxy:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
-            # the proxy's real-time guard (contract C-AUD-6): written only when the client calls a watched export
-            env['MSS32GUARD_FILE'] = os.path.join(self.out, MILES_GUARD_LOG)
+        miles_env(env, self.out, self.audio_proxy)
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -3583,6 +3581,18 @@ def verdict(res):
 
 
 MILES_GUARD_LOG = 'miles_realtime.log'      # mss32log.c's real-time guard (MSS32GUARD_FILE) in a session's folder
+
+
+MILES_BACKGROUND_LOG = 'miles_background.txt'    # mss32log.c's AIL_background counts (MSS32BACKGROUND_FILE)
+
+
+def miles_env(env, out, proxy):
+    """The mss32log proxy's files in a session's folder, when the proxy is loaded: the real-time guard's (written only
+    when the client calls a watched export) and AIL_background's counts."""
+    for name, file in (('MSS32GUARD_FILE', MILES_GUARD_LOG), ('MSS32BACKGROUND_FILE', MILES_BACKGROUND_LOG)):
+        env.pop(name, None)
+        if proxy:
+            env[name] = os.path.join(out, file)
 
 
 def fail_miles_realtime(out, results):

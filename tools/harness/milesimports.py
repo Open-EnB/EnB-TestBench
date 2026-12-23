@@ -55,7 +55,8 @@ NAMES = tuple(n for group in REALTIME.values() for n in group)
 # Undecided, neither watched nor exempt: a real-time read that retail itself imports. AIL_background returns Miles'
 # process-wide count of background (timer thread) service in progress, and WWAudio's delayed-release thread skips a
 # pass while it is non-zero. Watching it would fail every run, so it waits for the owner of gate G5(c); an exe that
-# imports it is NOT-COMPARABLE, never PASS, and the run-time guard does not record it.
+# imports it is NOT-COMPARABLE, never PASS. The guard does not record it; mss32log.c counts its non-zero answers
+# (MSS32BACKGROUND_FILE, detrun's `background` note), the measurement the decision waits for.
 UNDECIDED = ('AIL_background',)
 # every other export the proxy forwards to the real Miles, with why it is not watched (test_milesimports.py fails on a
 # forwarded export that is in none of these lists)
