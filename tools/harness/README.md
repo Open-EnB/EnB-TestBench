@@ -1184,6 +1184,28 @@ on the test server's log: such a wait is anchored at the last frame the client p
 line (detnet_gate.txt). A wait on antprox.out or messages.log is rounded up to a multiple of `ENB_E2E_FRAME_Q` (60)
 frames: antprox's answers are not held to a frame.
 
+## Movie decoders (`bikref.py`, `bikdump.c`; test-plan C16, MV-02)
+
+`bikref.py compare` decodes every `.bik` through the game's binkw32.dll (read in place; the 32-bit helper
+`bikdump.c`, built with MSVC x86 into `build/bikdump/`) and through ffmpeg, and writes a report and a frame-hash
+manifest into `.work/movie/` (not committed). `bikref.py check REFERENCE CANDIDATE` holds a native decoder's
+manifest (the same JSON; the module's docstring has it) against Bink's with no Bink present. Needs numpy for
+`compare`. The report sets no threshold.
+
+**Measured (2026-12-22, ffmpeg 9.0.1, binkw32.dll `8a7afe9b…f647`),** `EB_Sizzle.bik` (1152 frames) and
+`eb_ws_logo.bik` (91), both 800x600 at 15 fps:
+
+- ffmpeg's decoded Y, U and V planes equal Bink's own on every frame; frame counts equal; packet times are n/15.
+- Bink's 32-bit output is one function of (Y, U, V), chroma replicated over its 2x2 block, no dither
+  (`bikref.bink_rgb`, exact on every frame): with `yt = max(0, floor(1.164383 (Y-16)))`, and each chroma term
+  truncated toward zero on its own, `R = yt + 1.596027 (V-128)`, `G = yt - 0.391762 (U-128) - 0.812968 (V-128)`,
+  `B = yt + 2.017253 (U-128)`, clamped to 0..255. 565 is its truncation (`R>>3, G>>2, B>>3`), which is what the
+  client uploads. The planes of this DLL lie Y, Cr, Cb.
+- ffmpeg's own `bgra` / `rgb565le` output is not Bink's (worst frame 44.1 dB, up to 19 of 255; 565 34.4 dB).
+- Audio (RDFT, 44.1 kHz stereo): Bink 3386880 samples a channel, ffmpeg the same, offset 0, SNR 70.96 dB after
+  rounding to 16 bits; 61 samples (at 51.59 s) differ by more than one step, up to 951. `eb_ws_logo.bik`: ffmpeg
+  268800 samples against Bink's 267540 (1260 more at the end), offset 0, SNR 66.01 dB, 28 over one step, up to 1229.
+
 ## Machine config and the baseline store (`machine.py`, `baseline.py`; test-plan C1)
 
 **`machine.py`** holds every path the harness reads outside the tree: `client_data` (ClientPOC), `ea_data`
