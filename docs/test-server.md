@@ -1028,9 +1028,8 @@ In the 152-byte payload (offsets from the payload's first byte, the GameID), pri
 
 **sb_manufacture_visible** sets 45 of them to `00` (the variant file's header gives the pattern and why). Its
 conversation is otherwise sb_manufacture's. Scenario `tools/harness/e2e/sb_manufacture_visible.scn`, named only.
-Before the Weapons leg was added at its end (not yet run on any client), retail passed 2 of 2 with equal runs
-(2026-12-22): one, three and two buttons, packed from the top, and
-the hidden rows do nothing. Nothing is stored for it: run retail in the same batch as the client under test
+Retail passes 2 of 2 with equal runs (2026-12-22): one, three and two buttons (two under Weapons too), packed from
+the top, and the hidden rows do nothing. Nothing is stored for it: run retail in the same batch as the client under test
 (`detrun.py sb_manufacture_visible --det --retail 1 --ours 1 --testserver live/sb_manufacture_visible`).
 
 ### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)

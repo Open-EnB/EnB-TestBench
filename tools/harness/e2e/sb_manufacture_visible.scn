@@ -17,8 +17,8 @@
 # A click on a hidden button that did something, or a button that stands for another child, ends at another ID or
 # none. The shots, compared with retail's, are what shows the count, the order and the icons.
 #
-# The Weapons leg at the end is after the retail runs above: its places (the level-1 icon at 684,262, the hidden row
-# at 784,625) ARE UNCONFIRMED until retail runs it.
+# The Weapons leg at the end: retail 2 of 2 (2026-12-22), the runs equal: the icon at 684,262 brings the categories
+# back, Weapons shows two buttons, its hidden row does nothing and its first button asks for Projectile.
 #
 # Not covered: a Visible a message leaves out (the client's default), and a later message that changes the flags.
 name: starbase manufacturing: hidden categories have no button
