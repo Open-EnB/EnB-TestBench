@@ -679,14 +679,19 @@ scenarios on one schedule. If it shows a reordered draw, the removal is withdraw
 |---|---|---|---|
 | 1. 12 float WAV files that Miles refuses | the reference's log shows the sound refused | the items and values of a sound that plays, which the reference does not have | the entry's length and native rate, and the model's positions |
 | 2. Three variable-rate MP3 files (`a51_t000_mix_1`, `a51_a000_mix_1`, `a51_b000_mix_1`) | the reference holds Miles' length from the entry | the length, the positions, and the frame of its `end`, `stop` and `close` | the entry's decoded length exactly. Acceptance and rate may not differ |
-| 3. `tadao_laugh_sound` (`ad_tada_tag.mp3` at pitch 0.75) | the reference logged rate 0 | the rate, the positions, and the frame of its end | the entry's rate for pitch 0.75 exactly |
+| 3. `tadao_laugh_sound` (`ad_tada_tag.mp3` at pitch 0.75) | the reference logged rate 0 | the rate and the positions. Its end may not move: the length is the same | the entry's rate for pitch 0.75 exactly |
 | 4. Exact seeks in an MP3 | - | nothing: EnB-Next reports that it changes no logged value | as the reference. The difference is only heard |
 
 - **An entry** names the sound's content `hash:size`, its logged name, its group, the expected values, the reference clients
   it holds against (retail, client-exact) and the ledger row. A value other than the expected one is a DIFF.
-- **Positions and ends.** Every position, and the frame of a natural `end`, equal C-AUD-5's model computed from the entry's
-  length and rate and the logged start, seeks and loops. A `stop` or `close` frame may differ only where the natural end
-  moved; otherwise it is attributed. This holds for groups 1 to 3.
+- **Positions and ends.** Every position equals C-AUD-5's model computed from the entry's length and rate and the logged
+  start, seeks and loops. **The natural end uses the length alone, not the rate:** the game ends a sound itself, at the
+  first sound update at which the virtual time since its start (from the sought position, once per loop) is past the
+  length (EnB-Next's `transitional/wwaudio/AudibleSound.cpp`, `Update_Play_Position`). So a slowed sound ends before its
+  last sample, with a logged position below its length. Retail does the same: in 39 of its logs, all 257 pitched 2D
+  sounds and streams that were not cut short, and for which the two rules differ by at least 60 ms, ended on the length
+  (working runs, 9 files). A `stop` or `close` frame may differ only where the natural end moved; otherwise it is
+  attributed. This holds for groups 1 to 3.
 - **Which client may use it:** only one whose log header names a library other than Miles (`real`, C-AUD-7). A build that
   plays through Miles, and client-exact, never can.
 - **Never between builds of one client** (O-0.2; O-0.6, 2): a baseline that plays such a sound is re-baselined (test plan
