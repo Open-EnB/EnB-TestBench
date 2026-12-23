@@ -1503,6 +1503,13 @@ class Session:
         if self.audio_proxy:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
         miles_env(env, self.out, self.audio_proxy)
+        # test-plan C16: the Bink calls to movie.jsonl (movielog.py reads it); off unless --movie / ENB_E2E_MOVIE=1,
+        # and without it no DLL of ours is added
+        self.movie = bool(getattr(args, 'movie', False)) or os.environ.get('ENB_E2E_MOVIE') == '1'
+        if self.movie:
+            if self.binding == 'native':
+                raise SystemExit('e2e: --movie is the shim\'s binkw32.dll proxy: no native movie layer yet')
+            self.inst.use_movie_log(env, os.path.join(self.out, 'movie.jsonl'))
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -2714,6 +2721,7 @@ class Session:
             got = outfiles.snapshot(self.out, user_root=user, temp_root=temp, instance_base=self.inst.base,
                                     exe_dlls=[d['file'] for d in self.inst.exe_dlls],
                                     no_restore=getattr(self, 'no_restore', False),
+                                    movie=getattr(self, 'movie', False),
                                     det=bool(getattr(self.args, 'det', False)))
             self.note(outfiles.summary_line(got))
         except Exception as e:      # noqa: BLE001: advisory, never fails the session
@@ -2768,6 +2776,16 @@ class Session:
                     self.inst.unuse_audio_log()
                 except PermissionError as e:
                     self.note(f'CLOSE: the real Mss32.dll not put back ({e}); prepare() restores it next run')
+        if self.movie:
+            try:
+                try:
+                    self.inst.unuse_movie_log()
+                except PermissionError:
+                    stale = self.inst.kill_stale()      # as for Mss32.dll above
+                    self.note(f'CLOSE: binkw32.dll in use; killed client(s) {stale} of instance {self.inst.name}')
+                    self.inst.unuse_movie_log()
+            except OSError as e:
+                self.note(f'CLOSE: the real binkw32.dll not put back ({e}); prepare() restores it next run')
         if self.inst.name:
             # 90 s: any client.exe starting from the instance that no harness started is killed (relaunch_guard.log)
             self.cp.guard_relaunch(self.inst.base, log=os.path.join(self.out, 'relaunch_guard.log'))
@@ -4135,6 +4153,8 @@ def main(argv=None):
                          'barrier / no-advance / rebase switches of the exe (detswitches.py; test-plan section 11)')
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
+    ap.add_argument('--movie', action='store_true',
+                    help='the binkw32log proxy: movie.jsonl in the run folder (test-plan C16; env ENB_E2E_MOVIE=1)')
     ap.add_argument('--tag', metavar='TEXT',
                     help='the window title\'s build tag in place of the one told from the exe ("" for none; '
                          'clientrun.py window_tag)')

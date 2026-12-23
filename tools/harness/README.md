@@ -1702,6 +1702,44 @@ compares world_entry-like stretches by `--kinds mt` sequence and longer ones by 
 Retail against ours (world_entry): `--kinds mt` and `--counts` identical, `--all` identical for the first 157
 events (to the first hover difference).
 
+## Movie log (`binkw32log.c`, `movielog.py`; test-plan C16, MV-01)
+
+`build/binkw32log/binkw32.dll`, a proxy that logs the client's Bink calls as JSON lines and passes every call on
+unchanged. The game's binkw32.dll (SHA-256 `8a7afe9b…f647`, the install's and ClientPOC's) exports 82 names; the
+clients import nine: `BinkOpen`, `BinkClose`, `BinkWait`, `BinkDoFrame`, `BinkNextFrame`, `BinkCopyToBuffer`,
+`BinkSetSoundSystem`, `BinkOpenDirectSound`, `BinkSetVolume`.
+
+**Build:** `python tools/harness/movielog.py build [--pool K]` (VC6, as mss32log; `ENB_VC6_LOCAL=1` compiles on
+this machine). `movielog.py gen` rewrites the forwarded-export block from the DLL's export table; the build
+checks the names against the real DLL's. `builds.py` lists it once it is built, and `detrun.py --movie` refuses it
+stale; a run without `--movie` neither asks for it nor loads it.
+
+**Use:** `detrun.py ... --movie` or `e2e.py run ... --movie` (or `ENB_E2E_MOVIE=1`; off by default; not with
+`--binding native`). `clientrun.Inst.use_movie_log` moves the instance's `binkw32.dll` into `binkw32real\` under
+its own name and puts the proxy over it, `BINKW32LOG_FILE=<run>/movie.jsonl`. The real DLL keeps its name so
+detclock's frame record names its clock reads as before, and the proxy reads no clock. The log's schema is in
+`binkw32log.c`'s head comment: every call with the client's frame `f` (as the audio log), the movie frame number
+`n`, and for each `BinkCopyToBuffer` an FNV-1a 64 of the visible rows. A copy without `BINKCOPYALL` writes only
+the rectangles that changed, so the hash describes the destination buffer after the copy, not the bytes that copy
+wrote. A crashed `--movie` run's proxy is taken out again by the next `prepare()` (and by the native binding).
+
+The movie plays whole only where nothing clicks it away: `_det_idle` (login page at client frame 4605). Every
+scenario that includes `_login` skips it after 3000 ms.
+
+**Compare:** `movielog.py compare RUN_A RUN_B` (present for present, everything exact); `--cross-decoder` leaves
+the pixel hashes out and says so; `movielog.py check RUN MANIFEST` holds a log's 565 hashes against a decoder
+manifest (`bikref.py`), with no Bink present. Exit 2 (NOT COMPARABLE) for a cut log, no frame numbers, no movie or
+no copy. A movie with no `close` is compared only up to the harness's end frame (both run folders' `result-*.json`),
+said on the verdict line.
+
+**`BinkWait` under the virtual clock** (read from the DLL's code; the runs that show it are the control):
+`BinkWait` reads Bink's timer (`binkw32+0xC300`: QueryPerformanceCounter and timeGetTime, both from the import
+table detclock patches), latches its origin at its first call and answers from the elapsed time, the frame number
+and the file's rate, on the main thread. It depends on real time only through the sound system: it answers
+"wait" until the sound track is primed, and it moves its origin when playback lags by more than the sound
+latency or is paused, which frames 1/60 s apart never do. The census's finding (the movie's frames equal in every
+virtual run) agrees.
+
 ## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
 
 For one-off questions about a running client (an object's contents at a frame, who writes an address, a watchpoint,
