@@ -7,6 +7,9 @@ r"""End-to-end scenarios for client builds (D237): an input script plus log-even
                                                        FILE): per scenario verdicts, packets and shots, SAME / DIFF
     python tools/harness/e2e.py retail [NAME...] [--exe PATH] [--instance BASE] [--retail-run MANIFEST] [--detail]
                                                        ours and retail at once, then compare: one line a scenario
+    python tools/harness/e2e.py --binding native --audio --audio-observer run NAME...   an experiment (tools/harness/README.md,
+                                                       "Passive mode"): the passive mss32log proxy beside a native client,
+                                                       its log audio-observer.jsonl; audiolog.py observer compares it
     python tools/harness/e2e.py --testserver SCN --front antprox[:EXE] run NAME...
                                                        an experiment (RS56, front.py): antprox in front of the test server
     python tools/harness/e2e.py list                       the scenarios, in order, with their expected-fail notes
@@ -202,6 +205,7 @@ import subprocess
 import sys
 import time
 
+import audiolog
 import camchan
 import detswitches
 import framepilot
@@ -1491,18 +1495,26 @@ class Session:
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
         self.audio = bool(getattr(args, 'audio', False)) or os.environ.get('ENB_E2E_AUDIO') == '1'
         import clientrun
+        self.audio_observer = bool(getattr(args, 'audio_observer', False))
+        if self.audio_observer and self.binding != 'native':
+            self.elog.close()
+            raise SystemExit(observer_refusal(args))
         if self.binding == 'native':
-            self.audio_proxy, why = False, None
+            self.audio_proxy, why = self.audio_observer, None       # the observer: the passive proxy, an experiment
             if self.audio:
-                env['MSS32LOG_FILE'] = os.path.join(self.out, 'audio.jsonl')
+                env['MSS32LOG_FILE'] = os.path.join(self.out, 'audio.jsonl')     # the client's own log
         else:
             self.audio_proxy, why = audio_proxy_wanted(self.audio, self.clock_virtual, self.inst.name,
                                                        clientrun.AUDIO_PROXY)
         if why:
             self.note(why)
-        if self.audio_proxy:
+        if self.audio_observer:
+            self.inst.use_audio_log(env, os.path.join(self.out, audiolog.OBSERVER_NAME), passive=True)
+            self.note(f'AUDIO-OBSERVER: the passive mss32log proxy in the instance, its log {audiolog.OBSERVER_NAME} '
+                      f'(MSS32LOG_PASSIVE=1); the client\'s own audio log, with --audio, stays MSS32LOG_FILE; an '
+                      f'experiment, never a gate result')
+        elif self.audio_proxy:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
-        miles_env(env, self.out, self.audio_proxy)
         # test-plan C16: the Bink calls to movie.jsonl (movielog.py reads it); off unless --movie / ENB_E2E_MOVIE=1,
         # and without it no DLL of ours is added
         self.movie = bool(getattr(args, 'movie', False)) or os.environ.get('ENB_E2E_MOVIE') == '1'
@@ -1510,6 +1522,7 @@ class Session:
             if self.binding == 'native':
                 raise SystemExit('e2e: --movie is the shim\'s binkw32.dll proxy: no native movie layer yet')
             self.inst.use_movie_log(env, os.path.join(self.out, 'movie.jsonl'))
+        miles_env(env, self.out, self.audio_proxy and not self.audio_observer)     # a passive proxy writes neither file
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -2598,6 +2611,9 @@ class Session:
                 res['crash_at'] = [f'{v:08X} {symbolize.name_of(syms, v)}' for v in symbolize.crash_addrs(crash[0])[:5]]
             if getattr(self, 'front_record', None):
                 res['front'] = self.front_record
+            if getattr(self, 'audio_observer', False):
+                import clientrun
+                res['audio_observer'] = audiolog.observer_record(clientrun.AUDIO_PROXY)     # an experiment (baseline.py)
             note(f'result: {json.dumps(res)}')
             with open(os.path.join(self.out, f'result-{sc["name"]}.json'), 'w', encoding='utf-8') as f:
                 json.dump(res, f, indent=1)
@@ -4112,6 +4128,33 @@ def run_net_profile(results):
     return None
 
 
+def run_audio_observer(args, results):
+    """The --manifest's `audio_observer` (audiolog.observer_record) of an --audio-observer run, else None."""
+    for r in results:
+        if r.get('audio_observer'):
+            return r['audio_observer']
+    if not getattr(args, 'audio_observer', False):
+        return None
+    import clientrun
+    return audiolog.observer_record(clientrun.AUDIO_PROXY)
+
+
+def observer_refusal(args):
+    """Why --audio-observer is refused, or None. It places the passive proxy beside a native client that writes its own
+    audio log (MSS32LOG_FILE): only `run` with --binding native, never the shim binding (whose proxy is the audio log) or
+    retail / client-exact (shim-only binaries, which --binding native refuses too)."""
+    if not getattr(args, 'audio_observer', False):
+        return None
+    if args.command != 'run':
+        return 'e2e: --audio-observer is for run'
+    if args.binding != 'native':
+        return ('e2e: --audio-observer needs --binding native (an experiment: the passive proxy beside the native client\'s '
+                'own audio log; the shim binding loads the proxy as its audio log, and retail runs only as the shim)')
+    if args.retail:
+        return 'e2e: --audio-observer refused for retail / client-exact (shim-only binaries)'
+    return None
+
+
 def run_front(args, results):
     """The --manifest's `front` (front.record: exe, sha256, listening) of a --front run, else None."""
     for r in results:
@@ -4155,6 +4198,11 @@ def main(argv=None):
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
     ap.add_argument('--movie', action='store_true',
                     help='the binkw32log proxy: movie.jsonl in the run folder (test-plan C16; env ENB_E2E_MOVIE=1)')
+    ap.add_argument('--audio-observer', action='store_true',
+                    help='an experiment (audiolog.py observer; tools/harness/README.md "Passive mode"), with --binding native '
+                         'only: the passive mss32log proxy (MSS32LOG_PASSIVE=1) in the instance beside the native '
+                         'client, its log audio-observer.jsonl in the run folder; with --audio the client\'s own '
+                         'audio.jsonl as well. Marks the run an experiment: baseline.py capture refuses it')
     ap.add_argument('--tag', metavar='TEXT',
                     help='the window title\'s build tag in place of the one told from the exe ("" for none; '
                          'clientrun.py window_tag)')
@@ -4202,6 +4250,10 @@ def main(argv=None):
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
     args.record = args.command == 'record'
+    why = observer_refusal(args)
+    if why:
+        print(why)
+        return 2
     if getattr(args, 'panel_redirect', None) and not getattr(args, 'panels', False):
         print('e2e: --panel-redirect needs --panels')
         return 2
@@ -4333,10 +4385,12 @@ def main(argv=None):
             db_restore(snap, args.net7bin, lambda m: print(m, flush=True))
     bad = sum(verdict(res) in ('FAIL', 'XPASS') for res in results)
     if args.manifest:
+        observer = run_audio_observer(args, results)
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
                        'binding': args.binding,
                        'server': run_server(args), 'front': run_front(args, results),
+                       **({'audio_observer': observer} if observer else {}),      # only an experiment has the key
                        'exe_dlls': RUN_EXE_DLLS, 'net_profile': run_net_profile(results),
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag'),
