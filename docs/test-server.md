@@ -396,6 +396,17 @@ N ms, answer not sent`), and for the UDP entries `late Sector: meanwhile 3 datag
 keep-alives), no packet` or `meanwhile silent: ...`. Unknown entries, no value, an empty section, or `[Late]` with
 `[KeyFault]`, `[Silent]` or `[Drop]`: no start.
 
+Limits: `Master` does not see a client that gave up: over UDP nothing closes, so `answer sent` may go to nobody
+(EnB-Next's client starts a new handshake with a new session number after 60 s, and that one is held anew). A clock
+value in a held message is the one of the time it was built. A `[Replay]` recording runs on from LOGIN, so what fell
+due during a `Sector` hold goes out at once after it. A second global request with the same opcode counts as the same
+request. With a recorded conversation that has no session left, `Sector` holds the next answer there is. `[AuthLogin]
+Answer=hang` or `refuse` goes before `Auth`. A run that ends during a hold leaves only the `held` line. e2e.py refuses
+`[Late]` with `--det` or a virtual clock.
+
+The client's side is `_ts_late_login.scn` (a probe, real clock), its frames `livequeue.py --from 'late \w+: answer
+held' --to 'late \w+: answer sent'`.
+
 Scenarios: `late_login` (Auth, Avatars, Ticket, Master and Sector 8000) and `late_none`, its comparison run (the
 home world, no recordings). `late_sector` (Handoff and Sector 8000) is `live.ini` for a recorded conversation with a
 sector change: `--testserver late_sector/sp_gate`, compared with `live/sp_gate`.

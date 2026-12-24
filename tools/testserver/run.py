@@ -88,15 +88,16 @@ def scenario_path(s):
     return p
 
 
-def fault_sections(scenario):
+def fault_sections(scenario, names='keyfault|silent'):
     """The fault sections of a server scenario, lower case: 'keyfault' (the client gets something broken), 'silent' (it
-    gets nothing). NAME, a file or BASE/CONV; a name that is no scenario has none (the server's start reports it)."""
+    gets nothing); 'late' when asked for (names). NAME, a file or BASE/CONV; a name that is no scenario has none (the
+    server's start reports it)."""
     s = scenario if os.path.isfile(scenario) else scenario.split('/', 1)[0]
     p = s if os.path.isfile(s) else os.path.join(HERE, 'scenarios', s if s.lower().endswith('.ini') else s + '.ini')
     if not os.path.isfile(p):
         return set()
     with open(p, encoding='utf-8-sig', errors='replace') as f:
-        return {m.lower() for m in re.findall(r'^\s*\[\s*(keyfault|silent)\s*\]', f.read(), re.M | re.I)}
+        return {m.lower() for m in re.findall(rf'^\s*\[\s*({names})\s*\]', f.read(), re.M | re.I)}
 
 
 def is_fault_scenario(scenario):

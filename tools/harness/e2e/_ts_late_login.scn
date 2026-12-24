@@ -1,0 +1,26 @@
+name: late answers probe: login, character select and world entry, each answer held back
+# With --testserver late_login (every answer 8 s late) or late_none (the same world, nothing held). Real clock only, no
+# --det. The frames: livequeue.py RUN --from 'late \w+: answer held' --to 'late \w+: answer sent'.
+# Probe, not in any default set (a `_` name). Test server only.
+#   python tools/harness/e2e.py --binding native --exe EXE --testserver late_login --instance late run _ts_late_login
+timeout: 900
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+click 640,512 until antprox 'VERSION_RESPONSE' every 0.5 within 120
+wait-quiet proxy 0.5 within 20
+click gadget login.username
+text tester
+click gadget login.password
+text secret
+click gadget login.ok
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 200
+wait-quiet proxy 1.0 within 40
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+click gadget select.enter until antprox 'GLOBAL_TICKET_REQUEST' redo 1 every 1 within 60
+wait-event antprox 'received MASTER_JOIN\b' within 200
+wait-event antprox 'received LOGIN\b' within 100
+wait-event antprox 'received START_ACK\b' within 200
+expect-no CRASH
+alive 10 presenting
+shot world
