@@ -13,9 +13,11 @@ by e2e.py and clientrun.py before a client (ensure()), shared by every run and w
 - while a harness client runs, and GRACE s after the last one ended (up to LAST s while a ramp is still wrong), it puts
   the original back when it changed; at most once a second after a refusal or BURST writes in 10 s. A program that
   changes the ramp step by step (f.lux) is therefore undone during a run;
-- it writes nothing while any other client runs (the user's own game), nor to a display whose ramp cannot be read;
-  beside a harness client it goes on reading then, and logs when a ramp changed and it left it alone (once
-  until the original is back), or cannot be read (rampcheck.py);
+- it writes nothing while another client runs that may set a ramp of its own (the user's own game: retail, an older
+  EnB-Next), nor to a display whose ramp cannot be read; beside a harness client it goes on reading then, and logs
+  when a ramp changed and it left it alone (once until the original is back), or cannot be read (rampcheck.py);
+- an EnB-Next build whose exe and DLLs name no ramp function (rampcheck.names_in) sets none: beside it a changed ramp
+  is the harness client's, and is put back as if that game did not run;
 - it is no child of the run that started it, and it saves the originals while clients run: when it is killed all the
   same, the next guard puts them back;
 - it ends by itself IDLE s after the last client or ensure().
@@ -153,6 +155,20 @@ def is_ours(path, roots):
     p = os.path.normcase(os.path.realpath(path))
     return any(p.startswith(os.path.normcase(os.path.realpath(os.path.join(r, sub))) + os.sep)
                for r in roots if r for sub in ('inst', 'release'))
+
+
+def sets_no_ramp(path):
+    """An EnB-Next client that names no ramp function, nor does any DLL beside it. Retail never counts: a Direct3D
+    device's SetGammaRamp has no name in a program. In doubt False."""
+    import rampcheck                    # imports this file
+    try:
+        if os.path.basename(path).lower() != 'enb_transitional_client.exe':
+            return False
+        d = os.path.dirname(path)
+        dlls = [os.path.join(d, n) for n in os.listdir(d) if n.lower().endswith('.dll')]
+        return not any(rampcheck.names_in(f) for f in [path] + dlls)
+    except OSError:
+        return False
 
 
 def files(root=None):
@@ -318,10 +334,11 @@ class Displays:
 
 
 class Clients:
-    """look() -> (a harness client runs, another client runs)."""
+    """look() -> (a harness client runs, another client runs that may set a ramp)."""
 
     def __init__(self, say, want):
         self.say, self.want, self.known = say, want, {}     # known: pid -> ours, or None while its path cannot be read
+        self.no_ramp = set()            # the PIDs of other clients that set no ramp
         self.answer = False, False
         k = self.k = ctypes.WinDLL('kernel32')
         k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
@@ -361,6 +378,7 @@ class Clients:
             return self.answer
         for p in [p for p in self.known if p not in pids]:
             del self.known[p]
+            self.no_ramp.discard(p)
             self.say(f'client {p} ended')
         for p in pids:
             if self.known.get(p) is None:
@@ -369,7 +387,10 @@ class Clients:
                 if p not in self.known or new is not None:
                     self.say(f'client {p} {"a harness client" if new else "NOT a harness client"}: {path or "?"}')
                 self.known[p] = new
-        self.answer = any(self.known.values()), not all(self.known.values())
+                if new is False and sets_no_ramp(path):
+                    self.no_ramp.add(p)
+                    self.say(f'client {p} names no ramp function: ramps are put back beside it')
+        self.answer = any(self.known.values()), any(not ours and p not in self.no_ramp for p, ours in self.known.items())
         return self.answer
 
 
