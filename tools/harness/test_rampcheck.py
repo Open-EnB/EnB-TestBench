@@ -119,6 +119,29 @@ class Changes(unittest.TestCase):
         self.assertTrue(rampcheck.changes(log((1, left), (2, start(7))), 7, T0)['gap'])
         self.assertFalse(rampcheck.changes(log((1, left), (1.1, CHANGE), (2, start(7))), 7, T0)['gap'])
 
+    def test_beside_a_game_that_sets_no_ramp(self):
+        """The guard's own lines, judged: it writes as if that game did not run; the verdict still counts it."""
+        normal, bright = (1,) * 768, (2,) * 768
+        def verdict(*ramps):
+            rows, now = [], [1]
+            g = rampguard.Guard(lambda d, r: True, lambda s: rows.append((now[0], s)), lambda r: r == normal)
+            g.procs(0, {'D': normal, 'E': normal}, False, False)
+            rows += [(1, start(8, False)), (1, 'client 8 names no ramp function: ramps are put back beside it'), (1, start(7))]
+            g.procs(1, {'D': normal, 'E': normal}, True, False)
+            for now[0], r in enumerate(ramps, 2):
+                g.ramps(now[0], r)
+            got = rampcheck.changes(log(*rows), 7, T0)
+            return rampcheck.judge({'retail': False, 'binding': 'native', 'names': {}, 'guard': True, **got})[0]
+        whole = {'D': normal, 'E': normal}
+        self.assertIs(True, verdict(whole, whole))
+        self.assertIsNone(verdict(whole, {'D': bright, 'E': normal}, whole))    # the game's or the client's
+        self.assertIsNone(verdict(whole, {'D': normal}, whole))                 # E unread for a while
+
+    def test_unread_ends(self):
+        rows = [(1, start(8)), (2, 'D cannot be read'), (3, 'D is read again'), (4, start(7))]
+        self.assertFalse(rampcheck.changes(log(*rows), 7, T0)['gap'])
+        self.assertTrue(rampcheck.changes(log(*rows[:2], rows[3]), 7, T0)['gap'])
+
     def test_never_seen(self):
         self.assertFalse(rampcheck.changes(log((1, start(8)), (2, CHANGE)), 7, T0)['seen'])
 

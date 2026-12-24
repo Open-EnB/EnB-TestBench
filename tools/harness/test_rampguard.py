@@ -108,6 +108,20 @@ class Rules(unittest.TestCase):
         self.g.ramps(2, {})
         self.assertEqual([], self.wrote)
 
+    def test_an_unreadable_ramp_is_told_once_and_when_it_reads_again(self):
+        self.look(0, NORMAL)
+        self.look(1, NORMAL, own=True)
+        self.log.clear()
+        for t in (2, 2.1, 2.2):
+            self.g.ramps(t, {})
+        self.g.ramps(3, {'D': NORMAL})
+        self.g.ramps(4, {'D': NORMAL})
+        self.assertEqual(['D cannot be read', 'D is read again'], self.log)
+        self.g.ramps(5, {})
+        self.g.procs(6, {}, True, True)
+        self.g.procs(7, {}, True, False)                    # the other client ended: told anew
+        self.assertEqual('D cannot be read', self.log[-1])
+
     def test_a_burst_slows_down_and_the_last_ramp_is_still_put_back(self):
         self.look(0, NORMAL)
         self.look(1, NORMAL, own=True)
@@ -184,7 +198,7 @@ class BesideThePlayersGame(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.root = os.path.realpath(t.name)
         self.log, c = [], rampguard.Clients.__new__(rampguard.Clients)
-        c.say, c.want, c.known, c.no_ramp, c.answer = self.log.append, 'want', {}, set(), (False, False)
+        c.say, c.want, c.known, c.no_ramp, c.answer = self.log.append, 'want', {}, {}, (False, False)
         self.paths, self.c = {}, c
         c.pids, c.path = lambda: list(self.paths), lambda pid: self.paths[pid]
         p = mock.patch.object(rampguard, 'wanted_roots', lambda f: [os.path.join(self.root, 'data')])
@@ -225,6 +239,12 @@ class BesideThePlayersGame(unittest.TestCase):
         self.c.look()
         self.c.pids = lambda: list(self.paths)
         self.assertEqual((False, True), self.c.look())          # the PID is another program's now
+
+    def test_a_pid_that_passed_to_another_game_between_two_looks(self):
+        self.paths[1] = self.exe('game')
+        self.assertEqual((False, False), self.c.look())
+        self.paths[1] = self.exe('old', what=b'SetDeviceGammaRamp')
+        self.assertEqual((False, True), self.c.look())
 
 
 class Ensure(unittest.TestCase):

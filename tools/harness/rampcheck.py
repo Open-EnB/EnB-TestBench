@@ -12,7 +12,7 @@ e2e.py writes ramp.json into each session's folder at close (record()). A change
 client's. One beside other clients is theirs or this one's: it fails when the runs of ALL of them are given, else that
 run is NOT JUDGED. So is a change that may be left over from before, a run without a guard for every display, one whose
 client the guard did not know as a harness client, and a session without a ramp.json. Beside a client that is no harness
-client (the user's game, a unit test's) the guard only watches: a run is judged when no ramp changed or stood changed
+client (the user's game, a unit test's) the guard only watches, unless that is an EnB-Next build that sets no ramp: a run is judged when no ramp changed or stood changed
 then, and NOT JUDGED else. Another program that changes the ramp (f.lux) looks like the client: repeat without it.
 Retail, client-exact and the shim binding do write the ramp and are not judged.
 
@@ -30,7 +30,6 @@ if HERE not in sys.path:
 import rampguard  # noqa: E402
 
 FILE = 'ramp.json'
-NAMES = (b'SetDeviceGammaRamp', b'SetGammaRamp', b'SetGammaControl', b'D3DKMTSetGammaRamp')
 LATE = 0.5      # s: the guard lists the processes every 0.2 s: a new client's first change can precede its line, and a
 #                 change read before a client's end is logged after it
 UNKNOWN = '?'   # beside: the change may be nobody's of the listed clients
@@ -38,21 +37,15 @@ _LINE = re.compile(r'(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d\.\d+) (.*)')
 _CLIENT = re.compile(r'client (\d+) (a|NOT a) harness client: ')
 _ENDED = re.compile(r'client (\d+) ended$')
 _CHANGE = re.compile(r'(\S+) changed to .*: (?:put back (ok|REFUSED)|left alone beside another client)')
-_UNREAD = re.compile(r'(\S+) cannot be read beside another client$')
+_UNREAD = re.compile(r'(\S+) cannot be read(?: beside another client)?$')
+_AGAIN = re.compile(r'(\S+) is read again$')
 _ORIGINAL = re.compile(r'original (\S+) ')
 _LEFT = ('the other client ended', 'an earlier guard was killed')      # a ramp may be left over from here on
 
 
-def names_in(path):
-    """The ramp functions a program file names, as an import or to look one up."""
-    with open(path, 'rb') as h:
-        data = h.read()
-    return sorted(n.decode() for n in NAMES if n in data)
-
-
 def build_names(files):
     """{file name: its ramp functions}, only the files that name one."""
-    got = {os.path.basename(f): names_in(f) for f in files if os.path.isfile(f)}
+    got = {os.path.basename(f): rampguard.names_in(f) for f in files if os.path.isfile(f)}
     return {f: n for f, n in got.items() if n}
 
 
@@ -110,6 +103,8 @@ def changes(lines, pid, since, until=float('inf')):
         elif _UNREAD.match(text):
             changed.add(_UNREAD.match(text)[1])
             out['gap'] = out['gap'] or (out['seen'] and pid in running)
+        elif _AGAIN.match(text):
+            changed.discard(_AGAIN.match(text)[1])
         elif ch or o:
             who = running | {p for p, t0 in ended.items() if 0 <= t - t0 <= LATE}
             d = (ch or o)[1]

@@ -7,20 +7,22 @@ A windowed client writes its own gamma ramp to the real display (SetDeviceGammaR
 desktop too, and leaves it there when it is killed: the user's monitor turns brighter. One guard per machine, started
 by e2e.py and clientrun.py before a client (ensure()), shared by every run and worktree:
 
-- it keeps ONE original ramp per display, read only while no client of any kind runs. The first original must be the
-  plain curve: an earlier client may have left its own. A display with another curve is not guarded, and the run says
-  so. A display that reads plain again has the plain curve as its original from then on;
+- it keeps ONE original ramp per display, read only while no harness client runs, nor another that may set a ramp. The
+  first original must be the plain curve: an earlier client may have left its own. A display with another curve is not
+  guarded, and the run says so. A display that reads plain again has the plain curve as its original from then on;
 - while a harness client runs, and GRACE s after the last one ended (up to LAST s while a ramp is still wrong), it puts
   the original back when it changed; at most once a second after a refusal or BURST writes in 10 s. A program that
   changes the ramp step by step (f.lux) is therefore undone during a run;
 - it writes nothing while another client runs that may set a ramp of its own (the user's own game: retail, an older
   EnB-Next), nor to a display whose ramp cannot be read; beside a harness client it goes on reading then, and logs
   when a ramp changed and it left it alone (once until the original is back), or cannot be read (rampcheck.py);
-- an EnB-Next build whose exe and DLLs name no ramp function (rampcheck.names_in) sets none: beside it a changed ramp
-  is the harness client's, and is put back as if that game did not run;
+- an EnB-Next build whose exe and DLLs name no ramp function (names_in) is taken to set none: beside it a changed ramp
+  is the harness client's, and is put back as if that game did not run. (A build that dropped only SetDeviceGammaRamp
+  and kept the Direct3D device's SetGammaRamp, which has no name in a program, would be taken for one too.)
 - it is no child of the run that started it, and it saves the originals while clients run: when it is killed all the
   same, the next guard puts them back;
-- it ends by itself IDLE s after the last client or ensure().
+- it logs when a ramp cannot be read while a harness client runs, and when it can again (rampcheck.py);
+- it ends by itself IDLE s after the last client of those two kinds or ensure().
 
 A harness client is one whose exe lies in a run's client_data or ea_data (machine.py): inst\\NAME\\release or release.
 The guard opens no handle on a client but to read its exe's path, and changes nothing in it: no run's result depends on
@@ -43,6 +45,7 @@ import clientlock  # noqa: E402
 import machine  # noqa: E402
 
 NAMES = ('client.exe', 'enb_transitional_client.exe')
+RAMP_FUNCTIONS = (b'SetDeviceGammaRamp', b'SetGammaRamp', b'SetGammaControl', b'D3DKMTSetGammaRamp')
 MUTEX = 'Local\\EnbTestBenchRampGuard'
 GRACE = 3.0
 BURST = 40
@@ -81,11 +84,13 @@ class Guard:
         self.next = {}                  # display -> no write before
         self.told = {}                  # display -> the ramp a line already said is not taken
         self.seen = set()               # the displays a line already said were left alone, or unread, beside another client
+        self.unread = set()             # the displays a line said cannot be read; one for when they can again is due
 
     def procs(self, now, ramps, own, other):
+        self._again(ramps)
         if other != self.other:
             self.say(WATCHED if other else 'the other client ended')
-            self.seen = set()
+            self.seen, self.unread = set(), set()   # rampcheck.py starts anew at these lines too
         self.other = other
         for d, r in ramps.items():      # the plain curve is the original at any time
             if r != self.original.get(d) and self.plain(r):
@@ -119,6 +124,11 @@ class Guard:
         self.original[d] = r
         self.say(f'original {d} {show(r)}')
 
+    def _again(self, ramps):
+        for d in sorted(self.unread & set(ramps)):
+            self.unread.discard(d)
+            self.say(f'{d} is read again')
+
     def _watch(self, ramps):
         for d in {**self.original, **ramps}:
             r = ramps.get(d)
@@ -134,6 +144,11 @@ class Guard:
             return
         if self.other:
             return self._watch(ramps)
+        self._again(ramps)
+        for d in self.original:
+            if d not in ramps and d not in self.unread:
+                self.unread.add(d)
+                self.say(f'{d} cannot be read')
         for d, r in ramps.items():
             o = self.original.get(d)
             if o is None or r == o or self.plain(r) or now < self.next.get(d, now):
@@ -157,16 +172,22 @@ def is_ours(path, roots):
                for r in roots if r for sub in ('inst', 'release'))
 
 
+def names_in(path):
+    """The ramp functions a program file names, as an import or to look one up."""
+    with open(path, 'rb') as h:
+        data = h.read()
+    return sorted(n.decode() for n in RAMP_FUNCTIONS if n in data)
+
+
 def sets_no_ramp(path):
     """An EnB-Next client that names no ramp function, nor does any DLL beside it. Retail never counts: a Direct3D
     device's SetGammaRamp has no name in a program. In doubt False."""
-    import rampcheck                    # imports this file
     try:
         if os.path.basename(path).lower() != 'enb_transitional_client.exe':
             return False
         d = os.path.dirname(path)
         dlls = [os.path.join(d, n) for n in os.listdir(d) if n.lower().endswith('.dll')]
-        return not any(rampcheck.names_in(f) for f in [path] + dlls)
+        return not any(names_in(f) for f in [path] + dlls)
     except OSError:
         return False
 
@@ -338,7 +359,7 @@ class Clients:
 
     def __init__(self, say, want):
         self.say, self.want, self.known = say, want, {}     # known: pid -> ours, or None while its path cannot be read
-        self.no_ramp = set()            # the PIDs of other clients that set no ramp
+        self.no_ramp = {}               # pid -> path of the other clients that set no ramp
         self.answer = False, False
         k = self.k = ctypes.WinDLL('kernel32')
         k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
@@ -378,8 +399,10 @@ class Clients:
             return self.answer
         for p in [p for p in self.known if p not in pids]:
             del self.known[p]
-            self.no_ramp.discard(p)
+            self.no_ramp.pop(p, None)
             self.say(f'client {p} ended')
+        for p in [p for p, path in self.no_ramp.items() if self.path(p) != path]:
+            del self.known[p], self.no_ramp[p]     # the PID may be another program's now: looked at anew
         for p in pids:
             if self.known.get(p) is None:
                 path = self.path(p)
@@ -388,7 +411,7 @@ class Clients:
                     self.say(f'client {p} {"a harness client" if new else "NOT a harness client"}: {path or "?"}')
                 self.known[p] = new
                 if new is False and sets_no_ramp(path):
-                    self.no_ramp.add(p)
+                    self.no_ramp[p] = path
                     self.say(f'client {p} names no ramp function: ramps are put back beside it')
         self.answer = any(self.known.values()), any(not ours and p not in self.no_ramp for p, ours in self.known.items())
         return self.answer
