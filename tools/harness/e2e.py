@@ -1601,7 +1601,8 @@ class Session:
         if self.read_only:
             self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
         import rampguard
-        rampguard.ensure(self.note)     # the client writes its gamma ramp to the user's display: put back at once
+        self.ramp_since = time.time()
+        self.ramp_guard = rampguard.ensure(self.note)   # the client writes its gamma ramp to the user's display: put back at once
         if getattr(args, 'testserver', None):
             import importlib.util
             front_fn = front_starter(args, self.out)
@@ -2784,6 +2785,21 @@ class Session:
         except Exception as e:      # noqa: BLE001: advisory, never fails the session
             self.note(f'outfiles (C4): not recorded ({type(e).__name__}: {e})')
 
+    def _record_ramp(self):
+        """RUN\\ramp.json (rampcheck.py, test plan RD-06): the display's gamma ramp changed while this client ran, and the
+        functions for it that the build names. A failure is noted, never the run's."""
+        if not self.pid:
+            return
+        try:
+            import rampcheck
+            src = self.inst.src_exe
+            files = [src] + [os.path.join(os.path.dirname(src), d['file']) for d in self.inst.exe_dlls]
+            got = rampcheck.record(self.out, self.pid, self.binding, self.retail, files, self.ramp_guard,
+                                   self.ramp_since)
+            self.note(f'ramp (RD-06): {rampcheck.judge(got)[1]}')
+        except Exception as e:      # noqa: BLE001: a record beside the run, never fails the session
+            self.note(f'ramp (RD-06): not recorded ({type(e).__name__}: {e})')
+
     def close(self):
         if self.track:
             self.track.stop()
@@ -2862,6 +2878,7 @@ class Session:
         if os.path.exists(self.inst.log):
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
         self._record_outfiles()
+        self._record_ramp()
         if self.read_only:
             self._readonly_finish()
         for name in sorted(os.listdir(self.out)):
