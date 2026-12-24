@@ -233,6 +233,10 @@ class Schedule:
             return False
         return target <= self.frame() + 1
 
+    def append(self, lines):
+        """Queue lines outside the schedule (livequeue.py: a client on the real clock)."""
+        self._write(lines)
+
     def _write(self, lines):
         # one write (unbuffered): the proxy reads complete lines only
         self.queue_file.write(''.join(l + '\n' for l in lines).encode('ascii'))
