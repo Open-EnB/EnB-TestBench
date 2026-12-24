@@ -6,7 +6,7 @@ changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: M
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
 **Marks in this version:** *owner, 2026-12-23*: a decision the owner confirmed by accepting 1.9 (section 15, "The owner's
-decisions"; Qn is its number there); *pending*: evidence still to come (settled before the tag); *gap*: not known yet. "Proposed" keeps its meaning: agreed text, not built.
+decisions"; Qn is its number there); *gap*: not known yet. "Proposed" keeps its meaning: agreed text, not built.
 
 ## 0. What this is, and why
 
@@ -650,15 +650,22 @@ finds its log NOT COMPARABLE until then. Also to build, asked for by EnB-Next: t
 | O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. So too between two backends of one build. Two reviewed exceptions of the device comparison apply **only where a log is derived by the shim**: the texture-matrix columns the device never reads (`drawmask.py`) and the skin block's order (rule #37), the second not for the log-only proxy's logs (C-DRW-4). Between two native logs there is no exception (to build: `semdraw.py --exact` applies the first to every log today). |
 | O-DRW-2 | Withdrawn in 1.2; replaced by O-DRW-4. In 1.1: draws paired in order within a layer against retail, floats within reviewed reference data. |
 | O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form writes the bits beside its decimals (format 2, PR #18). |
-| O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching). Counts, order, states, layouts, materials and textures compare exactly, and so does how the two layers interleave (*proposed; to build:* #137's reader names it as an omission today). Float fields (matrices, texture matrices, fog and material floats) and the mesh hash are not compared (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. **1.9 removes 1.8's exception for depth-sorted draws**, with its `sort: depth` mark: no order is excepted any more (*pending: the rerun below*, before the tag). |
+| O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching). Counts, order, states, layouts, materials and textures compare exactly, and so does how the two layers interleave (*proposed; to build:* #137's reader names it as an omission today). Float fields (matrices, texture matrices, fog and material floats) and the mesh hash are not compared (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. **1.9 removes 1.8's exception for depth-sorted draws**, with its `sort: depth` mark. One order is excepted (*owner, 2026-12-23*): within one block of skin draws (rule #37), under that rule's own preconditions, the draws may come in another order when they are the same draws, each equal in every field this row compares. The verdict line says how many moved. The order of the blocks, and of every other draw, stays exact. Both logs must mark the block (`skin`, which only the full shim writes): a log without the mark, a native client's or the log-only proxy's, gets no exception. |
 | O-DRW-5 | **Verdicts (1.9; proposed).** `SAME` (exit 0): everything compared and equal. `DIFF` (1): something differs. `NOT COMPARABLE` (2): a log is missing, malformed or foreign, or holds no draw. `INCOMPLETE` (2): nothing differs, but a required field (`layout`; a texture's `w`, `h`, `form` or `hash`) was null. `PARTIAL` (3): nothing differs, and only expected omissions were not compared; the last line names each. **Between two native logs:** a `mesh.name` or a texture's `src` that is null on both sides counts as equal when that mesh's or texture's hash is present and equal on both sides, because the hash identifies the content and the name is a label (to build). Null against a value is a DIFF. A mesh hash null on both sides gives PARTIAL. **Against a log the shim derived** the expected omissions are `mesh.name`, `mesh.hash` and `src`, and against retail also the floats; such a comparison never reads SAME. The verdict line prints how many names were null on both sides (to build). Only SAME passes a gate, with the one exception below for a log a proxy derived. The log-only proxy's log (C-DRW-4) is such a log. PARTIAL against such a log (retail's, P3b's or the log-only proxy's) counts (Q1: *owner, 2026-12-23*), but only with exactly the omissions listed here for that log, shown as `PARTIAL` with their list, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts, except a shot whose only null fields are ones the proxy cannot read and whose draws the owner has accepted, listed by shot and draw (gate G5 (a); *owner, 2026-12-23*). No proxy computes a mesh hash yet, so a native one is checked only between native logs (to build: the hash in the log-only proxy). |
 
 **Evidence for removing the depth-sort exception.** The client turns the engine's sorter off
 (`WW3D::Enable_Sorting(false)`, `main_client.cpp`). In the default set, 18,252 draws of retail and
 `next-transitional-6de744a8`, paired by position, are the same draws in the same order. In the wide set, retail against
-EnB-Next's P3b build, 241 shot pairs taken at the same frame show none reordered. Another 99 pairs were taken at
-different frames, because the two runs had schedules of their own, and count for nothing. *Pending:* a rerun of those
-scenarios on one schedule. If it shows a reordered draw, the removal is withdrawn or the draw attributed (O-0.8).
+EnB-Next's P3b build, 241 shot pairs taken at the same frame show none reordered. The 19 scenarios whose other 99 pairs
+were taken at different frames ran again. 17 of them, with P3b on retail's input schedule where its own differed, give
+129 pairs at the same frame. In 7 of these, the five draws of one skin block come in another order (`sb_buysell` 2,
+`sb_jobs` 1, `sb_jobs_fixed` 3, `sb_vendor` 1); no other draw moved. That order is attributed (O-0.8): the engine puts
+skin meshes into a texture category by a checksum that hashes heap addresses, so retail itself draws them in one of two
+orders, with equal pixels ([determinism census](determinism-census.md), "The station's skin draws"). It is no depth
+sort: the draws are opaque and write depth. `sb_manufacture` and `sb_manufacture_make` ran with P3b's manufacturing
+fault fixed (`431bb0017`). `ts_account` and `ui_account` cannot run on retail's schedule, because P3b has no account
+pages. On schedules of their own (48 shots, evidence for order alone) no draw that both clients make moved, but for the
+code and registration pages, which P3b lacks.
 
 ### 13.4 Pixels (pixels) and audio (audio)
 
@@ -1316,8 +1323,9 @@ server); this document and the harness's readers do not need it.
     them yet.
   - **C-DRW-4, new**: the log-only proxy, with the key `D3D8LOG_DIR` (section 3). The only proxy beside `-HARNESS` whose
     result counts. To build. References: none changes.
-  - **O-DRW-4 refined in place**: the depth-sort exception removed (stricter; *pending*), the layers' interleaving compared. No client declares a semantic
-    log. References: none changes; the stored pairs compared so far meet it.
+  - **O-DRW-4 refined in place**: the depth-sort exception removed (stricter), the layers' interleaving compared, and the order within a
+    block of skin draws excepted (rule #37, which O-DRW-1 already has; owner, 2026-12-23). No client declares a semantic
+    log. References: none changes.
   - **The movie log** (C-MOV-1 to C-MOV-3, O-MOV-1 to O-MOV-5, new), in no profile. References: none holds a movie log.
   - **C-CAP-7, new ID** for 1.8's sentence on the camera channel. References: none changes.
   - **The end of a session's last scenario** (O-EVT-4, O-NET-5, new): the last frame both runs presented. References:
