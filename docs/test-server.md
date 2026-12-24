@@ -767,6 +767,10 @@ it, or to the desktop, when a client gets it all the same (the run still counts 
 - `click_agree` (a run without the audio proxy) moves the terms box off-screen and presses its button with
   WM_COMMAND / BN_CLICKED: BM_CLICK fails on a dialog that is not active.
 
+A windowed client also writes its own gamma ramp to the real display, off the screen too, and leaves it there when it
+is killed. `rampguard.py` puts the display's own ramp back within some milliseconds (one guard per machine, started
+before a client, with a `ramp guard:` line in e2e.log).
+
 `D3D8SHOT_DESKTOP=on` keeps the old placement. A separate desktop (`CreateDesktop`, STARTUPINFO `lpDesktop`) was not
 needed and not tried: off-screen windows present and capture normally (the back buffer is read before Present).
 

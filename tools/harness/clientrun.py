@@ -1169,6 +1169,8 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
     if messages:
         args = ['-ENABLE_MESSAGES'] + list(args)
         print(f'message port {message_port(env, out)}', flush=True)
+    import rampguard
+    rampguard.ensure()
     try:
         p = subprocess.Popen([EXE] + list(args), cwd=RELEASE, env=env)
         print(f'client pid {p.pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)
