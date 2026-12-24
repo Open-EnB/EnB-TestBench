@@ -1686,7 +1686,11 @@ argument bytes would export another name and fail that check.
 `unuse_audio_log` puts the real DLL back at the end. Without `MSS32LOG_FILE` the proxy logs nothing.
 When `D3D8SHOT_CLOCK=virtual` (or `virtual-fast`), `mss32log` also answers the client's sample, stream and
 3D-sample position, length and loop-count queries (and logged `pos_ms` / `pos`) from `detclock`'s virtual clock
-and each sound's length while still forwarding playback; otherwise those queries pass through unchanged.
+and each sound's length while still forwarding playback, and `AIL_background` with 0 (contract C-AUD-8; the call still
+reaches Miles, and `miles_background.txt` counts Miles' non-zero answers and, as `given=`, those the exe got). A count
+without `given=` comes from a proxy older than #144, which forwards: detrun's note then says `forwarded`, and
+`milesimports.py`'s PASS does not cover that run, because it reads the exe alone. Otherwise all of these pass through
+unchanged.
 
 **Schema** (one object a line, keys in this order): `i` (0 the header `log`, then 1, 2, ...), `t` (ms since the
 log opened, QueryPerformanceCounter), `tick` (GetTickCount, d3d8shot.log's clock), `f` (the D3D frame: d3d8shot's
@@ -1774,7 +1778,7 @@ readers take `audio.jsonl` (`audiolog.LOG_NAME`) and nothing globs `*.jsonl`. Th
 | --- | --- | --- |
 | `D3D8SHOT_CLOCK=virtual*`: position, length and loop-count answers (`AIL_sample_ms_position`, `AIL_sample_loop_count`, `AIL_stream_ms_position`, `AIL_stream_loop_count`, `AIL_3D_sample_offset` / `_length` / `_loop_count`), the model behind them (`Virt_*`, `Handles`), and the extra Miles queries that fill it (`Virt_Sample_Meta`, `Virt_3D_Meta`) | answers from the virtual clock | off, whatever `D3D8SHOT_CLOCK` says: Miles' answer and out-parameters come back untouched |
 | logged `pos_ms` / `len_ms` / `pos` / `len` on `stop`, `end`, `close`, `pause`, `resume` (`Pos_Read`) | the model's under the virtual clock, else read from Miles just before the call | read from Miles just before the call (the one place the proxy makes a call the client did not: a read-only position query on the client's thread, before the forwarded call, as in the default real-clock mode) |
-| `AIL_background` | forwarded unchanged; under the virtual clock its calls are counted in `MSS32BACKGROUND_FILE` (`Background_Count`) | forwarded unchanged, nothing counted, no file (the proxy never invents its answer: it does not in the default mode either) |
+| `AIL_background` | under the virtual clock 0 to the exe (contract C-AUD-8); Miles is still called, and its answers and what the exe was given are counted in `MSS32BACKGROUND_FILE` (`Background_Count`); on the real clock, and to a DLL other than the exe, Miles' own answer | Miles' own answer, nothing counted, no file |
 | real-time guard (`Miles_Realtime`, the naked thunks of `milesimports.py`) | writes the first call of each watched name to `MSS32GUARD_FILE` | nothing written (the thunks still jump to Miles with the caller's registers and flags) |
 | frame `f`, the report to the d3d8 proxy (`Frame_Look`, `Line_Start`, `Item_Unlogged`: `D3d8shot_Frame`, `D3d8shot_Audio_Item`) | looked up in `d3d8.dll` | never looked up: no `f` on any line, header `frames` 0, no item reported |
 | early window and dialog hooks (`Early_Dialogs`, `D3D8SHOT_DESKTOP=off`: the exe's `DialogBoxParamA` / `MessageBoxA` answered IDOK, windows shown without activation and moved off-screen, `SetFocus` given back) | patches the exe's imports | not installed |
