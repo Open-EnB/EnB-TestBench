@@ -373,6 +373,18 @@ connection; the faults were still met) and `_ts_silent_master` failed at the log
 in the client's queue, EnB-Next 7ac27f578 and b818d9c28 reach it: one run each, 2026-12-24, FAIL as retail does, and they presented no
 frame from the first unanswered datagram to the run's end, 90 s later (`livequeue.py`; not measured for retail).
 
+**EnB-Next's own deadline** (its client only; retail has none). From c33b2748a on it goes on presenting while it waits, gives up
+after 90 s without a sign of life from the server, goes back to the login screen with a message, and connects anew after the
+OK; Esc gives up at once, with no message, and connects anew by itself. Three probes assert this (real clock, hidden or not):
+
+| Scenario | Server | Asserts |
+|---|---|---|
+| `_ts_silent_master_next` | `silent_master` | presents for 105 s after the first unanswered datagram; the message's OK is there; connection #2 only after the OK |
+| `_ts_silent_sector_next` | `drop_sector_silent` | the same after the sector server goes silent |
+| `_ts_silent_master_esc_next` | `silent_master` | Esc after 10 s: connection #2 within 10 s, no message to answer |
+
+`_ts_silent_master` asks for an end within 90 s and is not changed by these. c33b2748a passes all three (2026-12-24).
+
 ### A late server (`[Late]`)
 
 For a client that must keep drawing however late the server answers. The named answer waits; the server's loop does
@@ -409,7 +421,8 @@ held' --to 'late \w+: answer sent'`.
 
 Scenarios: `late_login` (Auth, Avatars, Ticket, Master and Sector 8000) and `late_none`, its comparison run (the
 home world, no recordings). `late_sector` (Handoff and Sector 8000) is `live.ini` for a recorded conversation with a
-sector change: `--testserver late_sector/sp_gate`, compared with `live/sp_gate`.
+sector change: `--testserver late_sector/sp_gate`, compared with `live/sp_gate`. `late_sector_80` is `late_none` with
+Sector 80000, just inside EnB-Next's 90 s (above): its client enters the world, no message.
 
 ## 5. The world: a recorded sector entry
 

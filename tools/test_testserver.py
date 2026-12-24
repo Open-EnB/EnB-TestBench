@@ -421,11 +421,12 @@ class LateScenarioTest(unittest.TestCase):
         return '\n'.join(lines).split('\n[Late]\n')
 
     def test_late_scenarios(self):
-        for late, base, points in (('late_login', 'late_none', ('Auth', 'Avatars', 'Ticket', 'Master', 'Sector')),
-                                   ('late_sector', 'live', ('Handoff', 'Sector'))):
+        for late, base, points, ms in (('late_login', 'late_none', ('Auth', 'Avatars', 'Ticket', 'Master', 'Sector'), 8000),
+                                       ('late_sector', 'live', ('Handoff', 'Sector'), 8000),
+                                       ('late_sector_80', 'late_none', ('Sector',), 80000)):
             body, held = self.text(late)
             self.assertEqual([body], self.text(base))
-            self.assertEqual(held.split('\n'), [f'{p}=8000' for p in points])
+            self.assertEqual(held.split('\n'), [f'{p}={ms}' for p in points])
 
 
 class DropScenarioTest(unittest.TestCase):

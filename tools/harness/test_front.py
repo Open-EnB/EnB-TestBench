@@ -326,7 +326,7 @@ class E2eServerTest(unittest.TestCase):
             self.assertIn('scenarios', err.getvalue(), argv)
 
     def test_a_late_server_is_refused_on_the_virtual_clock(self):
-        for server in ('late_login', 'late_none', 'late_sector/sp_gate'):
+        for server in ('late_login', 'late_none', 'late_sector/sp_gate', 'late_sector_80'):
             for det in (False, True):
                 why = self.e2e.settle_server(self.args(names=['_ts_late_login'], testserver=server, det=det))
                 self.assertEqual(bool(why and 'waits in real time' in why), det and server != 'late_none', (server, why))
@@ -335,7 +335,7 @@ class E2eServerTest(unittest.TestCase):
         import glob
         paths = glob.glob(os.path.join(self.e2e.SCN, '_ts_keyfault_*.scn')) \
             + glob.glob(os.path.join(self.e2e.SCN, '_ts_silent_*.scn'))
-        self.assertEqual(len(paths), 13)
+        self.assertEqual(len(paths), 16)
         for p in paths:
             name = os.path.basename(p)[:-4]
             sc = self.e2e.load(name)
