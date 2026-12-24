@@ -141,8 +141,24 @@ class RunCheck(unittest.TestCase):
     def test_a_sound_run(self):
         self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
         self.assertEqual(self.job['native']['declared'], NO_DRAW)
-        self.assertIsNone(self.job['health']['device_lost'])                # no native client logs it: not a 0
+        self.assertIsNone(self.job['health']['device_lost'])                # this build does not log it: not a 0
         self.assertEqual(self.job['health']['gate_lost_server'], 0)
+
+    def test_lost_devices_are_a_count_when_the_client_logs_them(self):
+        for near in ('device created', 'device loss: logged elsewhere', 'no device loss logged'):
+            self.write('d3d8shot.log', f'  410681900 {near}\n')
+            self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
+            self.assertIsNone(self.job['health']['device_lost'], near)      # not the line: not measured
+        said = '  410681890 start\n  410681900 device loss: logged\n'
+        self.write('d3d8shot.log', said)
+        self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
+        self.assertEqual(self.job['health']['device_lost'], 0)
+        for call in ('Present', 'TestCooperativeLevel', 'Reset'):
+            lost = f'  410681968 frame 7: {call} failed 88760869 (device lost 1): not waited out\n'
+            back = '  410682968 frame 8: lost device 1 back after 1000 ms\n'
+            for text in (said + lost + back, lost + back):                  # refused with or without the first line
+                self.write('d3d8shot.log', text)
+                self.assertIn('device_lost 1', self.why())
 
     def test_the_servers_side_counts(self):
         self.write('testserver.log', 'gate: 3 bytes, the rest counted lost\n')

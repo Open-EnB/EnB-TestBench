@@ -968,7 +968,19 @@ def declared_profiles(run_dir):
 NATIVE_STATE_RANGE = '1-1000000'        # ENB_STATE_LOG of a native capture: without it only the shots' frames get a line
 # what run_health reads, or that the clock ran; a sound run leaves none of them empty
 NATIVE_EVIDENCE = ('d3d8shot.log', 'detnet.log', 'detclock_frames.txt', 'testserver.log')
-NATIVE_UNMEASURED = ('device_lost',)     # run_health counts no native client logs: null in the manifest, never 0
+DEVICE_LOSS_LOGGED = ' device loss: logged'     # d3d8shot.log of a native client that logs each lost device
+
+
+def native_unmeasured(session):
+    """The run_health counts a native client's logs cannot give: null in the manifest, never 0. `device_lost`, unless
+    d3d8shot.log says that this build logs its losses (a loss it did log is counted either way, and refused)."""
+    try:
+        with open(os.path.join(session, 'd3d8shot.log'), encoding='utf-8', errors='replace') as f:
+            if any(line.rstrip().endswith(DEVICE_LOSS_LOGGED) for line in f):
+                return ()
+    except OSError:
+        pass
+    return ('device_lost',)
 
 
 def native_clock(session):
@@ -1095,7 +1107,7 @@ def det_run_check(job):
         if why:
             return None, why
         job['native'] = layers
-        job['health'] = dict(health, **dict.fromkeys(NATIVE_UNMEASURED))
+        job['health'] = dict(health, **dict.fromkeys(native_unmeasured(outs[0])))
     job['drawlogs'] = bool(formats)
     return outs[0], None
 
