@@ -35,6 +35,7 @@ from ctypes import wintypes
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import clientlock  # noqa: E402
 import machine  # noqa: E402
 
 NAMES = ('client.exe', 'enb_transitional_client.exe')
@@ -46,6 +47,7 @@ LAST = 30.0
 IDLE = 60.0
 FRESH = 3.0             # a beat this young is a running guard's
 START = 8.0             # ensure() waits this long for a new guard's first beat
+SAVED = 86400.0         # a killed guard's originals are used this long
 ROOT = os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'EnbTestBench')
 
 
@@ -168,7 +170,8 @@ def beat(root=None):
             return None
     except OSError:
         return None
-    return read_json(f)
+    b = read_json(f)
+    return b if b and clientlock.pid_alive(b['pid']) else None
 
 
 def want(root, roots):
@@ -184,7 +187,7 @@ def wanted_roots(path):
     try:
         with open(path, encoding='utf-8') as h:
             return [x for x in h.read().splitlines() if x]
-    except OSError:
+    except (OSError, ValueError):
         return []
 
 
@@ -389,14 +392,16 @@ def wanted(path):
 
 
 def boot_time():
-    return time.time() - ctypes.WinDLL('kernel32').GetTickCount64() / 1000
+    ticks = ctypes.WinDLL('kernel32').GetTickCount64
+    ticks.restype = ctypes.c_uint64         # else negative from the 25th day on
+    return time.time() - ticks() / 1000
 
 
 def left_behind(path, since):
     """The originals of a guard that was killed while clients ran, {display: ramp}; none from before `since`, the
-    system's start (which resets the ramps)."""
+    system's start (which resets the ramps), nor older than SAVED (the user may have set another curve)."""
     try:
-        if os.path.getmtime(path) < since:
+        if os.path.getmtime(path) < max(since, time.time() - SAVED):
             return {}
     except OSError:
         return {}
@@ -433,14 +438,14 @@ def watch(f, say, displays, clients):
             if guard.active and guard.original != on_disk:
                 if write_json(f['saved'], guard.original):
                     on_disk = dict(guard.original)
-            elif not guard.active and on_disk is not None:
-                try:
+            elif not guard.active and on_disk is not None and all(r.get(d) == o for d, o in guard.original.items()):
+                try:                        # all put back; else the file stays for the next guard
                     os.remove(f['saved'])
+                    on_disk = None
                 except FileNotFoundError:
-                    pass
+                    on_disk = None
                 except OSError:
-                    continue
-                on_disk = None
+                    pass                    # a reader has it open: at the next look
             if now >= next_beat:
                 next_beat = now + 0.5
                 write_json(f['beat'], {'pid': os.getpid(), 'displays': len(r),
@@ -448,10 +453,8 @@ def watch(f, say, displays, clients):
             if now - busy > IDLE and not wanted(f['want']):
                 try:
                     os.remove(f['beat'])
-                except FileNotFoundError:
-                    pass
                 except OSError:
-                    continue
+                    pass                    # gone, or open in a reader: its pid is dead soon
                 if not wanted(f['want']):   # an ensure() that marks it from here on finds no beat: a new guard
                     return
         time.sleep(0.004 if guard.active else 0.05)

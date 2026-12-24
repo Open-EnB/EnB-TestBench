@@ -163,7 +163,7 @@ class Ensure(unittest.TestCase):
     def beat(self, displays=1, guarded=1, age=0):
         f = rampguard.files(self.root)['beat']
         with open(f, 'w', encoding='utf-8') as h:
-            json.dump({'pid': 7, 'displays': displays, 'guarded': guarded}, h)
+            json.dump({'pid': os.getpid(), 'displays': displays, 'guarded': guarded}, h)
         os.utime(f, (time.time() - age,) * 2)
 
     def ensure(self, spawn):
@@ -174,13 +174,18 @@ class Ensure(unittest.TestCase):
     def test_a_running_guard_is_used(self):
         self.beat()
         spawn = mock.Mock()
-        self.assertEqual(7, self.ensure(spawn)['pid'])
+        self.assertEqual(os.getpid(), self.ensure(spawn)['pid'])
         spawn.assert_not_called()
         self.assertTrue(rampguard.wanted(rampguard.files(self.root)['want']))
 
     def test_an_old_beat_starts_one(self):
         self.beat(age=60)
-        self.assertEqual(7, self.ensure(mock.Mock(side_effect=lambda root: self.beat() or True))['pid'])
+        self.assertEqual(os.getpid(), self.ensure(mock.Mock(side_effect=lambda root: self.beat() or True))['pid'])
+
+    def test_a_dead_guards_beat_is_not_one(self):
+        self.beat()
+        with mock.patch('clientlock.pid_alive', return_value=False):
+            self.assertIsNone(rampguard.beat(self.root))
 
     def test_none_comes_and_the_run_is_told(self):
         for spawn in (mock.Mock(), mock.Mock(side_effect=OSError('no'))):
@@ -273,10 +278,41 @@ class Watch(unittest.TestCase):
             self.run_guard().join(10)
         self.assertEqual((self.PLAIN, False), (self.now, os.path.exists(self.f['saved'])), self.log)
 
+    def test_a_ramp_not_put_back_stays_saved(self):
+        self.put = lambda d, r: False
+        with mock.patch.object(rampguard, 'IDLE', .5), mock.patch.object(rampguard, 'LAST', .3):
+            t = self.run_guard()
+            self.until(lambda: rampguard.read_json(self.f['beat']))
+            self.clients = (True, False)
+            self.until(lambda: os.path.exists(self.f['saved']))
+            self.now = BRIGHT
+            self.clients = (False, False)
+            t.join(10)
+        self.assertFalse(t.is_alive(), self.log)
+        self.assertEqual({'D': self.PLAIN}, rampguard.left_behind(self.f['saved'], 0))
+
+    def test_files_that_cannot_be_removed_do_not_keep_the_guard(self):
+        rampguard.write_json(self.f['saved'], {'D': self.PLAIN})
+        with mock.patch.object(rampguard, 'IDLE', .5), mock.patch.object(rampguard, 'GRACE', .3), \
+                mock.patch.object(rampguard.os, 'remove', side_effect=PermissionError):
+            t = self.run_guard()
+            t.join(10)
+            self.assertFalse(t.is_alive(), self.log)
+
+    def test_the_system_start_after_a_month(self):
+        month = 30 * 86400 * 1000
+
+        def ticks():
+            return month if getattr(ticks, 'restype', None) is rampguard.ctypes.c_uint64 else month - 2 ** 32
+        with mock.patch.object(rampguard.ctypes, 'WinDLL', return_value=mock.Mock(GetTickCount64=ticks)):
+            self.assertAlmostEqual(time.time() - month / 1000, rampguard.boot_time(), delta=5)
+
     def test_originals_from_before_the_system_start_are_not_used(self):
         rampguard.write_json(self.f['saved'], {'D': self.PLAIN})
         self.assertEqual({'D': self.PLAIN}, rampguard.left_behind(self.f['saved'], time.time() - 60))
         self.assertEqual({}, rampguard.left_behind(self.f['saved'], time.time() + 60))
+        os.utime(self.f['saved'], (time.time() - rampguard.SAVED - 60,) * 2)
+        self.assertEqual({}, rampguard.left_behind(self.f['saved'], 0))
 
 
 if __name__ == '__main__':
