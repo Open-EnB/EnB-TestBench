@@ -1247,6 +1247,7 @@ with them; no tool reads it unless `--store` or `ENB_BASELINES` names it.
 python tools/harness/baseline.py capture --set default --alone _det_idle _det_login _det_input ts_charselect ts_charcreate ts_account --parallel 10
 python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--retries 1] [--instance bl] [--allow-dirty]
 python tools/harness/baseline.py capture --exe PATH NAME... | --set SET      # another build, in ours-mode
+python tools/harness/baseline.py capture --exe PATH --binding native --undeclared draw --set SET      # a native client
 python tools/harness/baseline.py verify [NAME...]            # every stored file against its SHA-256; exact.json
 python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E]    # a run against the store
 python tools/harness/baseline.py verify --exact --run RUN --set SET --client C --split-at GLOBAL_CONNECT   # the network layer split, network.ini / auth.ini loads listed (below)
@@ -1277,21 +1278,30 @@ stored retail run's own client is taken from its manifest); a stored build is co
 (`--client next-transitional-<8 hex>`). Declared deviations (`deviations.py`) apply between a stored build of ours
 and retail or client-exact as between two runs, never between a build and itself.
 
+**`capture --exe PATH --binding native`** stores a client that runs without the proxies (`-HARNESS`). Its layers are the
+ones its `contract.json` declares (contract C-DCL-1), and an undeclared layer is never compared, so a run is usable only
+when it declares every layer (`baseline.STORED_LAYERS`) but those named with `--undeclared`, a named one is really left
+out, and a declared state or audio log is there. (EnB-Next's client declares `audio` only with `ENB_DECLARE_AUDIO=1` in
+the environment; without it the run is refused, not stored with a layer less.) A declared state log is stored as
+`state.jsonl.gz` (29 MB become 0.5 MB) and compared like the raw one. No det switches are derived: the client has its own
+clock.
+
 A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `<kind>-<8 hex of the
 exe's SHA-256>`, kind `retail`, `client-exact`, `next-transitional` or `next-portable`; `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
 d3d8shot_stamps.log (each proxy line with its frame), detclock.json, detclock.log, detclock_frames.txt, detnet.log,
-camera.txt, messages.log, contract.json (a client that writes one), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
+camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
 `manifest.json`:
 
 | Key | What |
 |---|---|
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
+| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json` |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
 | `contract` | `version` (1.1), `tag` (`contract-v1.1`), `tag_commit`, `document_matches_tag` |
 | `testbench` | the harness commit and dirty flag |
-| `builds` | `d3d8`, `mss32log`, `testserver`: the binary's and its sources' SHA-256 (the test server's also the EnB-Next commit) |
+| `builds` | `d3d8`, `mss32log`, `testserver`: the binary's and its sources' SHA-256 (the test server's also the EnB-Next commit); a native run: `testserver` alone, it loads no proxy |
 | `proxy` | `d3d8_sha256`, `mss32log_sha256`, `testserver_sha256` |
 | `server` | `mode` testserver, the server `scenario` and its file's SHA-256, the recordings set's hash |
 | `det` | the switches line, the fixed `frames`, `drawlog_format`, the run's `health` counts (all 0), `parallel` |
