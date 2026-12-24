@@ -1,7 +1,8 @@
 name: silent sector, EnB-Next: 90 s, then back to the login with a message
 # EnB-Next's client only (its deadline of 90 s without a sign of life; retail has none here: _ts_silent_master). Real clock.
-# PASS: pictures all through the wait, then the message box, its OK and a new global connection. The OK click waits for a
-# connection #2 logged after it: a client that connects again before the OK fails there.
+# PASS: pictures all through the wait, then the message box, its OK and a new global connection. The `move` sets the mark, so
+# the wait-event takes only a give-up logged after 80 s (it closes the sector connection: not before 80 s).
+# The OK click waits for a connection #2 logged after it: a client that connects again before the OK fails there.
 timeout: 420
 fault-probe: silent
 include _login_ts
@@ -10,7 +11,9 @@ wait-quiet proxy 1.0 within 20
 click gadget select.enter until antprox 'drop: silent from now on' redo 1 every 1 within 60
 alive 80 presenting
 shot waiting
+move 5,5
 alive 25 presenting
+wait-event antprox 'master#1 -- closed' within 5
 gadgets 8
 shot message
 click gadget @DialogBoxInterface/TSI20A until antprox 'global#2 -- connected' every 1 within 20
