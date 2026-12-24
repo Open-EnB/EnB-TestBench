@@ -953,6 +953,9 @@ def det_run_check(job):
     man = read_json(job['manifest'])
     if man.get('front'):
         return None, 'an e2e --front run (antprox in front of the test server) is an experiment: never stored'
+    if man.get('audio_observer'):
+        return None, ('an e2e --audio-observer run (the passive audio proxy beside a native client) is an experiment: '
+                      'never stored')
     rows = man['scenarios']
     bad = [r for r in rows if r['verdict'] != 'PASS'
            or not os.path.exists(os.path.join(r['out'] or '', f'result-{r["name"]}.json'))]
@@ -3549,6 +3552,7 @@ def verify_run(args):
         return 3
     results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), indexed_shots(dirs)
     front_notice(results, 'baseline verify --run: ')
+    observer_notice(results, 'baseline verify --run: ')
     for d in dirs:                      # a stored run's packets.json is the same reading, kept
         if os.path.isfile(os.path.join(d, 'packets.json')):
             packets.update(read_json(os.path.join(d, 'packets.json')))
@@ -4124,7 +4128,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     never a plain SAME. SIDES names the two runs in that note (verify --exact: the run and the reference).
     When either run carries contract.json (C-DCL-4), undeclared layers are reported NOT DECLARED (never SAME, never
     NOTHING COMPARED, never a false DIFF); declared layers with no files on disk are reported NOTHING COMPARED
-    (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5).
+    (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5). With no
+    contract.json on either side, two state.jsonl are compared the same way; without both the summary says
+    'state: NOT COMPARED (...)': the layer is never left out silently.
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     for side, run in (('first', a), ('second', b)):
@@ -4273,21 +4279,23 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 diffs.append(f'audio values: {vdiff}')
             elif not vdiff:
                 values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
-    if has_contract:
-        if dec_state:
-            sa, sb = a.get('state_log'), b.get('state_log')
-            if sa and sb:
-                sv, sdetail = compare_state_logs(sa, sb, a.get('e2e_log'), b.get('e2e_log'))
-                if sv == 'SAME':
-                    notes.append(f'state: SAME ({sdetail})')
-                else:
-                    diffs.append(f'state: {sv} ({sdetail})')
-            elif sa or sb:
-                diffs.append('state: missing in ' + ('first run' if not sa else 'second run'))
+    if dec_state or not has_contract:
+        sa, sb = a.get('state_log'), b.get('state_log')
+        if sa and sb:
+            sv, sdetail = compare_state_logs(sa, sb, a.get('e2e_log'), b.get('e2e_log'))
+            if sv == 'SAME':
+                notes.append(f'state: SAME ({sdetail})')
             else:
-                diffs.append('state: NOTHING COMPARED')
+                diffs.append(f'state: {sv} ({sdetail})')
+        elif not has_contract:
+            where = 'either run' if not (sa or sb) else 'first run' if not sa else 'second run'
+            notes.append(f'state: NOT COMPARED (no state.jsonl in {where})')
+        elif sa or sb:
+            diffs.append('state: missing in ' + ('first run' if not sa else 'second run'))
         else:
-            notes.append('state: NOT DECLARED')
+            diffs.append('state: NOTHING COMPARED')
+    else:
+        notes.append('state: NOT DECLARED')
     if a['db'] or b['db']:
         d_ok, d_text = db_dump_verdict(a['db'], [b['db']])
         if d_ok is False:
@@ -4433,6 +4441,24 @@ def front_notice(results, who='', out=print):
     if rec:
         import front
         out(f'{who}{front.label(rec)} (an experiment: not a gate result)')
+    return rec
+
+
+def run_observer(results):
+    """The `audio_observer` record (audiolog.observer_record) of a run whose results carry one (e2e --audio-observer: the
+    passive audio proxy beside a native client, an experiment), else None."""
+    for r in (results or {}).values():
+        if isinstance(r, dict) and r.get('audio_observer'):
+            return r['audio_observer']
+    return None
+
+
+def observer_notice(results, who='', out=print):
+    """Prints `AUDIO-OBSERVER: ...` for a run with the audio_observer record; the record, or None."""
+    rec = run_observer(results)
+    if rec:
+        import audiolog
+        out(f'{who}{audiolog.observer_label(rec)} (an experiment: not a gate result)')
     return rec
 
 
@@ -4612,6 +4638,7 @@ def verify_exact_run(args):
         return _res_refused(2, args.run, 'unsupported-contract')
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     front_rec = front_notice(results, 'baseline verify --exact --run: ')
+    observer_rec = observer_notice(results, 'baseline verify --exact --run: ')
     run_dlls = run_dlls_of(dirs, man)
     if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
@@ -4799,8 +4826,10 @@ def verify_exact_run(args):
                            ([f'missed={missed}'] if missed else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
-                           + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else []),
-                           experiment=bool(front_rec)), flush=True)
+                           + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
+                           + ([f'audio-observer={(observer_rec.get("proxy_sha256") or "unknown")[:8]}']
+                              if observer_rec else []),
+                           experiment=bool(front_rec or observer_rec)), flush=True)
     return rc
 
 
@@ -4817,6 +4846,7 @@ def compare_runs_cmd(args):
         return 2
     for side, run in (('first run: ', la), ('second run: ', lb)):
         front_notice(run['results'], f'baseline compare-runs: {side}')
+        observer_notice(run['results'], f'baseline compare-runs: {side}')
     if not la['results']:
         print(f'baseline: no result-*.json in {a_arg}')
         return 1

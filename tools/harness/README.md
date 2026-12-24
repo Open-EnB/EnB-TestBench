@@ -25,7 +25,8 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `gadgetkeys.py` | the `@KEY`s of `e2e/gadgets.txt` from runs with `ENB_E2E_GADGETS=check`: per entry the keys its clicks found, a verdict (`key`, `same`, `differs`, `several`, `generic`, `none`) and the entries whose point lies outside the found gadget's box; `--apply` writes the single-key ones (section below, "The UI layout query") | run folders |
 | `dumpquads.py` | lists the WW3D point-group quads (FVF 0x252, camera space) of draw dumps: each quad's half size and colour, the draws with a quad of `--min` (1e6) or more, a count per folder (`dumpquads.py DIR... [--all]`). 2026-12-14: `_play3`'s tinted p120 shots are one 3-particle emitter's quad of size 1e21-1e29 drawn over the screen, retail included (`_play3_dump.scn` reproduces it with `D3D8SHOT_DUMP=0`) | a dump (`shot dump_*`) |
 | `texname.py` | names a drawn texture: the .dds (loose or in a MIX1 mix) whose mip level has the content hash a draw trace or draw log gives, a DXT1 file also as the client's DXT2 (`texname.py HASH... --trace RUN`; "Naming a drawn texture" below) | the client's Data |
-| `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
+| `mss32log.c`, `audiolog.py`, `tools/test_audiolog.py`, `test_audio_observer.py` | the audio event log (test-plan C2): a logging MSS32.DLL proxy, its build and its log's reader (below, "Audio log") | a pool VM for the build; an instance (`e2e.py --audio`) |
+| `milesimports.py`, `test_milesimports.py` | gate G5(c), contract C-AUD-6: `check EXE...` reads each exe's import and delay-load tables and fails (exit 1, the names listed) when it imports a real-time Miles getter or callback registration (the explicit list `REALTIME`: status queries, `AIL_register_*`, the positions, counts and clocks the proxy does not answer from the virtual clock), imports from mss32 by ordinal, or holds such a name as a string (a `GetProcAddress` by name). `AIL_set_file_callbacks` and the virtual-clock getters are reported, not failed. Every other forwarded export is in `NOT_WATCHED` with its reason (a test fails on one in no list). `AIL_background` is undecided (`UNDECIDED`): it reads a real-time value and retail imports it, so an exe that imports it is `NOT-COMPARABLE` and the guard does not record it. It is being measured: the proxy forwards it and counts, under the virtual clock, the exe's calls, non-zero answers and the first ten of their frames in the session's `miles_background.txt`; detrun prints them per run and, when any answer was non-zero, a `background=LABEL:N/CALLS` note on the RES line, never a verdict. An exe that imports no mss32, or whose PE image is cut short, has data directories outside the optional header or a bound import without an original thunk, is `NOT-COMPARABLE` (exit 2), never a pass. One `RES` line. The same list is the audio proxy's run-time guard: a call of a listed export from the main exe (by import or `GetProcAddress`) is written to the session's `miles_realtime.log`, every result of the session fails, and detrun's health names `miles_realtime`; a run that makes none writes nothing. A proxy built before the guard records none | the exe |
 | `machine.py`, `machine.example.json` | the per-machine config: every path outside the tree (below, "Machine config and the baseline store") | nothing |
 | `baseline.py`, `tools/test_baseline.py` | the baseline store `Open-EnB/baselines-det`: capture runs under `--det` with manifests (retail, or with `--exe` another build), verify them (no game needed), compare a run (below) | the store's checkout; capture: retail or `--exe`'s build, the builds below |
 | `builds.py`, `test_builds.py`, `test_builds_held.py` | the d3d8 proxy's, mss32log's and the test server's SHA-256 and whether each is current with its sources (issue #21); a stale build is listed with the held folder that has its exact binary. `hold NAME [KEYS]` holds the named builds, stale or not (builds.json: sha256, the sources_sha256 and EnB-Next it was really built from - null when unknown, never the tree's for a stale build - and sources_current); `install-held DIR [KEYS] [--reference REF]` refuses a build of other sources (or held stale) unless the install is for the reference REF and the stale builds taken are, key for key, those of one run of REF (sha256 alone; it installs as reference-exact, never current). A stored reference records each build's full sha256 in its runs' manifest.json (`builds`): `detrun.py --reference REF` accepts a stale-sources build when the stale builds taken are, key for key among themselves, those of one run's manifest of REF (current builds are judged by their sources), and reports it `reference-exact` naming the run; captures and runs not compared against a reference need current sources | the builds, the store (read) |
@@ -40,6 +41,7 @@ Each script has its usage in its docstring; `python tools/harness/X.py --help` w
 | `pldcheck.py`, `test_pldcheck.py` | the land's horizon tables as the client writes them (.pld, Save_PLD 0x46ECF0; test-plan SP-12, B-29): `run` deletes an instance's .pld files and runs `sp_land_pld` / `sp_land_pld_all` live, `compare` retail run to run, then ours, table by table outside retail's spread (`--table normal_index_1E4`: B-29's verdict) (below, "The land's horizon tables") | the local Net-7 server, the live lock |
 | `antprox_frames_patch.py` | **retired 2026-12-14 (D322)**: antprox-rs RS25 places every build's inputs from the wire and RS27's `/DUMP:` logs payloads, so the patch's three switches have no use; kept as the record of B-31's runs. It was a diagnostic antprox-rs for live runs (SP-13, B-31; local build only, never committed to AntaresProxy-Rust): patches a clone at the store's antprox-rs commit. `ANTPROX_DUMP_OPCODES=0012,003e,...` appends each listed opcode's payload hex to the verbose send and receive lines; `ANTPROX_NO_CLIENT_FRAMES=1` places retail's inputs by the wire's estimate as for an unknown build; `ANTPROX_OURS_FRAMES=1` reads our one client build's frame tick and MovementID (RS21) at the addresses `--map` gives, so its inputs are placed as retail's (good for that client.exe only). The docstring says how to build and run it | a clone of AntaresProxy-Rust, cargo, our `client.map` |
 | `run_reference.py`, `d3d8shot.c`, `d3d8shot_ui.c`, `drawdump.py`, `dumpcmp.py`, `symbolize.py`, `bmp2png.py` | the d3d8 proxy (`run_reference.py build`: VC6 through the EnB tree's tools/vc6), an original D3D8 program run through it, its draw dumps, crash-log naming and BMP to PNG; EnB's vidtest runners use them (EnB `tools/tests/README.md`, "vidtest") | VC6 (the EnB tree) |
+| `semdraw.py`, `semdraw.md`, `test_semdraw.py` | the semantic draw log `enb-semdraw 1` (contract 13.3; G5 (a)): `derive` it from device draw logs, `compare --exact` (run to run) or `--discrete` (against retail); SAME / DIFF / NOT COMPARABLE / PARTIAL (format: semdraw.md) | none (VC6 for the header test) |
 | `detrun.py`, `clientlock.py`, `deskguard.py`, `hostload.py` | the deterministic battery (test-plan section 2): retail and ours runs of e2e scenarios under `--det`, then `baseline.py compare-runs` pairs in a SAME / DIFF table. A batch with one run makes no comparison: `RES NOT COMPARED 0/0`, exit 2, never a pass (a failed run is still `FAIL`, exit 1). `--parallel N` runs up to N clients at once (docs/test-server.md §11): each in a slot of the client lock, an instance of its own (`NAME-LABEL`; NAME defaults to `dr-XXXX`, a hash of the batch's `--out` folder, so two batches started at once never share an instance and kill each other's clients; its copy of the exe with its own mutex name, retail's too when the test server starts it) and a test server of its own (its own random loopback address, serving that client only); per run it prints the loader barrier's timeouts and the gate's lost bytes (each 0 in a sound run), and the host's load (`hostload.py`: available memory, CPU, the clients' share; `hostload.csv`). `clientlock.py` is the host-wide client lock (`C:\EnBDevelopment\EnB\.work\coord`, installed there from this file): `ID -- CMD` alone on the machine, `ID --slot -- CMD` one of `ENB_CLIENT_SLOTS` (4) slots for runs that need no screen (virtual input, own instance, own test server); waiters go in order (a ticket each), a live holder is never taken over, holders keep their time fresh. `deskguard.py` watches the user's desktop during every e2e session (`desktop:` lines in e2e.log, a summary at its end: the foreground, focus, mouse capture, cursor clip and whether a client window is on a monitor); with replayed input `D3D8SHOT_DESKTOP=off` keeps the client from activating a window or capturing the mouse, makes its top-level windows WS_EX_NOACTIVATE and puts them past the right edge of the virtual screen, from WinMain on (the audio proxy mss32log's early hooks, which also answer the terms box and WinMain's message boxes unseen) and from the d3d8 proxy's load (`Hook_Desktop`); `D3D8SHOT_DESKTOP=on` keeps the window on screen. Every launch through the test server gets a fresh mutex name (`Inst.own_mutex`), the instance's leftover clients are killed first (`Inst.kill_stale`), the client and server sit in the harness's kill-on-close job (`clientrun.job`), a client showing WinMain's 'Error:' box is killed (`watch_refused`), and a detached guard kills for 90 s any non-harness client.exe starting from the instance after its session (`guard_relaunch`; docs/test-server.md §7, the compatibility assistant) | the proxy, mss32log, the test server |
 | `userroots.py`, `test_userroots.py` | the per-user roots e2e gives a client kind that honours them, and the early-exit report's text (below, "The per-user roots") | nothing |
 | `nolegacy.py`, `test_nolegacy.py` | the no-legacy-browser check (AUTH-03 / G3; opt-in, nothing calls it, no comparator default changes): `check RUN_DIR [--instance DIR] [--kind KIND] [--allow NAME]` fails (exit 1) when EnB-Next's client (kind `next-transitional`, from the run's `result-NAME.json` `window_tag` or `e2e.log`, or `--kind`) loaded `BrowserEngine.dll` or `authlogin.dll` (detclock.log `module NAME` lines, d3d8shot.log and detnet.log lines naming it, as the module doc lists) or its instance folder holds either file; `RES NA` (exit 2) for retail, client-exact and any other kind; `RES NOT-COMPARABLE` (exit 2) when a DLL has no conclusive load evidence: only detclock's module tracker (a `--det` run's detclock.log) shows a DLL was not loaded, so the proxies' `not loaded at init` lines and a clean instance folder (its own `present:` item, `instance=clean` on the line) never stand in for it; `--allow authlogin.dll` for the transitional client before it drops it. One `RES` line | the run folder |
@@ -646,6 +648,7 @@ payload. `baseline.py` (and `detcensus.py draws`) compares the **bits** when bot
 the bits' values, and a float render state differs when its bits do. When either log is format 1 (the runs stored
 before), both are read by their decimals, as before. A format 2 log that lacks a float's bits, or an unknown format,
 is an error, never a silent fall back.
+A texture that is not block-compressed or palettized also has `rgba8` (FNV-1a 64 of level 0 as RGBA8, `d3d8shot_rgba8.h`); the exact comparison does not read it, `semdraw.py` does ([semdraw.md](semdraw.md)).
 **Who set a draw's world matrix:** `D3D8SHOT_STACK_AT=FRAME:DRAW[,FRAME:DRAW...]` in the environment, FRAME a
 draw-logged frame (`D3D8SHOT_FRAMES`) and DRAW the draw's `i` there: `d3d8shot.log` gets `stackat` lines with the
 `SetTransform(D3DTS_WORLD)` calls before that draw and each one's return addresses (a stack scan: the first is the
@@ -1698,6 +1701,108 @@ events in two 28 s runs. play1 twice differs in content: the station greeting vo
 compares world_entry-like stretches by `--kinds mt` sequence and longer ones by `--counts` with a tolerance.
 Retail against ours (world_entry): `--kinds mt` and `--counts` identical, `--all` identical for the first 157
 events (to the first hover difference).
+
+## Movie log (`binkw32log.c`, `movielog.py`; test-plan C16, MV-01)
+
+`build/binkw32log/binkw32.dll`, a proxy that logs the client's Bink calls as JSON lines and passes every call on
+unchanged. The game's binkw32.dll (SHA-256 `8a7afe9b…f647`, the install's and ClientPOC's) exports 82 names; the
+clients import nine: `BinkOpen`, `BinkClose`, `BinkWait`, `BinkDoFrame`, `BinkNextFrame`, `BinkCopyToBuffer`,
+`BinkSetSoundSystem`, `BinkOpenDirectSound`, `BinkSetVolume`.
+
+**Build:** `python tools/harness/movielog.py build [--pool K]` (VC6, as mss32log; `ENB_VC6_LOCAL=1` compiles on
+this machine). `movielog.py gen` rewrites the forwarded-export block from the DLL's export table; the build
+checks the names against the real DLL's. `builds.py` lists it once it is built, and `detrun.py --movie` refuses it
+stale; a run without `--movie` neither asks for it nor loads it.
+
+**Use:** `detrun.py ... --movie` or `e2e.py run ... --movie` (or `ENB_E2E_MOVIE=1`; off by default; not with
+`--binding native`). `clientrun.Inst.use_movie_log` moves the instance's `binkw32.dll` into `binkw32real\` under
+its own name and puts the proxy over it, `BINKW32LOG_FILE=<run>/movie.jsonl`. The real DLL keeps its name so
+detclock's frame record names its clock reads as before, and the proxy reads no clock. The log's schema is in
+`binkw32log.c`'s head comment: every call with the client's frame `f` (as the audio log), the movie frame number
+`n`, and for each `BinkCopyToBuffer` an FNV-1a 64 of the visible rows. A copy without `BINKCOPYALL` writes only
+the rectangles that changed, so the hash describes the destination buffer after the copy, not the bytes that copy
+wrote. A crashed `--movie` run's proxy is taken out again by the next `prepare()` (and by the native binding).
+
+The movie plays whole only where nothing clicks it away: `_det_idle` (login page at client frame 4605). Every
+scenario that includes `_login` skips it after 3000 ms.
+
+**Compare:** `movielog.py compare RUN_A RUN_B` (present for present, everything exact); `--cross-decoder` leaves
+the pixel hashes out and says so; `movielog.py check RUN MANIFEST` holds a log's 565 hashes against a decoder
+manifest (`bikref.py`), with no Bink present. Exit 2 (NOT COMPARABLE) for a cut log, no frame numbers, no movie or
+no copy. A movie with no `close` is compared only up to the harness's end frame (both run folders' `result-*.json`),
+said on the verdict line.
+
+**`BinkWait` under the virtual clock** (read from the DLL's code; the runs that show it are the control):
+`BinkWait` reads Bink's timer (`binkw32+0xC300`: QueryPerformanceCounter and timeGetTime, both from the import
+table detclock patches), latches its origin at its first call and answers from the elapsed time, the frame number
+and the file's rate, on the main thread. It depends on real time only through the sound system: it answers
+"wait" until the sound track is primed, and it moves its origin when playback lags by more than the sound
+latency or is paused, which frames 1/60 s apart never do. The census's finding (the movie's frames equal in every
+virtual run) agrees.
+
+### Passive mode: the proxy beside a native client (`e2e.py --audio-observer`, an experiment)
+
+A native client (`--binding native`, EnB-Next) writes its own audio log (`--audio` sets `MSS32LOG_FILE`, the client
+writes `audio.jsonl`). To compare that log line by line with what the real Miles DLL was asked, the same run can also
+load `mss32log` as a **watcher**: `MSS32LOG_PASSIVE=1` (off unless set; with it unset the proxy's log and answers are
+what they were, byte for byte, which `test_audio_observer.py` checks on a stand-in exe). In it every wrapped export
+forwards its arguments unchanged and returns the real DLL's answer and out-parameters; the proxy never answers by itself.
+
+**Files.** The proxy's log goes to `MSS32OBSERVER_FILE`, `<run folder>/audio-observer.jsonl`; in passive mode it never
+reads or writes `MSS32LOG_FILE`, the client's own. Nothing that reads a run's audio log reads the observer's: the
+readers take `audio.jsonl` (`audiolog.LOG_NAME`) and nothing globs `*.jsonl`. The header carries `"passive":1`.
+
+**Every place the proxy answers by itself or changes behaviour, and what passive mode does:**
+
+| place (`mss32log.c`) | default | passive |
+| --- | --- | --- |
+| `D3D8SHOT_CLOCK=virtual*`: position, length and loop-count answers (`AIL_sample_ms_position`, `AIL_sample_loop_count`, `AIL_stream_ms_position`, `AIL_stream_loop_count`, `AIL_3D_sample_offset` / `_length` / `_loop_count`), the model behind them (`Virt_*`, `Handles`), and the extra Miles queries that fill it (`Virt_Sample_Meta`, `Virt_3D_Meta`) | answers from the virtual clock | off, whatever `D3D8SHOT_CLOCK` says: Miles' answer and out-parameters come back untouched |
+| logged `pos_ms` / `len_ms` / `pos` / `len` on `stop`, `end`, `close`, `pause`, `resume` (`Pos_Read`) | the model's under the virtual clock, else read from Miles just before the call | read from Miles just before the call (the one place the proxy makes a call the client did not: a read-only position query on the client's thread, before the forwarded call, as in the default real-clock mode) |
+| `AIL_background` | forwarded unchanged; under the virtual clock its calls are counted in `MSS32BACKGROUND_FILE` (`Background_Count`) | forwarded unchanged, nothing counted, no file (the proxy never invents its answer: it does not in the default mode either) |
+| real-time guard (`Miles_Realtime`, the naked thunks of `milesimports.py`) | writes the first call of each watched name to `MSS32GUARD_FILE` | nothing written (the thunks still jump to Miles with the caller's registers and flags) |
+| frame `f`, the report to the d3d8 proxy (`Frame_Look`, `Line_Start`, `Item_Unlogged`: `D3d8shot_Frame`, `D3d8shot_Audio_Item`) | looked up in `d3d8.dll` | never looked up: no `f` on any line, header `frames` 0, no item reported |
+| early window and dialog hooks (`Early_Dialogs`, `D3D8SHOT_DESKTOP=off`: the exe's `DialogBoxParamA` / `MessageBoxA` answered IDOK, windows shown without activation and moved off-screen, `SetFocus` given back) | patches the exe's imports | not installed |
+| the last error (`GetLastError`) after a logged call | the log file's own calls (and the position queries) may leave theirs | the client's is put back after each position query and at the end of each logged event, so the client reads what the real call leaves |
+| the position queries with logging off or still undecided (`Pos_Read`) | made | logging is decided first (no `MSS32OBSERVER_FILE`: off) and with it off Miles is not queried |
+| the log file name | `MSS32LOG_FILE` | `MSS32OBSERVER_FILE` (none set: nothing is logged) |
+
+What stays: the real DLL is loaded as `mss32r.dll`; the log is written under the proxy's lock with one `WriteFile` per
+event, so watching costs real time on the client's thread (no virtual-clock model hides it); only calls from the main
+exe's image are logged (`From_Exe`, C-AUD-3), Miles' own providers are not; the proxy reads the client's buffers to hash a
+loaded sample (`Kv_Content`, a read, behind `__try`).
+
+**Frames and clocks in a native run.** There is no d3d8 proxy in a native run, so the proxy has no frame: it writes
+none rather than a wrong one. `t` (ms since the log opened) and `tick` (`GetTickCount`) are real time and each log has its
+own. The two logs are lined up by **event order** (`audiolog.py observer`), and the native frame of a lined-up native
+event is shown beside an observer-only one ("after native f=...") so a difference can be placed in a frame.
+
+**Run, then compare:**
+
+```
+python tools/harness/clientlock.py NAME --wait 60 -- python tools/harness/e2e.py --instance INST --det --audio --audio-observer \
+    --out OUT --exe NATIVE_CLIENT.exe --binding native --testserver SERVER run SCENARIO       # the client lock, as detrun
+python tools/harness/audiolog.py observer SESSION_FOLDER SESSION_FOLDER    # or NATIVE.jsonl OBSERVER.jsonl
+```
+
+`--audio-observer` is for `run` with `--binding native` only (shim and retail are refused: their proxy is the audio log) and
+needs a built proxy (`audiolog.py build`; the proxy is the same DLL). The run is an **experiment**: `result-*.json` and the
+`--manifest` carry `audio_observer` (the proxy's SHA-256); `baseline.py capture` refuses it, `verify` and `compare-runs` print
+`AUDIO-OBSERVER: passive mss32log <sha8>` and `verify --exact`'s RES token is `EXPERIMENT` (as for `--front`); detrun does
+not pass the switch on.
+
+`audiolog.py observer NATIVE OBSERVER [--examples N] [--float-tol X]` lines up the events both logs have, in order (by event
+and handle; where they part it looks `--window` (64) events ahead for the cheapest way back, of two equally cheap ones
+takes the one that lines up more of what follows, and with none near looks at the whole rest, so a longer insertion does not
+put the rest out of step; the window used is printed), and per event kind counts: **equal**, **-0 against 0** (the VC6 proxy
+prints -0.0 as 0, the native client prints -0: its own count, in neither "equal" nor "differ"; only a native -0 against an
+observer 0 in a float field of `position`, `orientation`, `velocity`, `distances`, `cone` or `effects`: the reverse, or any
+other field, is a difference), **different** field values (first examples shown; a JSON boolean is not 0 or 1) and **only in
+one** log (an event, or a whole kind). It lists what it did not compare: frames, `i` / `t` / `tick`, and the *values* of
+positions and lengths (`pos`, `len`, `pos_ms`, `len_ms`: the native log holds a model's, Miles holds real ones; a paired
+event that has such a field in one log only is a difference). Exit 0 SAME or SAME EXCEPT -0, 1 DIFFERENT, 2 NOT COMPARABLE
+(an observer log without the passive header, the two swapped, or an unreadable line, a native log without its header line,
+an object without `ev`: named by line, the table still printed) or NOTHING COMPARED (no event lined up: never SAME).
+detrun refuses `--audio-observer` and every abbreviation of it.
 
 ## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
 
