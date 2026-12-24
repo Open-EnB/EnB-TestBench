@@ -29,9 +29,9 @@ std::uint32_t ConversationController::world_clock() const {
     return base + static_cast<std::uint32_t>(clock_.now_ms() - login_at_);
 }
 
-void ConversationController::queue(CordPeer &peer, const ConversationScript::Outcome &out) {
+void ConversationController::queue(CordPeer &peer, const ConversationScript::Outcome &out, std::uint64_t later) {
     for (const auto &r : out.replies) {
-        pending_.push_back(Pending{clock_.now_ms() + r.delay_ms, order_++, peer.key(), r.message, r.echo_login_time,
+        pending_.push_back(Pending{clock_.now_ms() + r.delay_ms + (r.delay_ms ? later : 0), order_++, peer.key(), r.message, r.echo_login_time,
                                    out.trigger});
     }
 }
@@ -57,7 +57,7 @@ void ConversationController::on_packet(CordPeer &peer, std::uint16_t opcode, std
                                    std::to_string(script_.trigger_count(script_.session_index())) + " triggers): " +
                                    std::to_string(out.replies.size()) + " replies");
         // (LOGIN's bytes are not compared with the recording's: its ticket, its clock and its stack garbage differ)
-        queue(peer, out);
+        queue(peer, out, late_entry_);
         return;
     }
     const auto out = script_.on_client(opcode, payload);

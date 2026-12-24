@@ -320,6 +320,9 @@ byte as it was (the exponent's field stays at its own offset, 69); `Send=N` send
 `Close=1` then closes (FIN). Entries it does not know, `[Silent]` or `[Drop]` beside it, or no entry at all: no start.
 `[Silent] Connection=global`: the connection is accepted and no byte is ever sent. `Connection=master`: the EA-UDP
 datagrams are read and none is answered (the login and character select are served as usual).
+The log has the first datagram with its first 16 bytes in hex, then every one that differs from the one before it
+from the same client port (`silent: datagram N of B bytes differs: HEX`, at most 200): a new session number shows.
+The client's first datagram is SYN1, 4 bytes: type `00`, protocol `14`, the session number (big-endian).
 
 | Scenario (`scenarios/*.ini`) | What the client receives |
 |---|---|
@@ -368,6 +371,33 @@ Known limit: outside `--det` the harness posts clicks and text to the window, wh
 read (contract C-INP-1). So the start-up movie plays to its end there (about 82 s to the connection, the `_ts_keyfault_*`
 probes and `silent_global` still meet their fault), and `_ts_silent_master` fails at the login, before the fault: that
 failure says nothing about the client.
+
+### A late server (`[Late]`)
+
+For a client that must keep drawing however late the server answers. The named answer waits; the server's loop does
+not: other connections, acks and keep-alives go on. Without the section nothing changes. Each entry is a whole number
+of milliseconds, 1 to 120000, of **real** time (not the server's clock), so `--pace gate` with `[Late]` does not start.
+
+| Entry | What waits | While it waits |
+|---|---|---|
+| `Master` | ACK1, the answer to the first SYN1 of each master connection (UDP) | silent: nothing is sent to that client, its SYN1 resends get nothing |
+| `Handoff` | every CLIENT_REDIRECT (UDP): also at a sector change | the connection lives: acks and keep-alives, no packet |
+| `Sector` | the first message after each LOGIN, the world entry (UDP) | the same |
+| `Auth` | the AuthLogin answer, GET and POST (TCP) | the OS's TCP only, no byte sent |
+| `Avatars` | every GLOBAL_AVATAR_LIST (TCP); GLOBAL_LOGIN before it is not held | the same |
+| `Ticket` | GLOBAL_TICKET (TCP) | the same |
+
+What follows the held answer on the same connection waits behind it, in order. A request repeated meanwhile is not
+answered again (over HTTP each request is its own connection, and each is answered after its own wait). A recorded
+conversation's LOGIN replies that have delays of their own keep them from when the entry goes out. The log:
+`late Sector: answer held for 8000 ms`, then `late Sector: answer sent after 8003 ms` (or `connection closed after
+N ms, answer not sent`), and for the UDP entries `late Sector: meanwhile 3 datagram(s) sent to the client (acks,
+keep-alives), no packet` or `meanwhile silent: ...`. Unknown entries, no value, an empty section, or `[Late]` with
+`[KeyFault]`, `[Silent]` or `[Drop]`: no start.
+
+Scenarios: `late_login` (Auth, Avatars, Ticket, Master and Sector 8000) and `late_none`, its comparison run (the
+home world, no recordings). `late_sector` (Handoff and Sector 8000) is `live.ini` for a recorded conversation with a
+sector change: `--testserver late_sector/sp_gate`, compared with `live/sp_gate`.
 
 ## 5. The world: a recorded sector entry
 

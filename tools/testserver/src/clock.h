@@ -1,5 +1,6 @@
 // The test server's only time source. Nothing in the server reads an OS clock: time moves when the test (or the
 // pacing driver in main.cpp, standing in for it until the client's virtual clock is coupled) calls advance().
+// The one exception is a scenario's [Late] (late.h): a late answer is late by real time.
 #pragma once
 
 #include "net/transport.h"

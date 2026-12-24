@@ -7,6 +7,7 @@
 
 #include "client_guard.h"
 #include "clock.h"
+#include "late.h"
 #include "msglog.h"
 
 #include "crypto/rsa.h"
@@ -50,6 +51,16 @@ public:
     std::vector<std::uint8_t> handshake_bytes; // the client's datagrams up to the end of the handshake, for the log
     bool close_logged = false;
     bool silent = false; // [Drop] How=silent: its datagrams are read and not answered, nothing more is sent
+    // [Late]: armed or waiting; once an answer is sent to it, that one and all after it are kept here, in order
+    std::optional<LateWait> late;
+    struct Held {
+        std::uint16_t opcode;
+        std::vector<std::uint8_t> payload;
+        std::string what;
+    };
+    std::vector<Held> held;
+    std::uint64_t datagrams_out = 0; // sent to this client, acks and keep-alives included
+    std::uint64_t late_from_out = 0; // datagrams_out when the wait began
 };
 
 class CordService {
@@ -88,6 +99,11 @@ public:
     void silence() { silent_all_ = true; }
     static constexpr std::uint64_t silent_idle_ms = 5000; // the client resends its handshake every second
 
+    // [Late] Master=: the answer to a new client's SYN1 waits this long (0: not held); repeats meanwhile get nothing
+    std::uint32_t late_handshake_ms = 0;
+    // [Late]: sends what is due (CordPeer::late, a held handshake)
+    void release_late();
+
     Handler on_packet;
     // [Log] Datagrams=1: called once for every datagram the run's client sent this service and that was read: its
     // size, whether it was a data datagram that carried no complete packet (an ack, or a part of a larger packet) and
@@ -109,6 +125,8 @@ public:
 private:
     friend class CordPeer;
     void receive(SOCKET s, bool handshake);
+    // one datagram read (released: a held SYN1 taken now, counted and reported when it arrived)
+    void take(SOCKET s, bool handshake, const sockaddr_in &from, std::span<const std::uint8_t> datagram, bool released);
     void read_messages(CordPeer &peer);
 
     std::string name_;
@@ -131,9 +149,21 @@ private:
     bool silent_idle_logged_ = false;
     std::uint64_t silent_count_ = 0;
     std::uint64_t silent_last_ = 0;
+    std::map<std::uint64_t, std::vector<std::uint8_t>> silent_previous_; // by client address << 16 | port
+    int silent_differs_ = 0; // the 'differs' lines written, at most silent_differs_max
+    static constexpr int silent_differs_max = 200;
     bool dropped_ = false;         // a [Drop] happened: the next new client is a reconnect
     bool refuse_new_ = false;      // [Drop] Reconnect=0
     bool reconnect_logged_ = false;
     std::set<std::uint64_t> refused_logged_;
+    struct HeldSyn { // [Late] Master=
+        sockaddr_in from;
+        std::vector<std::uint8_t> datagram;
+        LateWait wait;
+        std::uint64_t repeats = 0; // the SYN1's resends while it waits, unanswered
+    };
+    std::map<std::uint64_t, HeldSyn> held_syns_;
+    // [Late]: what the client still got while the answer waited (acks and keep-alives, or nothing)
+    void late_meanwhile(const CordPeer &peer, const LateWait &wait);
 };
 } // namespace testserver
