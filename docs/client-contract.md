@@ -651,7 +651,7 @@ finds its log NOT COMPARABLE until then. Also to build, asked for by EnB-Next: t
 | O-DRW-2 | Withdrawn in 1.2; replaced by O-DRW-4. In 1.1: draws paired in order within a layer against retail, floats within reviewed reference data. |
 | O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form writes the bits beside its decimals (format 2, PR #18). |
 | O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching). Counts, order, states, layouts, materials and textures compare exactly, and so does how the two layers interleave (*proposed; to build:* #137's reader names it as an omission today). Float fields (matrices, texture matrices, fog and material floats) and the mesh hash are not compared (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. **1.9 removes 1.8's exception for depth-sorted draws**, with its `sort: depth` mark: no order is excepted any more (*pending: the rerun below*, before the tag). |
-| O-DRW-5 | **Verdicts (1.9; proposed).** `SAME` (exit 0): everything compared and equal. `DIFF` (1): something differs. `NOT COMPARABLE` (2): a log is missing, malformed or foreign, or holds no draw. `INCOMPLETE` (2): nothing differs, but a required field (`layout`; a texture's `w`, `h`, `form` or `hash`) was null. `PARTIAL` (3): nothing differs, and only expected omissions were not compared; the last line names each. **Between two native logs:** a `mesh.name` or a texture's `src` that is null on both sides counts as equal when that mesh's or texture's hash is present and equal on both sides, because the hash identifies the content and the name is a label (to build). Null against a value is a DIFF. A mesh hash null on both sides gives PARTIAL. **Against a log the shim derived** the expected omissions are `mesh.name`, `mesh.hash` and `src`, and against retail also the floats; such a comparison never reads SAME. The verdict line prints how many names were null on both sides (to build). Only SAME passes a gate, with the one exception below for a log a proxy derived. The log-only proxy's log (C-DRW-4) is such a log. PARTIAL against such a log (retail's, P3b's or the log-only proxy's) counts (Q1: *owner, 2026-12-23*), but only with exactly the omissions listed here for that log, shown as `PARTIAL` with their list, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts. No proxy computes a mesh hash yet, so a native one is checked only between native logs (to build: the hash in the log-only proxy). |
+| O-DRW-5 | **Verdicts (1.9; proposed).** `SAME` (exit 0): everything compared and equal. `DIFF` (1): something differs. `NOT COMPARABLE` (2): a log is missing, malformed or foreign, or holds no draw. `INCOMPLETE` (2): nothing differs, but a required field (`layout`; a texture's `w`, `h`, `form` or `hash`) was null. `PARTIAL` (3): nothing differs, and only expected omissions were not compared; the last line names each. **Between two native logs:** a `mesh.name` or a texture's `src` that is null on both sides counts as equal when that mesh's or texture's hash is present and equal on both sides, because the hash identifies the content and the name is a label (to build). Null against a value is a DIFF. A mesh hash null on both sides gives PARTIAL. **Against a log the shim derived** the expected omissions are `mesh.name`, `mesh.hash` and `src`, and against retail also the floats; such a comparison never reads SAME. The verdict line prints how many names were null on both sides (to build). Only SAME passes a gate, with the one exception below for a log a proxy derived. The log-only proxy's log (C-DRW-4) is such a log. PARTIAL against such a log (retail's, P3b's or the log-only proxy's) counts (Q1: *owner, 2026-12-23*), but only with exactly the omissions listed here for that log, shown as `PARTIAL` with their list, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts, except a shot whose only null fields are ones the proxy cannot read and whose draws the owner has accepted, listed by shot and draw (gate G5 (a); *owner, 2026-12-23*). No proxy computes a mesh hash yet, so a native one is checked only between native logs (to build: the hash in the log-only proxy). |
 
 **Evidence for removing the depth-sort exception.** The client turns the engine's sorter off
 (`WW3D::Enable_Sorting(false)`, `main_client.cpp`). In the default set, 18,252 draws of retail and
@@ -672,7 +672,8 @@ scenarios on one schedule. If it shows a reordered draw, the removal is withdraw
 | O-AUD-2 | The C-AUD-4 values are compared exact, with their frames, within one client: run to run and against its own earlier baseline (O-0.2). Against retail, the integer settings and an item's position and length are discrete results of the client's arithmetic, so a difference is fixed or attributed (O-0.8); the 3D floats are not compared exactly against retail (O-0.7). Built: the store's audio summary schema 2 (PR #81); a declaring build (`next-transitional`, `next-portable`) against retail or client-exact has its 3D floats left out and said so (`baseline.py:floats_across_clients`), while client-exact against retail, and a client against itself, compare them. The stored references `next-transitional-c70ae740` and `retail-249f8524` hold the values (re-captured, `baselines-det` 51dbc67). |
 | O-AUD-3 | **Intended audio differences (1.9; proposed).** Sounds that a client plays differently from retail on purpose once it no longer plays through Miles. Each is an entry in a reviewed table (O-0.6, 4), under the rules and groups below. A covered difference is reported, never plain SAME. Every other difference stays a DIFF. |
 
-**The groups of O-AUD-3.** Groups 1 to 3 are Q4, group 4 is Q12: *owner, 2026-12-23*.
+**The groups of O-AUD-3.** Groups 1 to 3 are Q4, group 4 is Q12, group 5 the owner's later answer (section 15): *owner,
+2026-12-23*.
 
 | Group | Applies only when | What may differ | What the client's log must show |
 |---|---|---|---|
@@ -681,18 +682,42 @@ scenarios on one schedule. If it shows a reordered draw, the removal is withdraw
 | 3. `tadao_laugh_sound` (`ad_tada_tag.mp3` at pitch 0.75) | the reference logged rate 0 | the rate and the positions. Its end may not move: the length is the same | the entry's rate for pitch 0.75 exactly |
 | 4. Exact seeks in an MP3 | - | nothing: EnB-Next reports that it changes no logged value | as the reference. The difference is only heard |
 
-- **An entry** names the sound's content `hash:size`, its logged name, its group, the expected values, the reference clients
+**Group 5. Slowed sounds play to their end** (*owner, 2026-12-23*; EnB-Next #144). Applies only when the client is an
+EnB-Next build from #144 on, through whatever sound library it plays, and its log shows the sound at a rate below its
+native rate for at least part of the time. The group is defined by the rate, not by a list of files.
+- What may differ from retail: the frame of the sound's natural `end`, with the `stop` and `close` that follow from it,
+  and the position logged there; and the position the sound is sought to when it gets a voice back or resumes after a
+  pause.
+- What the log must show: the sound's own position is the sum of virtual time x min(1, rate / native rate) over its
+  stretches of constant rate. The natural end comes at the first sound update at which that position is greater than the
+  length. A new rate counts from the last sound update before the change, so the end may lie off the exact sum by at most
+  one frame for each change of rate; the time lost is rounded up to a whole ms. A sound never slowed ends as in retail.
+- While a sound has no voice its rate is not in the log. Such a sound is checked again from its next logged seek on.
+- A sound that repeats for ever has no natural end; for it only the seeks may differ. This includes `tadao_laugh_sound`,
+  whose end stays as group 3 says.
+- Not covered, but attributed (O-0.8): what follows from the later end, such as another sound's voice, a slowed sound
+  that gets a voice back after the point where it was over before (its extra `open` and `start`), a room's loops and
+  loads, queued sounds, and the state log's `audio` count.
+
+Two more intended differences of EnB-Next have no group: Master Audio off silences every sound at once, and a spoken line
+that nobody can hear runs on and ends in time (EnB-Next's ledger, 2026-12-23). Where a scenario reaches one, it is
+attributed under O-0.8.
+
+The rules for the groups:
+
+- **An entry** (groups 1 to 4; group 5 is a rule and has none) names the sound's content `hash:size`, its logged name, its group, the expected values, the reference clients
   it holds against (retail, client-exact) and the ledger row. A value other than the expected one is a DIFF.
 - **Positions and ends.** Every position equals C-AUD-5's model computed from the entry's length and rate and the logged
-  start, seeks and loops. **The natural end uses the length alone, not the rate:** the game ends a sound itself, at the
+  start, seeks and loops (group 5: from its own rule). **For retail, client-exact and EnB-Next builds before #144, the natural end uses the length alone, not the rate:** the game ends a sound itself, at the
   first sound update at which the virtual time since its start (paused time left out; from the sought position, once per loop) is past the
   length (EnB-Next's `transitional/wwaudio/AudibleSound.cpp`, `Update_Play_Position`). So a slowed sound ends before its
   last sample, with a logged position below its length. Retail does the same: in 39 of its logs, all 257 pitched 2D
   sounds and streams that were not cut short, and for which the two rules differ by at least 60 ms, ended on the length
-  (working runs, 9 files). A `stop` or `close` frame may differ only where the natural end moved; otherwise it is
-  attributed. This holds for groups 1 to 3.
-- **Which client may use it:** only one whose log header names a library other than Miles (`real`, C-AUD-7). A build that
-  plays through Miles, and client-exact, never can.
+  (working runs, 9 files). Where the natural end moved, the `stop` and `close` that follow from it must fall on
+  the frame this rule gives; any other frame is a DIFF. Where it did not move, a different frame is attributed. (Group 5
+  keeps its tolerance of one frame for each change of rate.)
+- **Which client may use it:** groups 1 to 4, only one whose log header names a library other than Miles (`real`, C-AUD-7). A build that
+  plays through Miles, and client-exact, never can. Group 5 names its own clients.
 - **Never between builds of one client** (O-0.2; O-0.6, 2): a baseline that plays such a sound is re-baselined (test plan
   7.2).
 - **Fails closed.** A stream is logged by file name (C-AUD-2), so the harness checks that file's content in the game data
@@ -1302,7 +1327,7 @@ server); this document and the harness's readers do not need it.
     exception: the pairs of two superseded references whose frame records stop early read NOT COMPARABLE (13.5).
   - **`ship.vel`**: no rule changes; a note on logs from before #148. References: no stored reference holds a state log
     (PR #148's finding).
-  - **O-AUD-3, new** (intended audio differences); **C-PRC-8**: the audio settings that go. References: the transitional
+  - **O-AUD-3, new** (intended audio differences, five groups); **C-PRC-8**: the audio settings that go. References: the transitional
     reference keeps Miles' behaviour. Not yet searched: whether a stored or wide scenario plays one of these sounds, and
     which stored shots show the settings that go; such shots are re-baselined under test plan 7.2.
   - **O-PIX-4, new** (the controlled scene). O-PIX-3 stays, also for a client on D3D8 with its own arithmetic. References:
@@ -1326,7 +1351,9 @@ server); this document and the harness's readers do not need it.
   are those of TestBench #150 and EnB-Next #138):
   - **Q1.** `PARTIAL` counts at a gate against a log derived by a proxy (retail's, P3b's or the log-only proxy's), only with
     exactly the omissions listed for it (O-DRW-5), shown as `PARTIAL` with their list, and only while the client's own
-    runs are exact (O-DRW-1). INCOMPLETE never counts.
+    runs are exact (O-DRW-1). INCOMPLETE never counts, except a shot whose only null fields are ones the proxy cannot
+    read and whose draws the owner has accepted, listed by shot and draw (gate G5 (a)). (The exception: the owner's
+    second answer below. No draw is accepted yet.)
   - **Q2.** A session's last scenario ends at the last frame both runs presented (O-EVT-4, O-NET-5).
   - **Q3.** `hold.txt` is checked per run, not compared (section 14).
   - **Q4.** The relayed decisions are confirmed: the 12 float WAV files, the three MP3 files and `tadao_laugh_sound`
@@ -1347,6 +1374,12 @@ server); this document and the harness's readers do not need it.
   - **Q12.** Exact MP3 seeks are intended (O-AUD-3, group 4).
   - **Q13.** Claude Opus reviews contract changes too (test plan, gate G0). Asked in both PRs; the recommendation is
     EnB-Next #138's. The authors are Claude models too, so this reviewer is less independent than Gemini was.
+
+  **The owner's later answers.** Three texts were added after that acceptance, because they change what a rule means. The
+  owner answered on 2026-12-23: "Yes to all three contract questions." They are: (1) O-AUD-3's group 5; (2) the exception
+  for INCOMPLETE in O-DRW-5 and Q1, which G5 (a) already had. It accepts no draw by itself: the owner wants to see each
+  one side by side first, and in the 1,293 device logs scanned that day no draw needs it; (3) in O-AUD-3, the frame on
+  which `stop` and `close` must fall once a natural end has moved.
 
 ## Appendix A. The shim binding for retail and the exact image
 
