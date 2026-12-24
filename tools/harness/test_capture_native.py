@@ -7,14 +7,19 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import baseline  # noqa: E402
+import clientrun  # noqa: E402
+import detrun  # noqa: E402
 import statelog  # noqa: E402
 
 ALL = sorted(baseline.STORED_LAYERS)
+NO_DRAW = [p for p in ALL if p != 'draw']
+E2E_LOG = '10:00:00   result: {"name": "_det_idle", "frame_start": 1, "frame_end": 3}\n'
 
 
 class NativeLayers(unittest.TestCase):
@@ -32,15 +37,17 @@ class NativeLayers(unittest.TestCase):
                                                 'build': 'x', 'profiles': profiles, 'file_events': 'load',
                                                 'deviations': []}))
 
-    def logs(self):
-        self.write('state.jsonl', '{"f": 1}\n')
+    def logs(self, frames=(1, 2, 3)):
+        self.write('state.jsonl', ''.join(f'{{"f": {f}}}\n' for f in frames))
+        self.write('e2e.log', E2E_LOG)
         self.write('audio.jsonl', '{"f": 1}\n')
 
     def test_the_layers_left_out_must_be_named(self):
         self.logs()
         self.contract([p for p in ALL if p != 'draw'])
         self.assertEqual(baseline.native_layers(self.dir, ['draw']),
-                         ({'declared': [p for p in ALL if p != 'draw'], 'undeclared': ['draw']}, None))
+                         ({'declared': [p for p in ALL if p != 'draw'], 'undeclared': ['draw'],
+                           'state_range': '1-1000000'}, None))
         self.assertIn('leaves out draw', baseline.native_layers(self.dir)[1])
         self.assertIn('leaves out draw', baseline.native_layers(self.dir, ['draw', 'audio'])[1])
 
@@ -72,6 +79,188 @@ class NativeLayers(unittest.TestCase):
         self.assertIn('no audio.jsonl', baseline.native_layers(self.dir)[1])
 
 
+    def test_the_state_log_must_have_every_frame(self):
+        self.contract(ALL)
+        for frames, first in (((1, 3), 2), ((2, 3), 1), ((1, 2), 3)):      # one missing in the middle, first, last
+            self.logs(frames)
+            self.assertIn(f'the first {first} ', baseline.native_layers(self.dir)[1])
+        self.logs((1, 2, 3, 4))                                             # one after the last scenario is fine
+        self.assertIsNone(baseline.native_layers(self.dir)[1])
+        self.logs((1, 2, 2, 3))
+        self.assertIn('given twice', baseline.native_layers(self.dir)[1])
+        self.logs()
+        self.write('e2e.log', '')
+        self.assertIn('cannot be checked', baseline.native_layers(self.dir)[1])
+
+
+def native_session(folder, profiles=NO_DRAW, frames=(1, 2, 3)):
+    """A session folder as a native run leaves it, sound unless the caller changes it."""
+    os.makedirs(folder)
+    files = {'contract.json': json.dumps({'contract': '1.8', 'binding': 'native', 'client': 'next-transitional',
+                                          'build': 'x', 'profiles': profiles, 'file_events': 'load',
+                                          'deviations': []}),
+             'detclock.json': json.dumps({'binding': 'native', 'barrier': {'timeouts': 0, 'worker_timeouts': 0}}),
+             'detclock_frames.txt': '1 0\n', 'detnet.log': '', 'd3d8shot.log': '', 'events.log': '',
+             'audio.jsonl': '{"f": 1}\n', 'e2e.log': E2E_LOG,
+             'state.jsonl': ''.join(f'{{"f": {f}}}\n' for f in frames),
+             'result-_det_idle.json': json.dumps({'name': '_det_idle', 'passed': True, 'failure': None,
+                                                  'expected_fail': None})}
+    for n, text in files.items():
+        with open(os.path.join(folder, n), 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+
+
+class RunCheck(unittest.TestCase):
+    """det_run_check of a native job, and what verify --run takes for a run on the virtual clock."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = os.path.join(tmp.name, 'run')
+        self.session = os.path.join(out, 's')
+        native_session(self.session)
+        self.job = {'rc': 0, 'out': out, 'manifest': out + '.json', 'names': ['_det_idle'], 'binding': 'native',
+                    'undeclared': ['draw']}
+        with open(self.job['manifest'], 'w', encoding='utf-8') as f:
+            json.dump({'scenarios': [{'name': '_det_idle', 'verdict': 'PASS', 'out': self.session}]}, f)
+
+    def write(self, name, text):
+        with open(os.path.join(self.session, name), 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    def why(self):
+        return baseline.det_run_check(self.job)[1]
+
+    def test_a_sound_run(self):
+        self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
+        self.assertEqual(self.job['native']['declared'], NO_DRAW)
+
+    def test_its_layers_are_checked(self):
+        self.job['undeclared'] = []
+        self.assertIn('leaves out draw', self.why())
+
+    def test_missing_evidence_is_not_health(self):
+        for name in baseline.NATIVE_EVIDENCE + ('detclock.json',):
+            path = os.path.join(self.session, name)
+            os.replace(path, path + '.away')
+            self.assertIn(name, self.why())
+            os.replace(path + '.away', path)
+        for text in ('{', '[]', '{"binding": "native"}', '{"binding": "native", "barrier": {"timeouts": 0}}',
+                     '{"barrier": {"timeouts": 0, "worker_timeouts": 0}}'):
+            self.write('detclock.json', text)
+            self.assertIn('barrier counts', self.why())
+
+    def test_late_input_the_client_logged(self):
+        self.write('d3d8shot.log', 'schedule: LATE input: frame 9, not 8\nschedule: LATE shot x at frame 9\n')
+        self.assertIn('late_steps 2', self.why())
+
+    def test_verify_knows_its_clock(self):
+        self.assertTrue(baseline.det_session([self.session]))
+        os.remove(os.path.join(self.session, 'detclock.json'))
+        self.assertFalse(baseline.det_session([self.session]))
+
+
+class Capture(unittest.TestCase):
+    """capture() with the client's runs replaced by session folders: what is started, asked for and stored
+    (the comparison is stubbed: such folders hold nothing to compare, which it refuses)."""
+    CLIENT = 'next-transitional-22222222'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = os.path.join(tmp.name, 'store')
+        os.makedirs(os.path.join(self.store, '.git'))
+        self.jobs, self.envs, self.builds = [], [], {
+            'testserver': {'sha256': 'a' * 64, 'stale': []}, 'd3d8': {'sha256': 'b' * 64, 'stale': ['d3d8: old']},
+            'mss32': {'sha256': 'c' * 64, 'stale': []}}
+
+    def run_all(self, items, _parallel, _run):
+        for _label, job, env, _log in items:
+            self.jobs.append(job)
+            self.envs.append(env)
+            session = os.path.join(job['out'], 's')
+            native_session(session)
+            job.update(rc=0, secs=1.0, ini={}, t0=0.0)
+            with open(job['manifest'], 'w', encoding='utf-8') as f:
+                json.dump({'scenarios': [{'name': '_det_idle', 'verdict': 'PASS', 'out': session}]}, f)
+
+    def capture(self, *argv, client=CLIENT):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                mock.patch.object(baseline.buildinfo, 'all_builds', lambda: self.builds), \
+                mock.patch.object(baseline.buildinfo, 'contract',
+                                  lambda: {'document_matches_tag': True, 'tag': 'x'}), \
+                mock.patch.object(baseline, 'harness_changes', lambda: []), \
+                mock.patch.object(baseline, 'capture_client', lambda _e: (client, 'x.exe', '2' * 64, {})), \
+                mock.patch.object(baseline, 'exact_pairs', lambda _runs: []), \
+                mock.patch.object(baseline, 'data_id', lambda *_a: {}), \
+                mock.patch.object(baseline, 'registry_settings', lambda: {}), \
+                mock.patch.object(baseline, 'git_state', lambda *_a: {}), \
+                mock.patch.object(baseline.machine, 'gpu_info', lambda: None), \
+                mock.patch.object(baseline.machine, 'get', lambda _k: 'box'), \
+                mock.patch.object(clientrun, 'recordings_folder', lambda: None), \
+                mock.patch.object(detrun, 'run_all', self.run_all):
+            rc = baseline.main(['capture', '_det_idle', '--store', self.store, '--exe', 'x.exe', *argv])
+        return rc, out.getvalue()
+
+    def native(self, **kw):
+        return self.capture('--binding', 'native', '--undeclared', 'draw', **kw)
+
+    def manifests(self):
+        out = []
+        for d, _dirs, files in os.walk(os.path.join(self.store, 'runs')):
+            if 'manifest.json' in files:
+                out.append(baseline.read_json(os.path.join(d, 'manifest.json')))
+        return out
+
+    def test_a_native_capture(self):
+        rc, text = self.native()                    # the stale d3d8 proxy is not loaded: no refusal
+        self.assertEqual(rc, 0, text)
+        self.assertEqual([e['ENB_STATE_LOG'] for e in self.envs], ['1-1000000'] * 2)
+        for job in self.jobs:
+            at = job['cmd'].index('--binding')
+            self.assertEqual(job['cmd'][at + 1], 'native')
+        got = self.manifests()
+        self.assertEqual(len(got), 2)
+        for man in got:
+            self.assertEqual(list(man['builds']), ['testserver'])
+            self.assertEqual(list(man['proxy']), ['testserver_sha256'])
+            self.assertEqual(man['native'], {'declared': NO_DRAW, 'undeclared': ['draw'], 'state_range': '1-1000000'})
+            self.assertIsNone(man['det']['drawlog_format'])
+            self.assertNotIn('switches', man['det'])
+            self.assertNotIn('event_log', man)
+
+    def test_a_stale_test_server_is_refused(self):
+        self.builds['testserver']['stale'] = ['testserver: old']
+        rc, text = self.native()
+        self.assertEqual((rc, self.jobs), (2, []))
+        self.assertIn('testserver: old', text)
+
+    def test_the_shim_still_needs_its_proxies(self):
+        rc, text = self.capture()
+        self.assertEqual((rc, self.jobs), (2, []))
+        self.assertIn('d3d8: old', text)
+
+    def test_client_exact_is_refused(self):
+        rc, text = self.native(client='client-exact-22222222')
+        self.assertEqual((rc, self.jobs), (2, []))
+        self.assertIn('refused for client-exact', text)
+
+    def test_bindings_and_layers_do_not_mix(self):
+        self.assertEqual(self.native()[0], 0)
+        self.assertEqual(self.native()[0], 0)       # the same again joins them
+        self.assertEqual(len(self.jobs), 4)
+        rc, text = self.capture('--binding', 'native', '--undeclared', 'draw', '--undeclared', 'audio')
+        self.assertEqual(rc, 2)
+        self.assertIn('these runs are native with core, network, pixels, state', text)
+        self.builds['d3d8']['stale'] = []
+        with mock.patch.object(detrun, 'resolve_target', lambda *_a: ()), \
+                mock.patch.object(detrun, 'get_barrier_env', lambda *_a: {}):
+            rc, text = self.capture()
+        self.assertEqual(rc, 2)
+        self.assertIn('these runs are shim', text)
+        self.assertEqual(len(self.jobs), 4)
+
+
 class StoredState(unittest.TestCase):
     LINES = '{"f": 1, "task": 3}\n{"f": 2, "task": 4}\n'
 
@@ -96,6 +285,15 @@ class StoredState(unittest.TestCase):
             f.write(self.LINES.replace('4', '5'))
         self.assertEqual(baseline.compare_state_logs(baseline.state_log_path(self.raw),
                                                      baseline.state_log_path(self.kept))[0], 'DIFF')
+
+    def test_a_damaged_gzip_is_not_comparable(self):
+        a, b = baseline.state_log_path(self.raw), baseline.state_log_path(self.kept)
+        with open(b, 'rb') as f:
+            whole = f.read()
+        for data in (whole[:len(whole) // 2], b'version https://git-lfs.github.com/spec/v1\n', b''):
+            with open(b, 'wb') as f:
+                f.write(data)
+            self.assertEqual(baseline.compare_state_logs(a, b)[0], 'NOT COMPARABLE')
 
     def test_neither_gives_the_raw_name(self):
         self.assertEqual(baseline.state_log_path(self.tmp.name), os.path.join(self.tmp.name, baseline.STATE_LOG))
@@ -145,6 +343,7 @@ class Refusals(unittest.TestCase):
         self.assertIn('needs --exe', self.refused('--binding', 'native'))
         self.assertIn('--undeclared is for', self.refused('--exe', 'x.exe', '--undeclared', 'draw'))
         self.assertIn('invalid choice', self.refused('--exe', 'x.exe', '--binding', 'native', '--undeclared', 'sound'))
+        self.assertIn('invalid choice', self.refused('--exe', 'x.exe', '--binding', 'native', '--undeclared', 'core'))
 
 
 if __name__ == '__main__':
