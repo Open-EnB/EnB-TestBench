@@ -145,7 +145,11 @@ class RunCheck(unittest.TestCase):
         self.assertEqual(self.job['health']['gate_lost_server'], 0)
 
     def test_lost_devices_are_a_count_when_the_client_logs_them(self):
-        said = '  410681900 device loss: logged\n'
+        for near in ('device created', 'device loss: logged elsewhere', 'no device loss logged'):
+            self.write('d3d8shot.log', f'  410681900 {near}\n')
+            self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
+            self.assertIsNone(self.job['health']['device_lost'], near)      # not the line: not measured
+        said = '  410681890 start\n  410681900 device loss: logged\n'
         self.write('d3d8shot.log', said)
         self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
         self.assertEqual(self.job['health']['device_lost'], 0)

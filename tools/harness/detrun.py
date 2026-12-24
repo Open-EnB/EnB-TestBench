@@ -288,8 +288,8 @@ def run_health(run_dir):
     (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s), e2e's steps scheduled for a
     frame the client had passed (e2e.log 'LATE: frame'; d3d8shot.log 'schedule: LATE': the client read an input or a shot
     after its frame; one step can count in both logs: only 0 has a meaning), the proxy's holds that ran out (d3d8shot.log 'schedule:
-    hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'Present
-    failed ... (device lost': the host took the D3D device at a real moment, all clients on the machine at once, and
+    hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'CALL
+    failed ... (device lost', CALL being Present or, from a native client, any call that met the loss: the host took the D3D device at a real moment, all clients on the machine at once, and
     the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
     miles_realtime.log, contract C-AUD-6; e2e also fails such a run). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
