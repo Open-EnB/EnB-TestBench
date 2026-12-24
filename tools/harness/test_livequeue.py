@@ -74,8 +74,25 @@ class Frames(Temp):
     def test_a_gap_open_at_the_end_counts(self):
         rows = ((1, 1), (1.01, 2), (5, 2))
         self.assertEqual(3990, livequeue.measure(self.gaps(*rows).record())['longest_ms'])
-        gone = self.gaps(*rows).record(exited=True)                     # the client ended: no gap, the watch ends there
-        self.assertEqual(([], 1.01), (gone['gaps'], gone['end']))
+
+    def test_a_freeze_that_ends_in_the_clients_exit_counts(self):
+        rows = [(1 + k / 100, k + 1) for k in range(100)] + [(2 + k / 100, 100) for k in range(800)]
+        m = livequeue.measure(self.gaps(*rows).record(exited=True))
+        self.assertGreater(m['longest_ms'], 7800)
+        at_once = self.gaps(*rows[:100], *[(2 + k / 100, 100) for k in range(9)]).record(exited=True)
+        m = livequeue.measure(at_once)
+        self.assertEqual((0.0, 0, 1), (m['longest_ms'], m['over33'], m['unsure']))
+
+    def test_an_uncertain_gap_tells_its_size(self):
+        m = livequeue.measure(self.gaps((1, 1), (1.01, 2), (1.05, 2), (1.4, 60), (1.401, 61)).record())
+        self.assertEqual((40.0, 400.0, 1), (m['longest_ms'], m['at_most_ms'], m['over33']))
+        self.assertEqual(2, m['unsure100'])
+        with open(os.path.join(self.d, livequeue.FILE), 'w', encoding='utf-8') as h:
+            json.dump(self.gaps((1, 1), (6, 900), (6.001, 901)).record(), h)
+        said = []
+        livequeue.report(self.d, out=said.append)
+        self.assertIn('longest gap seen under 25 ms, at most 5001.0 ms', said[1])
+        self.assertIn('unsure: 2 over 33, 2 over 100', said[1])
 
     def test_the_time_before_the_first_frame_is_no_gap(self):
         rec = self.gaps((0, 0), (9, 0), (9.01, 1), (9.02, 2)).record()
@@ -112,7 +129,7 @@ class Frames(Temp):
         said = []
         self.assertEqual(0, livequeue.report(self.d, 'held', 'sent', out=said.append))
         self.assertIn('longest gap under 25 ms, 0 over 33 ms', said[1])
-        self.assertIn('0.0 frames/s, longest gap 1990.0 ms, 1 over 33 ms, 1 over 100 ms', said[2])
+        self.assertIn('0.0 frames/s, longest gap seen 1990.0 ms, at most 2010.0 ms, 1 over 33 ms, 1 over 100 ms', said[2])
         self.assertEqual(1, livequeue.report(self.d, 'nothing', 'sent', out=said.append))
         self.assertEqual(1, livequeue.report(self.d, 'held', 'sent', within=9, out=said.append))
         self.assertIn('NOT WATCHED', said[-1])

@@ -362,12 +362,12 @@ Recorded 2026-12-24, one run each (retail; EnB-Next main bb435402a, native bindi
 | modulus or exponent `100` | connects a second time, then waits: PASS | the same: PASS |
 | truncated | keeps presenting after the server's close: PASS | the same: PASS |
 | `silent_global` | no deadline within 60 s: FAIL | no deadline within 60 s: FAIL |
-| `silent_master` | no end to its datagrams within 90 s: FAIL | no end to its datagrams within 90 s: FAIL (7ac27f578; below) |
+| `silent_master` | no end to its datagrams within 90 s: FAIL | no end to its datagrams within 90 s: FAIL (7ac27f578, b818d9c28; below) |
 
 The native runs of bb435402a were made before `livequeue.py`: their input was posted to the window, which a native
 (`-HARNESS`) client does not read (contract C-INP-1), so the start-up movie played to its end (about 82 s to the
 connection; the faults were still met) and `_ts_silent_master` failed at the login, before the fault. With the input
-in the client's queue, EnB-Next 7ac27f578 reaches it: one run, 2026-12-24, FAIL as retail does, and it presented no
+in the client's queue, EnB-Next 7ac27f578 and b818d9c28 reach it: one run each, 2026-12-24, FAIL as retail does, and they presented no
 frame from the first unanswered datagram to the run's end, 90 s later (`livequeue.py`; not measured for retail).
 
 ## 5. The world: a recorded sector entry
