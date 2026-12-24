@@ -28,9 +28,22 @@ struct DropSpec {
     bool silent = false;       // How=silent: the server stops answering and keeps the connection; else it closes it
 };
 
+// [KeyFault]: the global server's key-exchange message {u32 BE n, modulus, u32 BE e, exponent} sent wrong, on every
+// global connection, then nothing more (docs/test-server.md, "Key-exchange faults and silent servers")
+struct KeyFaultSpec {
+    bool set = false;
+    std::optional<std::uint32_t> modulus_length;  // written over the modulus's length field, the bytes unchanged
+    std::optional<std::uint32_t> exponent_length; // the same for the exponent's
+    std::optional<std::uint32_t> send;            // only the first N bytes are sent (N below the message's size)
+    bool close = false;                           // then the server closes; else the connection stays open
+};
+
 struct Scenario {
     std::string name;
     DropSpec drop;
+    KeyFaultSpec key_fault;
+    bool silent_global = false; // [Silent] Connection=global: accepted, nothing ever sent
+    bool silent_master = false; // [Silent] Connection=master: the EA-UDP handshake is never answered
     std::string account;  // empty: any account name is accepted
     std::string password; // empty: any password is accepted
     std::string ticket = "testbench-1";

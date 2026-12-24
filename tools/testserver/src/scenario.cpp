@@ -284,6 +284,100 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
         d.before = when == "before";
     }
+    // [KeyFault] and [Silent]: faults on what the client receives. A misspelled entry would be a run with no fault, so
+    // only the known ones are taken
+    for (std::size_t i = 0; i < ini.entry_count("KeyFault"); ++i) {
+        const std::string name(ini.entry_name("KeyFault", i));
+        const auto value = ini.get_string("KeyFault", name);
+        std::uint64_t number = 0;
+        bool ok = false;
+        try {
+            std::size_t idx = 0;
+            number = std::stoull(value, &idx, 0);
+            ok = idx == value.size() && value.front() != '-' && value.front() != '+' && number <= 0xFFFFFFFFu;
+        } catch (const std::exception &) {
+        }
+        if (!ok) {
+            error = "KeyFault." + name + ": \"" + value + "\" is not a number from 0 to 0xFFFFFFFF";
+            return std::nullopt;
+        }
+        const auto n = static_cast<std::uint32_t>(number);
+        if (iequals(name, "ModulusLength")) {
+            s.key_fault.modulus_length = n;
+        } else if (iequals(name, "ExponentLength")) {
+            s.key_fault.exponent_length = n;
+        } else if (iequals(name, "Send")) {
+            s.key_fault.send = n;
+        } else if (iequals(name, "Close") && n <= 1) {
+            s.key_fault.close = n == 1;
+        } else {
+            error = "KeyFault." + name + ": not ModulusLength, ExponentLength, Send or Close=0|1";
+            return std::nullopt;
+        }
+    }
+    // the INI reader drops an empty section and an entry with no value, either of which would be a run with no fault:
+    // the two sections are read again from the text
+    bool has_key_fault = false;
+    bool has_silent = false;
+    {
+        const auto trim = [](const std::string &t) {
+            const auto first = t.find_first_not_of(" \t\r");
+            return first == std::string::npos ? std::string() : t.substr(first, t.find_last_not_of(" \t\r") - first + 1);
+        };
+        std::istringstream lines(buffer.str());
+        std::string line;
+        std::string section;
+        bool in_fault = false;
+        for (bool first = true; std::getline(lines, line); first = false) {
+            if (first && line.starts_with("\xEF\xBB\xBF")) {
+                line.erase(0, 3);
+            }
+            line = trim(line.substr(0, line.find(';')));
+            if (line.empty()) {
+                continue;
+            }
+            if (line.front() == '[') {
+                section = trim(line.substr(1, line.find(']') - 1));
+                in_fault = iequals(section, "KeyFault") || iequals(section, "Silent");
+                has_key_fault = has_key_fault || iequals(section, "KeyFault");
+                has_silent = has_silent || iequals(section, "Silent");
+                continue;
+            }
+            if (!in_fault) {
+                continue;
+            }
+            const auto eq = line.find('=');
+            const auto key = trim(line.substr(0, eq));
+            if (eq == std::string::npos || key.empty() || trim(line.substr(eq + 1)).empty()) {
+                error = section + ": \"" + line + "\" has no value";
+                return std::nullopt;
+            }
+            if (iequals(section, "Silent") && !iequals(key, "Connection")) {
+                error = "Silent." + key + ": not Connection";
+                return std::nullopt;
+            }
+        }
+    }
+    if (has_key_fault) {
+        s.key_fault.set = true;
+        if (!s.key_fault.modulus_length && !s.key_fault.exponent_length && !s.key_fault.send) {
+            error = "KeyFault: no ModulusLength, ExponentLength or Send";
+            return std::nullopt;
+        }
+    }
+    if (has_silent) {
+        auto connection = ini.get_string("Silent", "Connection");
+        s.silent_global = iequals(connection, "global");
+        s.silent_master = iequals(connection, "master");
+        if (!s.silent_global && !s.silent_master) {
+            error = "Silent.Connection: \"" + connection + "\" is not global or master";
+            return std::nullopt;
+        }
+    }
+    if ((has_key_fault || has_silent) && (s.drop.set || (has_key_fault && has_silent))) {
+        error = "[KeyFault], [Silent] and [Drop]: one fault to a scenario";
+        return std::nullopt;
+    }
     std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
     for (const auto &[k, v] : s.server_info) {
         info_size += k.size() + 1 + v.size() + 2;

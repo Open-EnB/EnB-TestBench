@@ -96,7 +96,10 @@ The format (one step a line, '#' comments, shell-style quoting):
                                   scenario is XFAIL, and XPASS once the stand-in is retired
     stray click X,Y|gadget NAME / stray key KEYS the same input UNtagged, as a person's would be (the tag's
                                   self-test: the proxy must drop it and log 'NOT REPLAYED')
-    alive S                       S seconds pass with the client running and no expect-no line matched
+    alive S [presenting]          S seconds pass with the client running and no expect-no line matched. presenting:
+                                  the client also keeps presenting frames (the frame map's count): none for 5 s, or
+                                  none after the S seconds, fails 'client stopped presenting at frame N'; a client
+                                  that exits fails with its exit code
     wait-exit [code N] [within S] the client process exits (default 30 s): passes when it has; fails when it still runs
                                   at S, and at any expect-no or CRASH line until then (the standing watches stay on
                                   up to the exit and are read once more after it). The scenario's last step (a
@@ -589,7 +592,8 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
     first own step (after the includes before it)}. loader(NAME) -> text, for include."""
     gadgets = gadgets if gadgets is not None else {}
     sc = {'name': name, 'expected_fail': None, 'timeout': 300, 'messages': False, 'tutorial_fresh': False,
-          'creator_avatar': None, 'db_sql': [], 'frames': [], 'expect_crash': None, 'steps': [], 'own': 0}
+          'creator_avatar': None, 'db_sql': [], 'frames': [], 'expect_crash': None, 'fault_probe': None,
+          'steps': [], 'own': 0}
     seen_step = False
     for n, raw in enumerate(text.splitlines(), 1):
         where = f'{name}:{n}'
@@ -618,6 +622,10 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
                 sc['creator_avatar'] = (int(parts[0]), int(parts[1]), parts[2])
             elif key == 'db-sql':
                 sc['db_sql'].append(val.rstrip(';'))
+            elif key == 'fault-probe':
+                if val not in ('keyfault', 'silent'):
+                    raise ScenarioError(f'{where}: fault-probe: keyfault or silent')
+                sc['fault_probe'] = val
             elif key == 'expect-crash':
                 if not val:
                     raise ScenarioError(f'{where}: expect-crash: PATTERN (the CRASH: line the client is to end on)')
@@ -647,6 +655,7 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             sub = parse(loader(args[0]), args[0], gadgets, loader, _depth + 1)
             if sub['messages']:
                 sc['messages'] = True
+            sc['fault_probe'] = sc['fault_probe'] or sub['fault_probe']
             sc['steps'].extend(sub['steps'])
             sc['own'] = len(sc['steps'])
             continue
@@ -712,9 +721,10 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
                 raise ScenarioError(f'{where}: text STRING (quote it when it has spaces)')
             st['text'] = args[0]
         elif op == 'alive':
-            if len(args) != 1:
-                raise ScenarioError(f'{where}: alive SECONDS')
+            if len(args) not in (1, 2) or args[1:] not in ([], ['presenting']):
+                raise ScenarioError(f'{where}: alive SECONDS [presenting]')
             st['seconds'] = float(args[0])
+            st['presenting'] = len(args) == 2
         elif op == 'wait-exit':
             args, st['within'] = _within(args, 30.0, where)
             st['code'] = None
@@ -1533,6 +1543,11 @@ class Session:
         if framesched.wanted(env) and not self.record:
             self.sched = framesched.Schedule(self.out, env, file_backed=(self.binding == 'native'))
             env.update(self.sched.env())
+        # 'alive S presenting' without the frame schedule: the frame map alone (no queue, its limit left 0: no hold)
+        self.counter = None
+        if not self.sched and any(st.get('presenting') for sc in scs for st in sc['steps']):
+            self.counter = framesched.Schedule(self.out, env, file_backed=(self.binding == 'native'))
+            env['D3D8SHOT_FRAMEMAP'] = self.counter.name
         # T-CORE-0 (_det_idle_nomovie): skip the start-up movie natively under --binding native (C-ACT-2, section 14)
         if self.binding == 'native' and any(sc['name'] == '_det_idle_nomovie' for sc in scs):
             if len(scs) > 1:
@@ -2490,6 +2505,23 @@ class Session:
                 elif op == 'alive' and sched:
                     sched.waited(max(sched.anchor, sched.end) + framesched.frames_of(st['seconds']))
                     fail = reach(sched.anchor, st['seconds'] * 3 + 120)
+                    if fail and st['presenting'] and fail.startswith('the client did not reach frame'):
+                        fail = f'{st["line"]}: client stopped presenting at frame {sched.frame()}'
+                elif op == 'alive' and st['presenting']:
+                    def running():
+                        ev.poll()
+                        text, hit = standing_check(standing, sc['expect_crash'])
+                        if hit is not None:
+                            crashed['hit'] = hit
+                        if text:
+                            return text
+                        if not self.alive():
+                            self.dead = self.dead or self.exit_report()
+                            return exited_text(st['line'], self.client_exit_code(), self.dead)
+                        return tick()
+                    fail = alive_presenting(st['seconds'], self.counter.frame, running)
+                    if fail and fail.startswith('client stopped'):
+                        fail = f'{st["line"]}: {fail}'
                 elif op == 'alive':
                     end = time.time() + st['seconds']
                     while time.time() < end and not fail:
@@ -2825,6 +2857,8 @@ class Session:
         self.gate.close()
         if self.sched:
             self.sched.close()
+        if getattr(self, 'counter', None):
+            self.counter.close()
         if os.path.exists(self.inst.log):
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
         self._record_outfiles()
@@ -3539,6 +3573,36 @@ def keeps_session(res):
 NTSTATUS_ERROR = 0xC0000000     # an exit code at or above this is an NTSTATUS error: a crash or a kill, not a quit
 
 
+PRESENT_STALL = 5.0     # alive S presenting: a client that presents no frame for this long is stopped
+
+
+def alive_presenting(seconds, frames, check, clock=time.time, sleep=time.sleep, stall=None):
+    """The step `alive S presenting`: S seconds in which frames() (the count the client has presented) keeps going up,
+    -> (failure text or None). check() is the usual pass (-> failure text or None). It ends only with a frame presented
+    after the S seconds; `stall` seconds with none is a stopped client."""
+    stall = PRESENT_STALL if stall is None else stall
+    end = clock() + seconds
+    last, moved = frames(), clock()
+    while True:
+        fail = check()
+        if fail:
+            return fail
+        now, frame = clock(), frames()
+        if frame != last:
+            last, moved = frame, now
+            if now >= end:
+                return None
+        elif now - moved >= stall:
+            return f'client stopped presenting at frame {frame}'
+        sleep(0.05)
+
+
+def exited_text(line, code, report):
+    """`alive S presenting` on a client that is gone: neither alive nor a crash the watches saw, so it says the code."""
+    shown = 'unknown' if code is None else f'{code & 0xFFFFFFFF} (0x{code & 0xFFFFFFFF:08X})'
+    return f'{line}: the client exited during alive, exit code {shown} (not a hang: record it); {report}'
+
+
 def wait_exit(within, deadline, poll, check, client_running, client_code, server_code, report, expect_code=None,
               crash_ok=False, clock=time.time, sleep=time.sleep, release=None):
     """The step `wait-exit [code N] [within S]`: until the client process has exited, -> (failure text or None). Every
@@ -4112,12 +4176,56 @@ def default_server(names):
     return baseline.det_server(names) if names else DEFAULT_TESTSERVER
 
 
+def fault_refusal(args):
+    """A fault probe (its `fault-probe:` header) or a fault server scenario ([KeyFault] / [Silent]) where it cannot be
+    judged: with --live or --front, which put another server or antprox in the path; a silent one also with --det or a
+    virtual clock, whose network gate waits for the client to read what it was sent, so a client that closes its socket
+    and stops reading fails the run for that and not for what the probe asks. -> the refusal's text, or None."""
+    if args.command not in ('run', 'record', 'retail'):
+        return None
+    other = bool(args.live or args.front is not None)
+    det = bool(getattr(args, 'det', False)) or os.environ.get('D3D8SHOT_CLOCK') in ('virtual', 'virtual-fast')
+    if not other and not det:
+        return None
+    probes, silent = [], []
+    for name in getattr(args, 'names', None) or []:
+        try:
+            kind = load(name).get('fault_probe')
+        except (ScenarioError, OSError):
+            continue                    # the run's own load reports it
+        if kind:
+            probes.append(name)
+        if kind == 'silent':
+            silent.append(name)
+    if args.testserver:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'testserver_run_faults', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
+        testserver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(testserver)
+        sections = testserver.fault_sections(args.testserver)
+        if sections:
+            probes.append(args.testserver)
+        if 'silent' in sections:
+            silent.append(args.testserver)
+    if other and probes:
+        return (f'{", ".join(probes)}: the fault scenarios run against the test server alone (--testserver), '
+                f'not with --live or --front')
+    if det and silent:
+        return (f'{", ".join(silent)}: the silent scenarios do not run with --det or a virtual clock: the network gate '
+                f'waits for the client to read, so one that closed its socket fails for that; run them without')
+    return None
+
+
 def settle_server(args):
     """The server a run gets, in args: antprox 1.3.0 has no replay server (RS55), so a `run`, `record` or `retail` with
     neither --live nor --testserver gets the test server scenario its scenarios have on the det method
     (default_server; the recorded playback `replay` for the default set, which leaves the ts_* ones out). The names
     of a run that need different servers are refused. --front antprox (front.py, an experiment) and --antprox-arg are
     checked here. -> the refusal's text, or None."""
+    refusal = fault_refusal(args)
+    if refusal:
+        return refusal
     if args.front is not None:
         try:
             front.parse_spec(args.front)

@@ -83,6 +83,11 @@ public:
     // handshake is then ignored (one line for each client port and session).
     void drop(CordPeer &peer, bool silent, bool reconnect, const std::string &why);
 
+    // [Silent] Connection=master: from the start no datagram is answered and nothing is sent. One line at a client's
+    // first datagram, and one once none has come for silent_idle_ms (the client gave up).
+    void silence() { silent_all_ = true; }
+    static constexpr std::uint64_t silent_idle_ms = 5000; // the client resends its handshake every second
+
     Handler on_packet;
     // [Log] Datagrams=1: called once for every datagram the run's client sent this service and that was read: its
     // size, whether it was a data datagram that carried no complete packet (an ack, or a part of a larger packet) and
@@ -122,6 +127,10 @@ private:
     int count_ = 0;
     std::vector<std::uint16_t> read_ops_; // the opcodes read_messages took since receive() cleared it
     std::uint64_t last_pump_ = 0;
+    bool silent_all_ = false;      // silence()
+    bool silent_idle_logged_ = false;
+    std::uint64_t silent_count_ = 0;
+    std::uint64_t silent_last_ = 0;
     bool dropped_ = false;         // a [Drop] happened: the next new client is a reconnect
     bool refuse_new_ = false;      // [Drop] Reconnect=0
     bool reconnect_logged_ = false;

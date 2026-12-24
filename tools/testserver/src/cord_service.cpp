@@ -141,6 +141,18 @@ void CordService::receive(SOCKET s, bool handshake) {
         }
         received_bytes += static_cast<std::uint64_t>(got);
         read_ops_.clear();
+        if (silent_all_) {
+            if (silent_count_++ == 0) {
+                log_.event(name_, "silent: a client's datagram of " + std::to_string(got) +
+                                      " bytes, not answered: 0 bytes sent, nothing will be");
+            }
+            silent_last_ = clock_.now_ms();
+            silent_idle_logged_ = false;
+            if (on_datagram) {
+                on_datagram(name_, datagram.size(), false, read_ops_);
+            }
+            continue;
+        }
         if (silent_peer && !handshake) {
             if (on_datagram) {
                 on_datagram(name_, datagram.size(), true, read_ops_);
@@ -253,6 +265,11 @@ void CordService::pump() {
         return;
     }
     last_pump_ = clock_.now_ms();
+    if (silent_all_ && silent_count_ && !silent_idle_logged_ && clock_.now_ms() - silent_last_ >= silent_idle_ms) {
+        silent_idle_logged_ = true;
+        log_.event(name_, "silent: no datagram from the client for " + std::to_string(silent_idle_ms) + " ms; " +
+                              std::to_string(silent_count_) + " read, none answered, 0 bytes sent");
+    }
     for (auto &[key, peer] : peers_) {
         if (peer->conn && !peer->conn->is_closed() && !peer->silent) {
             peer->conn->pump();

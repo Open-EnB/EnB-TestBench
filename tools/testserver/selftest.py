@@ -22,6 +22,7 @@ import socket
 import struct
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -548,16 +549,124 @@ def drop_checks(addr, cfg, mode, log_path):
           f'log: one reconnect line, on global#2 ({"refused" if mode == "global_refuse" else "accepted"})')
 
 
+def public_key_message():
+    """The server's unaltered public-key message, built here from the key file: {u32 BE length, number} twice, each
+    number with a leading 00 when its top bit is set (74 bytes for the test key)."""
+    key = dict(line.strip().split('=', 1) for line in
+               open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'keys', 'test_rsa.ini'))
+               if '=' in line)
+    out = b''
+    for name in ('Modulus', 'Exponent'):
+        v = int(key[name].strip(), 16)
+        b = v.to_bytes(v.bit_length() // 8 + 1, 'big')
+        out += struct.pack('>I', len(b)) + b
+    return out
+
+
+def fault_bytes(name):
+    """What the client is to receive under scenarios/NAME.ini, and whether the server then closes."""
+    whole = public_key_message()
+    if name == 'silent_global':
+        return b'', False
+    if name == 'keyfault_truncated':
+        return whole[:40], True
+    field, value = name.split('_')[1:]
+    at = 0 if field == 'mod' else 4 + struct.unpack('>I', whole[:4])[0]
+    return whole[:at] + bytes.fromhex(value.rjust(8, '0')) + whole[at + 4:], False
+
+
+def read_until_quiet(sock, wait=1.0):
+    """(every byte received, whether the server closed): reads until EOF or `wait` seconds with nothing."""
+    sock.settimeout(wait)
+    data = b''
+    while True:
+        try:
+            more = sock.recv(4096)
+        except socket.timeout:
+            return data, False
+        if not more:
+            return data, True
+        data += more
+
+
+def log_lines(log_path):
+    return open(log_path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n').split('\n')
+
+
+def fault_checks(addr, cfg, name, log_path):
+    """[KeyFault] and [Silent] Connection=global: exactly the named bytes, then silence or the close; every connection."""
+    want, closes = fault_bytes(name)
+    for n in (1, 2):
+        sock = socket.create_connection((addr, int(cfg['global_port'])), timeout=5)
+        got, closed = read_until_quiet(sock)
+        check(got == want, f'global#{n}: the client received exactly the {len(want)} expected bytes: {got.hex() or "(none)"}')
+        check(closed == closes, f'global#{n}: ' + ('then closed by the server' if closes else 'kept open, nothing more'))
+        if not closes:
+            sock.sendall(b'\0\0\0\1\2')       # a reply, as a client would send it
+            check(read_until_quiet(sock) == (b'', False), f'global#{n}: nothing answers what the client sends')
+        sock.close()
+    time.sleep(0.5)
+    lines = log_lines(log_path)
+    if name == 'silent_global':
+        check(any(l.endswith(' global#1 -- silent: accepted, 0 bytes sent, nothing will be sent') for l in lines),
+              'log: the silent line names the fault and 0 bytes')
+        check(any(' global#1 -- silent: closed by the client after ' in l and l.endswith(', 5 bytes received')
+                  for l in lines), "log: the client's close, with the time and its bytes")
+        return
+    sent = [l for l in lines if ' global#1 -> keyfault ' in l]
+    check(len(sent) == 1 and f': {len(want)} of {len(public_key_message())} bytes sent' in sent[0]
+          and sent[0].split(' | ')[1].replace(' ', '').lower() == want.hex(),
+          f'log: one keyfault line with the {len(want)} bytes sent: {sent[0].split(" global#1 -> ")[1] if sent else ""}')
+    if closes:
+        check(any(l.endswith(' global#1 -- keyfault: closed by the server') for l in lines), 'log: the close')
+
+
+def silent_master_checks(addr, cfg, expect_reply, log_path):
+    """[Silent] Connection=master: a SYN1 gets no datagram back (a normal scenario answers it: the control), and the log
+    says so once it stops."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(1.0)
+    syn1 = bytes((0x00, 0x14, 0x12, 0x34))
+    replies = 0
+    for _ in range(2):
+        s.sendto(syn1, (addr, int(cfg['master_port'])))
+        try:
+            s.recvfrom(2048)
+            replies += 1
+        except socket.timeout:
+            pass
+    s.close()
+    if expect_reply:
+        check(replies > 0, 'control: the master answers this SYN1')
+        return
+    check(replies == 0, 'silent master: two SYN1s, nothing back')
+    time.sleep(6.5)
+    lines = log_lines(log_path)
+    check(sum(" master -- silent: a client's datagram of 4 bytes, not answered: 0 bytes sent" in l for l in lines) == 1,
+          'log: the silent line, once')
+    check(sum(' master -- silent: no datagram from the client for 5000 ms; 2 read, none answered' in l
+              for l in lines) == 1, 'log: the client stopped sending, once')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ready', required=True)
     ap.add_argument('--auth', choices=sorted(list(AUTH_ANSWERS) + ['refuse', 'hang']))
     ap.add_argument('--drop', choices=('global', 'global_refuse', 'global_silent', 'global_connect'))
+    ap.add_argument('--fault', help='the server scenario keyfault_* or silent_global: the exact bytes the client gets')
+    ap.add_argument('--master', choices=('silent', 'answers'), help='silent_master.ini, or the control: any normal one')
     ap.add_argument('--serverinfo', choices=('absent', 'full', 'norenewal'), default='absent')
     ap.add_argument('--renewal', action='store_true', help='renewal.ini: FailFirst, clock marks, @SERVER@, @PANELHOST@, panel pages and the panel listener')
     a = ap.parse_args()
     cfg = dict(line.strip().split('=', 1) for line in open(a.ready) if '=' in line)
     addr = cfg['address']
+    log_path = os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log')
+    if a.fault:
+        fault_checks(addr, cfg, a.fault, log_path)
+        return 0
+    if a.master:
+        silent_master_checks(addr, cfg, a.master == 'answers', log_path)
+        return 0
     if a.renewal:
         renewal_checks(addr, cfg['auth_port'], cfg, os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
         return 0
@@ -580,6 +689,9 @@ def main():
     print(f'ok   account login: ticket {ticket}')
     http_checks(addr, cfg['auth_port'], 'absent', os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log'))
 
+    with socket.create_connection((addr, int(cfg['global_port'])), timeout=5) as sock:
+        check(read_until_quiet(sock) == (public_key_message(), False),
+              'no fault configured: the public-key message is the key file\'s, 74 bytes, the connection kept open')
     g = Global(addr, int(cfg['global_port']))
     g.send(0, struct.pack('>ii', 42, 0))
     op, p = g.receive()

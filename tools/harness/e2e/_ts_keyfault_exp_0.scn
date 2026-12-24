@@ -1,0 +1,16 @@
+name: key-exchange fault probe: the exponent length is 0, the byte after it still sent
+# The server (scenarios/keyfault_exp_0.ini) sends its public-key message wrong on the global connection: the exponent length is 0, the byte after it still sent.
+# Asserted: exactly this fault line and byte count, then 30 s with no crash in which the client keeps presenting
+# frames (FAIL 'client stopped presenting at frame N'; a client that exits: FAIL with its exit code).
+# TO BE RECORDED (nothing is assumed): what the client shows, whether and when it closes the connection, whether it
+# connects again.
+# Probe, not in any default set (a `_` name). Test server only: e2e.py refuses it with --live or --front.
+#   python tools/harness/e2e.py --retail --testserver keyfault_exp_0 --instance fault run _ts_keyfault_exp_0
+timeout: 300
+fault-probe: keyfault
+messages: on
+wait-event msg 'Server initialized & ready to go' within 60
+# the start-up movie is skipped with a click once its own 3000 ms guard has passed (see _login.scn)
+click 640,512 until antprox 'global#1 -> keyfault exponent length 0x00000000: 74 of 74 bytes sent' every 0.5 within 120
+expect-no CRASH
+alive 30 presenting

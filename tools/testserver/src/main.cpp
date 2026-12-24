@@ -302,6 +302,10 @@ public:
     std::optional<enb::TcpStreamConnection> tcp;
     bool dead_ = false;
     bool silent_ = false; // [Drop] How=silent: what the client sends is read and dropped, nothing is answered
+    // [KeyFault] and [Silent]: no TcpStreamConnection (tcp stays empty), silent_ set, and what the log calls it
+    std::string fault_;
+    std::uint64_t fault_from_ = 0;     // the server's clock when the connection was accepted
+    std::uint64_t fault_received_ = 0; // the client's bytes since
     bool opened_ = false;
     std::vector<std::uint8_t> key_bytes_; // what the client sent up to the end of the key exchange, for the log
     std::uint64_t *sent_to_port = nullptr; // the gate's count for the client's port (Server::tcp_sent_)
@@ -352,6 +356,9 @@ public:
                 sector_.drop(peer, scenario_.drop.silent, scenario_.drop.reconnect, drop_what(op));
             }
         };
+        if (scenario_.silent_master) {
+            master_.silence();
+        }
         master_.set_guard(&guard_);
         sector_.set_guard(&guard_);
         if (scenario_.log_datagrams) {
@@ -1068,9 +1075,65 @@ private:
             }
             log_.event(g->name_, "reconnect after the drop: accepted");
         }
+        if (scenario_.silent_global) {
+            log_.event(g->name_, "silent: accepted, 0 bytes sent, nothing will be sent");
+            keep_faulted(std::move(g), "silent");
+            return;
+        }
+        if (scenario_.key_fault.set) {
+            send_key_fault(std::move(g));
+            return;
+        }
         const auto key = enb::encode_tcp_public_key(key_.public_key());
         log_.message(g->name_, "->", "RSA public key, " + std::to_string(key.size()) + " bytes", key);
         g->tcp.emplace(enb::TcpStreamConnection::server(&key_, *g));
+        globals_.push_back(std::move(g));
+    }
+
+    // [KeyFault]: the server's own public-key message with the scenario's lengths written over its length fields (both
+    // fields' places are the unaltered message's) and cut to Send bytes; nothing else is ever sent. load_key_fault has
+    // checked Send against the message's size.
+    void send_key_fault(std::unique_ptr<GlobalConnection> g) {
+        const auto &f = scenario_.key_fault;
+        auto bytes = enb::encode_tcp_public_key(key_.public_key());
+        const std::size_t whole = bytes.size();
+        const std::size_t exponent_at = 4 + key_.public_key().modulus.encode().size();
+        std::string what;
+        const std::size_t cut = f.send ? std::min<std::size_t>(*f.send, whole) : whole;
+        const auto put = [&bytes, &what, cut](std::size_t at, std::uint32_t value, const char *field) {
+            for (std::size_t i = 0; i < 4; ++i) {
+                bytes[at + i] = static_cast<std::uint8_t>(value >> (24 - 8 * i));
+            }
+            char text[48];
+            std::snprintf(text, sizeof(text), "%s length 0x%08x", field, static_cast<unsigned>(value));
+            what += (what.empty() ? "" : ", ") + std::string(text) +
+                    (at >= cut ? " (not sent)" : at + 4 > cut ? " (partly sent)" : "");
+        };
+        if (f.modulus_length) {
+            put(0, *f.modulus_length, "modulus");
+        }
+        if (f.exponent_length) {
+            put(exponent_at, *f.exponent_length, "exponent");
+        }
+        if (f.send) {
+            bytes.resize(std::min<std::size_t>(*f.send, whole));
+            what += std::string(what.empty() ? "" : ", ") + "truncated";
+        }
+        const std::size_t sent = g->write(bytes);
+        log_.message(g->name_, "->", "keyfault " + what + ": " + std::to_string(sent) + " of " + std::to_string(whole) +
+                                         " bytes sent", std::span<const std::uint8_t>(bytes).first(sent));
+        if (f.close) {
+            log_.event(g->name_, "keyfault: closed by the server");
+            shutdown(g->socket_, SD_SEND); // a FIN, so the client reads what was sent before it
+            return;                        // g's destructor closes the socket
+        }
+        keep_faulted(std::move(g), "keyfault");
+    }
+
+    void keep_faulted(std::unique_ptr<GlobalConnection> g, const char *fault) {
+        g->silent_ = true;
+        g->fault_ = fault;
+        g->fault_from_ = clock_.now_ms();
         globals_.push_back(std::move(g));
     }
 
@@ -1080,8 +1143,23 @@ private:
         if (got > 0) {
             global_received_ += static_cast<std::uint64_t>(got);
             if (g.silent_) { // [Drop] How=silent: the bytes are counted (the network gate's), nothing is read or answered
+                if (!g.fault_.empty() && g.fault_received_ == 0) {
+                    log_.event(g.name_, g.fault_ + ": the client sent data (not read, not answered)");
+                }
+                g.fault_received_ += static_cast<std::uint64_t>(got);
                 return;
             }
+        }
+        if (!g.tcp) { // [KeyFault], [Silent]: only the client's end of the connection is left to see
+            if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
+                log_.event(g.name_, g.fault_ + ": " +
+                                        (got == 0 ? std::string("closed by the client")
+                                                  : "socket error " + std::to_string(WSAGetLastError())) +
+                                        " after " + std::to_string(clock_.now_ms() - g.fault_from_) + " ms, " +
+                                        std::to_string(g.fault_received_) + " bytes received");
+                g.dead_ = true;
+            }
+            return;
         }
         if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
             log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(WSAGetLastError()));
@@ -1655,6 +1733,20 @@ int run(int argc, char **argv) {
     if (!key) {
         std::fprintf(stderr, "%s: not an RSA key pair\n", o.key.c_str());
         return 1;
+    }
+    if (scenario->key_fault.set || scenario->silent_global || scenario->silent_master) {
+        // the fault scenarios are for a client on this machine: never on an address another machine reaches
+        in_addr a{};
+        if (o.bind != "auto" && !(inet_pton(AF_INET, o.bind.c_str(), &a) == 1 && (ntohl(a.s_addr) >> 24) == 127)) {
+            std::fprintf(stderr, "[KeyFault] / [Silent]: a loopback address only, not --bind %s\n", o.bind.c_str());
+            return 1;
+        }
+        const auto whole = enb::encode_tcp_public_key(key->public_key()).size();
+        if (scenario->key_fault.send && *scenario->key_fault.send >= whole) {
+            std::fprintf(stderr, "KeyFault.Send: %u is not below the message's %zu bytes\n",
+                         static_cast<unsigned>(*scenario->key_fault.send), whole);
+            return 1;
+        }
     }
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
