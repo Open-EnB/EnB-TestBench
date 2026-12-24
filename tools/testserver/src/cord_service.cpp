@@ -2,6 +2,9 @@
 
 #include "protocol/message_time.h"
 
+#include <algorithm>
+#include <utility>
+
 namespace testserver {
 namespace {
 SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
@@ -59,6 +62,16 @@ std::optional<std::uint16_t> datagram_session(std::span<const std::uint8_t> data
         return std::nullopt;
     }
 }
+// the first 16 bytes of a datagram, as hex
+std::string head_hex(std::span<const std::uint8_t> datagram) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    for (const auto b : datagram.first(std::min<std::size_t>(datagram.size(), 16))) {
+        out += digits[b >> 4];
+        out += digits[b & 15];
+    }
+    return out;
+}
 } // namespace
 
 void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) {
@@ -70,6 +83,7 @@ void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16
     const int sent = sendto(handshake ? service_.handshake_ : service_.data_, reinterpret_cast<const char *>(datagram.data()),
                             static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
     if (sent > 0) {
+        ++datagrams_out;
         service_.sent_bytes[peer_port] += static_cast<std::uint64_t>(sent);
     }
 }
@@ -123,112 +137,186 @@ void CordService::receive(SOCKET s, bool handshake) {
         if (got <= 0) {
             return;
         }
-        const std::uint16_t port = ntohs(from.sin_port);
-        const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
-        std::span<const std::uint8_t> datagram(buffer, static_cast<std::size_t>(got));
-        const auto session = datagram_session(datagram);
-        // Key by (sender, port, session): client.exe reuses its UDP socket across sector handoffs.
-        const std::uint64_t key =
-            (static_cast<std::uint64_t>(sender) << 32) | (static_cast<std::uint64_t>(port) << 16) | session.value_or(0);
-        auto it = session ? peers_.find(key) : peers_.end();
-        // a silent peer (a [Drop]) takes no more datagrams on its data port; a handshake from its key starts over
-        const bool silent_peer = it != peers_.end() && it->second->silent;
-        const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed() ||
-                             (silent_peer && handshake);
-        // a datagram no connection of the client's takes: from another process, it is not ours (nor the gate's count)
-        if (unknown && guard_ && !guard_->allows_udp(name_, sender, port)) {
-            continue;
+        take(s, handshake, from, std::span<const std::uint8_t>(buffer, static_cast<std::size_t>(got)), false);
+    }
+}
+
+void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::span<const std::uint8_t> datagram,
+                       bool released) {
+    const std::uint16_t port = ntohs(from.sin_port);
+    const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
+    const auto session = datagram_session(datagram);
+    // Key by (sender, port, session): client.exe reuses its UDP socket across sector handoffs.
+    const std::uint64_t key =
+        (static_cast<std::uint64_t>(sender) << 32) | (static_cast<std::uint64_t>(port) << 16) | session.value_or(0);
+    auto it = session ? peers_.find(key) : peers_.end();
+    // a silent peer (a [Drop]) takes no more datagrams on its data port; a handshake from its key starts over
+    const bool silent_peer = it != peers_.end() && it->second->silent;
+    const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed() ||
+                         (silent_peer && handshake);
+    // a datagram no connection of the client's takes: from another process, it is not ours (nor the gate's count)
+    if (unknown && guard_ && !guard_->allows_udp(name_, sender, port)) {
+        return;
+    }
+    if (!released) {
+        received_bytes += datagram.size();
+    }
+    read_ops_.clear();
+    if (silent_all_) {
+        // the first datagram, then every one that differs from the one before it from the same client port
+        auto &previous = silent_previous_[(static_cast<std::uint64_t>(sender) << 16) | port];
+        const bool differs = !std::ranges::equal(previous, datagram);
+        previous.assign(datagram.begin(), datagram.end());
+        if (silent_count_++ == 0) {
+            log_.event(name_, "silent: a client's datagram of " + std::to_string(datagram.size()) +
+                                  " bytes, not answered: 0 bytes sent, nothing will be: " + head_hex(datagram));
+        } else if (differs && silent_differs_ < silent_differs_max) {
+            ++silent_differs_;
+            log_.event(name_, "silent: datagram " + std::to_string(silent_count_) + " of " +
+                                  std::to_string(datagram.size()) + " bytes differs: " + head_hex(datagram));
         }
-        received_bytes += static_cast<std::uint64_t>(got);
-        read_ops_.clear();
-        if (silent_all_) {
-            if (silent_count_++ == 0) {
-                log_.event(name_, "silent: a client's datagram of " + std::to_string(got) +
-                                      " bytes, not answered: 0 bytes sent, nothing will be");
+        silent_last_ = clock_.now_ms();
+        silent_idle_logged_ = false;
+        if (on_datagram && !released) {
+            on_datagram(name_, datagram.size(), false, read_ops_);
+        }
+        return;
+    }
+    if (silent_peer && !handshake) {
+        if (on_datagram && !released) {
+            on_datagram(name_, datagram.size(), true, read_ops_);
+        }
+        return;
+    }
+    if (!session) {
+        if (on_datagram && !released) {
+            on_datagram(name_, datagram.size(), false, read_ops_);
+        }
+        return;
+    }
+    if (unknown) {
+        if (!handshake) {
+            // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
+            const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);
+            if (reply && sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
+                                reinterpret_cast<const sockaddr *>(&from), sizeof(from)) > 0) {
+                sent_bytes[port] += reply->size();
             }
-            silent_last_ = clock_.now_ms();
-            silent_idle_logged_ = false;
+            log_.event(name_, std::string("a datagram from a client port with no session") +
+                                  (reply ? ": GO_AWAY sent" : ": ignored"));
+            if (on_datagram && !released) {
+                on_datagram(name_, datagram.size(), false, read_ops_);
+            }
+            return;
+        }
+        if (refuse_new_) { // [Drop] Reconnect=0: a new client is not served
+            if (refused_logged_.insert(key).second) {
+                log_.event(name_, "reconnect after the drop: refused (the handshake is not answered)");
+            }
+            if (on_datagram && !released) {
+                on_datagram(name_, datagram.size(), false, read_ops_);
+            }
+            return;
+        }
+        if (late_handshake_ms && !released && !datagram.empty() &&
+            datagram.front() == static_cast<std::uint8_t>(enb::CordPacketType::syn1)) {
+            // [Late] Master=: the first SYN1 is kept and answered when due, its repeats are not
+            const auto [held, first] = held_syns_.try_emplace(key);
+            if (first) {
+                held->second = HeldSyn{from, {datagram.begin(), datagram.end()},
+                                       LateWait{"Master", late_handshake_ms}};
+                held->second.wait.start(log_, name_);
+            } else {
+                ++held->second.repeats;
+            }
             if (on_datagram) {
                 on_datagram(name_, datagram.size(), false, read_ops_);
             }
-            continue;
+            return;
         }
-        if (silent_peer && !handshake) {
-            if (on_datagram) {
-                on_datagram(name_, datagram.size(), true, read_ops_);
-            }
-            continue;
-        }
-        if (!session) {
-            if (on_datagram) {
+        // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
+        const std::string prefix = prefix_.empty() ? (name_ + "#") : prefix_;
+        auto peer = std::make_unique<CordPeer>(*this, prefix + std::to_string(++count_), sender, port, *session);
+        enb::CordServerHandshake hs{&key_, 0x5EB0000u + cookie_ * 2 + 1, 0x7E57u + cookie_, data_port_};
+        ++cookie_;
+        enb::CordConfig config{};
+        config.local_port = data_port_;
+        peer->conn = enb::CordConnection::server(hs, config, clock_, *peer);
+        if (!peer->conn) {
+            log_.event(name_, "no CORD connection could be made");
+            if (on_datagram && !released) {
                 on_datagram(name_, datagram.size(), false, read_ops_);
             }
+            return;
+        }
+        log_.event(peer->name_, "a client: waiting for its handshake");
+        if (dropped_ && !reconnect_logged_) {
+            reconnect_logged_ = true;
+            log_.event(peer->name_, "reconnect after the drop: accepted");
+        }
+        it = peers_.insert_or_assign(key, std::move(peer)).first;
+    }
+    CordPeer &peer = *it->second;
+    if (!peer.opened) {
+        peer.handshake_bytes.insert(peer.handshake_bytes.end(), datagram.begin(), datagram.end());
+    }
+    const auto result = peer.conn->receive(datagram, port);
+    if (result == enb::CordReceiveResult::rejected) {
+        log_.event(peer.name_, std::string("a ") + (handshake ? "handshake" : "data") + " datagram rejected");
+    }
+    if (!peer.opened && peer.conn->state() == enb::CordState::open) {
+        peer.opened = true;
+        log_.message(peer.name_, "--", "handshake done (session key exchanged with the server's RSA key)",
+                     peer.handshake_bytes);
+    }
+    read_messages(peer);
+    if (on_datagram && !released) {
+        on_datagram(name_, datagram.size(), !handshake && read_ops_.empty(), read_ops_);
+    }
+}
+
+void CordService::release_late() {
+    for (auto it = held_syns_.begin(); it != held_syns_.end();) {
+        if (!it->second.wait.due()) {
+            ++it;
             continue;
         }
-        if (unknown) {
-            if (!handshake) {
-                // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
-                const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);
-                if (reply && sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
-                                    reinterpret_cast<const sockaddr *>(&from), sizeof(from)) > 0) {
-                    sent_bytes[port] += reply->size();
-                }
-                log_.event(name_, std::string("a datagram from a client port with no session") +
-                                      (reply ? ": GO_AWAY sent" : ": ignored"));
-                if (on_datagram) {
-                    on_datagram(name_, datagram.size(), false, read_ops_);
-                }
-                continue;
-            }
-            if (refuse_new_) { // [Drop] Reconnect=0: a new client is not served
-                if (refused_logged_.insert(key).second) {
-                    log_.event(name_, "reconnect after the drop: refused (the handshake is not answered)");
-                }
-                if (on_datagram) {
-                    on_datagram(name_, datagram.size(), false, read_ops_);
-                }
-                continue;
-            }
-            // a new client: its connection waits for SYN1. Cookies from a counter, so every run sends the same.
-            const std::string prefix = prefix_.empty() ? (name_ + "#") : prefix_;
-            auto peer = std::make_unique<CordPeer>(*this, prefix + std::to_string(++count_), sender, port, *session);
-            enb::CordServerHandshake hs{&key_, 0x5EB0000u + cookie_ * 2 + 1, 0x7E57u + cookie_, data_port_};
-            ++cookie_;
-            enb::CordConfig config{};
-            config.local_port = data_port_;
-            peer->conn = enb::CordConnection::server(hs, config, clock_, *peer);
-            if (!peer->conn) {
-                log_.event(name_, "no CORD connection could be made");
-                if (on_datagram) {
-                    on_datagram(name_, datagram.size(), false, read_ops_);
-                }
-                continue;
-            }
-            log_.event(peer->name_, "a client: waiting for its handshake");
-            if (dropped_ && !reconnect_logged_) {
-                reconnect_logged_ = true;
-                log_.event(peer->name_, "reconnect after the drop: accepted");
-            }
-            it = peers_.insert_or_assign(key, std::move(peer)).first;
+        const HeldSyn syn = std::move(it->second);
+        it = held_syns_.erase(it);
+        syn.wait.sent(log_, name_);
+        log_.event(name_, "late Master: meanwhile silent: nothing sent to the client, " + std::to_string(syn.repeats) +
+                              " repeat(s) of its SYN1 unanswered");
+        take(handshake_, true, syn.from, syn.datagram, true);
+    }
+    for (auto &[key, peer] : peers_) {
+        if (!peer->late || !peer->late->started) {
+            continue;
         }
-        CordPeer &peer = *it->second;
-        if (!peer.opened) {
-            peer.handshake_bytes.insert(peer.handshake_bytes.end(), datagram.begin(), datagram.end());
+        const bool closed = !peer->conn || peer->conn->is_closed();
+        if (!closed && !peer->late->due()) {
+            continue;
         }
-        const auto result = peer.conn->receive(datagram, port);
-        if (result == enb::CordReceiveResult::rejected) {
-            log_.event(peer.name_, std::string("a ") + (handshake ? "handshake" : "data") + " datagram rejected");
+        const LateWait wait = *peer->late;
+        peer->late.reset();
+        const auto frames = std::exchange(peer->held, {});
+        if (closed) {
+            wait.dropped(log_, peer->name_);
+            late_meanwhile(*peer, wait);
+            continue;
         }
-        if (!peer.opened && peer.conn->state() == enb::CordState::open) {
-            peer.opened = true;
-            log_.message(peer.name_, "--", "handshake done (session key exchanged with the server's RSA key)",
-                         peer.handshake_bytes);
-        }
-        read_messages(peer);
-        if (on_datagram) {
-            on_datagram(name_, datagram.size(), !handshake && read_ops_.empty(), read_ops_);
+        wait.sent(log_, peer->name_);
+        late_meanwhile(*peer, wait);
+        for (const auto &f : frames) {
+            send_frame(*peer, f.opcode, f.payload, f.what);
         }
     }
+}
+
+void CordService::late_meanwhile(const CordPeer &peer, const LateWait &wait) {
+    const auto n = peer.datagrams_out - peer.late_from_out;
+    log_.event(peer.name_, "late " + std::string(wait.point) + ": meanwhile " +
+                               (n ? std::to_string(n) + " datagram(s) sent to the client (acks, keep-alives), no packet"
+                                  : std::string("silent: nothing sent to the client")));
 }
 
 void CordService::read_messages(CordPeer &peer) {
@@ -297,6 +385,14 @@ CordPeer *CordService::find_peer(std::uint64_t key) {
 
 void CordService::send_frame(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload,
                              const std::string &what) {
+    if (peer.late) { // [Late]: this answer waits, and what follows it on this connection waits behind it
+        if (!peer.late->started) {
+            peer.late->start(log_, peer.name_);
+            peer.late_from_out = peer.datagrams_out;
+        }
+        peer.held.push_back({opcode, {payload.begin(), payload.end()}, what});
+        return;
+    }
     if (!peer.channel) {
         peer.channel = peer.conn->open_channel(enb::CordChannelMode::reliable_ordered);
     }

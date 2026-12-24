@@ -315,8 +315,33 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             return std::nullopt;
         }
     }
+    // [Late]: the same care; whole milliseconds only
+    for (std::size_t i = 0; i < ini.entry_count("Late"); ++i) {
+        const std::string name(ini.entry_name("Late", i));
+        const auto value = ini.get_string("Late", name);
+        std::uint32_t *out = iequals(name, "Auth")      ? &s.late.auth
+                             : iequals(name, "Avatars") ? &s.late.avatars
+                             : iequals(name, "Ticket")  ? &s.late.ticket
+                             : iequals(name, "Master")  ? &s.late.master
+                             : iequals(name, "Handoff") ? &s.late.handoff
+                             : iequals(name, "Sector")  ? &s.late.sector
+                                                        : nullptr;
+        if (!out) {
+            error = "Late." + name + ": not Auth, Avatars, Ticket, Master, Handoff or Sector";
+            return std::nullopt;
+        }
+        const bool digits = !value.empty() && value.size() <= 6 &&
+                            std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+        const unsigned long ms = digits ? std::stoul(value) : 0;
+        if (ms < 1 || ms > 120000) {
+            error = "Late." + name + ": \"" + value + "\" is not a whole number of milliseconds from 1 to 120000";
+            return std::nullopt;
+        }
+        *out = static_cast<std::uint32_t>(ms);
+    }
     // the INI reader drops an empty section and an entry with no value, either of which would be a run with no fault:
-    // the two sections are read again from the text
+    // these sections are read again from the text
+    bool has_late = false;
     bool has_key_fault = false;
     bool has_silent = false;
     {
@@ -338,7 +363,8 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             }
             if (line.front() == '[') {
                 section = trim(line.substr(1, line.find(']') - 1));
-                in_fault = iequals(section, "KeyFault") || iequals(section, "Silent");
+                in_fault = iequals(section, "KeyFault") || iequals(section, "Silent") || iequals(section, "Late");
+                has_late = has_late || iequals(section, "Late");
                 has_key_fault = has_key_fault || iequals(section, "KeyFault");
                 has_silent = has_silent || iequals(section, "Silent");
                 continue;
@@ -377,6 +403,17 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     if ((has_key_fault || has_silent) && (s.drop.set || (has_key_fault && has_silent))) {
         error = "[KeyFault], [Silent] and [Drop]: one fault to a scenario";
         return std::nullopt;
+    }
+    if (has_late) {
+        s.late.set = true;
+        if (!(s.late.auth || s.late.avatars || s.late.ticket || s.late.master || s.late.handoff || s.late.sector)) {
+            error = "Late: no Auth, Avatars, Ticket, Master, Handoff or Sector";
+            return std::nullopt;
+        }
+        if (has_key_fault || has_silent || s.drop.set) {
+            error = "[Late] with [KeyFault], [Silent] or [Drop]: a late server or a faulty one, not both";
+            return std::nullopt;
+        }
     }
     std::size_t info_size = 0; // the reply is at most 16 KiB (server interface 0.1, section 1)
     for (const auto &[k, v] : s.server_info) {

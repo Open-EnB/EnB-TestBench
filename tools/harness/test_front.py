@@ -325,6 +325,12 @@ class E2eServerTest(unittest.TestCase):
                 detrun.parse_args(argv)
             self.assertIn('scenarios', err.getvalue(), argv)
 
+    def test_a_late_server_is_refused_on_the_virtual_clock(self):
+        for server in ('late_login', 'late_none', 'late_sector/sp_gate'):
+            for det in (False, True):
+                why = self.e2e.settle_server(self.args(names=['_ts_late_login'], testserver=server, det=det))
+                self.assertEqual(bool(why and 'waits in real time' in why), det and server != 'late_none', (server, why))
+
     def test_every_probe_asks_for_its_fault_and_a_presenting_client(self):
         import glob
         paths = glob.glob(os.path.join(self.e2e.SCN, '_ts_keyfault_*.scn')) \

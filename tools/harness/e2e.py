@@ -4223,7 +4223,8 @@ def fault_refusal(args):
     """A fault probe (its `fault-probe:` header) or a fault server scenario ([KeyFault] / [Silent]) where it cannot be
     judged: with --live or --front, which put another server or antprox in the path; a silent one also with --det or a
     virtual clock, whose network gate waits for the client to read what it was sent, so a client that closes its socket
-    and stops reading fails the run for that and not for what the probe asks. -> the refusal's text, or None."""
+    and stops reading fails the run for that and not for what the probe asks; and a [Late] one, which waits in real
+    time. -> the refusal's text, or None."""
     if args.command not in ('run', 'record', 'retail'):
         return None
     other = bool(args.live or args.front is not None)
@@ -4251,6 +4252,9 @@ def fault_refusal(args):
             probes.append(args.testserver)
         if 'silent' in sections:
             silent.append(args.testserver)
+        if det and testserver.fault_sections(args.testserver, 'late'):
+            return (f'{args.testserver}: a late server ([Late]) waits in real time: not with --det or a virtual clock; '
+                    f'run it without')
     if other and probes:
         return (f'{", ".join(probes)}: the fault scenarios run against the test server alone (--testserver), '
                 f'not with --live or --front')

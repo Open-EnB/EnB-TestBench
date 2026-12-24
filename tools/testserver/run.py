@@ -88,15 +88,16 @@ def scenario_path(s):
     return p
 
 
-def fault_sections(scenario):
+def fault_sections(scenario, names='keyfault|silent'):
     """The fault sections of a server scenario, lower case: 'keyfault' (the client gets something broken), 'silent' (it
-    gets nothing). NAME, a file or BASE/CONV; a name that is no scenario has none (the server's start reports it)."""
+    gets nothing); 'late' when asked for (names). NAME, a file or BASE/CONV; a name that is no scenario has none (the
+    server's start reports it)."""
     s = scenario if os.path.isfile(scenario) else scenario.split('/', 1)[0]
     p = s if os.path.isfile(s) else os.path.join(HERE, 'scenarios', s if s.lower().endswith('.ini') else s + '.ini')
     if not os.path.isfile(p):
         return set()
     with open(p, encoding='utf-8-sig', errors='replace') as f:
-        return {m.lower() for m in re.findall(r'^\s*\[\s*(keyfault|silent)\s*\]', f.read(), re.M | re.I)}
+        return {m.lower() for m in re.findall(rf'^\s*\[\s*({names})\s*\]', f.read(), re.M | re.I)}
 
 
 def is_fault_scenario(scenario):
@@ -329,7 +330,7 @@ def cmd_build(_a):
 
 
 def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None, drop=None, cpp_drop=None,
-                  renewal=False, fault=None, master=None):
+                  renewal=False, fault=None, master=None, late=None, cpp_late=None, cpp_conv=None):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -346,13 +347,15 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
                                + (['--serverinfo', serverinfo] if serverinfo else [])
                                + (['--auth', auth] if auth else []) + (['--drop', drop] if drop else [])
                                + (['--renewal'] if renewal else []) + (['--fault', fault] if fault else [])
-                               + (['--master', master] if master else []))
+                               + (['--master', master] if master else [])
+                               + (['--late', str(late)] if late is not None else []))
             control(ready, 'quit')
         else:
             exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
             argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else []) \
                 + (['--adv-expect', str(adv_expect)] if adv_expect is not None else []) \
-                + (['--drop', cpp_drop] if cpp_drop else [])
+                + (['--drop', cpp_drop] if cpp_drop else []) \
+                + (['--late', str(cpp_late)] if cpp_late else []) + (['--conv-adv', cpp_conv] if cpp_conv else [])
             r = subprocess.run(argv, timeout=120)
         if r.returncode == 0:
             server.wait(10)         # the self-test's 'quit'; a failed one leaves the server to the kill below
@@ -591,6 +594,99 @@ def fault_selftest():
     return rc or cut_label_check() or bad_fault_options_check()
 
 
+LATE_MS = 300
+
+
+def late_scenario(base, entries, name):
+    """A copy of the scenario base with [Late] {entry: ms} appended (none for an empty one), under .work/testserver."""
+    d = os.path.join(REPO, '.work', 'testserver', 'opts')
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, name + '.ini')
+    with open(scenario_path(base) if not os.path.isfile(base) else base, encoding='utf-8') as f:
+        text = f.read()
+    if entries:
+        text += '\n[Late]\n' + ''.join(f'{k}={v}\n' for k, v in entries.items())
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    return path
+
+
+def late_count_check(out, want, label):
+    """The log of run folder out has want[point] held, sent and 'meanwhile' lines (UDP points, each saying that acks
+    went on), and no other late line."""
+    with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
+        lines = [l for l in f.read().splitlines() if ' late ' in l]
+    got = {p: (sum(f'late {p}: answer held for {LATE_MS} ms' in l for l in lines),
+               sum(f'late {p}: answer sent after ' in l for l in lines)) for p in want}
+    acked = sum(': meanwhile ' in l and 'acks, keep-alives' in l for l in lines)
+    ok = got == {p: (n, n) for p, n in want.items()} and len(lines) == 3 * sum(want.values()) and \
+        acked == sum(want.values())
+    print(('ok   ' if ok else 'FAIL: ') + f'{label}: held and sent {got}, {acked} with acks meanwhile, {len(lines)} late line(s)')
+    return 0 if ok else 1
+
+
+def late_selftest():
+    """[Late] with the C++ client: all six points over the home world and over a recorded world (--world); every
+    redirect and sector entry of the synthetic playback (its sector changes); a recorded conversation's entry."""
+    every = {p: LATE_MS for p in ('Auth', 'Avatars', 'Ticket', 'Master', 'Handoff', 'Sector')}
+    for base in ('late_none', 'jupiter_karen'):
+        rc, out = selftest_once(late_scenario(base, every, f'late_all_{base}'), cpp_late=LATE_MS)
+        if rc:
+            return rc
+    rc, out = selftest_once(late_scenario(make_synthetic_playback_scenario(), {'Handoff': LATE_MS, 'Sector': LATE_MS},
+                                          'late_playback'), playback=True, adv_expect=1000)
+    if rc or late_count_check(out, {'Handoff': 4, 'Sector': 4}, 'playback, every sector change'):
+        return rc or 1
+    conv = late_scenario('jupiter_karen', {}, 'late_conv')
+    with open(conv, 'a', encoding='utf-8', newline='\n') as f:
+        f.write('\n[Conversation]\nFile=' + os.path.join(HERE, 'scenarios', 'conv_adv.conv').replace('\\', '/') + '\n')
+    rc, out = selftest_once(late_scenario(conv, {'Sector': LATE_MS}, 'late_conv_held'), cpp_conv='off')
+    return rc or late_count_check(out, {'Sector': 1}, "a recorded conversation's entry")
+
+
+def bad_late_options_check():
+    """A [Late] that holds nothing or is unclear, one beside a fault, and one under --pace gate, do not start."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    bad = (('[Late]\n', [], 'Late: no Auth'),
+           ('[Late]\n\n[Account]\nTicket=t\n', [], 'Late: no Auth'),
+           ('[Late]\nAuth=\n', [], 'no value'),
+           ('[Late]\nAuth\n', [], 'no value'),
+           ('[Late]\nSektor=100\n', [], 'Late.Sektor'),
+           ('[Late]\nAuth=0\n', [], 'Late.Auth'),
+           ('[Late]\nAvatars=120001\n', [], 'Late.Avatars'),
+           ('[Late]\nTicket=-1\n', [], 'Late.Ticket'),
+           ('[Late]\nMaster=1.5\n', [], 'Late.Master'),
+           ('[Late]\nHandoff=0x10\n', [], 'Late.Handoff'),
+           ('[Late]\nSector=8s\n', [], 'Late.Sector'),
+           ('[Late]\nSector=1\n\n[KeyFault]\nSend=1\n', [], 'not both'),
+           ('[Late]\nSector=1\n\n[Silent]\nConnection=global\n', [], 'not both'),
+           ('[Late]\nSector=1\n\n[Drop]\nConnection=global\nOpcode=110\n', [], 'not both'),
+           ('[Late]\nSector=1\n', ['--pace', 'gate'], '--pace gate'))
+    rc = 0
+    for n, (text, extra, want) in enumerate(bad):
+        path = os.path.join(d, f'late_bad{n}.ini')
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('[Scenario]\nName=bad\n\n' + text)
+        try:        # a server that starts runs on: killed at the timeout, and that is this case's failure
+            r = subprocess.run([EXE, '--scenario', path, '--key', KEY] + extra, capture_output=True, text=True, timeout=10)
+            ok = r.returncode != 0 and want in r.stderr
+        except subprocess.TimeoutExpired:
+            ok = False
+        print(('ok   ' if ok else 'FAIL: ') + f'{" ".join(text.split())} {" ".join(extra)}: the server refuses to start')
+        rc |= 0 if ok else 1
+    return rc
+
+
+def late_python_selftest():
+    four = {p: LATE_MS for p in ('Auth', 'Avatars', 'Ticket', 'Master')}
+    rc = 0
+    for entries, ms, name in ((four, LATE_MS, 'late_py'), ({}, 0, 'late_py_none')):
+        rc2, _ = selftest_once(late_scenario('late_none', entries, name), python=True, late=ms)
+        rc = rc or rc2
+    return rc or bad_late_options_check()
+
+
 def cmd_selftest(a):
     if a.python:
         rc, out = selftest_once(a.scenario, python=True)
@@ -620,7 +716,7 @@ def cmd_selftest(a):
         for mode in ('global', 'global_refuse', 'global_silent', 'global_connect'):
             rc2, _ = selftest_once('drop_' + mode, python=True, drop=mode)
             rc = rc or rc2
-        return rc or fault_selftest() or oversize_serverinfo_check() or refuse_port_taken_check()
+        return rc or fault_selftest() or late_python_selftest() or oversize_serverinfo_check() or refuse_port_taken_check()
     if a.playback:
         rc = playback_options_selftest()
         return rc or conv_adv_selftest() or (baseline_check(a.baseline_exe) if a.baseline_exe else 0)
@@ -645,7 +741,7 @@ def cmd_selftest(a):
         has_ack = any(d[3] == 1 for d in lines)
         print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
         rc = 0 if has_login and has_ack else 1
-    return rc or drop_selftest()
+    return rc or drop_selftest() or late_selftest()
 
 
 def baseline_check(baseline_exe):

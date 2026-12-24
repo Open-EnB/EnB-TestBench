@@ -21,13 +21,15 @@
 // "sync T N", after the N bytes the client has sent them in all have arrived, so nothing reaches the client
 // between two syncs; the answer adds what was sent to each client port ("t=T out=tPORT:BYTES,uPORT:BYTES ..."),
 // for the client to see it all in its sockets before it reads them. The account login (authlogin.dll's HTTP) is
-// served at once in every mode.
+// served at once in every mode. A scenario's [Late] holds answers by the host's real time (late.h), not TestClock's,
+// and is refused with --pace gate.
 #include "client_guard.h"
 #include "clock.h"
 #include "conv_controller.h"
 #include "conv_secrets.h"
 #include "galaxy_patch.h"
 #include "cord_service.h"
+#include "late.h"
 #include "msglog.h"
 #include "playback.h"
 #include "scenario.h"
@@ -54,6 +56,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace testserver {
@@ -309,6 +312,16 @@ public:
     bool opened_ = false;
     std::vector<std::uint8_t> key_bytes_; // what the client sent up to the end of the key exchange, for the log
     std::uint64_t *sent_to_port = nullptr; // the gate's count for the client's port (Server::tcp_sent_)
+    // [Late]: the message that waits and those behind it, in order; late_request is the client message that asked
+    struct Held {
+        std::uint16_t opcode;
+        std::vector<std::uint8_t> payload;
+        std::string text;
+    };
+    std::optional<LateWait> late;
+    std::vector<Held> held;
+    std::uint16_t request = 0;      // the client message being handled
+    std::uint16_t late_request = 0;
 };
 
 // A TCP connection that trades text: an account login's HTTP request and reply, or the control port's lines
@@ -324,6 +337,9 @@ struct TextConnection {
     bool hanging = false;   // auth, [AuthLogin] Answer=hang: the request was read and is never answered
     bool panel = false;     // accepted on the panel listener (127.0.0.1): serves GET /panel/NAME and nothing else
     std::uint64_t hang_from = 0; // the server's clock when it began to hang
+    std::optional<LateWait> late; // auth, [Late] Auth=: the reply is built and waits
+    std::string late_line;        // and its log line, written when it goes out
+    bool late_auth = false;       // the request being answered is an AuthLogin that [Late] holds
 };
 
 class Server {
@@ -359,6 +375,7 @@ public:
         if (scenario_.silent_master) {
             master_.silence();
         }
+        master_.late_handshake_ms = scenario_.late.master;
         master_.set_guard(&guard_);
         sector_.set_guard(&guard_);
         if (scenario_.log_datagrams) {
@@ -392,6 +409,7 @@ public:
         set_opcode_names(conv_script_.names());
         conv_.emplace(clock_, log_, sector_, conv_script_);
         conv_->set_rebase_adv_time(scenario_.rebase_adv_time);
+        conv_->set_late_entry(scenario_.late.sector);
         if (conv_script_.has_global()) {
             // the recording's login connections answer the global side (character creation's name checks and
             // results, docs/test-server.md section 12); without them the global side is the script below
@@ -547,7 +565,7 @@ public:
         }
         FD_SET(control_, &reads);
         for (auto &h : http_) { // empty until the client is named: nothing was accepted
-            FD_SET(h.socket, h.reply.empty() ? &reads : &writes);
+            FD_SET(h.socket, h.reply.empty() || h.late ? &reads : &writes);
         }
         if (game) {
             for (auto &g : globals_) {
@@ -571,6 +589,9 @@ public:
             }
             master_.pump();
             sector_.pump();
+        }
+        if (scenario_.late.set) {
+            release_late();
         }
         if (ready <= 0) {
             return 0;
@@ -685,6 +706,31 @@ public:
     }
 
 private:
+    // [Late]: every held answer whose time has come goes out
+    void release_late() {
+        master_.release_late();
+        sector_.release_late();
+        for (auto &h : http_) {
+            if (!h.done && h.late && h.late->due()) {
+                h.late->sent(log_, h.name);
+                h.late.reset();
+                log_.message(h.name, "->", h.late_line);
+                serve_http(h);
+            }
+        }
+        std::erase_if(http_, [](const TextConnection &h) { return h.done; });
+        for (auto &g : globals_) {
+            if (g->dead_ || !g->late || !g->late->due()) {
+                continue;
+            }
+            g->late->sent(log_, g->name_);
+            g->late.reset();
+            for (const auto &m : std::exchange(g->held, {})) {
+                write_global(*g, m.opcode, m.payload, m.text);
+            }
+        }
+    }
+
     SOCKET accept_one(SOCKET listener) {
         SOCKET s = accept(listener, nullptr, nullptr);
         if (s != INVALID_SOCKET) {
@@ -737,7 +783,26 @@ private:
         http_.push_back(std::move(h));
     }
 
+    // an AuthLogin answer's log line: written now, or with the held reply when it goes out
+    void answer_log(TextConnection &h, const std::string &text) {
+        if (h.late_auth) {
+            h.late_line = text;
+        } else {
+            log_.message(h.name, "->", text);
+        }
+    }
+
     void serve_http(TextConnection &h) {
+        if (h.late) { // [Late] Auth=: nothing goes out before release_late(); only the client's close is looked for
+            char buffer[4096];
+            const int got = recv(h.socket, buffer, sizeof(buffer), 0);
+            if (got == 0 || (got < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+                h.late->dropped(log_, h.name);
+                close_socket(h.socket);
+                h.done = true;
+            }
+            return;
+        }
         if (h.hanging) { // read and never answered: the connection stays open until the client closes it
             char buffer[4096];
             const int got = recv(h.socket, buffer, sizeof(buffer), 0);
@@ -790,6 +855,12 @@ private:
                     h.hang_from = clock_.now_ms();
                     return;
                 }
+                if (h.late_auth) {
+                    h.late_auth = false;
+                    h.late.emplace(LateWait{"Auth", scenario_.late.auth});
+                    h.late->start(log_, h.name);
+                    return;
+                }
             }
         }
         const int sent = send(h.socket, h.reply.data() + h.sent, static_cast<int>(h.reply.size() - h.sent), 0);
@@ -832,29 +903,29 @@ private:
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         };
         if (a == "valid_false") {
-            log_.message(h.name, "->", "200 Valid=FALSE");
+            answer_log(h, "200 Valid=FALSE");
             return ok_reply("Valid=FALSE\r\n");
         }
         if (a == "valid_false_code") {
-            log_.message(h.name, "->", "200 Valid=FALSE Code=" + std::to_string(scenario_.auth_code) + " Message=" + scenario_.auth_message);
+            answer_log(h, "200 Valid=FALSE Code=" + std::to_string(scenario_.auth_code) + " Message=" + scenario_.auth_message);
             return ok_reply("Valid=FALSE\r\nCode=" + std::to_string(scenario_.auth_code) + "\r\nMessage=" + scenario_.auth_message + "\r\n");
         }
         if (a == "valid_false_reason") {
-            log_.message(h.name, "->", "200 Valid=FALSE reasoncode=" + std::to_string(scenario_.auth_reason_code) + " reasontext=" +
+            answer_log(h, "200 Valid=FALSE reasoncode=" + std::to_string(scenario_.auth_reason_code) + " reasontext=" +
                                            scenario_.auth_reason_text + " reasonurl=" + scenario_.auth_reason_url);
             return ok_reply("Valid=FALSE\r\nreasoncode=" + std::to_string(scenario_.auth_reason_code) + "\r\nreasontext=" +
                             scenario_.auth_reason_text + "\r\nreasonurl=" + scenario_.auth_reason_url + "\r\n");
         }
         if (a == "no_valid") {
-            log_.message(h.name, "->", "200 without Valid (Ticket=x)");
+            answer_log(h, "200 without Valid (Ticket=x)");
             return ok_reply("Ticket=x\r\n");
         }
         if (a == "http500") {
-            log_.message(h.name, "->", "500, empty body");
+            answer_log(h, "500, empty body");
             return "HTTP/1.1 500 Internal Server Error\r\nServer: AuthServer/2.5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         }
         if (a == "redirect302") {
-            log_.message(h.name, "->", "302 Location: " + scenario_.auth_location);
+            answer_log(h, "302 Location: " + scenario_.auth_location);
             return "HTTP/1.1 302 Found\r\nServer: AuthServer/2.5\r\nLocation: " + scenario_.auth_location +
                    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         }
@@ -919,6 +990,7 @@ private:
             return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         }
         const bool auth_path = (method == "GET" && lower == "/authlogin") || (method == "POST" && lower.ends_with("/authlogin"));
+        h.late_auth = auth_path && scenario_.late.auth != 0;
         if (auth_path && scenario_.raw_auth_request) { // [Log] RawAuthRequest=1
             std::string shown_line = line; // the line as received, the query's secret values replaced
             const auto at_target = line.find(target);
@@ -991,7 +1063,7 @@ private:
             const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
                             (scenario_.password.empty() || scenario_.password == password);
             const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";
-            log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=" + (scenario_.raw_auth_request ? std::string("(not logged)") : scenario_.ticket)
+            answer_log(h, ok ? "200 Valid=TRUE Ticket=" + (scenario_.raw_auth_request ? std::string("(not logged)") : scenario_.ticket)
                                           : std::string("200 Valid=FALSE"));
             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nServer: AuthServer/2.5\r\nContent-Length: " +
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
@@ -1005,7 +1077,7 @@ private:
             const bool ok = (scenario_.account.empty() || scenario_.account == user) &&
                             (scenario_.password.empty() || scenario_.password == password);
             const std::string body = ok ? "Valid=TRUE\r\nTicket=" + scenario_.ticket + "\r\n" : "Valid=FALSE\r\n";
-            log_.message(h.name, "->", ok ? "200 Valid=TRUE Ticket=(not logged)" : std::string("200 Valid=FALSE"));
+            answer_log(h, ok ? "200 Valid=TRUE Ticket=(not logged)" : std::string("200 Valid=FALSE"));
             return "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nServer: AuthServer/2.5\r\nContent-Length: " +
                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         }
@@ -1163,6 +1235,9 @@ private:
         }
         if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
             log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(WSAGetLastError()));
+            if (g.late) {
+                g.late->dropped(log_, g.name_);
+            }
             g.tcp->peer_closed();
             g.dead_ = true;
         } else if (got > 0) {
@@ -1189,6 +1264,11 @@ private:
         }
         while (auto frame = g.tcp->read_frame()) {
             log_.message(g.name_, "<-", log_.label(frame->opcode, frame->payload.size()), frame->payload);
+            if (g.late && frame->opcode == g.late_request) {
+                log_.event(g.name_, "late " + std::string(g.late->point) + ": the request again, one answer");
+                continue;
+            }
+            g.request = frame->opcode;
             const bool due = drop_due("global", frame->opcode);
             if (!(due && scenario_.drop.before)) {
                 if (global_recorded_) {
@@ -1252,10 +1332,33 @@ private:
             log_.event(g.name_, what + ": not encoded");
             return;
         }
-        const auto op = static_cast<std::uint16_t>(P::opcode);
-        const bool queued = g.tcp->send_frame(op, *payload.value);
-        log_.message(g.name_, "->", log_.label(op, payload.value->size()) + " " + what + (queued ? "" : " NOT SENT"),
-                     *payload.value);
+        send_global_frame(g, static_cast<std::uint16_t>(P::opcode), *payload.value, what);
+    }
+
+    // one message to the global client, unless [Late] holds it (or one before it)
+    void send_global_frame(GlobalConnection &g, std::uint16_t op, const std::vector<std::uint8_t> &payload,
+                           const std::string &what) {
+        if (!g.late) {
+            const bool avatars = op == static_cast<std::uint16_t>(enb::PacketOpcode::global_avatar_list);
+            const bool ticket = op == static_cast<std::uint16_t>(enb::PacketOpcode::global_ticket);
+            const std::uint32_t ms = avatars ? scenario_.late.avatars : ticket ? scenario_.late.ticket : 0;
+            if (ms) {
+                g.late.emplace(LateWait{avatars ? "Avatars" : "Ticket", ms});
+                g.late->start(log_, g.name_);
+                g.late_request = g.request;
+            }
+        }
+        if (g.late) {
+            g.held.push_back({op, payload, what});
+            return;
+        }
+        write_global(g, op, payload, what);
+    }
+
+    void write_global(GlobalConnection &g, std::uint16_t op, const std::vector<std::uint8_t> &payload,
+                      const std::string &what) {
+        const bool queued = g.tcp->send_frame(op, payload);
+        log_.message(g.name_, "->", log_.label(op, payload.size()) + " " + what + (queued ? "" : " NOT SENT"), payload);
     }
 
     void send_avatar_list(GlobalConnection &g) {
@@ -1320,10 +1423,7 @@ private:
             for (const auto &n : unmask_secrets(r.message->opcode, payload, scenario_.ticket)) {
                 log_.event(g.name_, "conversation: " + n);
             }
-            const bool queued = g.tcp->send_frame(r.message->opcode, payload);
-            log_.message(g.name_, "->", log_.label(r.message->opcode, payload.size()) + " " + what +
-                                            (queued ? "" : " NOT SENT"),
-                         payload);
+            send_global_frame(g, r.message->opcode, payload, what);
         }
     }
 
@@ -1428,6 +1528,13 @@ private:
         redirect.ip = address_;
         redirect.port = options_.sector_port;
         log_.event(peer.name_, "MASTER_JOIN for character " + std::to_string(join.value->ticket.character_id));
+        if (peer.late) {
+            log_.event(peer.name_, "late Handoff: the request again, one answer");
+            return;
+        }
+        if (scenario_.late.handoff) {
+            peer.late.emplace(LateWait{"Handoff", scenario_.late.handoff});
+        }
         master_.send(peer, redirect, "(sector " + std::to_string(redirect.sector) + " at " + dotted(address_) + ":" +
                                          std::to_string(redirect.port) + ")");
     }
@@ -1435,6 +1542,15 @@ private:
     [[nodiscard]] bool use_replay() const { return scenario_.home_world || !scenario_.recordings.empty(); }
 
     void handle_sector(CordPeer &peer, std::uint16_t op, std::span<const std::uint8_t> payload) {
+        // [Late] Sector=: armed at LOGIN (where there is a world to answer with), the next message to the client waits
+        if (scenario_.late.sector && op == static_cast<std::uint16_t>(enb::PacketOpcode::login) &&
+            (conv_ || use_replay() || !world_.empty())) {
+            if (peer.late) {
+                log_.event(peer.name_, "late Sector: the request again, one answer");
+                return;
+            }
+            peer.late.emplace(LateWait{"Sector", scenario_.late.sector});
+        }
         if (conv_) {
             conv_->on_packet(peer, op, payload);
             return;
@@ -1732,6 +1848,10 @@ int run(int argc, char **argv) {
     const auto key = load_key(o.key);
     if (!key) {
         std::fprintf(stderr, "%s: not an RSA key pair\n", o.key.c_str());
+        return 1;
+    }
+    if (scenario->late.set && o.pace == "gate") {
+        std::fprintf(stderr, "[Late]: answers held by real time, not with --pace gate (the client's virtual clock)\n");
         return 1;
     }
     if (scenario->key_fault.set || scenario->silent_global || scenario->silent_master) {

@@ -8,7 +8,9 @@
 // Its random input (session keys, padding, the CORD session) is fixed, so two runs give the same server log,
 // the time column included.
 //
-//   testserver_selftest --ready FILE [--step MS]
+//   testserver_selftest --ready FILE [--step MS] [--late MS]
+// --late MS: the scenario's [Late] holds all six answers MS of real time; each is timed (never early), a request
+// repeated while its answer waits is answered once, and the log has each wait's two lines.
 // Prints one line per step; exit code 0 when every step passed.
 #include "clock.h"
 
@@ -24,6 +26,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -248,6 +252,17 @@ void idle(const std::function<void()> &step, int steps) {
     }
 }
 
+// --late: real time since a request was sent, and the check that its answer did not come before its time
+struct Timed {
+    std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+    void check(long ms, const std::string &what) const {
+        const auto got = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+        if (ms > 0 && got < ms) {
+            fail("late: " + what + " after " + std::to_string(got) + " ms, before its " + std::to_string(ms));
+        }
+    }
+};
+
 int count_lines(const std::string &path, const std::string &needle) {
     std::ifstream in(path);
     std::string line;
@@ -363,6 +378,7 @@ int run(int argc, char **argv) {
     bool playback = false;
     std::string drop;     // --drop master|sector|sector_refuse|sector_silent: AUTH-02, the drop scenarios
     std::string conv_adv; // --conv-adv on|off: the live conversation fixture (scenarios/conv_adv.conv), its ADVs checked
+    long late = 0;        // --late MS
     long adv_expect = -1; // --adv-expect N: the TimeStamp session 2 of the synthetic recording's ADVANCED_POSITIONAL_UPDATE must carry
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -370,6 +386,7 @@ int run(int argc, char **argv) {
         else if (a == "--step" && i + 1 < argc) g_step = std::stoi(argv[++i]);
         else if (a == "--playback") playback = true;
         else if (a == "--drop" && i + 1 < argc) drop = argv[++i];
+        else if (a == "--late" && i + 1 < argc) late = std::stol(argv[++i]);
         else if (a == "--conv-adv" && i + 1 < argc) conv_adv = argv[++i];
         else if (a == "--adv-expect" && i + 1 < argc) adv_expect = std::stol(argv[++i]);
     }
@@ -393,7 +410,9 @@ int run(int argc, char **argv) {
     g_control = tcp_connect(static_cast<std::uint16_t>(std::stoi(g_ready["control_port"])));
 
     // the account login
+    const Timed auth_at;
     const auto reply = http_get("/AuthLogin?username=selftest&password=selftest&serviceID=2184&version=2.5");
+    auth_at.check(late, "the AuthLogin answer");
     const auto t = reply.find("Ticket=");
     const std::string ticket = reply.substr(t + 7, reply.find("\r\n", t) - t - 7);
     ok("account login: ticket " + ticket);
@@ -448,14 +467,36 @@ int run(int argc, char **argv) {
     send_tcp(enb::VersionRequestPacket{42, 0});
     run_until(pump_tcp, [&] { return has_frame(enb::PacketOpcode::version_response); }, "VERSION_RESPONSE");
     ok("global: VERSION_RESPONSE");
+    const Timed connect_at;
     send_tcp(enb::GlobalConnectPacket{ticket, "123456"});
+    if (late) { // GLOBAL_LOGIN is not held: only the list behind it
+        run_until(pump_tcp, [&] { return has_frame(enb::PacketOpcode::global_login); }, "GLOBAL_LOGIN");
+        if (has_frame(enb::PacketOpcode::global_avatar_list)) {
+            fail("late: GLOBAL_AVATAR_LIST came with GLOBAL_LOGIN");
+        }
+    }
     run_until(pump_tcp, [&] { return has_frame(enb::PacketOpcode::global_avatar_list); }, "GLOBAL_AVATAR_LIST");
     if (!has_frame(enb::PacketOpcode::global_login)) {
         fail("no GLOBAL_LOGIN before the avatar list");
     }
+    connect_at.check(late, "GLOBAL_AVATAR_LIST");
     ok("global: GLOBAL_LOGIN and GLOBAL_AVATAR_LIST");
+    const Timed ticket_at;
     send_tcp(enb::GlobalTicketRequestPacket{0});
+    if (late) {
+        send_tcp(enb::GlobalTicketRequestPacket{0}); // the request repeated while its answer waits
+    }
     run_until(pump_tcp, [&] { return has_frame(enb::PacketOpcode::global_ticket); }, "GLOBAL_TICKET");
+    ticket_at.check(late, "GLOBAL_TICKET");
+    if (late) {
+        idle(pump_tcp, 50);
+        const auto n = std::count_if(frames.begin(), frames.end(), [](const enb::TcpFrame &f) {
+            return f.opcode == static_cast<std::uint16_t>(enb::PacketOpcode::global_ticket);
+        });
+        if (n != 1) {
+            fail("late: " + std::to_string(n) + " GLOBAL_TICKET answers to a repeated request");
+        }
+    }
     enb::CharacterTicket character;
     for (const auto &f : frames) {
         if (f.opcode == static_cast<std::uint16_t>(enb::PacketOpcode::global_ticket)) {
@@ -479,14 +520,27 @@ int run(int argc, char **argv) {
     }
 
     // the master
+    const Timed master_at;
     CordClient master(static_cast<std::uint16_t>(std::stoi(g_ready["master_port"])), 0x1234, 0x1111222233334444ull);
     run_until([&] { master.step(); }, [&] { return master.conn->state() == enb::CordState::open; }, "the master's handshake");
+    master_at.check(late, "the master's handshake");
     ok("master: EA-UDP handshake");
+    const Timed handoff_at;
     master.send(enb::MasterJoinPacket{character});
+    if (late && !playback) {
+        master.send(enb::MasterJoinPacket{character});
+    }
     run_until([&] { master.step(); }, [&] { return master.has(enb::PacketOpcode::client_redirect); }, "CLIENT_REDIRECT");
     const auto redirect = enb::decode_payload<enb::ClientRedirectPacket>(master.payload_of(enb::PacketOpcode::client_redirect));
     if (!redirect.value) {
         fail("CLIENT_REDIRECT not decoded");
+    }
+    handoff_at.check(late, "CLIENT_REDIRECT");
+    if (late && !playback) {
+        idle([&] { master.step(); }, 50);
+        if (master.count(enb::PacketOpcode::client_redirect) != 1) {
+            fail("late: a repeated MASTER_JOIN was answered twice");
+        }
     }
     ok("master: CLIENT_REDIRECT to sector " + std::to_string(redirect.value->sector) + " port " +
        std::to_string(redirect.value->port));
@@ -629,7 +683,12 @@ int run(int argc, char **argv) {
         enb::LoginPacket login;
         login.ticket = character;
         login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+        const Timed entry_at;
         sector.send(login);
+        if (late && conv_adv.empty()) { // while the entry waits: a repeated LOGIN, and another request
+            sector.send(login);
+            sector.send(enb::RequestTimePacket{static_cast<std::uint32_t>(g_clock.now_ms())});
+        }
         if (!conv_adv.empty()) {
             // conv_adv.conv: ADV (stamp 1000), CLIENT_SET_TIME (server clock 5000), ADV, START, 5 ms later ADV. On: the
             // first goes as recorded (no clock sent yet), the others are on 5000 and 5005; off: all as recorded.
@@ -654,9 +713,26 @@ int run(int argc, char **argv) {
                std::to_string(stamps[2]) + " with RebaseAdvTime " + conv_adv);
         }
         const bool world = g_ready.count("world") ? g_ready["world"] != "0" : false;
-        if (world) {
+        if (world || late) {
             run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::start); }, "START");
+            entry_at.check(late, "the sector's entry");
             ok("sector: the recorded entry to START, " + std::to_string(sector.packets.size()) + " packets");
+        }
+        if (late && conv_adv.empty()) {
+            const auto clocks = sector.count(enb::PacketOpcode::set_client_time);
+            run_until([&] { sector.step(); },
+                      [&] { return sector.count(enb::PacketOpcode::set_client_time) >= std::max<std::size_t>(clocks, 2); },
+                      "REQUEST_TIME's answer");
+            idle([&] { sector.step(); }, 50);
+            std::size_t start_at = 0, clock_at = 0;
+            for (std::size_t i = 0; i < sector.packets.size(); ++i) {
+                if (sector.packets[i].first == static_cast<std::uint16_t>(enb::PacketOpcode::start)) start_at = i;
+                if (sector.packets[i].first == static_cast<std::uint16_t>(enb::PacketOpcode::set_client_time)) clock_at = i;
+            }
+            if (sector.count(enb::PacketOpcode::start) != 1 || clock_at < start_at) {
+                fail("late: not one entry with what came after it behind it");
+            }
+            ok("late: one entry for two LOGINs, the later answer behind it");
         }
         sector.send(enb::LogoffRequestPacket{});
         run_until([&] { sector.step(); }, [&] { return sector.has(enb::PacketOpcode::logoff_confirmation); }, "LOGOFF_CONFIRMATION");
@@ -667,6 +743,23 @@ int run(int argc, char **argv) {
     if (master.conn->state() != enb::CordState::closed) {
         master.conn->close();
         run_until([&] { master.step(); }, [&] { return master.conn->is_closed(); }, "the master's close");
+    }
+    if (late && conv_adv.empty() && !playback) {
+        const auto cut = ready_path.find_last_of("/\\");
+        const auto log_path = (cut == std::string::npos ? std::string() : ready_path.substr(0, cut + 1)) + "testserver.log";
+        for (const std::string point : {"Auth", "Avatars", "Ticket", "Master", "Handoff", "Sector"}) {
+            if (count_lines(log_path, "late " + point + ": answer held for " + std::to_string(late) + " ms") != 1 ||
+                count_lines(log_path, "late " + point + ": answer sent after ") != 1) {
+                fail("late: the log has not one held and one sent line for " + point);
+            }
+        }
+        // over UDP each wait also says what the client got meanwhile
+        if (count_lines(log_path, "late Master: meanwhile silent: nothing sent to the client") != 1 ||
+            count_lines(log_path, "late Handoff: meanwhile ") != 1 || count_lines(log_path, "late Sector: meanwhile ") != 1 ||
+            count_lines(log_path, "datagram(s) sent to the client (acks, keep-alives), no packet") != 2) {
+            fail("late: the log does not say what was sent during the UDP waits");
+        }
+        ok("late: each answer held once and sent once, in the log; acks went on for Handoff and Sector");
     }
     ok("done at " + std::to_string(g_clock.now_ms()) + " ms of the shared clock");
     const std::string quit = "quit\n";

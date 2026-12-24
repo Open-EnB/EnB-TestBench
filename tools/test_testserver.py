@@ -411,6 +411,23 @@ class ClientGuardTest(unittest.TestCase):
         self.assertNotIn('rejected', console)
 
 
+class LateScenarioTest(unittest.TestCase):
+    """[Late]: each late scenario is its comparison run with the holds added, and nothing else."""
+
+    def text(self, name):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testserver', 'scenarios', name + '.ini')
+        with open(path, encoding='utf-8') as f:
+            lines = [l for l in f.read().split('\n') if l and not l.startswith(';') and not l.startswith('Name=')]
+        return '\n'.join(lines).split('\n[Late]\n')
+
+    def test_late_scenarios(self):
+        for late, base, points in (('late_login', 'late_none', ('Auth', 'Avatars', 'Ticket', 'Master', 'Sector')),
+                                   ('late_sector', 'live', ('Handoff', 'Sector'))):
+            body, held = self.text(late)
+            self.assertEqual([body], self.text(base))
+            self.assertEqual(held.split('\n'), [f'{p}=8000' for p in points])
+
+
 class DropScenarioTest(unittest.TestCase):
     """AUTH-02: [Drop] (docs/test-server.md section 4) in the built server. The global connection's drop and reconnect
     run through selftest.py (no game client); the master's and sector's are the C++ self-test's (`run.py selftest`)."""

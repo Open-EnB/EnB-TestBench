@@ -642,10 +642,107 @@ def silent_master_checks(addr, cfg, expect_reply, log_path):
     check(replies == 0, 'silent master: two SYN1s, nothing back')
     time.sleep(6.5)
     lines = log_lines(log_path)
+    check(sum(l.endswith('nothing will be: 00141234') for l in lines) == 1 and not [l for l in lines if 'differs' in l],
+          'log: the first datagram in hex; its identical repeat is not logged')
+    # a new session number is a line; a repeat of it is not; then more than the cap's worth of different ones
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(('0.0.0.0', 0))
+    for d in [bytes((0, 0x14, 0x56, 0x78))] * 2 + [bytes((0, 0x14, i >> 8, i & 255)) + bytes(20) for i in range(210)]:
+        s.sendto(d, (addr, int(cfg['master_port'])))
+        time.sleep(0.005)
+    s.close()
+    time.sleep(0.5)
+    differ = [l for l in log_lines(log_path) if ' master -- silent: datagram ' in l]
+    check(differ and differ[0].endswith('silent: datagram 3 of 4 bytes differs: 00145678') and
+          differ[1].endswith('silent: datagram 5 of 24 bytes differs: 00140000' + '00' * 12),
+          'log: a differing datagram once, with its first 16 bytes')
+    check(len(differ) == 200, f'log: at most 200 such lines ({len(differ)})')
     check(sum(" master -- silent: a client's datagram of 4 bytes, not answered: 0 bytes sent" in l for l in lines) == 1,
           'log: the silent line, once')
     check(sum(' master -- silent: no datagram from the client for 5000 ms; 2 read, none answered' in l
               for l in lines) == 1, 'log: the client stopped sending, once')
+
+
+def timed(want_ms, what, f):
+    """f()'s result, which must not come before want_ms of real time."""
+    from time import perf_counter as monotonic    # monotonic() steps 15.6 ms on Windows; the server times finer
+    t0 = monotonic()
+    out = f()
+    took = (monotonic() - t0) * 1000
+    check(took >= want_ms - 1, f'{what}: not before {want_ms} ms (after {took:.0f} ms)')
+    return out
+
+
+def late_checks(addr, cfg, ms, log_path):
+    """[Late] with Auth, Avatars, Ticket and Master = ms (0: the same scenario without [Late], no late line)."""
+    import time
+    auth = int(cfg['auth_port'])
+    url = '/AuthLogin?username=tester&password=x&serviceID=2184&version=2.5'
+    ticket = dict(reply_lines(timed(ms, 'GET /AuthLogin', lambda: http(addr, auth, url))[1]))['Ticket']
+    status, _ = timed(ms, 'POST /AuthLogin', lambda: http(addr, auth, '/AuthLogin', {'username': 'tester', 'password': 'x'}))
+    check(status == 200, 'POST /AuthLogin: answered')
+
+    g = Global(addr, int(cfg['global_port']))
+    g.send(0, struct.pack('>ii', 42, 0))
+    check(g.receive()[0] == 1, 'VERSION_RESPONSE')
+
+    def avatars():
+        g.send(109, prefixed(ticket) + prefixed('123456'))
+        check(g.receive()[0] == 118, 'GLOBAL_LOGIN')
+        check(g.receive()[0] == 112, 'GLOBAL_AVATAR_LIST')
+    timed(ms, 'GLOBAL_AVATAR_LIST', avatars)
+
+    def ticket_twice():
+        g.send(110, struct.pack('>i', 0))
+        if ms:
+            g.send(110, struct.pack('>i', 0))
+        check(g.receive()[0] == 111, 'GLOBAL_TICKET')
+    timed(ms, 'GLOBAL_TICKET', ticket_twice)
+    g.sock.settimeout(1.0)
+    try:
+        more = g.sock.recv(1)
+    except socket.timeout:
+        more = None
+    check(more is None, 'a repeated ticket request: one answer')
+    g.sock.close()
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(5.0)
+    syn1 = bytes((0x00, 0x14, 0x12, 0x34))
+
+    def handshake():
+        for _ in range(3 if ms else 1):
+            s.sendto(syn1, (addr, int(cfg['master_port'])))
+        s.recvfrom(2048)
+    timed(ms, "the master's answer to SYN1", handshake)
+    s.settimeout(0.5)
+    try:
+        s.recvfrom(2048)
+        extra = True
+    except socket.timeout:
+        extra = False
+    check(not extra, 'three SYN1s while held: one answer')
+    s.close()
+
+    if ms:      # a client that gives up while its answer waits
+        sock = socket.create_connection((addr, auth), timeout=5)
+        sock.sendall(AUTH_GET)
+        time.sleep(0.05)
+        sock.close()
+        time.sleep(ms / 1000 + 0.2)
+    lines = log_lines(log_path)
+    if not ms:
+        check(not [l for l in lines if ' late ' in l], 'no [Late]: nothing is held, no late line')
+        return
+    for point, n in (('Auth', 3), ('Avatars', 1), ('Ticket', 1), ('Master', 1)):
+        held = [l for l in lines if l.endswith(f'late {point}: answer held for {ms} ms')]
+        sent = [int(l.split(' after ')[1].split()[0]) for l in lines if f'late {point}: answer sent after ' in l]
+        check(len(held) == n and len(sent) == (2 if point == 'Auth' else n) and min(sent) >= ms,
+              f'log: {point} held {len(held)} time(s), sent after {sent} ms')
+    check(sum(l.endswith('late Master: meanwhile silent: nothing sent to the client, 2 repeat(s) of its SYN1 unanswered')
+              for l in lines) == 1, 'log: silent while the handshake waited, both repeats counted')
+    check(sum('late Auth: connection closed after ' in l and l.endswith('answer not sent') for l in lines) == 1,
+          'log: the connection closed by the client while held')
 
 
 def main():
@@ -655,12 +752,16 @@ def main():
     ap.add_argument('--drop', choices=('global', 'global_refuse', 'global_silent', 'global_connect'))
     ap.add_argument('--fault', help='the server scenario keyfault_* or silent_global: the exact bytes the client gets')
     ap.add_argument('--master', choices=('silent', 'answers'), help='silent_master.ini, or the control: any normal one')
+    ap.add_argument('--late', type=int, help="late_none.ini with [Late] of this many ms, or 0 without one")
     ap.add_argument('--serverinfo', choices=('absent', 'full', 'norenewal'), default='absent')
     ap.add_argument('--renewal', action='store_true', help='renewal.ini: FailFirst, clock marks, @SERVER@, @PANELHOST@, panel pages and the panel listener')
     a = ap.parse_args()
     cfg = dict(line.strip().split('=', 1) for line in open(a.ready) if '=' in line)
     addr = cfg['address']
     log_path = os.path.join(os.path.dirname(os.path.abspath(a.ready)), 'testserver.log')
+    if a.late is not None:
+        late_checks(addr, cfg, a.late, log_path)
+        return 0
     if a.fault:
         fault_checks(addr, cfg, a.fault, log_path)
         return 0

@@ -25,6 +25,8 @@ public:
     void tick();
     // [Replay] RebaseAdvTime=1: each recorded ADVANCED_POSITIONAL_UPDATE gets the game clock REQUEST_TIME answers with
     void set_rebase_adv_time(bool on) { rebase_adv_ = on; }
+    // [Late] Sector=: LOGIN's replies that have a delay of their own keep it from when the held entry goes out
+    void set_late_entry(std::uint64_t ms) { late_entry_ = ms; }
 
 private:
     struct Pending {
@@ -36,7 +38,7 @@ private:
         std::size_t trigger = 0;
     };
 
-    void queue(CordPeer &peer, const ConversationScript::Outcome &out);
+    void queue(CordPeer &peer, const ConversationScript::Outcome &out, std::uint64_t later = 0);
     [[nodiscard]] std::uint32_t world_clock() const;
 
     const TestClock &clock_;
@@ -48,6 +50,7 @@ private:
     std::vector<std::uint8_t> login_time_; // the client's LOGIN time_sent (its 4 bytes after the ticket)
     std::uint64_t login_at_ = 0;
     bool rebase_adv_ = false;
+    std::uint64_t late_entry_ = 0;
     bool clock_given_ = false; // a CLIENT_SET_TIME has been sent to the client since its LOGIN (send order)
 };
 } // namespace testserver

@@ -38,8 +38,20 @@ struct KeyFaultSpec {
     bool close = false;                           // then the server closes; else the connection stays open
 };
 
+// [Late]: the named answers wait this many ms of real time (0: not held; docs/test-server.md)
+struct LateSpec {
+    bool set = false;
+    std::uint32_t auth = 0;    // the AuthLogin answer
+    std::uint32_t avatars = 0; // GLOBAL_AVATAR_LIST
+    std::uint32_t ticket = 0;  // GLOBAL_TICKET
+    std::uint32_t master = 0;  // the master's first handshake answer (ACK1)
+    std::uint32_t handoff = 0; // the master's CLIENT_REDIRECT, every one
+    std::uint32_t sector = 0;  // the sector's first message after LOGIN, every one
+};
+
 struct Scenario {
     std::string name;
+    LateSpec late;
     DropSpec drop;
     KeyFaultSpec key_fault;
     bool silent_global = false; // [Silent] Connection=global: accepted, nothing ever sent
