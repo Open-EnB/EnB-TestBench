@@ -1,20 +1,27 @@
 """EnB-Next's client on the real clock: input through its queue, and the times of its frames.
 
-    python tools/harness/livequeue.py RUN [--from REGEX --to REGEX] [--within S]
+    python tools/harness/livequeue.py RUN [--from REGEX --to REGEX] [--before S] [--within S]
 
 A -HARNESS client reads its keyboard and mouse only from the harness's queue file (contract C-INP-1): a message posted
 to its window is lost. Without --det there is no frame schedule (framesched.py: input by frame number, which says
 nothing about time here), so e2e sends each message at its own time through this queue: LiveQueue. No frame is ever
 held: the frame map's limit stays 0.
 
-Gaps watches the frame map's count, about every millisecond, and writes presents.json: every gap between two frames
-over GAP_MS, and the frames of each tenth of a second. Its times are events.log's. The report gives the longest gap,
-the gaps over 33 and over 100 ms and the frames a second, of the whole run or of the spans between a line of
-events.log that matches --from and the next one that matches --to (e.g. the test server's `late Sector: answer held`
-and `answer sent`). A loaded PC makes gaps of its own: `poll` is the longest time the watcher itself was not run, and
-a gap is known only to that.
+Gaps watches the frame map's count, about every millisecond, and writes presents.json. The report gives the longest
+gap between two frames, the gaps over 33 and over 100 ms and the frames a second, of the whole run or of the spans
+between a line of events.log that matches --from and the next one that matches --to.
+
+What the numbers are:
+- A gap counts with the time the count was SEEN standing still, so a pause of the watcher itself (a loaded PC, e2e's
+  own work) is never the client's. A gap that may have been over 33 ms, but was not seen to be, is `unsure`.
+- A gap that touches a span counts in full. events.log's times are when e2e read a line: after it was written, by
+  20-50 ms in a wait and by seconds while a text step types. --before widens each span at its start,
+  --within at its end.
+- Only what was watched is measured, from the first frame the watcher saw to the end of the watch or of the client; a
+  span outside it is `NOT MEASURED` (exit 1), one partly outside says how much is missing (exit 1).
 """
 import argparse
+import bisect
 import json
 import os
 import re
@@ -28,8 +35,8 @@ if HERE not in sys.path:
 import framesched  # noqa: E402
 
 FILE = 'presents.json'
-GAP_MS = 25.0
-SLOT = 0.1              # s: the frame counts' step
+GAP_MS = 25.0           # shorter gaps are not kept
+STEP = 0.01             # s: the frame count is kept this often
 AHEAD = 2               # frames from the one presented to the one that reads a message
 
 
@@ -58,40 +65,64 @@ class Gaps:
     """The rules, without a thread: look(t, frame) at each poll."""
 
     def __init__(self):
-        self.first = self.last = None   # (t, frame) of the first and the newest frame seen
-        self.poll, self.polled = 0.0, None
-        self.gaps, self.slots = [], {}
+        self.first = self.last = None   # (t, frame): the first frame seen; when the newest one was first seen
+        self.polled = self.before = None    # the last look; the last one before the newest frame was seen
+        self.poll = 0.0
+        self.gaps, self.samples = [], []
+
+    def _gap(self, t):
+        """[start, ms seen still, ms at most, frame] of the gap from the newest frame to a change (or the end) at t."""
+        since, frame = self.last
+        return [round(since, 4), round((self.polled - since) * 1000, 1), round((t - self.before) * 1000, 1), frame]
 
     def look(self, t, frame):
-        if self.last is not None and frame != self.last[1]:
-            ms = (t - self.last[0]) * 1000
-            if ms > GAP_MS:
-                self.gaps.append([round(self.last[0], 4), round(ms, 1), self.last[1]])
-            k = int(t / SLOT)
-            self.slots[k] = self.slots.get(k, 0) + frame - self.last[1]
-        if self.polled is not None and self.last is not None:
+        if not frame and self.last is None:
+            return
+        if self.last is None or frame != self.last[1]:
+            if self.last is not None:
+                self.poll = max(self.poll, t - self.polled)
+                gap = self._gap(t)
+                if gap[2] > GAP_MS:
+                    self.gaps.append(gap)
+                    bisect.insort(self.samples, tuple(self.last))       # the count's two edges, exactly
+                    self.samples += [(self.polled, self.last[1]), (t, frame)]
+            self.before = self.polled if self.last is not None else t   # the change came after this look
+            self.last = (t, frame)
+            if self.first is None:
+                self.first = self.last
+        else:
             self.poll = max(self.poll, t - self.polled)
         self.polled = t
-        if frame and (self.last is None or frame != self.last[1]):
-            self.last = (t, frame)
-            self.first = self.first or self.last
+        if not self.samples or t - self.samples[-1][0] >= STEP:
+            self.samples.append((t, frame))
 
-    def record(self, end):
-        """end: the last look. A gap still open there counts up to it."""
-        gaps = list(self.gaps)
-        if self.last and (end - self.last[0]) * 1000 > GAP_MS:
-            gaps.append([round(self.last[0], 4), round((end - self.last[0]) * 1000, 1), self.last[1]])
-        return {'first': self.first, 'end': end, 'poll_ms': round(self.poll * 1000, 1), 'slot': SLOT, 'gaps': gaps,
-                'slots': sorted(self.slots.items())}
+    def record(self, exited=False):
+        """A gap still open at the last look counts up to it; not when the client had ended (exited)."""
+        gaps, samples = list(self.gaps), sorted(self.samples)
+        end = self.polled
+        if self.last and not exited:
+            gap = self._gap(self.polled)
+            if gap[2] > GAP_MS:
+                gaps.append(gap)
+                bisect.insort(samples, tuple(self.last))
+        elif self.last:
+            end = self.last[0]
+        if self.last:
+            samples = [s for s in samples if s[0] < end] + [(end, self.last[1])]
+            samples = [(round(t, 4), frame) for t, frame in samples]
+        return {'schema': 1, 'first': self.first, 'end': end, 'exited': exited, 'poll_ms': round(self.poll * 1000, 1),
+                'gaps': gaps, 'samples': samples}
 
 
 class Watcher:
-    """Gaps in a thread. now(): events.log's clock."""
+    """Gaps in a thread. now(): events.log's clock, read once (its steps are the PC's time setting); ended(): the
+    client is gone."""
 
-    def __init__(self, frame, now):
-        self.gaps, self.frame, self.now = Gaps(), frame, now
+    def __init__(self, frame, now, ended=lambda: False):
+        self.gaps, self.frame, self.ended = Gaps(), frame, ended
+        self.offset = now() - time.perf_counter()
         self.stopped = threading.Event()
-        self.end = now()
+        self.exited = False
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     @staticmethod
@@ -106,9 +137,15 @@ class Watcher:
         return self
 
     def _run(self):
+        asked = 0.0
         while not self.stopped.is_set():
-            self.end = self.now()
-            self.gaps.look(self.end, self.frame())
+            t = time.perf_counter()
+            self.gaps.look(t + self.offset, self.frame())
+            if t - asked > 0.1:
+                asked = t
+                if self.ended():
+                    self.exited = True
+                    return
             time.sleep(0.001)
 
     def stop(self, out):
@@ -118,26 +155,33 @@ class Watcher:
         self.stopped.set()
         self.thread.join(5)
         self._timer('timeEndPeriod')
-        got = self.gaps.record(self.end)
+        got = self.gaps.record(self.exited)
         with open(os.path.join(out, FILE), 'w', encoding='utf-8') as h:
             json.dump(got, h)
         return got
 
 
 def measure(rec, a=None, b=None):
-    """{'seconds', 'fps', 'longest_ms', 'over33', 'over100'} between two times (default: the whole run). A gap that
-    reaches into the span counts with its part inside."""
-    a = rec['first'][0] if a is None else a
-    b = rec['end'] if b is None else b
-    inside = [(min(b, t + ms / 1000) - max(a, t)) * 1000 for t, ms, _ in rec['gaps']]
-    inside = [ms for ms in inside if ms > 0]
-    n = 0.0
-    for k, frames in rec['slots']:
-        lo, hi = k * rec['slot'], (k + 1) * rec['slot']
-        n += frames * max(0.0, min(b, hi) - max(a, lo)) / rec['slot']
-    return {'seconds': round(b - a, 2), 'fps': round(n / (b - a), 1) if b > a else 0.0,
-            'longest_ms': round(max(inside), 1) if inside else 0.0,       # 0: none over GAP_MS
-            'over33': sum(ms > 33 for ms in inside), 'over100': sum(ms > 100 for ms in inside)}
+    """{'seconds', 'fps', 'longest_ms', 'over33', 'over100', 'unsure', 'missing'} of what was watched between two times
+    (default: all of it); None when nothing was. longest_ms 0: no gap over GAP_MS. missing: the span's seconds that
+    were not watched."""
+    if not rec['first']:
+        return None
+    lo, hi = rec['first'][0], rec['end']
+    a, b = lo if a is None else a, hi if b is None else b
+    missing, a, b = max(0.0, lo - a) + max(0.0, b - hi), max(a, lo), min(b, hi)
+    if b <= a:
+        return None
+    times = [t for t, _ in rec['samples']]
+
+    def count(t):
+        return rec['samples'][max(0, bisect.bisect_right(times, t) - 1)][1]
+    gaps = [g for g in rec['gaps'] if g[0] < b and g[0] + g[2] / 1000 > a]
+    seen = [g[1] for g in gaps]
+    return {'seconds': round(b - a, 2), 'fps': round((count(b) - count(a)) / (b - a), 1),
+            'longest_ms': max((ms for ms in seen if ms > GAP_MS), default=0.0),
+            'over33': sum(ms > 33 for ms in seen), 'over100': sum(ms > 100 for ms in seen),
+            'unsure': sum(g[2] > 33 >= g[1] for g in gaps), 'missing': round(missing, 2)}
 
 
 def spans(lines, first, last):
@@ -155,28 +199,43 @@ def spans(lines, first, last):
     return out + ([(at[0], None, at[1])] if at else [])
 
 
-def report(folder, first=None, last=None, within=0.0, out=print):
-    """One session's lines; 1 when there is nothing to measure."""
+def report(folder, first=None, last=None, before=0.0, within=0.0, out=print):
+    """One session's lines; 1 when something asked for was not measured."""
     with open(os.path.join(folder, FILE), encoding='utf-8') as h:
         rec = json.load(h)
-    out(f'{folder}: watcher poll at most {rec["poll_ms"]} ms')
-    if not rec['first']:
-        out('  no frame seen')
-        return 1
-    rows = [('whole run', None, None)]
+    ended = ', the client ended by itself' if rec['exited'] else ''
+    out(f'{folder}: watcher poll at most {rec["poll_ms"]} ms{ended}')
+    rows, bad = [('whole run', None, None, False)], 0
     if first:
-        with open(os.path.join(folder, 'events.log'), encoding='utf-8', errors='replace') as h:
-            rows = [(text[:70], a, None if b is None else b + within)
-                    for a, b, text in spans(h.read().splitlines(), first, last)]
+        try:
+            with open(os.path.join(folder, 'events.log'), encoding='utf-8', errors='replace') as h:
+                lines = h.read().splitlines()
+        except OSError:
+            out('  no events.log: no spans')
+            return 1
+        found = spans(lines, first, last)
+        rows = [(text[:70], a - before, None if b is None else b + within, b is None) for a, b, text in found]
+        stamped = [line.split(None, 1)[1] for line in lines if re.match(r'\s*\d+\.\d+ \S', line)]
+        starts = sum(1 for text in stamped if re.search(first, text))
+        if starts > len(rows):
+            out(f'  {starts - len(rows)} --from line(s) inside another span: not reported by themselves')
         if not rows:
             out('  no line matches --from')
             return 1
-    for text, a, b in rows:
+    for text, a, b, open_end in rows:
         m = measure(rec, a, b)
+        if m is None:
+            out(f'  {text}: NOT MEASURED (no frame was watched then)')
+            bad = 1
+            continue
         longest = m['longest_ms'] or f'under {GAP_MS:g}'
         out(f'  {text}: {m["seconds"]} s, {m["fps"]} frames/s, longest gap {longest} ms, '
-            f'{m["over33"]} over 33 ms, {m["over100"]} over 100 ms' + (' (no end line)' if first and b is None else ''))
-    return 0
+            f'{m["over33"]} over 33 ms, {m["over100"]} over 100 ms'
+            + (f', {m["unsure"]} unsure' if m['unsure'] else '')
+            + (f' ({m["missing"]} s of it NOT WATCHED)' if m['missing'] else '')
+            + (' (no end line)' if open_end else ''))
+        bad = bad or int(m['missing'] > 0 and bool(first))
+    return bad
 
 
 def main(argv):
@@ -184,7 +243,8 @@ def main(argv):
     ap.add_argument('run')
     ap.add_argument('--from', dest='first')
     ap.add_argument('--to', dest='last')
-    ap.add_argument('--within', type=float, default=0.0, help='count this many seconds after each span too')
+    ap.add_argument('--before', type=float, default=0.0, help='start each span this many seconds earlier')
+    ap.add_argument('--within', type=float, default=0.0, help='end each span this many seconds later')
     args = ap.parse_args(argv)
     if bool(args.first) != bool(args.last):
         ap.error('--from and --to go together')
@@ -192,7 +252,7 @@ def main(argv):
     if not found:
         print(f'no {FILE} under {args.run}')
         return 2
-    return max([report(d, args.first, args.last, args.within) for d in found])
+    return max([report(d, args.first, args.last, args.before, args.within) for d in found])
 
 
 if __name__ == '__main__':

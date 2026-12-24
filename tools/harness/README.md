@@ -1152,10 +1152,13 @@ docs/determinism-census.md, "The one-frame jitter").
 `input.queue` (contract C-INP-1); a message posted to its window is lost. Without `--det` e2e therefore writes each
 message into the queue at the time it would have posted it, for the frame after next, and holds no frame (the frame
 map's limit stays 0). Retail and client-exact get window messages as before. A thread reads the frame count about every
-millisecond and writes `presents.json` at the run's end (its times are events.log's): every gap over 25 ms and the
-frames of each tenth of a second. `livequeue.py RUN` reports them for the whole run, or with `--from` / `--to` between
-two lines of events.log. Its line gives the longest time the thread itself was not run (`poll`): on a loaded PC no gap is
-known better than that, so take timing numbers on a quiet one.
+millisecond and writes `presents.json` at the run's end. `livequeue.py RUN` reports the longest gap between two frames,
+the gaps over 33 and 100 ms and the frames a second, of the whole run or, with `--from` / `--to`, between two lines of
+events.log. A gap counts with the time the frame count was seen standing still, so the thread's own pauses are never the
+client's; a gap that may have been over 33 ms but was not seen to be is `unsure`. A gap that touches a span counts in
+full. events.log gives the time e2e read a line, 20-50 ms late in a wait and seconds late during a text step:
+`--before S` and `--within S` widen the spans. A span nobody watched is NOT MEASURED (exit 1). A loaded PC slows the
+client itself: take timing numbers on a quiet one.
 
 **The clock layer's calls per module (2026-12-17).** Every module of the program's folder that detclock patches, not
 client.exe alone, is counted by the caller's module. Retail's DLLs (binkw32, Mss32, authlogin, BrowserEngine, the Miles

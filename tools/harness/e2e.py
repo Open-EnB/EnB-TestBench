@@ -1652,7 +1652,6 @@ class Session:
                          frame=self.sched.frame if self.sched else None,
                          roots=[('exe', self.inst.dir), ('data', os.path.join(os.path.dirname(self.inst.dir), 'Data'))])
         self.ev.on_file_events = self._note_file_events
-        self.presents = livequeue.Watcher(self.live_queue.frame, self.ev.now).start() if self.live_queue else None
         self.gate = GateRows(os.path.join(self.out, 'detnet_gate.txt'))
         self.track = (CameraTrack(self.camera, os.path.join(self.out, 'camera-track.txt'), self.ev.t0)
                       if getattr(args, 'camera_track', False) else None)
@@ -1692,6 +1691,10 @@ class Session:
         if live_mode(args) and any(st['op'] == 'db-avatars' for sc in scs for st in sc['steps']):
             self.db_start = set(db_account_avatars(DB_TEST_ACCOUNT))
             self.note(f'db-avatars: account {DB_TEST_ACCOUNT} has avatars {sorted(self.db_start)}')
+        self.presents = None        # last: nothing would stop it if this constructor failed after it
+        if self.live_queue:
+            self.presents = livequeue.Watcher(self.live_queue.frame, self.ev.now,
+                                              lambda: self.client_exit_code() is not None).start()
 
     def _frame_pilot(self, tick, note):
         import clientrun
@@ -2802,9 +2805,12 @@ class Session:
         if self.track:
             self.track.stop()
         if getattr(self, 'presents', None):
-            got = self.presents.stop(self.out)
-            if got and got['first']:
-                self.note(f'presents (livequeue.py): {livequeue.measure(got)}, poll at most {got["poll_ms"]} ms')
+            try:
+                got = self.presents.stop(self.out)
+                if got and got['first']:
+                    self.note(f'presents (livequeue.py): {livequeue.measure(got)}, poll at most {got["poll_ms"]} ms')
+            except OSError as e:
+                self.note(f'presents (livequeue.py): not written: {e}')
         if getattr(self, 'desk', None):
             line = self.desk.stop()
             self.note(line)

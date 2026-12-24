@@ -54,24 +54,47 @@ class Frames(Temp):
         rows = [(1 + k / 100, k + 1) for k in range(101)]               # 1.00-2.00 s: 100 a second
         rows += [(2.0 + k / 100, 101) for k in range(1, 50)]            # still for 0.5 s
         rows += [(2.5 + k / 100, 102 + k) for k in range(51)]
-        rec = self.gaps(*rows).record(3.0)
-        self.assertEqual([[2.0, 500.0, 101]], rec['gaps'])
+        rec = self.gaps(*rows).record()
+        self.assertEqual([[2.0, 490.0, 510.0, 101]], rec['gaps'])       # seen still; at most
         whole = livequeue.measure(rec)
-        self.assertEqual((2.0, 500.0, 1, 1), tuple(whole[k] for k in ('seconds', 'longest_ms', 'over33', 'over100')))
+        self.assertEqual((2.0, 490.0, 1, 1, 0, 0), tuple(whole[k] for k in (
+            'seconds', 'longest_ms', 'over33', 'over100', 'unsure', 'missing')))
         self.assertAlmostEqual(75.5, whole['fps'], delta=1)
         self.assertEqual(0.0, livequeue.measure(rec, 1.0, 1.9)['longest_ms'])
-        self.assertAlmostEqual(200, livequeue.measure(rec, 1.5, 2.2)['longest_ms'], delta=.2)     # its part inside
+
+    def test_a_gap_that_touches_a_span_counts_in_full(self):
+        rec = self.gaps(*[(1 + k / 1000, 1 if k < 150 else k) for k in range(400)]).record()
+        m = livequeue.measure(rec, 1.07, 1.3)
+        self.assertEqual((149.0, 1), (m['longest_ms'], m['over100']))
+
+    def test_a_frozen_span_has_no_frames(self):
+        rows = [(1 + k / 1000, k + 1) for k in range(1000)] + [(2 + k / 1000, 1000) for k in range(1000)]
+        self.assertEqual(0.0, livequeue.measure(self.gaps(*rows).record(), 2.0, 2.5)['fps'])
 
     def test_a_gap_open_at_the_end_counts(self):
-        rec = self.gaps((1, 1), (1.01, 2), (5, 2)).record(5)
-        self.assertEqual(3990, livequeue.measure(rec)['longest_ms'])
+        rows = ((1, 1), (1.01, 2), (5, 2))
+        self.assertEqual(3990, livequeue.measure(self.gaps(*rows).record())['longest_ms'])
+        gone = self.gaps(*rows).record(exited=True)                     # the client ended: no gap, the watch ends there
+        self.assertEqual(([], 1.01), (gone['gaps'], gone['end']))
 
     def test_the_time_before_the_first_frame_is_no_gap(self):
-        rec = self.gaps((0, 0), (9, 0), (9.01, 1), (9.02, 2)).record(9.02)
+        rec = self.gaps((0, 0), (9, 0), (9.01, 1), (9.02, 2)).record()
         self.assertEqual(([], 9.01), (rec['gaps'], rec['first'][0]))
+        self.assertIsNone(livequeue.measure(self.gaps((0, 0), (9, 0)).record()))
 
-    def test_the_watchers_own_pause_is_told(self):
-        self.assertEqual(300, self.gaps((1, 1), (1.3, 90), (1.301, 91)).record(1.301)['poll_ms'])
+    def test_what_was_not_watched_is_never_a_good_result(self):
+        rec = self.gaps(*[(10 + k / 100, k + 1) for k in range(101)]).record()
+        self.assertIsNone(livequeue.measure(rec, 1, 9))
+        self.assertIsNone(livequeue.measure(rec, 13, None))
+        m = livequeue.measure(rec, 9, 23)
+        self.assertEqual((1.0, 13.0), (m['seconds'], m['missing']))
+        self.assertAlmostEqual(100, m['fps'], delta=1)
+
+    def test_the_watchers_own_pause_is_not_the_clients(self):
+        rec = self.gaps((1, 1), (1.3, 90), (1.301, 91)).record()
+        m = livequeue.measure(rec)
+        self.assertEqual((300, 0.0, 0, 0, 2), (rec['poll_ms'], *(m[k] for k in (
+            'longest_ms', 'over33', 'over100', 'unsure'))))
 
     def test_spans(self):
         lines = ['    1.50 antprox late Sector: answer held for 8000 ms', '    2.00 msg     x',
@@ -80,7 +103,8 @@ class Frames(Temp):
         self.assertEqual([(1.5, 9.5), (20.0, None)], [s[:2] for s in got])
 
     def test_report(self):
-        rec = self.gaps(*[(1 + k / 100, k + 1) for k in range(101)], (4, 102)).record(4)
+        rec = self.gaps(*[(1 + k / 100, k + 1) for k in range(101)],
+                        *[(2 + k / 100, 101) for k in range(1, 200)], (4, 102)).record()
         with open(os.path.join(self.d, livequeue.FILE), 'w', encoding='utf-8') as h:
             json.dump(rec, h)
         with open(os.path.join(self.d, 'events.log'), 'w', encoding='utf-8') as h:
@@ -88,8 +112,17 @@ class Frames(Temp):
         said = []
         self.assertEqual(0, livequeue.report(self.d, 'held', 'sent', out=said.append))
         self.assertIn('longest gap under 25 ms, 0 over 33 ms', said[1])
-        self.assertIn('0.0 frames/s, longest gap 1000.0 ms, 1 over 33 ms, 1 over 100 ms', said[2])
+        self.assertIn('0.0 frames/s, longest gap 1990.0 ms, 1 over 33 ms, 1 over 100 ms', said[2])
         self.assertEqual(1, livequeue.report(self.d, 'nothing', 'sent', out=said.append))
+        self.assertEqual(1, livequeue.report(self.d, 'held', 'sent', within=9, out=said.append))
+        self.assertIn('NOT WATCHED', said[-1])
+        with open(os.path.join(self.d, 'events.log'), 'a', encoding='utf-8') as h:
+            h.write('    7.00 antprox held\n    7.10 antprox held\n    7.50 antprox sent\n')
+        self.assertEqual(1, livequeue.report(self.d, 'held', 'sent', out=said.append))
+        self.assertIn('NOT MEASURED', said[-1])
+        self.assertIn('1 --from line(s) inside another span', said[-4])
+        os.remove(os.path.join(self.d, 'events.log'))
+        self.assertEqual(1, livequeue.report(self.d, 'held', 'sent', out=said.append))
         self.assertEqual(2, livequeue.main([os.path.join(self.d, 'none')]))
 
     def test_the_thread(self):
@@ -106,8 +139,13 @@ class Frames(Temp):
         rec = w.stop(self.d)
         stop.set()
         self.assertIsNone(w.stop(self.d))
-        self.assertGreaterEqual(livequeue.measure(rec)['longest_ms'], 280)
+        self.assertGreaterEqual(livequeue.measure(rec)['longest_ms'], 200)
         self.assertTrue(os.path.isfile(os.path.join(self.d, livequeue.FILE)))
+
+    def test_the_thread_ends_with_the_client(self):
+        w = livequeue.Watcher(lambda: 5, lambda: 0.0, lambda: True).start()
+        w.thread.join(5)
+        self.assertTrue(w.stop(self.d)['exited'])
 
 
 if __name__ == '__main__':
