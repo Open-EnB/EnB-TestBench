@@ -68,8 +68,8 @@ def _when(m, near):
     return min(at, key=lambda t: abs(t - near))
 
 
-def changes(lines, pid, since):
-    """What the guard's log says of the client with this PID that started after `since`: {'seen', 'gap', 'changes':
+def changes(lines, pid, since, until=float('inf')):
+    """What the guard's log says of the client with this PID that started from `since` to `until`: {'seen', 'gap', 'changes':
     [{'what', 'beside': [the other PIDs it may be, or UNKNOWN]}]}. gap: for a while nothing was watched (another client
     ran, or the guard was restarted)."""
     out = {'seen': False, 'gap': False, 'changes': []}
@@ -84,7 +84,7 @@ def changes(lines, pid, since):
         c, e, ch, o = _CLIENT.match(text), _ENDED.match(text), _CHANGE.match(text), _ORIGINAL.match(text)
         if c:
             p = int(c[1])
-            if p == pid and t >= since and not out['seen']:
+            if p == pid and since <= t <= until and not out['seen']:
                 out.update(seen=True, gap=blocked)
             elif p != pid and p not in running:
                 for t0, change in recent:
@@ -111,7 +111,7 @@ def changes(lines, pid, since):
                 change = {'what': text, 'beside': sorted(maybe - {pid}, key=str)}
                 out['changes'].append(change)
                 recent.append((t, change))
-            if ch and ch[2] == 'REFUSED':
+            if ch and (ch[2] == 'REFUSED' or 'again in' in text):     # a pause: the next change may be older
                 left[d] = maybe
             else:
                 left.pop(d, None)
@@ -141,8 +141,9 @@ def whole(b):
 
 def record(out, pid, binding, retail, files, first, since, root=None):
     """RUN\\ramp.json of a session whose client is gone. first, since: ensure()'s beat and the time before it started."""
-    got = {'pid': pid, 'since': since, 'until': time.time(), 'binding': binding, 'retail': bool(retail), 'names': build_names(files),
-           'guard': whole(first) and whole(rampguard.beat(root)), **changes(log_lines(root), pid, since)}
+    until = time.time()
+    got = {'pid': pid, 'since': since, 'until': until, 'binding': binding, 'retail': bool(retail), 'names': build_names(files),
+           'guard': whole(first) and whole(rampguard.beat(root)), **changes(log_lines(root), pid, since, until)}
     with open(os.path.join(out, FILE), 'w', encoding='utf-8') as h:
         json.dump(got, h, indent=1)
     return got

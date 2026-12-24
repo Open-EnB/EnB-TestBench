@@ -66,6 +66,15 @@ class Changes(unittest.TestCase):
                      'an earlier guard was killed while clients ran: its originals are taken for X'):
             self.assertEqual([['?'], []], self.beside((1, left), (2, start(7)), (3, CHANGE), (4, CHANGE)), left)
 
+    def test_a_change_during_the_guards_pause(self):
+        again = CHANGE + '; again in 1 s at the earliest'
+        self.assertEqual([[8], [8], []], self.beside(
+            (1, start(7)), (1, start(8)), (2, again), (2.1, 'client 8 ended'), (3, CHANGE), (4, CHANGE)))
+
+    def test_a_line_of_last_summer(self):
+        old = ['06-20 06:00:00.000 ' + start(7)]        # half a year back: read as the next year's
+        self.assertFalse(rampcheck.changes(old, 7, T0, T0 + 60)['seen'])
+
     def test_a_new_original_while_it_runs(self):
         self.assertEqual([['?']], self.beside((1, start(7)), (2, r'original \\.\DISPLAY1 [32, 64, 128, 192, 255]')))
 
