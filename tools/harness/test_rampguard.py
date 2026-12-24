@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -10,7 +11,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import rampguard  # noqa: E402
-from rampguard import BURST, GRACE, Guard  # noqa: E402
+from rampguard import BURST, GRACE, LAST, RETRY, Guard  # noqa: E402
 
 NORMAL, BRIGHT, CUSTOM = (tuple([v] * 768) for v in (1, 2, 3))
 
@@ -85,15 +86,56 @@ class Rules(unittest.TestCase):
         self.g.ramps(2, {})
         self.assertEqual([], self.wrote)
 
-    def test_gives_up_until_no_client_runs(self):
+    def test_a_burst_slows_down_and_the_last_ramp_is_still_put_back(self):
         self.look(0, NORMAL)
         self.look(1, NORMAL, own=True)
-        for i in range(100):
-            self.g.ramps(1 + i * .01, {'D': BRIGHT})
-        self.assertEqual(BURST, len(self.wrote))
-        self.look(10, NORMAL)
-        self.look(11, BRIGHT, own=True)
-        self.assertEqual(BURST + 1, len(self.wrote))
+        for i in range(1000):
+            self.g.ramps(1 + i * .004, {'D': BRIGHT})
+        n = len(self.wrote)
+        self.assertTrue(BURST <= n <= BURST + 4 / RETRY + 1, n)
+        self.look(7, BRIGHT)                                # ended bright: put back all the same
+        self.assertEqual(n + 1, len(self.wrote))
+
+    def test_a_refusal_is_tried_again_after_the_client(self):
+        answers = [False, False, True]
+        self.g.put = lambda d, r: self.wrote.append((d, r)) or answers.pop(0)
+        self.look(0, NORMAL)
+        self.look(1, BRIGHT, own=True)
+        self.g.ramps(1.5, {'D': BRIGHT})                    # too early
+        self.assertEqual(1, len(self.wrote))
+        self.look(2 + RETRY, BRIGHT)
+        self.look(2 + GRACE + 2 * RETRY, BRIGHT)            # past GRACE, but still wrong
+        self.assertEqual((3, []), (len(self.wrote), answers))
+        self.look(2 + GRACE + 3 * RETRY, NORMAL)
+        self.assertFalse(self.g.active)
+
+    def test_a_ramp_that_stays_wrong_is_told(self):
+        self.g.put = lambda d, r: False
+        self.look(0, NORMAL)
+        self.look(1, BRIGHT, own=True)
+        self.look(2 + LAST, BRIGHT)
+        self.assertFalse(self.g.active)
+        self.assertTrue(any('NOT put back' in x for x in self.log))
+
+    def test_another_programs_ramp_does_not_outlive_it(self):
+        self.look(0, NORMAL)
+        self.look(1, CUSTOM)                                # set while the guard rests
+        self.look(2, CUSTOM, own=True)
+        self.g.ramps(2.1, {'D': NORMAL})                    # its program ended and restored the plain curve
+        self.look(2.2, NORMAL, own=True)
+        self.g.ramps(2.3, {'D': BRIGHT})
+        self.assertEqual([('D', NORMAL)], self.wrote)
+
+    def test_not_now(self):
+        self.g.put = lambda d, r: None                      # the user's game started since the last look
+        self.look(0, NORMAL)
+        self.look(1, BRIGHT, own=True)
+        self.assertEqual({}, self.g.writes)
+
+    def test_a_killed_guards_originals_are_put_back(self):
+        g = Guard(self.g.put, self.log.append, lambda r: r == NORMAL, saved={'D': NORMAL}, now=5)
+        g.procs(5, {'D': BRIGHT}, False, False)
+        self.assertEqual([('D', NORMAL)], self.wrote)
 
     def test_plain(self):
         for k in (256, 257):
@@ -138,7 +180,7 @@ class Ensure(unittest.TestCase):
 
     def test_an_old_beat_starts_one(self):
         self.beat(age=60)
-        self.assertEqual(7, self.ensure(mock.Mock(side_effect=lambda root: self.beat()))['pid'])
+        self.assertEqual(7, self.ensure(mock.Mock(side_effect=lambda root: self.beat() or True))['pid'])
 
     def test_none_comes_and_the_run_is_told(self):
         for spawn in (mock.Mock(), mock.Mock(side_effect=OSError('no'))):
@@ -152,6 +194,89 @@ class Ensure(unittest.TestCase):
         self.beat(displays=0, guarded=0)
         self.ensure(mock.Mock())
         self.assertIn('nothing to guard', self.said[-1])
+
+    def test_a_strange_beat_does_not_fail_the_run(self):
+        with open(rampguard.files(self.root)['beat'], 'w', encoding='utf-8') as h:
+            h.write('[1]')
+        self.assertIsNone(self.ensure(mock.Mock()))
+        self.assertIn('NOT running', self.said[-1])
+
+    def test_a_guard_in_the_runs_job_is_told(self):
+        self.ensure(mock.Mock(side_effect=lambda root: self.beat()))
+        self.assertIn("ends with this run's job", self.said[-1])
+
+    def test_the_runs_folders_add_up(self):
+        for roots in (['A', None], ['B', 'A']):
+            rampguard.want(self.root, roots)
+        self.assertEqual(['A', 'B'], rampguard.wanted_roots(rampguard.files(self.root)['want']))
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'the system start time is read from Windows')
+class Watch(unittest.TestCase):
+    """The guard's own loop on a made-up display and process list, in real time."""
+
+    PLAIN = tuple(i * 257 for i in range(256)) * 3
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.f = rampguard.files(t.name)
+        self.now, self.clients = self.PLAIN, (False, False)
+        self.log = []
+
+    def refresh(self):
+        pass
+
+    def read(self):
+        return {'D': self.now}
+
+    def put(self, d, r):
+        self.now = r
+        return True
+
+    def look(self):
+        return self.clients
+
+    def until(self, what):
+        end = time.monotonic() + 10
+        while not what():
+            self.assertLess(time.monotonic(), end, self.log)
+            time.sleep(.01)
+
+    def run_guard(self):
+        t = threading.Thread(target=rampguard.watch, args=(self.f, self.log.append, self, self), daemon=True)
+        t.start()
+        return t
+
+    def test_a_session(self):
+        with mock.patch.object(rampguard, 'IDLE', .5), mock.patch.object(rampguard, 'GRACE', .3):
+            t = self.run_guard()
+            self.until(lambda: rampguard.read_json(self.f['beat']))
+            self.clients = (True, False)
+            self.until(lambda: os.path.exists(self.f['saved']))
+            self.now = BRIGHT
+            self.until(lambda: self.now == self.PLAIN)
+            self.clients = (True, True)                     # the user's game: hands off
+            self.now = BRIGHT
+            time.sleep(.5)
+            self.assertEqual(BRIGHT, self.now)
+            self.clients = (False, False)
+            self.until(lambda: self.now == self.PLAIN)
+            t.join(10)
+            self.assertFalse(t.is_alive(), self.log)
+        self.assertEqual([False, False], [os.path.exists(self.f[k]) for k in ('beat', 'saved')])
+
+    def test_after_a_killed_guard(self):
+        rampguard.write_json(self.f['saved'], {'D': self.PLAIN})
+        self.now = BRIGHT
+        with mock.patch.object(rampguard, 'IDLE', .5), mock.patch.object(rampguard, 'GRACE', .3):
+            self.run_guard().join(10)
+        self.assertEqual((self.PLAIN, False), (self.now, os.path.exists(self.f['saved'])), self.log)
+
+    def test_originals_from_before_the_system_start_are_not_used(self):
+        rampguard.write_json(self.f['saved'], {'D': self.PLAIN})
+        self.assertEqual({'D': self.PLAIN}, rampguard.left_behind(self.f['saved'], time.time() - 60))
+        self.assertEqual({}, rampguard.left_behind(self.f['saved'], time.time() + 60))
 
 
 if __name__ == '__main__':

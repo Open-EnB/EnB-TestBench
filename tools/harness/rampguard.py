@@ -8,38 +8,45 @@ desktop too, and leaves it there when it is killed: the user's monitor turns bri
 by e2e.py and clientrun.py before a client (ensure()), shared by every run and worktree:
 
 - it keeps ONE original ramp per display, read only while no client of any kind runs. The first original must be the
-  plain curve: an earlier client may have left its own. A display with another curve is not guarded, and the run says so;
-- while a harness client runs, and GRACE s after the last one ended, it puts the original back when it changed;
+  plain curve: an earlier client may have left its own. A display with another curve is not guarded, and the run says
+  so. A display that reads plain again has the plain curve as its original from then on;
+- while a harness client runs, and GRACE s after the last one ended (up to LAST s while a ramp is still wrong), it puts
+  the original back when it changed; at most once a second after a refusal or BURST writes in 10 s. A program that
+  changes the ramp step by step (f.lux) is therefore undone during a run;
 - it writes nothing while any other client runs (the user's own game), nor to a display whose ramp cannot be read;
-- it gives up until no client runs after BURST writes in 10 s (something else insists on its own ramp);
+- it is no child of the run that started it, and it saves the originals while clients run: when it is killed all the
+  same, the next guard puts them back;
 - it ends by itself IDLE s after the last client or ensure().
 
-A harness client is one whose exe lies in client_data or ea_data (machine.py): inst\\NAME\\release or release. The
-guard opens no handle on a client but to read its exe's path, and changes nothing in it: no run's result depends on
-it. Its files are beside the client lock (clientlock.LOCK_ROOT): rampguard.log, rampguard.beat (its sign of life),
-rampguard.want (the last ensure()).
+A harness client is one whose exe lies in a run's client_data or ea_data (machine.py): inst\\NAME\\release or release.
+The guard opens no handle on a client but to read its exe's path, and changes nothing in it: no run's result depends on
+it. Its files are in %LOCALAPPDATA%\\EnbTestBench: rampguard.log, .beat (its sign of life), .want (the last ensure(),
+with the runs' folders), .saved (the originals while clients run).
 """
 import ctypes
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-import clientlock  # noqa: E402
 import machine  # noqa: E402
 
 NAMES = ('client.exe', 'enb_transitional_client.exe')
 MUTEX = 'Local\\EnbTestBenchRampGuard'
 GRACE = 3.0
 BURST = 40
+RETRY = 1.0
+LAST = 30.0
 IDLE = 60.0
 FRESH = 3.0             # a beat this young is a running guard's
 START = 8.0             # ensure() waits this long for a new guard's first beat
+ROOT = os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'EnbTestBench')
 
 
 def plain(r):
@@ -54,45 +61,46 @@ def show(r):
 class Guard:
     """The rules, without Windows: procs(now, ramps, own, other) at each look at the process list, ramps(now, ramps)
     in between. RAMPS is {display: tuple}, read BEFORE the process list was taken: a ramp read with no client in the
-    later list is no client's. put(display, ramp) is True when the display then reads so."""
+    later list is no client's. put(display, ramp): True when the display then reads so, False when refused, None when
+    it must not be written now. saved: the originals a killed guard left behind; they are put back first."""
 
-    def __init__(self, put, say, first_ok=plain):
-        self.put, self.say, self.first_ok = put, say, first_ok
-        self.original = {}
+    def __init__(self, put, say, plain=plain, saved=None, now=0.0):
+        self.put, self.say, self.plain = put, say, plain
+        self.original = dict(saved or {})
         self.idle = None                # the ramps at the last look without a client
-        self.active = self.other = self.off = False
-        self.last = None                # the last look with a client
-        self.writes = []
+        self.active, self.other = bool(saved), False
+        self.last = now                 # the last look with a client
+        self.writes = {}                # display -> the times of its last writes
+        self.next = {}                  # display -> no write before
         self.told = {}                  # display -> the ramp a line already said is not taken
 
     def procs(self, now, ramps, own, other):
         if other != self.other:
             self.say('another client runs: nothing is written' if other else 'the other client ended')
         self.other = other
+        for d, r in ramps.items():      # the plain curve is the original at any time
+            if r != self.original.get(d) and self.plain(r):
+                self._take(d, r)
         if own or other:
             self.idle, self.last = None, now
-            for d, r in ramps.items():      # started beside a client: the plain curve is the original at any time
-                if d not in self.original and self.first_ok(r):
-                    self._take(d, r)
             if own and not self.active:
                 self.active = True
                 self.say('a harness client runs: guarding' if self.original else
                          'a harness client runs, but no original ramp was read: nothing is written')
             return self.ramps(now, ramps)
         if self.active:
-            if now - self.last <= GRACE:
+            wrong = [d for d, r in ramps.items() if r != self.original.get(d, r)]
+            if now - self.last <= (LAST if wrong else GRACE):
                 return self.ramps(now, ramps)
-            self.active = self.off = False
-            self.writes = []
-            self.say('no client left: the guard rests')
+            self.active = False
+            self.writes, self.next = {}, {}
+            self.say('no client left: the guard rests' + (f'; NOT put back: {", ".join(wrong)}' if wrong else ''))
         before = self.idle or {}
         for d, r in ramps.items():
             if r == self.original.get(d):
                 continue
             if d in self.original and d in before and before[d] != r:
                 self._take(d, r)                    # changed between two looks without a client: the user's
-            elif d not in self.original and self.first_ok(r):
-                self._take(d, r)
             elif self.told.get(d) != r:
                 self.told[d] = r
                 self.say(f'{d} reads {show(r)}: not taken as the original')
@@ -103,30 +111,53 @@ class Guard:
         self.say(f'original {d} {show(r)}')
 
     def ramps(self, now, ramps):
-        if not self.active or self.other or self.off:
+        if not self.active or self.other:
             return
         for d, r in ramps.items():
             o = self.original.get(d)
-            if o is None or r == o:
+            if o is None or r == o or self.plain(r) or now < self.next.get(d, now):
                 continue
-            self.writes = [t for t in self.writes if now - t < 10] + [now]
-            if len(self.writes) > BURST:
-                self.off = True
-                self.say('too many changes: nothing more is written until no client runs')
+            ok = self.put(d, o)
+            if ok is None:
                 return
-            self.say(f'{d} changed to {show(r)}: put back {"ok" if self.put(d, o) else "REFUSED"}')
+            w = self.writes[d] = [t for t in self.writes.get(d, []) if now - t < 10] + [now]
+            slow = not ok or len(w) >= BURST
+            if slow:
+                self.next[d] = now + RETRY
+            self.say(f'{d} changed to {show(r)}: put back {"ok" if ok else "REFUSED"}'
+                     + (f'; again in {RETRY:.0f} s at the earliest' if slow else ''))
 
 
 def is_ours(path, roots):
     """A harness client's exe: under a root's inst or release folder."""
-    p = os.path.normcase(os.path.abspath(path))
-    return any(p.startswith(os.path.normcase(os.path.abspath(os.path.join(r, sub))) + os.sep)
+    p = os.path.normcase(os.path.realpath(path))
+    return any(p.startswith(os.path.normcase(os.path.realpath(os.path.join(r, sub))) + os.sep)
                for r in roots if r for sub in ('inst', 'release'))
 
 
 def files(root=None):
-    root = root or clientlock.LOCK_ROOT
-    return {k: os.path.join(root, 'rampguard.' + k) for k in ('log', 'beat', 'want')}
+    return {k: os.path.join(root or ROOT, 'rampguard.' + k) for k in ('log', 'beat', 'want', 'saved')}
+
+
+def read_json(path):
+    """The file's object, or None."""
+    try:
+        with open(path, encoding='utf-8') as h:
+            return json.load(h)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, what):
+    """Whole or not at all; False when it could not be written."""
+    tmp = f'{path}.{os.getpid()}'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as h:
+            json.dump(what, h)
+        os.replace(tmp, path)
+        return True
+    except OSError:                 # a reader has it open
+        return False
 
 
 def beat(root=None):
@@ -135,16 +166,26 @@ def beat(root=None):
     try:
         if abs(time.time() - os.path.getmtime(f)) > FRESH:
             return None
-        with open(f, encoding='utf-8') as h:
-            return json.load(h)
-    except (OSError, ValueError):
+    except OSError:
         return None
+    return read_json(f)
 
 
-def touch(path):
-    with open(path, 'a', encoding='utf-8'):
-        pass
-    os.utime(path)
+def want(root, roots):
+    """The mark of a run about to start a client; the folders of all runs' clients are the file's lines."""
+    f = files(root)['want']
+    have = wanted_roots(f)
+    with open(f, 'a', encoding='utf-8') as h:
+        h.writelines(r + '\n' for r in roots if r and r not in have)
+    os.utime(f)
+
+
+def wanted_roots(path):
+    try:
+        with open(path, encoding='utf-8') as h:
+            return [x for x in h.read().splitlines() if x]
+    except OSError:
+        return []
 
 
 def verdict(b):
@@ -159,35 +200,52 @@ def verdict(b):
 
 
 def spawn(root):
-    """A guard that outlives this run: out of its process tree and, where that is allowed, of its job."""
+    """Starts a guard that outlives this run. A short-lived process in between (--start) starts it, so that its parent
+    no longer exists and a tree kill of the run (taskkill /T, a task stop) does not reach it. True when it also left
+    this run's job object."""
+    kw = dict(cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    argv = [sys.executable, os.path.abspath(__file__), '--start', '--root', root]
+    no_window, breakaway = 0x08000000, 0x01000000
+    try:
+        p = subprocess.Popen(argv, creationflags=no_window | breakaway, **kw)
+    except OSError:
+        p = subprocess.Popen(argv, creationflags=no_window, **kw)
+    return p.wait(START) == 0
+
+
+def start_guard(root):
+    """--start: the guard, detached; 0 when it is out of the job, 3 when the job does not let it go."""
     flags = 0x00000008 | 0x00000200         # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     argv = [sys.executable, os.path.abspath(__file__), '--root', root]
     kw = dict(cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     try:
-        return subprocess.Popen(argv, creationflags=flags | 0x01000000, **kw)       # CREATE_BREAKAWAY_FROM_JOB
+        subprocess.Popen(argv, creationflags=flags | 0x01000000, **kw)      # CREATE_BREAKAWAY_FROM_JOB
+        return 0
     except OSError:
-        return subprocess.Popen(argv, creationflags=flags, **kw)
+        subprocess.Popen(argv, creationflags=flags, **kw)
+        return 3
 
 
 def ensure(say=print, root=None):
     """Before a client starts: a guard runs, or say() tells why not. Never fails a run."""
     if sys.platform != 'win32':
         return None
-    root = os.path.abspath(root or clientlock.LOCK_ROOT)
+    root = os.path.abspath(root or ROOT)
     try:
         os.makedirs(root, exist_ok=True)
-        touch(files(root)['want'])          # before the look at the beat: a guard about to end looks at it last
-        b = beat(root)
+        # before the look at the beat: a guard about to end looks at it last
+        want(root, [machine.get('client_data'), machine.get('ea_data')])
+        b, free = beat(root), True
         if b is None:
-            spawn(root)
+            free = spawn(root)
             end = time.monotonic() + START
             while b is None and time.monotonic() < end:
                 time.sleep(0.05)
                 b = beat(root)
-        say(verdict(b))
+        say(verdict(b) + ('' if free else "; it ends with this run's job"))
         return b
-    except OSError as e:
-        say(f'ramp guard: NOT running ({e})')
+    except Exception as e:                  # a helper for the user's monitor: no reason to stop a run
+        say(f'ramp guard: NOT running ({e!r})')
         return None
 
 
@@ -241,9 +299,9 @@ class Displays:
 class Clients:
     """look() -> (a harness client runs, another client runs)."""
 
-    def __init__(self, say):
-        self.say, self.known = say, {}              # pid -> ours, or None while its path cannot be read
-        self.roots = [machine.get('client_data'), machine.get('ea_data')]
+    def __init__(self, say, want):
+        self.say, self.want, self.known = say, want, {}     # known: pid -> ours, or None while its path cannot be read
+        self.answer = False, False
         k = self.k = ctypes.WinDLL('kernel32')
         k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
         for f in (k.Process32FirstW, k.Process32NextW):
@@ -254,7 +312,10 @@ class Clients:
                                                  ctypes.POINTER(wintypes.DWORD)]
 
     def pids(self):
+        """The clients' PIDs, or None when Windows gives no list."""
         s, e, out = self.k.CreateToolhelp32Snapshot(2, 0), PROCESSENTRY32W(), []
+        if s in (None, ctypes.c_void_p(-1).value):
+            return None
         e.size = ctypes.sizeof(e)
         more = self.k.Process32FirstW(s, ctypes.byref(e))
         while more:
@@ -275,17 +336,20 @@ class Clients:
 
     def look(self):
         pids = self.pids()
+        if pids is None:
+            return self.answer
         for p in [p for p in self.known if p not in pids]:
             del self.known[p]
             self.say(f'client {p} ended')
         for p in pids:
             if self.known.get(p) is None:
                 path = self.path(p)
-                new = is_ours(path, self.roots) if path else None
+                new = is_ours(path, wanted_roots(self.want)) if path else None
                 if p not in self.known or new is not None:
                     self.say(f'client {p} {"a harness client" if new else "NOT a harness client"}: {path or "?"}')
                 self.known[p] = new
-        return any(self.known.values()), not all(self.known.values())
+        self.answer = any(self.known.values()), not all(self.known.values())
+        return self.answer
 
 
 def serve(root):
@@ -303,11 +367,14 @@ def serve(root):
     with open(f['log'], 'a', encoding='utf-8') as log:
         def say(t):
             n = time.time()
-            log.write(time.strftime('%m-%d %H:%M:%S', time.localtime(n)) + f'.{int(n % 1 * 1000):03} {t}\n')
-            log.flush()
+            try:
+                log.write(time.strftime('%m-%d %H:%M:%S', time.localtime(n)) + f'.{int(n % 1 * 1000):03} {t}\n')
+                log.flush()
+            except OSError:
+                pass                        # a full disk: the ramp matters more
         say(f'guard starts, pid {os.getpid()}')
         try:
-            watch(f, say)
+            watch(f, say, Displays(), Clients(say, f['want']))
             say('guard ends')
         except BaseException as e:
             say(f'guard fails: {e!r}')
@@ -316,14 +383,37 @@ def serve(root):
 
 def wanted(path):
     try:
-        return time.time() - os.path.getmtime(path) < IDLE
+        return 0 <= time.time() - os.path.getmtime(path) + 1 < IDLE
     except OSError:
         return False
 
 
-def watch(f, say):
-    displays, clients = Displays(), Clients(say)
-    guard = Guard(displays.put, say)
+def boot_time():
+    return time.time() - ctypes.WinDLL('kernel32').GetTickCount64() / 1000
+
+
+def left_behind(path, since):
+    """The originals of a guard that was killed while clients ran, {display: ramp}; none from before `since`, the
+    system's start (which resets the ramps)."""
+    try:
+        if os.path.getmtime(path) < since:
+            return {}
+    except OSError:
+        return {}
+    s = read_json(path)
+    if not isinstance(s, dict):
+        return {}
+    return {d: tuple(r) for d, r in s.items() if isinstance(r, list) and len(r) == 768}
+
+
+def watch(f, say, displays, clients):
+    def put(d, r):
+        return None if clients.look()[1] else displays.put(d, r)    # the user's game may have started just now
+    saved = left_behind(f['saved'], boot_time())
+    if saved:
+        say(f'an earlier guard was killed while clients ran: its originals are taken for {", ".join(saved)}')
+    guard = Guard(put, say, saved=saved, now=time.monotonic())
+    on_disk = saved or None
     next_dcs = next_list = next_beat = 0
     busy = time.monotonic()                 # the last look with a client
     while True:
@@ -338,22 +428,31 @@ def watch(f, say):
             next_list = now + 0.2
             own, other = clients.look()
             guard.procs(now, r, own, other)
-            if own or other:
+            if own or other or guard.active:
                 busy = now
+            if guard.active and guard.original != on_disk:
+                if write_json(f['saved'], guard.original):
+                    on_disk = dict(guard.original)
+            elif not guard.active and on_disk is not None:
+                try:
+                    os.remove(f['saved'])
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    continue
+                on_disk = None
             if now >= next_beat:
                 next_beat = now + 0.5
-                try:
-                    with open(f['beat'], 'w', encoding='utf-8') as h:
-                        json.dump({'pid': os.getpid(), 'displays': len(r),
-                                   'guarded': sum(d in guard.original for d in r)}, h)
-                except OSError:
-                    pass                    # a reader has it open: the next one
+                write_json(f['beat'], {'pid': os.getpid(), 'displays': len(r),
+                                       'guarded': sum(d in guard.original for d in r)})
             if now - busy > IDLE and not wanted(f['want']):
                 try:
                     os.remove(f['beat'])
+                except FileNotFoundError:
+                    pass
                 except OSError:
                     continue
-                if not wanted(f['want']):   # an ensure() that touches it from here on finds no beat: a new guard
+                if not wanted(f['want']):   # an ensure() that marks it from here on finds no beat: a new guard
                     return
         time.sleep(0.004 if guard.active else 0.05)
 
@@ -361,7 +460,7 @@ def watch(f, say):
 def main():
     if sys.platform != 'win32':
         return 'rampguard: Windows only'
-    root = sys.argv[sys.argv.index('--root') + 1] if '--root' in sys.argv else clientlock.LOCK_ROOT
+    root = sys.argv[sys.argv.index('--root') + 1] if '--root' in sys.argv else ROOT
     if 'now' in sys.argv[1:]:
         d = Displays()
         d.refresh()
@@ -369,6 +468,8 @@ def main():
             print(f'{n} {show(r)}{" plain" if plain(r) else ""}')
         print(verdict(beat(root)))
         return 0
+    if '--start' in sys.argv[1:]:
+        return start_guard(root)
     return serve(root)
 
 
