@@ -66,9 +66,15 @@ class Rules(unittest.TestCase):
         self.log.clear()
         for t, r in ((1.1, NORMAL), (1.2, BRIGHT), (1.3, BRIGHT), (1.4, CUSTOM), (1.5, NORMAL), (1.6, CUSTOM)):
             self.g.ramps(t, {'D': r})
-        self.assertEqual(3, len(self.log))
+        self.assertEqual(2, len(self.log))
         self.assertTrue(all('left alone beside another client' in s for s in self.log), self.log)
         self.assertEqual([], self.wrote)
+        self.g.ramps(2, {})
+        self.g.ramps(2.1, {})
+        self.assertEqual(2, len(self.log))                  # already told
+        self.g.ramps(3, {'D': NORMAL})
+        self.g.ramps(4, {})
+        self.assertEqual('D cannot be read beside another client', self.log[-1])
 
     def test_another_client_starts_as_a_change_is_seen(self):
         self.look(0, NORMAL, own=True)

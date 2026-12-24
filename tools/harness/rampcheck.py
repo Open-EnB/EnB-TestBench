@@ -10,11 +10,11 @@ the curve already there, or one undone before the next read.
 
 e2e.py writes ramp.json into each session's folder at close (record()). A change while no other client ran is this
 client's. One beside other clients is theirs or this one's: it fails when the runs of ALL of them are given, else that
-run is NOT JUDGED. So is a change that may be left over from before, a run without a guard for every display, and a
-session without a ramp.json. Beside a client that is no harness client (the user's game, a unit test's) the guard only
-watches: a run is judged when the ramp did not change at all then, and NOT JUDGED when it did. Another program that changes the ramp (f.lux) looks like the
-client: repeat without it. Retail, client-exact and the shim binding do write
-the ramp and are not judged.
+run is NOT JUDGED. So is a change that may be left over from before, a run without a guard for every display, one whose
+client the guard did not know as a harness client, and a session without a ramp.json. Beside a client that is no harness
+client (the user's game, a unit test's) the guard only watches: a run is judged when no ramp changed or stood changed
+then, and NOT JUDGED else. Another program that changes the ramp (f.lux) looks like the client: repeat without it.
+Retail, client-exact and the shim binding do write the ramp and are not judged.
 
 Prints a line per exe or session. Exit 0: all pass; 1: one fails; 2: none fails, but one is not judged or nothing found.
 """
@@ -35,9 +35,10 @@ LATE = 0.5      # s: the guard lists the processes every 0.2 s: a new client's f
 #                 change read before a client's end is logged after it
 UNKNOWN = '?'   # beside: the change may be nobody's of the listed clients
 _LINE = re.compile(r'(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d\.\d+) (.*)')
-_CLIENT = re.compile(r'client (\d+) (?:a|NOT a) harness client: ')
+_CLIENT = re.compile(r'client (\d+) (a|NOT a) harness client: ')
 _ENDED = re.compile(r'client (\d+) ended$')
 _CHANGE = re.compile(r'(\S+) changed to .*: (?:put back (ok|REFUSED)|left alone beside another client)')
+_UNREAD = re.compile(r'(\S+) cannot be read beside another client$')
 _ORIGINAL = re.compile(r'original (\S+) ')
 _LEFT = ('the other client ended', 'an earlier guard was killed')      # a ramp may be left over from here on
 
@@ -72,11 +73,12 @@ def _when(m, near):
 def changes(lines, pid, since, until=float('inf')):
     """What the guard's log says of the client with this PID that started from `since` to `until`: {'seen', 'gap', 'changes':
     [{'what', 'beside': [the other PIDs it may be, or UNKNOWN]}]}. gap: for a while nothing was seen: the guard was
-    restarted, or one older than WATCHED ran beside another client, or a ramp stood changed there already."""
+    restarted, did not take this client for a harness client, or could not read a ramp; or a guard older than WATCHED
+    ran beside another client; or a ramp stood changed there already."""
     out = {'seen': False, 'gap': False, 'changes': []}
     running, ended = set(), {}          # ended: PID -> when
     blocked, recent = False, []
-    changed = False                     # a ramp stands changed, left alone beside another client
+    changed = set()                     # the displays whose ramp stands changed or unread beside another client
     left, known = {}, None              # display -> who may have left its ramp; known: the displays put right since _LEFT
     for line in lines:
         m = _LINE.match(line)
@@ -87,7 +89,7 @@ def changes(lines, pid, since, until=float('inf')):
         if c:
             p = int(c[1])
             if p == pid and since <= t <= until and not out['seen']:
-                out.update(seen=True, gap=blocked or changed)
+                out.update(seen=True, gap=blocked or bool(changed) or c[2] != 'a')
             elif p != pid and p not in running:
                 for t0, change in recent:
                     if 0 <= t - t0 <= LATE and p not in change['beside']:
@@ -99,16 +101,22 @@ def changes(lines, pid, since, until=float('inf')):
             ended[int(e[1])] = t
         elif text.startswith('guard starts'):
             out['gap'] = out['gap'] or (out['seen'] and pid in running)
-            running, ended, blocked, changed = set(), {}, False, False
+            running, ended, blocked, changed = set(), {}, False, set()
         elif text == rampguard.WATCHED:
-            changed = False
+            changed = set()
         elif text.startswith('another client runs'):
             blocked = True
+            out['gap'] = out['gap'] or (out['seen'] and pid in running)
+        elif _UNREAD.match(text):
+            changed.add(_UNREAD.match(text)[1])
             out['gap'] = out['gap'] or (out['seen'] and pid in running)
         elif ch or o:
             who = running | {p for p, t0 in ended.items() if 0 <= t - t0 <= LATE}
             d = (ch or o)[1]
-            changed = changed or bool(ch and not ch[2])
+            if ch and not ch[2]:
+                changed.add(d)
+            elif ch and ch[2] == 'ok':
+                changed.discard(d)
             maybe = who | left.get(d, set())
             if o or (known is not None and d not in known):
                 maybe = maybe | {UNKNOWN}
@@ -125,7 +133,7 @@ def changes(lines, pid, since, until=float('inf')):
         if text.startswith(_LEFT) or 'not taken as the original' in text or 'NOT put back' in text:
             known = set()
             if text.startswith('the other client ended'):
-                blocked = changed = False
+                blocked, changed = False, set()
     return out
 
 
