@@ -697,13 +697,18 @@ def main(argv=None):
 
 
 def ramp_runs(run_dirs):
-    """The labels of the native runs whose client changes the display's gamma ramp (rampcheck.py; RD-06)."""
-    import rampcheck
-    recs, label_of = {}, {}
-    for label, d in run_dirs.items():
-        for session, rec in rampcheck.records(d).items():
-            recs[session], label_of[session] = rec, label
-    return sorted({label_of[s] for s, (ok, _) in rampcheck.judge_all(recs).items() if ok is False})
+    """The labels of the native runs whose client changes the display's gamma ramp (rampcheck.py; RD-06). A note beside
+    the verdict: a failure here is printed, never the batch's."""
+    try:
+        import rampcheck
+        recs, label_of = {}, {}
+        for label, d in run_dirs.items():
+            for session, rec in rampcheck.records(d).items():
+                recs[session], label_of[session] = rec, label
+        return sorted({label_of[s] for s, (ok, _) in rampcheck.judge_all(recs).items() if ok is False})
+    except Exception as e:      # noqa: BLE001
+        print(f'detrun: the ramp records not read ({type(e).__name__}: {e})', flush=True)
+        return []
 
 
 def batch_rc(rows, run_rcs, guarded=()):

@@ -4,13 +4,15 @@
     python tools/harness/rampcheck.py RUN ...           native runs (e2e, detrun or capture folders), by their ramp.json
 
 Two looks, because neither is enough alone. The build's names cover the player's own path too, which a -HARNESS run does
-not take; the Direct3D device's SetGammaRamp has no name in a program. The ramp guard (rampguard.py) sees every change
-of the real display while a client runs, whoever calls what, but only what that run does.
+not take; the Direct3D device's SetGammaRamp has no name in a program. The ramp guard (rampguard.py) sees a changed curve
+of the real display at its next read, some 4 ms later, whatever function set it. It does not see a client that writes
+the curve already there, or one undone before the next read.
 
 e2e.py writes ramp.json into each session's folder at close (record()). A change while no other client ran is this
 client's. One beside other clients is theirs or this one's: it fails when the runs of ALL of them are given, else that
-run is NOT JUDGED. So is a run without a guard for every display, or beside the user's own game. Another program that
-changes the ramp (f.lux) looks like the client: repeat without it. Retail, client-exact and the shim binding do write
+run is NOT JUDGED. So is a change that may be left over from before, a run without a guard for every display or beside
+the user's own game, and a session without a ramp.json. Another program that changes the ramp (f.lux) looks like the
+client: repeat without it. Retail, client-exact and the shim binding do write
 the ramp and are not judged.
 
 Prints a line per exe or session. Exit 0: all pass; 1: one fails; 2: none fails, but one is not judged or nothing found.
@@ -19,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -27,10 +30,15 @@ import rampguard  # noqa: E402
 
 FILE = 'ramp.json'
 NAMES = (b'SetDeviceGammaRamp', b'SetGammaRamp', b'SetGammaControl', b'D3DKMTSetGammaRamp')
-LATE = 0.5      # s: the guard lists the processes every 0.2 s, so a new client's first change can precede its line
+LATE = 0.5      # s: the guard lists the processes every 0.2 s: a new client's first change can precede its line, and a
+#                 change read before a client's end is logged after it
+UNKNOWN = '?'   # beside: the change may be nobody's of the listed clients
 _LINE = re.compile(r'(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d\.\d+) (.*)')
 _CLIENT = re.compile(r'client (\d+) (?:a|NOT a) harness client: ')
 _ENDED = re.compile(r'client (\d+) ended$')
+_CHANGE = re.compile(r'(\S+) changed to .*: put back (ok|REFUSED)')
+_ORIGINAL = re.compile(r'original (\S+) ')
+_LEFT = ('the other client ended', 'an earlier guard was killed')      # a ramp may be left over from here on
 
 
 def names_in(path):
@@ -46,51 +54,72 @@ def build_names(files):
     return {f: n for f, n in got.items() if n}
 
 
-def beside(exe):
-    """The exe and the DLLs in its folder."""
-    d = os.path.dirname(os.path.abspath(exe))
-    return [exe] + [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.lower().endswith('.dll')]
+def build_files(exe):
+    """The exe and the DLLs of its own that a run takes from beside it (clientrun.exe_dlls)."""
+    import clientrun
+    return [exe] + list(clientrun.exe_dlls(exe))
 
 
-def _seconds(m):
-    return ((int(m[1]) * 31 + int(m[2])) * 24 + int(m[3])) * 3600 + int(m[4]) * 60 + float(m[5])
+def _when(m, near):
+    """The time of a log line, which has no year: the one nearest to `near`."""
+    year = time.localtime(near).tm_year
+    at = [time.mktime((y, int(m[1]), int(m[2]), int(m[3]), int(m[4]), 0, 0, 0, -1)) + float(m[5])
+          for y in (year - 1, year, year + 1)]
+    return min(at, key=lambda t: abs(t - near))
 
 
-def changes(lines, pid):
-    """What the guard's log says of the last client with this PID: {'seen', 'gap', 'changes': [{'what', 'beside':
-    [PIDs]}]}. gap: for a while nothing was watched (another client ran, or the guard was restarted)."""
+def changes(lines, pid, since):
+    """What the guard's log says of the client with this PID that started after `since`: {'seen', 'gap', 'changes':
+    [{'what', 'beside': [the other PIDs it may be, or UNKNOWN]}]}. gap: for a while nothing was watched (another client
+    ran, or the guard was restarted)."""
     out = {'seen': False, 'gap': False, 'changes': []}
-    running, blocked, ended, recent = set(), False, False, []
+    running, ended = set(), {}          # ended: PID -> when
+    blocked, recent = False, []
+    left, known = {}, None              # display -> who may have left its ramp; known: the displays put right since _LEFT
     for line in lines:
         m = _LINE.match(line)
         if not m:
             continue
-        t, text = _seconds(m), m[6]
-        c, e = _CLIENT.match(text), _ENDED.match(text)
+        t, text = _when(m, since), m[6]
+        c, e, ch, o = _CLIENT.match(text), _ENDED.match(text), _CHANGE.match(text), _ORIGINAL.match(text)
         if c:
             p = int(c[1])
-            if p == pid and (ended or not out['seen']):
-                out, ended, recent = {'seen': True, 'gap': blocked, 'changes': []}, False, []
+            if p == pid and t >= since and not out['seen']:
+                out.update(seen=True, gap=blocked)
             elif p != pid and p not in running:
                 for t0, change in recent:
-                    if 0 <= t - t0 <= LATE:
+                    if 0 <= t - t0 <= LATE and p not in change['beside']:
                         change['beside'].append(p)
             running.add(p)
+            ended.pop(p, None)
         elif e:
             running.discard(int(e[1]))
-            ended = ended or int(e[1]) == pid
+            ended[int(e[1])] = t
         elif text.startswith('guard starts'):
-            running, blocked = set(), False
-            out['gap'] = out['gap'] or (out['seen'] and not ended)
+            out['gap'] = out['gap'] or (out['seen'] and pid in running)
+            running, ended, blocked = set(), {}, False
         elif text.startswith('another client runs'):
             blocked = True
-            out['gap'] = out['gap'] or pid in running
-        elif text.startswith('the other client ended'):
-            blocked = False
-        elif ' changed to ' in text and pid in running:
-            change = {'what': text, 'beside': sorted(running - {pid})}
-            out['changes'].append(change)
-            recent.append((t, change))
+            out['gap'] = out['gap'] or (out['seen'] and pid in running)
+        elif ch or o:
+            who = running | {p for p, t0 in ended.items() if 0 <= t - t0 <= LATE}
+            d = (ch or o)[1]
+            maybe = who | left.get(d, set())
+            if o or (known is not None and d not in known):
+                maybe = maybe | {UNKNOWN}
+            if out['seen'] and pid in who:
+                change = {'what': text, 'beside': sorted(maybe - {pid}, key=str)}
+                out['changes'].append(change)
+                recent.append((t, change))
+            if ch and ch[2] == 'REFUSED':
+                left[d] = maybe
+            else:
+                left.pop(d, None)
+                if known is not None:
+                    known.add(d)
+        if text.startswith(_LEFT) or 'not taken as the original' in text or 'NOT put back' in text:
+            known = set()
+            blocked = blocked and not text.startswith('the other client ended')
     return out
 
 
@@ -110,10 +139,10 @@ def whole(b):
     return bool(b and b['displays'] and b['guarded'] == b['displays'])
 
 
-def record(out, pid, binding, retail, files, first, root=None):
-    """RUN\\ramp.json of a session whose client is gone. first: ensure()'s beat before it started."""
-    got = {'pid': pid, 'binding': binding, 'retail': bool(retail), 'names': build_names(files),
-           'guard': whole(first) and whole(rampguard.beat(root)), **changes(log_lines(root), pid)}
+def record(out, pid, binding, retail, files, first, since, root=None):
+    """RUN\\ramp.json of a session whose client is gone. first, since: ensure()'s beat and the time before it started."""
+    got = {'pid': pid, 'since': since, 'until': time.time(), 'binding': binding, 'retail': bool(retail), 'names': build_names(files),
+           'guard': whole(first) and whole(rampguard.beat(root)), **changes(log_lines(root), pid, since)}
     with open(os.path.join(out, FILE), 'w', encoding='utf-8') as h:
         json.dump(got, h, indent=1)
     return got
@@ -121,6 +150,8 @@ def record(out, pid, binding, retail, files, first, root=None):
 
 def judge(rec, given=()):
     """(True, False or None for not judged; why). given: the PIDs of all the native runs judged together."""
+    if rec is None:
+        return None, f'no {FILE}: an older run, or the record failed (e2e.log)'
     if rec['retail'] or rec['binding'] != 'native':
         return None, 'not EnB-Next\'s native client'
     why = []
@@ -134,21 +165,33 @@ def judge(rec, given=()):
     if why:
         return False, ', and '.join(why)
     if rec['changes']:
-        return None, 'the ramp changed while a client of another run ran too: give that run as well, or run alone'
+        return None, 'the ramp changed, but another client or an earlier one may have done it: give its run too, or run alone'
     if not rec['guard'] or not rec['seen'] or rec['gap']:
         return None, 'the ramp guard did not watch every display for the whole run'
     return True, 'no change'
 
 
+def _read(path):
+    rec = rampguard.read_json(path)
+    keys = ('pid', 'since', 'until', 'binding', 'retail', 'names', 'guard', 'seen', 'gap', 'changes')
+    return rec if isinstance(rec, dict) and all(k in rec for k in keys) else None
+
+
 def records(top):
-    """{session folder: its record} under a run folder."""
-    return {d: rec for d, _, names in os.walk(top) if FILE in names
-            for rec in [rampguard.read_json(os.path.join(d, FILE))] if rec}
+    """{session folder: its record, or None without a whole one} under a run folder."""
+    return {d: _read(os.path.join(d, FILE)) for d, _, names in os.walk(top) if FILE in names or 'e2e.log' in names}
 
 
 def judge_all(recs):
-    given = {r['pid'] for r in recs.values() if r['binding'] == 'native' and not r['retail']}
-    return {d: judge(r, given) for d, r in recs.items()}
+    """{folder: judge()'s}, each beside the native runs of recs that ran at the same time."""
+    native = [r for r in recs.values() if r and r['binding'] == 'native' and not r['retail']]
+    return {d: judge(r, {o['pid'] for o in native if r and o['since'] <= r['until'] and r['since'] <= o['until']})
+            for d, r in recs.items()}
+
+
+def is_program(path):
+    with open(path, 'rb') as h:
+        return h.read(2) == b'MZ'
 
 
 def main(argv):
@@ -161,13 +204,13 @@ def main(argv):
             got = records(a)
             recs.update(got)
             if not got:
-                rows.append((a, (None, f'no {FILE}')))
-        elif os.path.isfile(a):
-            names = build_names(beside(a))
+                rows.append((a, (None, 'no session in it')))
+        elif os.path.isfile(a) and is_program(a):
+            names = build_names(build_files(a))
             rows.append((a, judge({'retail': False, 'binding': 'native', 'names': names, 'changes': []})
                          if names else (True, 'names no ramp function')))
         else:
-            rows.append((a, (None, 'not found')))
+            rows.append((a, (None, 'neither a program nor a run folder')))
     rows += judge_all(recs).items()
     for what, (ok, why) in rows:
         print(f'{"PASS" if ok else "NOT JUDGED" if ok is None else "FAIL"} {what}: {why}')

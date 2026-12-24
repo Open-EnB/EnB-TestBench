@@ -1601,6 +1601,7 @@ class Session:
         if self.read_only:
             self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
         import rampguard
+        self.ramp_since = time.time()
         self.ramp_guard = rampguard.ensure(self.note)   # the client writes its gamma ramp to the user's display: put back at once
         if getattr(args, 'testserver', None):
             import importlib.util
@@ -2793,7 +2794,8 @@ class Session:
             import rampcheck
             src = self.inst.src_exe
             files = [src] + [os.path.join(os.path.dirname(src), d['file']) for d in self.inst.exe_dlls]
-            got = rampcheck.record(self.out, self.pid, self.binding, self.retail, files, self.ramp_guard)
+            got = rampcheck.record(self.out, self.pid, self.binding, self.retail, files, self.ramp_guard,
+                                   self.ramp_since)
             self.note(f'ramp (RD-06): {rampcheck.judge(got)[1]}')
         except Exception as e:      # noqa: BLE001: a record beside the run, never fails the session
             self.note(f'ramp (RD-06): not recorded ({type(e).__name__}: {e})')
