@@ -1581,6 +1581,8 @@ class Session:
             self.note(f'message port {clientrun.message_port(env, self.out)} (msgport.txt: the client\'s)')
         if self.read_only:
             self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
+        import rampguard
+        rampguard.ensure(self.note)     # the client writes its gamma ramp to the user's display: put back at once
         if getattr(args, 'testserver', None):
             import importlib.util
             front_fn = front_starter(args, self.out)
