@@ -12,8 +12,9 @@ e2e.py writes ramp.json into each session's folder at close (record()). A change
 client's. One beside other clients is theirs or this one's: it fails when the runs of ALL of them are given, else that
 run is NOT JUDGED. So is a change that may be left over from before, a run without a guard for every display, one whose
 client the guard did not know as a harness client, and a session without a ramp.json. Beside a client that is no harness
-client (the user's game, a unit test's) the guard only watches, unless that is an EnB-Next build that sets no ramp: a run is judged when no ramp changed or stood changed
-then, and NOT JUDGED else. Another program that changes the ramp (f.lux) looks like the client: repeat without it.
+client (the user's game, a unit test's) the guard only watches, unless that is an EnB-Next build that sets no ramp: a
+run is judged when no ramp changed or stood changed then, and NOT JUDGED else. Another program that changes the ramp
+(f.lux) looks like the client: repeat without it.
 Retail, client-exact and the shim binding do write the ramp and are not judged.
 
 Prints a line per exe or session. Exit 0: all pass; 1: one fails; 2: none fails, but one is not judged or nothing found.
