@@ -347,9 +347,27 @@ Probes (`tools/harness/e2e/`, one per server scenario, in no default set): `_ts_
 and byte count (74 of 74; truncated 40 of 74 and the close); `_ts_silent_global` and `_ts_silent_master` need the client
 to give up within 60 s (90 s; the master one with two datagrams or more sent), else `no deadline within N s`. All then
 need `alive 30 presenting` with no `CRASH:`: the client's presented-frame count (the frame map) goes on rising, else
-`client stopped presenting at frame N`; a client that exits fails with its exit code. What a client shows or does is not
-recorded yet. Selftest: `run.py selftest --python` checks each scenario's bytes as received (built from the key file),
-the silence or the close, the log lines, the unaltered message without a fault, and the refusals to start.
+`client stopped presenting at frame N`; a client that exits fails with its exit code. What each did (below) is a
+record, not an assertion; what it shows is not recorded. Selftest: `run.py selftest --python` checks each scenario's
+bytes as received (built from the key file), the silence or the close, the log lines, the unaltered message without a fault, and the refusals to start.
+
+Recorded 2026-12-24, one run each (retail; EnB-Next main bb435402a, native binding, with the length checks of its #126).
+"Waits" = the connection was still open when the run ended the client, 30 s after the fault:
+
+| Fault | retail | EnB-Next bb435402a |
+|---|---|---|
+| modulus `ffffffff`, `80000000` | crashes in 0.1 s (C00000FD, C0000005): FAIL | closes at once: PASS |
+| modulus `0`, `7fffffff`; exponent `7fffffff` | closes at once: PASS | closes at once: PASS |
+| exponent `0`, `80000000`, `ffffffff` | accepts the key, sends 20 bytes, waits: PASS | closes at once: PASS |
+| modulus or exponent `100` | connects a second time, then waits: PASS | the same: PASS |
+| truncated | keeps presenting after the server's close: PASS | the same: PASS |
+| `silent_global` | no deadline within 60 s: FAIL | no deadline within 60 s: FAIL |
+| `silent_master` | no end to its datagrams within 90 s: FAIL | not judged (below) |
+
+Known limit: outside `--det` the harness posts clicks and text to the window, which a native (`-HARNESS`) client does not
+read (contract C-INP-1). So the start-up movie plays to its end there (about 82 s to the connection, the `_ts_keyfault_*`
+probes and `silent_global` still meet their fault), and `_ts_silent_master` fails at the login, before the fault: that
+failure says nothing about the client.
 
 ## 5. The world: a recorded sector entry
 
