@@ -94,7 +94,7 @@ contract O-0.7).
 | Input | Keyboard and mouse only from the harness's queue, delivered at a named frame; the virtual cursor and key state | C-INP |
 | The harness's own pace | The hold: the client waits at a frame point until the harness has queued everything for the next frame, so no step is late, whatever the host's load | C-HLD |
 | Network | The test server (C++, `tools/testserver/`) speaks the client's own protocol with no proxy, runs on the client's virtual clock through the network gate, and is scripted per test; the client is pointed at it in-process (`detnet.c`), nothing on disk or in the registry changes | C-NET, test-server.md |
-| Audio | Miles' position, length and loop answers from the virtual clock (`mss32log.c`); no client under test asks Miles for status or end-of-sound (C-AUD-6); `AIL_background` is still on real time (C-AUD-8) | C-AUD-5, C-AUD-6, C-AUD-8 |
+| Audio | Miles' position, length and loop answers from the virtual clock (`mss32log.c`); no client under test asks Miles for status or end-of-sound (C-AUD-6); `AIL_background` is still on real time until #144 is built in (C-AUD-8; measured, no reference changes) | C-AUD-5, C-AUD-6, C-AUD-8 |
 | Start state | Each session from the instance's pristine files (`clientrun.Inst.prepare`) | C-PRC-8 |
 | The desktop | No window on a monitor, never the foreground, no mouse capture; dialogs answered unseen; a mutex name per launch; every client in a kill-on-close job | C-PRC |
 

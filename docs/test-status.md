@@ -49,6 +49,7 @@ contract's text beside each rule says what they show.
 | Build m3-d47507891 with the passive Miles proxy (#147) beside it, three runs, the events compared in order | login 204 of 205 equal, `world_entry` with `play1` 93,668 of 96,971, `sp_combat` 57,935 of 61,534; one event per run differs (`driver_open`'s `api`), the rest only by -0 against 0 | C-AUD-7 |
 | The frames after `frame_end`: 107 pairs of EnB-Next's working runs (67 native, 40 through the shim) | in the 7,640 common frames the 93 load events and 78 gate rows are all equal; every difference lies past the last common frame | O-EVT-4, O-NET-5 |
 | Draw order, retail against P3b (exe f81e616d), the wide set | 241 shot pairs at the same frame: none reordered. 99 more pairs were taken at different frames and count for nothing | O-DRW-4 |
+| `AIL_background` answered 0 (#144) against Miles' own answer (#139), 2026-12-23: `retail-249f8524` and `next-transitional-6de744a8`, two runs each, the default set | every run 26/26 against the store and 26 of 26 the same between the proxies; busy in 4 and 2 of 228 calls (retail), 2 and 4 (transitional) | C-AUD-8 |
 | Movie logs of EnB-Next's builds that still play through Bink | in 2 of 101 logs, pictures of frames 2 to 4 and 6 to 8 repeat an earlier frame's; frame numbers equal in every pair | O-MOV-1, G5 (d) |
 | `hold.txt` in the three equal runs of m3c-ceac8038f | 193, 197 and 201 rows; runs 1 and 2 share 151 frames and differ in the limit at 17 | section 14 |
 
