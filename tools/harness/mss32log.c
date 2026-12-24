@@ -27,8 +27,8 @@
 **   MSS32OBSERVER_FILE  the passive log (JSON lines, the same events and format); unset: nothing is logged. Read only in
 **                  passive mode.
 **   D3D8SHOT_CLOCK virtual / virtual-fast: answer sample/stream/3D position, length and loop-count queries
-**                  (and logged pos_ms / pos) from detclock's virtual clock and each sample's length, still
-**                  forwarding playback to the real DLL. Unset / census / census60: off (existing runs unchanged).
+**                  (and logged pos_ms / pos) from detclock's virtual clock and each sample's length, and
+**                  AIL_background with 0, still forwarding playback to the real DLL. Unset / census / census60: off (existing runs unchanged).
 **
 ** The log: one JSON object per line, keys in a fixed order: "i" (event index, 0 = the header), "t" (ms
 ** since the log opened, QueryPerformanceCounter), "tick" (GetTickCount, the d3d8shot.log stamp's clock),
@@ -49,8 +49,10 @@
 ** MSS32GUARD_FILE names: one line per name, at its first call. e2e fails a run that has one. A run that calls none
 ** writes nothing: no file, and the log unchanged.
 **
-** AIL_background (undecided, being measured): forwarded unchanged. Under the virtual clock the exe's calls, their
-** non-zero answers and the frames of the first ten of those are counted in the file MSS32BACKGROUND_FILE names, one
+** AIL_background (contract C-AUD-8): Miles' count of background service in progress, which moves on real time. Under
+** the virtual clock the exe is answered 0; the call is still made, and the exe's calls, Miles' non-zero answers, the
+** non-zero answers the exe was given ("given": 0 here; a proxy that forwards has no such field) and the frames of the
+** first ten of Miles' are counted in the file MSS32BACKGROUND_FILE names, one
 ** line rewritten at every counted call (the client is killed at a run's end), from AIL_startup on. Nothing goes to
 ** the audio log, no run fails on it, and the audio lock is not taken: the caller is WWAudio's delayed-release thread.
 */
@@ -1661,11 +1663,11 @@ static void Kv_Pos(const Pos *p)
 #define BG_FIRST 10
 static CRITICAL_SECTION BgLock;         /* this count's own, never the audio Lock */
 static HANDLE BgFile = INVALID_HANDLE_VALUE;
-static unsigned long BgCalls, BgNonzero;
+static unsigned long BgCalls, BgNonzero, BgGiven;
 static long BgFrames[BG_FIRST];
 
-/* A call from caller counted (answer: Miles' own), or with call 0 only the file written (calls=0: measured). */
-static void Background_Count(void *caller, int call, long answer)
+/* A call from caller counted (answer: Miles' own; given: what the caller gets), or with call 0 only the file written (calls=0: measured). */
+static void Background_Count(void *caller, int call, long answer, long given)
 {
     DWORD err = GetLastError(), n, w;
     char path[MAX_PATH], line[256];
@@ -1675,6 +1677,8 @@ static void Background_Count(void *caller, int call, long answer)
         EnterCriticalSection(&BgLock);
         if (call) {
             BgCalls++;
+            if (given)
+                BgGiven++;
             if (answer) {
                 if (BgNonzero < BG_FIRST) {
                     Frame_Look();
@@ -1690,7 +1694,7 @@ static void Background_Count(void *caller, int call, long answer)
                                      FILE_ATTRIBUTE_NORMAL, 0);
         }
         if (BgFile != INVALID_HANDLE_VALUE) {
-            len = sprintf(line, "calls=%lu nonzero=%lu frames=", BgCalls, BgNonzero);
+            len = sprintf(line, "calls=%lu nonzero=%lu given=%lu frames=", BgCalls, BgNonzero, BgGiven);
             for (k = 0; k < BgNonzero && k < BG_FIRST; k++)
                 len += sprintf(line + len, k ? ",%ld" : "%ld", BgFrames[k]);
             len += sprintf(line + len, "\n");
@@ -1704,11 +1708,12 @@ static void Background_Count(void *caller, int call, long answer)
 
 D long __stdcall AIL_background(void)
 {
-    void *c; long r;
+    void *c; long r, given;
     CALLER(c);
     r = ((T_l_v)R(AIL_background))();
-    Background_Count(c, 1, r);
-    return r;
+    given = VirtualAudio == 1 && From_Exe(c) ? 0 : r;
+    Background_Count(c, 1, r, given);
+    return given;
 }
 
 D long __stdcall AIL_startup(void)
@@ -1716,7 +1721,7 @@ D long __stdcall AIL_startup(void)
     void *c; long r;
     CALLER(c);
     r = ((T_l_v)R(AIL_startup))();
-    Background_Count(c, 0, 0);
+    Background_Count(c, 0, 0, 0);
     if (Ev("startup", c)) { Kv_I("ret", r); Ev_End(); }
     return r;
 }

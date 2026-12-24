@@ -328,30 +328,44 @@ def run_health(run_dir):
 
 
 def run_background(run_dir):
-    """AIL_background's counts over a run's sessions (mss32log.c's miles_background.txt): (calls, non-zero answers,
-    the frames of the first ten of those), or None when no session has the file (not measured). A note, never a
+    """AIL_background's counts over a run's sessions (mss32log.c's miles_background.txt): (calls, Miles' non-zero
+    answers, the frames of the first ten of those, the non-zero answers the exe was given), or None when no session has
+    the file (not measured). The last is None when a session's file has no `given`: a proxy from before EnB-TestBench
+    #144, which hands the exe Miles' own answer. A note, never a
     verdict: not part of run_health."""
-    calls, nonzero, frames, seen = 0, 0, [], False
+    calls, nonzero, frames, given, seen = 0, 0, [], 0, False
     for name in sorted(os.listdir(run_dir)) if os.path.isdir(run_dir) else ():
         try:
             with open(os.path.join(run_dir, name, 'miles_background.txt'), encoding='ascii', errors='replace') as f:
-                m = re.match(r'calls=(\d+) nonzero=(\d+) frames=([-\d,]*)$', f.readline().strip())
+                m = re.match(r'calls=(\d+) nonzero=(\d+)(?: given=(\d+))? frames=([-\d,]*)$', f.readline().strip())
         except OSError:
             continue
         if not m:
             continue
         seen = True
         calls, nonzero = calls + int(m[1]), nonzero + int(m[2])
-        frames += [int(x) for x in m[3].split(',') if x]
-    return (calls, nonzero, frames[:10]) if seen else None
+        given = None if given is None or m[3] is None else given + int(m[3])
+        frames += [int(x) for x in m[4].split(',') if x]
+    return (calls, nonzero, frames[:10], given) if seen else None
 
 
 def background_line(label, got):
     if got is None:
         return f'detrun: {label}: AIL_background not measured (no miles_background.txt)'
-    calls, nonzero, frames = got
+    calls, nonzero, frames, given = got
     return (f'detrun: {label}: AIL_background: {calls} call(s), {nonzero} non-zero'
-            + (f' (first at frames {", ".join(map(str, frames))})' if frames else ''))
+            + (f' (first at frames {", ".join(map(str, frames))})' if frames else '')
+            + ('; the exe was given 0' if given == 0 else '; the exe was given Miles\' own answer (C-AUD-8 not met)'))
+
+
+def background_note(label, got, expected):
+    """The RES line's note on a run's AIL_background, or None: nothing to say. expected: the run loads the proxy under the
+    virtual clock, so a missing count is worth saying."""
+    if got is None:
+        return f'{label}:not-measured' if expected else None
+    calls, nonzero, _, given = got
+    forwarded = calls and given != 0
+    return f'{label}:{nonzero}/{calls}' + (':forwarded' if forwarded else '') if nonzero or forwarded else None
 
 
 def health_line(label, h):
@@ -655,9 +669,11 @@ def main(argv=None):
     guarded = [label for label, h in health.items() if h['miles_realtime']]
     rc = batch_rc(rows, run_rcs, guarded)
     leaked = [label for label, h in health.items() if any(v for k, v in h.items() if k != 'sessions')]
-    background = {label: run_background(run_dirs[label]) for label, _ in runs}
+    # every run has --det --audio, so only a native client's (no proxy) has no count to expect
+    background = [background_note(label, run_background(run_dirs[label]), kind == 'retail' or args.binding != 'native')
+                  for label, kind in runs]
     print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
-                      background=[f'{label}:{got[1]}/{got[0]}' for label, got in background.items() if got and got[1]]),
+                      background=[note for note in background if note]),
           flush=True)
     return rc
 
@@ -680,7 +696,7 @@ def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()
     if not rows and not fails:
         fails = [resline.NOTHING_COMPARED]
     notes = [f'leak={",".join(leaked)}'] if leaked else []
-    if background:          # LABEL:non-zero answers/calls of AIL_background, for the runs that had one
+    if background:          # background_note's, for the runs that have one
         notes.append(f'background={",".join(background)}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
