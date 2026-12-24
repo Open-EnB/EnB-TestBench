@@ -108,6 +108,20 @@ class Rules(unittest.TestCase):
         self.g.ramps(2, {})
         self.assertEqual([], self.wrote)
 
+    def test_an_unreadable_ramp_is_told_once_and_when_it_reads_again(self):
+        self.look(0, NORMAL)
+        self.look(1, NORMAL, own=True)
+        self.log.clear()
+        for t in (2, 2.1, 2.2):
+            self.g.ramps(t, {})
+        self.g.ramps(3, {'D': NORMAL})
+        self.g.ramps(4, {'D': NORMAL})
+        self.assertEqual(['D cannot be read', 'D is read again'], self.log)
+        self.g.ramps(5, {})
+        self.g.procs(6, {}, True, True)
+        self.g.procs(7, {}, True, False)                    # the other client ended: told anew
+        self.assertEqual('D cannot be read', self.log[-1])
+
     def test_a_burst_slows_down_and_the_last_ramp_is_still_put_back(self):
         self.look(0, NORMAL)
         self.look(1, NORMAL, own=True)
@@ -174,6 +188,63 @@ class Ours(unittest.TestCase):
             self.assertTrue(rampguard.is_ours(os.path.join(root, *parts), [None, root]), parts)
         for parts in no:
             self.assertFalse(rampguard.is_ours(os.path.join(root, *parts), [None, root]), parts)
+
+
+class BesideThePlayersGame(unittest.TestCase):
+    """The user's own game beside a harness client: only one that may set a ramp stops the guard's writes."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = os.path.realpath(t.name)
+        self.log, c = [], rampguard.Clients.__new__(rampguard.Clients)
+        c.say, c.want, c.known, c.no_ramp, c.answer = self.log.append, 'want', {}, {}, (False, False)
+        self.paths, self.c = {}, c
+        c.pids, c.path = lambda: list(self.paths), lambda pid: self.paths[pid]
+        p = mock.patch.object(rampguard, 'wanted_roots', lambda f: [os.path.join(self.root, 'data')])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def exe(self, folder, name='enb_transitional_client.exe', what=b'MZ', **dlls):
+        d = os.path.join(self.root, folder)
+        os.makedirs(d, exist_ok=True)
+        for n, b in ((name, what), *((k + '.dll', v) for k, v in dlls.items())):
+            with open(os.path.join(d, n), 'wb') as h:
+                h.write(b)
+        return os.path.join(d, name)
+
+    def test_who_sets_no_ramp(self):
+        names = b'..SetDeviceGammaRamp..'
+        self.assertTrue(rampguard.sets_no_ramp(self.exe('new', enb_vfs=b'MZ')))
+        self.assertFalse(rampguard.sets_no_ramp(self.exe('old', what=names)))
+        self.assertFalse(rampguard.sets_no_ramp(self.exe('dll', d3d8=names)))
+        self.assertFalse(rampguard.sets_no_ramp(self.exe('retail', name='client.exe')))
+        self.assertFalse(rampguard.sets_no_ramp(os.path.join(self.root, 'gone', 'enb_transitional_client.exe')))
+
+    def test_look(self):
+        self.paths[1] = self.exe('game')
+        self.assertEqual((False, False), self.c.look())
+        self.assertIn('NOT a harness client', self.log[0])      # rampcheck.py goes on counting it as another client
+        self.paths[2] = self.exe(os.path.join('data', 'release'), 'client.exe', b'SetDeviceGammaRamp')
+        self.assertEqual((True, False), self.c.look())
+        self.paths[3] = self.exe('old', what=b'SetDeviceGammaRamp')
+        self.assertEqual((True, True), self.c.look())
+        del self.paths[3]
+        self.paths[4] = None                                    # its path cannot be read
+        self.assertEqual((True, True), self.c.look())
+        self.paths[4] = self.paths[1]
+        self.assertEqual((True, False), self.c.look())
+        self.paths = {1: self.exe('old2', what=b'SetDeviceGammaRamp')}
+        self.c.pids = lambda: []
+        self.c.look()
+        self.c.pids = lambda: list(self.paths)
+        self.assertEqual((False, True), self.c.look())          # the PID is another program's now
+
+    def test_a_pid_that_passed_to_another_game_between_two_looks(self):
+        self.paths[1] = self.exe('game')
+        self.assertEqual((False, False), self.c.look())
+        self.paths[1] = self.exe('old', what=b'SetDeviceGammaRamp')
+        self.assertEqual((False, True), self.c.look())
 
 
 class Ensure(unittest.TestCase):
