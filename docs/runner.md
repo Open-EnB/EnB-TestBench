@@ -85,6 +85,10 @@ address, which it masks; never `cmp` the files).
 **Output files (G2a, C4, advisory):** `python tools/harness/outfiles.py compare --within|--between RUN_A RUN_B`, the two
 run folders (each holds `outfiles.json`; `--within`: two runs of one client; `--between`: retail against it).
 
+**Display gamma (RD-06):** `python tools/harness/rampcheck.py CLIENT.exe RUN...`: EnB-Next's client names no function that
+changes the display's gamma ramp and changed it in none of these native runs. Exit 0 pass, 1 FAIL, 2 not judged (give
+every run that ran at the same time, or run alone). Builds from before EnB-Next's own brightness pass fail: say so.
+
 **Capture or re-capture into the store:** not a runner's job without an explicit brief that names the store, the
 exe and its held copy (`tools/held/`); then `baseline.py capture` as the brief says, and `check-recapture` before
 anything is committed.
