@@ -99,7 +99,7 @@ def build_run_env(base_env):
 
 
 def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=(), front=None,
-                  binding='shim'):
+                  binding='shim', draw_proxy=False):
     """Build the e2e.py command list for one run. front: e2e's --front value (detrun's --front with --experiment).
     binding: 'shim' (default) or 'native' (forwarded to e2e.py for --ours runs only; retail runs are always 'shim')."""
     cmd = [sys.executable, E2E, '--instance', instance, '--det', '--audio', '--out', run_out]
@@ -110,6 +110,8 @@ def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=
             cmd.extend(['--exe', exe_path])
         if binding == 'native':
             cmd.extend(['--binding', 'native'])
+            if draw_proxy:
+                cmd.append('--draw-proxy')
     if testserver:
         cmd.extend(['--testserver', testserver])
     if front:
@@ -493,6 +495,8 @@ def parse_args(argv=None):
     ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
                     help='harness-client binding for --ours runs: shim (default) or native (-HARNESS, no proxies; '
                          'retail runs always use shim)')
+    ap.add_argument('--draw-proxy', action='store_true',
+                    help='e2e.py --draw-proxy for every run: --binding native and --retail 0 only')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
     args = ap.parse_args(raw)
@@ -506,6 +510,10 @@ def parse_args(argv=None):
     if args.parallel < 1:
         ap.error('--parallel must be at least 1')
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
+    if any(a.startswith('--draw-p') for a in args.extra_e2e):
+        ap.error('--draw-proxy is detrun\'s own switch (not passed through to e2e)')
+    if args.draw_proxy and (args.binding != 'native' or args.retail):
+        ap.error('--draw-proxy needs --binding native and --retail 0 (refused for retail, client-exact and the shim)')
     if any(a == '--front' or a.startswith('--front=') for a in args.extra_e2e):
         ap.error('--front is detrun\'s own switch, with --experiment (not passed through to e2e)')
     if any(is_audio_observer_arg(a) for a in args.extra_e2e):
@@ -551,10 +559,12 @@ def main(argv=None):
     os.makedirs(out_dir, exist_ok=True)
     lock_path = default_clientlock()
 
-    builds = buildinfo.all_builds(movie=args.movie)
+    builds = buildinfo.all_builds(movie=args.movie, draw_log=args.draw_proxy)
     if args.retail == 0 and args.binding == 'native':
         checked_builds = ({'testserver': builds['testserver']}
                           if args.testserver and 'testserver' in builds else {})
+        if args.draw_proxy:         # the one proxy a native client may have beside it
+            checked_builds['d3d8log'] = builds['d3d8log']
     else:
         checked_builds = builds
     problems, exact, manifest = buildinfo.gate(
@@ -568,7 +578,8 @@ def main(argv=None):
     for why in problems:
         print(f'detrun: STALE BUILD: {why}', flush=True)
     if problems and not args.allow_stale:
-        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build), '
+        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build'
+              + (', run_reference.py build-log' if args.draw_proxy else '') + '), '
               'or --allow-stale')
         return 2
 
@@ -616,7 +627,7 @@ def main(argv=None):
             args.scenarios, kind, run_out, run_instance(args.instance or default_instance(out_dir), label, args.parallel),
             exe_path=exe_path if kind == 'ours' else None,
             testserver=args.testserver, extra_args=args.extra_e2e, front=args.front,
-            binding=args.binding,
+            binding=args.binding, draw_proxy=args.draw_proxy,
         )
         cmd = wrap_with_lock(e2e_cmd, f'detrun-{label}', lock_path if use_lock else None, wait_min=args.wait,
                              slot=args.parallel > 1)
@@ -673,7 +684,8 @@ def main(argv=None):
     background = [background_note(label, run_background(run_dirs[label]), kind == 'retail' or args.binding != 'native')
                   for label, kind in runs]
     print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
-                      background=[note for note in background if note]),
+                      background=[note for note in background if note],
+                      draw_proxy=(checked_builds.get('d3d8log') or {}).get('sha256')),
           flush=True)
     return rc
 
@@ -686,7 +698,7 @@ def batch_rc(rows, run_rcs, guarded=()):
     return 0 if rows else 2
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=()):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=(), draw_proxy=None):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
@@ -698,6 +710,8 @@ def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()
     notes = [f'leak={",".join(leaked)}'] if leaked else []
     if background:          # background_note's, for the runs that have one
         notes.append(f'background={",".join(background)}')
+    if draw_proxy:          # the log-only d3d8 proxy's sha256 (--draw-proxy)
+        notes.append(f'draw-proxy={draw_proxy[:8]}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 

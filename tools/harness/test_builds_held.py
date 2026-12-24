@@ -170,11 +170,12 @@ class MovieProxy(Held):
         self.assertIn('binkw32log: not built, not held', out.getvalue())
         missing = {'binkw32log': {'sha256': None, 'sources_sha256': None, 'stale': ['not built']}}
         with mock.patch.object(builds, 'all_builds', return_value=missing) as ask, \
-                mock.patch.object(builds, 'movie_built', return_value=False):
+                mock.patch.object(builds, 'movie_built', return_value=False), \
+                mock.patch.object(builds, 'draw_log_built', return_value=False):
             with self.assertRaises(SystemExit) as e:
                 builds.hold('h10', root=self.root, tgts=self.with_movie(), only={'binkw32log'})
         self.assertIn('not built: binkw32log', str(e.exception))
-        ask.assert_called_once_with(movie=True)
+        ask.assert_called_once_with(movie=True, draw_log=False)
 
     def older_reference(self, only=None, recorded=()):
         """A held folder whose two builds are of other sources; the reference records d3d8's (and RECORDED)."""

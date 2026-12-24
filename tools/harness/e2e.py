@@ -1486,6 +1486,10 @@ class Session:
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         if self.binding == 'native':
             self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
+            if getattr(args, 'draw_proxy', False):      # removed at close, as the shim's proxy is
+                self.proxy = self.inst.use_draw_proxy(env, self.out)
+                self.draw_proxy = {'sha256': clientrun_sha256(self.proxy)}      # in every result and the manifest
+                self.note(f'draw proxy: {self.proxy}, sha256 {self.draw_proxy["sha256"]}')
         else:
             self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
         self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
@@ -2617,6 +2621,8 @@ class Session:
             if getattr(self, 'audio_observer', False):
                 import clientrun
                 res['audio_observer'] = audiolog.observer_record(clientrun.AUDIO_PROXY)     # an experiment (baseline.py)
+            if getattr(self, 'draw_proxy', None):
+                res['draw_proxy'] = self.draw_proxy
             note(f'result: {json.dumps(res)}')
             with open(os.path.join(self.out, f'result-{sc["name"]}.json'), 'w', encoding='utf-8') as f:
                 json.dump(res, f, indent=1)
@@ -2769,6 +2775,10 @@ class Session:
         for line in fail_miles_realtime(self.out, self.results):     # the client is dead: its guard file is final
             self.note(line)
             print(line, flush=True)
+        if getattr(self, 'draw_proxy', None):
+            for line in fail_draw_proxy_silent(self.out, self.results):
+                self.note(line)
+                print(line, flush=True)
         # --read-only: lifted before any of the harness's own cleanup writes into the instance
         self._lift()
         if getattr(self, 'panelhost', None):
@@ -3656,6 +3666,20 @@ def fail_miles_realtime(out, results):
     return [f'MILES: {why}: {len(results)} result(s) of this session fail']
 
 
+def fail_draw_proxy_silent(out, results):
+    """A --draw-proxy session without the DLL's d3d8log.log: the client did not load the DLL, or it could not write
+    (it says nothing then). Every result fails, on disk too. -> the lines to report."""
+    if not results or os.path.isfile(os.path.join(out, 'd3d8log.log')):
+        return []
+    why = '--draw-proxy: no d3d8log.log: the log-only proxy was not loaded or could not write'
+    for res in results:
+        res['passed'] = False       # the reason first: verdict() reads an expected-fail's stand-in at the start
+        res['failure'] = why if not res.get('failure') else f'{why}; {res["failure"]}'
+        with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+    return [f'{why}: {len(results)} result(s) of this session fail']
+
+
 def audio_proxy_wanted(audio, clock_virtual, instance, proxy):
     """(load the mss32log proxy?, a note or None). With --audio always (its log written). Otherwise under the
     virtual clock in an instance, without its log, when it is built: the state log's "audio" counts the game's audio
@@ -4142,6 +4166,17 @@ def run_audio_observer(args, results):
     return audiolog.observer_record(clientrun.AUDIO_PROXY)
 
 
+def run_draw_proxy(args, results):
+    """The --manifest's `draw_proxy` ({'sha256'}) of a --draw-proxy run, else None."""
+    for r in results:
+        if r.get('draw_proxy'):
+            return r['draw_proxy']
+    if not getattr(args, 'draw_proxy', False):
+        return None
+    import clientrun
+    return {'sha256': clientrun_sha256(clientrun.DRAW_PROXY)}
+
+
 def observer_refusal(args):
     """Why --audio-observer is refused, or None. It places the passive proxy beside a native client that writes its own
     audio log (MSS32LOG_FILE): only `run` with --binding native, never the shim binding (whose proxy is the audio log) or
@@ -4178,6 +4213,30 @@ def server_mismatch(ours, retail):
             ' manifest has no `server` (an older run); the servers cannot be compared'
     if a != b:
         return f'the servers differ: ours {json.dumps(a, sort_keys=True)}, retail {json.dumps(b, sort_keys=True)}'
+    return None
+
+
+def clientrun_sha256(path):
+    import clientrun
+    return clientrun._sha256_file(path)
+
+
+def draw_proxy_refusal(args):
+    """Why --draw-proxy cannot be honoured, or None. Retail and client-exact are refused with --binding native
+    before this; they are refused here too, whatever the binding."""
+    if not getattr(args, 'draw_proxy', False):
+        return None
+    if args.command != 'run':
+        return 'for run only'
+    if getattr(args, 'retail', False) or os.path.basename(args.exe or '').lower() == 'client-exact.exe':
+        return 'refused for retail / client-exact'
+    if args.binding != 'native':
+        return 'needs --binding native (the shim binding has the d3d8shot proxy and its own draw logs)'
+    if getattr(args, 'audio_observer', False):
+        return 'not with --audio-observer (one proxy beside a native client at a time)'
+    import clientrun
+    if not os.path.exists(clientrun.DRAW_PROXY):
+        return f'{clientrun.DRAW_PROXY} missing: python tools/harness/run_reference.py build-log'
     return None
 
 
@@ -4249,6 +4308,10 @@ def main(argv=None):
     ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
                     help='harness-client binding: shim (d3d8.dll/mss32.dll proxies, default) or native (-HARNESS, '
                          'no proxy DLLs, file-backed framemap; contract 1.8 TB-3)')
+    ap.add_argument('--draw-proxy', action='store_true',
+                    help='run --binding native only: the log-only d3d8 proxy (run_reference.py build-log) beside the '
+                         'exe as d3d8.dll, the client\'s D3D8Log_Frame frames logged to dev_NAME_<frame>.json in the run '
+                         'folder; removed at close (README.md)')
     ap.add_argument('--camera-track', action='store_true',
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
@@ -4337,6 +4400,10 @@ def main(argv=None):
                 clientrun.window_tag(args.exe), args.retail):
             print('e2e: --binding native refused for retail / client-exact (shim-only binaries)')
             return 2
+    why = draw_proxy_refusal(args)
+    if why:
+        print(f'e2e --draw-proxy: {why}')
+        return 2
     if args.read_only:
         # refused before anything is lifted, copied or denied: retail, client-exact, another kind, no test server
         import clientrun
@@ -4388,12 +4455,13 @@ def main(argv=None):
             db_restore(snap, args.net7bin, lambda m: print(m, flush=True))
     bad = sum(verdict(res) in ('FAIL', 'XPASS') for res in results)
     if args.manifest:
-        observer = run_audio_observer(args, results)
+        observer, draw_proxy = run_audio_observer(args, results), run_draw_proxy(args, results)
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
                        'binding': args.binding,
                        'server': run_server(args), 'front': run_front(args, results),
                        **({'audio_observer': observer} if observer else {}),      # only an experiment has the key
+                       **({'draw_proxy': draw_proxy} if draw_proxy else {}),
                        'exe_dlls': RUN_EXE_DLLS, 'net_profile': run_net_profile(results),
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag'),
