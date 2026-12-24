@@ -214,6 +214,7 @@ import detswitches
 import framepilot
 import framesched
 import front
+import livequeue
 import loadevents
 import tail
 import userroots
@@ -304,14 +305,15 @@ class Pilot:
     CX, CY = 640, 512
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
 
-    def __init__(self, hwnd, camera, tick, note, held=None):
+    def __init__(self, hwnd, camera, tick, note, held=None, send=None):
         import ctypes
         self.user32 = ctypes.windll.user32
+        self.send = send or (lambda m, w, l: self.user32.PostMessageW(hwnd, m, w, l))
         self.hwnd, self.camera, self.tick, self.note = hwnd, camera, tick, note
         self.held = set() if held is None else held     # the session's keys held down (keydown steps)
 
     def _post(self, msg, w, l):
-        self.user32.PostMessageW(self.hwnd, msg, w | (0x5043 << 16), l)
+        self.send(msg, w | (0x5043 << 16), l)
 
     def _mouse(self, msg, w, x, y):
         self._post(msg, w, (int(y) << 16) | (int(x) & 0xFFFF))
@@ -1543,10 +1545,15 @@ class Session:
         if framesched.wanted(env) and not self.record:
             self.sched = framesched.Schedule(self.out, env, file_backed=(self.binding == 'native'))
             env.update(self.sched.env())
+        # a native client on the real clock: its input goes through its queue too (C-INP-1), at once and never held
+        self.live_queue = None
+        if not self.sched and self.binding == 'native':
+            self.live_queue = livequeue.LiveQueue(self.out)
+            env.update(self.live_queue.env())
         # 'alive S presenting' without the frame schedule: the frame map alone (no queue, its limit left 0: no hold)
         self.counter = None
-        if not self.sched and any(st.get('presenting') for sc in scs for st in sc['steps']):
-            self.counter = framesched.Schedule(self.out, env, file_backed=(self.binding == 'native'))
+        if not self.sched and not self.live_queue and any(st.get('presenting') for sc in scs for st in sc['steps']):
+            self.counter = framesched.Schedule(self.out, env)
             env['D3D8SHOT_FRAMEMAP'] = self.counter.name
         # T-CORE-0 (_det_idle_nomovie): skip the start-up movie natively under --binding native (C-ACT-2, section 14)
         if self.binding == 'native' and any(sc['name'] == '_det_idle_nomovie' for sc in scs):
@@ -1601,7 +1608,8 @@ class Session:
         if self.read_only:
             self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
         import rampguard
-        rampguard.ensure(self.note)     # the client writes its gamma ramp to the user's display: put back at once
+        self.ramp_since = time.time()
+        self.ramp_guard = rampguard.ensure(self.note)   # the client writes its gamma ramp to the user's display: put back at once
         if getattr(args, 'testserver', None):
             import importlib.util
             front_fn = front_starter(args, self.out)
@@ -1684,6 +1692,10 @@ class Session:
         if live_mode(args) and any(st['op'] == 'db-avatars' for sc in scs for st in sc['steps']):
             self.db_start = set(db_account_avatars(DB_TEST_ACCOUNT))
             self.note(f'db-avatars: account {DB_TEST_ACCOUNT} has avatars {sorted(self.db_start)}')
+        self.presents = None        # last: nothing would stop it if this constructor failed after it
+        if self.live_queue:
+            self.presents = livequeue.Watcher(self.live_queue.frame, self.ev.now,
+                                              lambda: self.client_exit_code() is not None).start()
 
     def _frame_pilot(self, tick, note):
         import clientrun
@@ -1794,6 +1806,11 @@ class Session:
                 if max(row[x * n], row[x * n + 1], row[x * n + 2]) >= INK_LEVEL:
                     count += 1
         return count, path
+
+    def _send(self):
+        """How a message reaches the client outside the frame schedule: its queue (native), None: its window."""
+        q = getattr(self, 'live_queue', None)
+        return q.sender(self.hwnd) if q else None
 
     def _trigger(self, line, seconds):
         """Writes the proxy's trigger file; True once the proxy took it (deleted it at a Present)."""
@@ -2079,7 +2096,7 @@ class Session:
                 else:
                     rest = f'{st["x"]} {st["y"]}'
                 if not sched:
-                    cp.post_step(self.hwnd, op, rest, tag=tag, held=self.held)
+                    cp.post_step(self.hwnd, op, rest, tag=tag, held=self.held, send=self._send())
                     return
                 # stray (untagged) too: posted live it would land, and anchor the next wait, at any frame
                 target = sched.due(at)
@@ -2354,7 +2371,7 @@ class Session:
                     else:
                         fail = f'{st["line"]}: {op}: {fail}'
                 elif op in ('pose-mark', 'expect-pose'):
-                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held)
+                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send())
                     if sched:
                         sched.enter_wait()      # the camera read live: the client runs
                     p = pilot.still(3.0)
@@ -2428,7 +2445,7 @@ class Session:
                     ev.poll()
                     self.mark = ev.total
                     ev.mark_epoch()
-                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held)
+                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send())
                     samples = getattr(self, 'pose_samples', None)
                     sample = (lambda p: p is not None and samples is not None and samples.append(p))
                     if op not in ('hold', 'rdrag'):
@@ -2519,7 +2536,7 @@ class Session:
                             self.dead = self.dead or self.exit_report()
                             return exited_text(st['line'], self.client_exit_code(), self.dead)
                         return tick()
-                    fail = alive_presenting(st['seconds'], self.counter.frame, running)
+                    fail = alive_presenting(st['seconds'], (self.live_queue or self.counter).frame, running)
                     if fail and fail.startswith('client stopped'):
                         fail = f'{st["line"]}: {fail}'
                 elif op == 'alive':
@@ -2663,7 +2680,8 @@ class Session:
         finally:
             if self.held and self.hwnd is not None:      # a scenario that failed between its keydown and keyup
                 note('  let go of ' + ', '.join(f'0x{vk:02X}' for vk in sorted(self.held)))
-                cp.post_keys(self.hwnd, [(vk, True) for vk in sorted(self.held)], self.held, tag=True)
+                cp.post_keys(self.hwnd, [(vk, True) for vk in sorted(self.held)], self.held, tag=True,
+                             send=self._send())
             for s in standing:
                 ev.unwatch(s['watch'])
             for s in standins:
@@ -2784,9 +2802,31 @@ class Session:
         except Exception as e:      # noqa: BLE001: advisory, never fails the session
             self.note(f'outfiles (C4): not recorded ({type(e).__name__}: {e})')
 
+    def _record_ramp(self):
+        """RUN\\ramp.json (rampcheck.py, test plan RD-06): the display's gamma ramp changed while this client ran, and the
+        functions for it that the build names. A failure is noted, never the run's."""
+        if not self.pid:
+            return
+        try:
+            import rampcheck
+            src = self.inst.src_exe
+            files = [src] + [os.path.join(os.path.dirname(src), d['file']) for d in self.inst.exe_dlls]
+            got = rampcheck.record(self.out, self.pid, self.binding, self.retail, files, self.ramp_guard,
+                                   self.ramp_since)
+            self.note(f'ramp (RD-06): {rampcheck.judge(got)[1]}')
+        except Exception as e:      # noqa: BLE001: a record beside the run, never fails the session
+            self.note(f'ramp (RD-06): not recorded ({type(e).__name__}: {e})')
+
     def close(self):
         if self.track:
             self.track.stop()
+        if getattr(self, 'presents', None):
+            try:
+                got = self.presents.stop(self.out)
+                if got and got['first']:
+                    self.note(f'presents (livequeue.py): {livequeue.measure(got)}, poll at most {got["poll_ms"]} ms')
+            except OSError as e:
+                self.note(f'presents (livequeue.py): not written: {e}')
         if getattr(self, 'desk', None):
             line = self.desk.stop()
             self.note(line)
@@ -2857,11 +2897,14 @@ class Session:
         self.gate.close()
         if self.sched:
             self.sched.close()
+        if getattr(self, 'live_queue', None):
+            self.live_queue.close()
         if getattr(self, 'counter', None):
             self.counter.close()
         if os.path.exists(self.inst.log):
             shutil.copyfile(self.inst.log, os.path.join(self.out, 'stubs.log'))
         self._record_outfiles()
+        self._record_ramp()
         if self.read_only:
             self._readonly_finish()
         for name in sorted(os.listdir(self.out)):
@@ -2967,7 +3010,7 @@ def record(args):
             if state['pilot'] is None and s.pid and s.camera.raw():
                 hwnd = s.cp.find_window(s.pid, s.retail)
                 if hwnd:
-                    state['pilot'] = Pilot(hwnd, s.camera, lambda: None, s.note)
+                    state['pilot'] = Pilot(hwnd, s.camera, lambda: None, s.note, send=s._send())
             if state['pilot'] is not None:
                 p, last = state['pilot'].pose(tries=1), state['pose']
                 if p and (last is None or math.hypot(p['x'] - last['x'], p['y'] - last['y']) > 1.0

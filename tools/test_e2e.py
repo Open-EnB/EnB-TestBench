@@ -1389,6 +1389,10 @@ class NativeBindingE2eTest(unittest.TestCase):
                     sess.sched.close()
                 if sess.counter:
                     sess.counter.close()
+                if sess.presents:
+                    sess.presents.stop(sess.out)
+                if sess.live_queue:
+                    sess.live_queue.close()
                 if sess.proxy and os.path.exists(sess.proxy):
                     os.remove(sess.proxy)
                 inst_dir = os.path.join(self.root, 'inst', 'tb3unit')
@@ -1397,8 +1401,8 @@ class NativeBindingE2eTest(unittest.TestCase):
         return captured
 
     def test_alive_presenting_in_a_session(self):
-        """'alive S presenting' as a session runs it: a frame map of its own without the schedule, both bindings; the
-        frames the client publishes keep it going, none fails it, and a client that is gone fails with its code."""
+        """'alive S presenting' as a session runs it: a frame map without the schedule, both bindings (native: with its
+        real-clock input queue, contract C-INP-1, and no frame ever held; shim: the map alone, no queue); the frames the client publishes keep it going, none fails it, and a client that is gone fails with its code."""
         import struct
         import threading
         scs = [e2e.parse('timeout: 60\nexpect-no CRASH\nalive 0.3 presenting\n', 'probe')]
@@ -1406,12 +1410,14 @@ class NativeBindingE2eTest(unittest.TestCase):
         def drive(mode):
             def go(sess):
                 stop = threading.Event()
+                self.assertNotEqual(bool(sess.live_queue), bool(sess.counter))
+                shared = (sess.live_queue.sched if sess.live_queue else sess.counter).map
 
                 def client():
                     n = 0
                     while not stop.wait(0.02):
                         n += 1
-                        sess.counter.map[:4] = struct.pack('<i', n)
+                        shared[:4] = struct.pack('<i', n)
                 sess.a = mock.Mock(**{'poll.return_value': None})
                 sess.pid = os.getpid()
                 sess.client_proc = mock.Mock(**{'poll.return_value': 7 if mode == 'exits' else None})
@@ -1422,7 +1428,9 @@ class NativeBindingE2eTest(unittest.TestCase):
                 try:
                     with mock.patch.object(e2e, 'PRESENT_STALL', 0.5), mock.patch.object(e2e.Session, 'alive', alive), \
                             mock.patch.object(e2e.Session, 'exit_report', return_value='the client exited'):
-                        return sess.run(scs[0])
+                        done = sess.run(scs[0])
+                        self.assertEqual(bytes(4), shared[4:8])         # the hold's limit: none
+                        return done
                 finally:
                     stop.set()
                     if thread.is_alive():
@@ -1436,7 +1444,7 @@ class NativeBindingE2eTest(unittest.TestCase):
                                               drive=drive(mode))
                 self.assertIsNone(c['sched'])
                 self.assertTrue(c['env']['D3D8SHOT_FRAMEMAP'], (binding, mode))
-                self.assertNotIn('D3D8SHOT_QUEUE', c['env'])
+                self.assertEqual('D3D8SHOT_QUEUE' in c['env'], binding == 'native', (binding, mode))
                 self.assertEqual(c['env']['D3D8SHOT_FRAMEMAP'].endswith('framemap.bin'), binding == 'native')
                 failure = c['driven']['failure']
                 if want is None:

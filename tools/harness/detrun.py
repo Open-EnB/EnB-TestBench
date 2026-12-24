@@ -691,9 +691,24 @@ def main(argv=None):
                   for label, kind in runs]
     print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
                       background=[note for note in background if note],
-                      draw_proxy=(checked_builds.get('d3d8log') or {}).get('sha256')),
+                      draw_proxy=(checked_builds.get('d3d8log') or {}).get('sha256'), ramp=ramp_runs(run_dirs)),
           flush=True)
     return rc
+
+
+def ramp_runs(run_dirs):
+    """The labels of the native runs whose client changes the display's gamma ramp (rampcheck.py; RD-06). A note beside
+    the verdict: a failure here is printed, never the batch's."""
+    try:
+        import rampcheck
+        recs, label_of = {}, {}
+        for label, d in run_dirs.items():
+            for session, rec in rampcheck.records(d).items():
+                recs[session], label_of[session] = rec, label
+        return sorted({label_of[s] for s, (ok, _) in rampcheck.judge_all(recs).items() if ok is False})
+    except Exception as e:      # noqa: BLE001
+        print(f'detrun: the ramp records not read ({type(e).__name__}: {e})', flush=True)
+        return []
 
 
 def batch_rc(rows, run_rcs, guarded=()):
@@ -704,7 +719,8 @@ def batch_rc(rows, run_rcs, guarded=()):
     return 0 if rows else 2
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=(), draw_proxy=None):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=(), draw_proxy=None,
+                ramp=()):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
@@ -718,6 +734,8 @@ def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()
         notes.append(f'background={",".join(background)}')
     if draw_proxy:          # the log-only d3d8 proxy's sha256 (--draw-proxy)
         notes.append(f'draw-proxy={draw_proxy[:8]}')
+    if ramp:                # a note: rampcheck.py is the check
+        notes.append(f'ramp-written={",".join(ramp)}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 

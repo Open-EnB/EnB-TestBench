@@ -365,12 +365,13 @@ Recorded 2026-12-24, one run each (retail; EnB-Next main bb435402a, native bindi
 | modulus or exponent `100` | connects a second time, then waits: PASS | the same: PASS |
 | truncated | keeps presenting after the server's close: PASS | the same: PASS |
 | `silent_global` | no deadline within 60 s: FAIL | no deadline within 60 s: FAIL |
-| `silent_master` | no end to its datagrams within 90 s: FAIL | not judged (below) |
+| `silent_master` | no end to its datagrams within 90 s: FAIL | no end to its datagrams within 90 s: FAIL (7ac27f578, b818d9c28; below) |
 
-Known limit: outside `--det` the harness posts clicks and text to the window, which a native (`-HARNESS`) client does not
-read (contract C-INP-1). So the start-up movie plays to its end there (about 82 s to the connection, the `_ts_keyfault_*`
-probes and `silent_global` still meet their fault), and `_ts_silent_master` fails at the login, before the fault: that
-failure says nothing about the client.
+The native runs of bb435402a were made before `livequeue.py`: their input was posted to the window, which a native
+(`-HARNESS`) client does not read (contract C-INP-1), so the start-up movie played to its end (about 82 s to the
+connection; the faults were still met) and `_ts_silent_master` failed at the login, before the fault. With the input
+in the client's queue, EnB-Next 7ac27f578 and b818d9c28 reach it: one run each, 2026-12-24, FAIL as retail does, and they presented no
+frame from the first unanswered datagram to the run's end, 90 s later (`livequeue.py`; not measured for retail).
 
 ### A late server (`[Late]`)
 
