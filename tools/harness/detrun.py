@@ -286,7 +286,8 @@ def run_health(run_dir):
     """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
     (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s), e2e's steps scheduled for a
-    frame the client had passed (e2e.log 'LATE: frame'), the proxy's holds that ran out (d3d8shot.log 'schedule:
+    frame the client had passed (e2e.log 'LATE: frame'; d3d8shot.log 'schedule: LATE': the client read an input or a shot
+    after its frame; one step can count in both logs: only 0 has a meaning), the proxy's holds that ran out (d3d8shot.log 'schedule:
     hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'Present
     failed ... (device lost': the host took the D3D device at a real moment, all clients on the machine at once, and
     the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
@@ -314,6 +315,7 @@ def run_health(run_dir):
         for fn, key, pat in (('detnet.log', 'gate_lost_client', 'counted lost'),
                              ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
                              ('e2e.log', 'late_steps', 'LATE: frame'),
+                             ('d3d8shot.log', 'late_steps', 'schedule: LATE '),
                              ('d3d8shot.log', 'hold_timeouts', 'given up after'),
                              ('d3d8shot.log', 'device_lost', '(device lost '),
                              ('miles_realtime.log', 'miles_realtime', ' caller=')):

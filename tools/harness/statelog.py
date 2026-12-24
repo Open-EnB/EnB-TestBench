@@ -59,6 +59,7 @@ or a line it cannot use (no JSON object, f or ms not an integer, no ship, a malf
 """
 import argparse
 import datetime
+import gzip
 import json
 import math
 import os
@@ -87,9 +88,9 @@ def is_hex_float(v):
 
 
 def read(path):
-    """[(line number, object or None, error or None)] for each non-empty line of PATH."""
+    """[(line number, object or None, error or None)] for each non-empty line of PATH (.gz: a stored run's, gzipped)."""
     out = []
-    with open(path, encoding='utf-8') as f:
+    with (gzip.open(path, 'rt', encoding='utf-8') if path.endswith('.gz') else open(path, encoding='utf-8')) as f:
         for i, line in enumerate(f, 1):
             line = line.rstrip('\r\n')
             if not line.strip():

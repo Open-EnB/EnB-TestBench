@@ -4,6 +4,7 @@ kept with a manifest in the private repository Open-EnB/baselines-det, checked o
     python tools/harness/baseline.py capture NAME... [--runs 2] [--parallel N] [--store DIR]
     python tools/harness/baseline.py capture --set SET [NAME...] [--alone NAME...]     SET: one session a run
     python tools/harness/baseline.py capture --exe PATH ...        a build other than retail (ours-mode), as above
+    python tools/harness/baseline.py capture --exe PATH --binding native [--undeclared LAYER]     a native client
     python tools/harness/baseline.py verify [NAME...] [--store DIR]
     python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
     python tools/harness/baseline.py verify --run RUN ...       (of a --det store: the same as --exact)
@@ -45,6 +46,12 @@ beside it the run copied (name and SHA-256: clientrun.exe_dlls); with DLLs the c
 and their hashes together (client_id_hash), without by the exe's as ever. A run
 compared with the store without --client is compared with the retail baselines only (a stored run of a build of ours
 too): name a stored build with --client to compare with it.
+
+capture --exe PATH --binding native stores a client that runs without the proxies (e2e --binding native). Its layers are
+those its contract.json declares (C-DCL-1); a layer it does not declare is never compared, so capture takes only a run
+that declares every layer but those named with --undeclared, and refuses a name the run does declare. The manifest's
+'native' names both lists, its 'builds' and 'proxy' the test server alone (no proxy was loaded). A state log the run
+declares is stored gzipped (STATE_GZ) and compared as the raw one is.
 
 Exact runs have no spread, so a --det folder has no noise.json: exact.json records that its stored runs are
 identical, and verify checks it covers them. verify checks every stored file against its manifest's SHA-256 (a Git
@@ -99,6 +106,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 try:
     import numpy as _np                         # optional: the multiset compare's large groups
@@ -131,6 +139,7 @@ DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock
             'contract.json')   # a native client's own declarations (deviations.py): a stored run keeps them
 DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
 EXACT_FILE = 'exact.json'
+STATE_LOG, STATE_GZ = 'state.jsonl', 'state.jsonl.gz'       # a stored native run keeps its declared state log gzipped
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
 # space session's: 49-58 MB, 99 % effect_description.cpp's three asserts a frame and frameint.cpp's frame-rate line)
 # is stored filtered (filter_messages: the frame-rate lines dropped, an assert repeated since the last other line
@@ -537,6 +546,11 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         else:           # the raw log gzipped: a later summary schema is rebuilt from it (resummarize)
             gzip_copy(os.path.join(session, 'audio.jsonl'), os.path.join(dest, AUDIO_GZ))
             alog['gz'] = AUDIO_GZ
+    if det and 'state' in declared_profiles(session):
+        if os.path.isfile(os.path.join(session, STATE_LOG)):
+            gzip_copy(os.path.join(session, STATE_LOG), os.path.join(dest, STATE_GZ))
+        if os.path.isfile(os.path.join(session, 'state_diag.txt')):
+            shutil.copy2(os.path.join(session, 'state_diag.txt'), os.path.join(dest, 'state_diag.txt'))
     pk = e2e.sent_packets(session)
     write_json(os.path.join(dest, 'packets.json'), {x: pk.get(x, []) for x in names})
     files = {f: {'sha256': sha256_file(os.path.join(dest, f)), 'bytes': os.path.getsize(os.path.join(dest, f))}
@@ -943,6 +957,106 @@ def build_of(client, dirs):
     return deviations.run_build(dirs)
 
 
+def declared_profiles(run_dir):
+    """The profiles a run's contract.json declares; none without one that can be read."""
+    try:
+        return (read_contract(run_dir) or {}).get('profiles') or ()
+    except ContractError:
+        return ()
+
+
+NATIVE_STATE_RANGE = '1-1000000'        # ENB_STATE_LOG of a native capture: without it only the shots' frames get a line
+# what run_health reads, or that the clock ran; a sound run leaves none of them empty
+NATIVE_EVIDENCE = ('d3d8shot.log', 'detnet.log', 'detclock_frames.txt', 'testserver.log')
+NATIVE_UNMEASURED = ('device_lost',)     # run_health counts no native client logs: null in the manifest, never 0
+
+
+def native_clock(session):
+    """detclock.json of a native client that ran on the virtual clock, or None (none, unreadable, or not native's)."""
+    try:
+        got = read_json(os.path.join(session, 'detclock.json'))
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) and got.get('binding') == 'native' else None
+
+
+def native_evidence(session):
+    """Why a native run's health cannot be told, or None: run_health counts a missing file as 0."""
+    barrier = (native_clock(session) or {}).get('barrier')
+    if not isinstance(barrier, dict) or not all(type(barrier.get(k)) is int for k in ('timeouts', 'worker_timeouts')):
+        return 'no detclock.json of a native client with its barrier counts'
+    paths = {f: os.path.join(session, f) for f in NATIVE_EVIDENCE}
+    missing = [f for f, p in paths.items() if not (os.path.isfile(p) and os.path.getsize(p))]
+    return f'no {", ".join(missing)} (or empty): its health is not known' if missing else None
+
+
+def state_log_gaps(session):
+    """Why the session's state log is not whole, or None: a bad line, one without C-STA-1's shape, or no line for a
+    frame from 1 to the last scenario's frame_end."""
+    import statelog
+    try:
+        lines, problems = statelog.by_frame(os.path.join(session, STATE_LOG))
+    except (OSError, UnicodeDecodeError) as e:
+        return f'{STATE_LOG} cannot be read ({e})'
+    if problems:
+        return f'{STATE_LOG}: {problems[0]}'
+    for f, line in lines.items():
+        shape = statelog.check_object(line)
+        if shape:
+            return f'{STATE_LOG}: frame {f}: {shape[0]}'
+    log = os.path.join(session, 'e2e.log')
+    ends = [end for _name, _start, end in statelog.scenario_ranges(log)] if os.path.isfile(log) else []
+    if not ends:
+        return 'e2e.log gives no scenario its frames: the state log cannot be checked'
+    gaps = [f for f in range(1, max(ends) + 1) if f not in lines]
+    return (f'{STATE_LOG} lacks {len(gaps)} of the frames 1-{max(ends)}, the first {gaps[0]} (ENB_STATE_LOG)'
+            if gaps else None)
+
+
+def native_mix(store, client, unit, native):
+    """Why runs of the binding and layers NATIVE (the manifest's 'native'; None: the shim) may not join CLIENT's stored
+    runs of UNIT, or None. The store's folder does not name the binding, and its runs must all hold the same layers."""
+    for c, _env, s, folder in scenario_dirs(store):
+        if c != client or s != unit:
+            continue
+        for run in stored_runs(folder):
+            had = read_json(os.path.join(folder, run, 'manifest.json')).get('native')
+            if had != native:
+                def text(x):
+                    return f'native with {", ".join(x["declared"])}' if x else 'shim'
+                return f'the store holds {client}/{unit} as {text(had)} ({run}), these runs are {text(native)}'
+    return None
+
+
+def native_layers(session, undeclared=()):
+    """What a native run's contract.json declares -> ({'declared', 'undeclared', 'state_range'}, None), or (None, why the
+    run may not be stored): none, unreadable or of the shim, layers left out other than those UNDECLARED names, a
+    declared state or audio log that is not there, or a state log without every frame."""
+    try:
+        contract = read_contract(session)
+    except ContractError as e:
+        return None, str(e)
+    if not contract:
+        return None, 'no contract.json: a native run declares its layers (C-DCL-1)'
+    if contract['binding'] != 'native':
+        return None, f'contract.json says binding {contract["binding"]!r}, not native'
+    declared = set(contract['profiles'])
+    left_out = STORED_LAYERS - declared
+    if left_out != set(undeclared):
+        return None, (f'the run leaves out {", ".join(sorted(left_out)) or "no layer"}, --undeclared names '
+                      f'{", ".join(sorted(undeclared)) or "none"}')
+    for layer, name in (('state', STATE_LOG), ('audio', 'audio.jsonl')):
+        path = os.path.join(session, name)
+        if layer in declared and not (os.path.isfile(path) and os.path.getsize(path)):
+            return None, f'{layer} declared, but no {name}'
+    if 'state' in declared:
+        why = state_log_gaps(session)
+        if why:
+            return None, why
+    return {'declared': sorted(declared), 'undeclared': sorted(left_out),
+            'state_range': NATIVE_STATE_RANGE if 'state' in declared else None}, None
+
+
 def det_run_check(job):
     """(session folder, None) of a run that may be stored, or (None, why not)."""
     import detrun
@@ -964,6 +1078,10 @@ def det_run_check(job):
     outs = sorted({r['out'] for r in rows})
     if len(outs) != 1 or [r['name'] for r in rows] != job['names']:
         return None, f'{len(outs)} sessions, not one with {len(job["names"])} scenarios'
+    if job.get('binding') == 'native':
+        why = native_evidence(outs[0])
+        if why:
+            return None, why
     health = detrun.run_health(job['out'])
     leaked = {k: v for k, v in health.items() if k != 'sessions' and v}
     if leaked:
@@ -972,6 +1090,13 @@ def det_run_check(job):
     formats = drawlog_formats(outs[0])
     if formats not in ([], [DET_DRAWLOG]):
         return None, f'draw logs {", ".join(formats)}, not {DET_DRAWLOG}'
+    if job.get('binding') == 'native':
+        layers, why = native_layers(outs[0], job.get('undeclared') or ())
+        if why:
+            return None, why
+        job['native'] = layers
+        job['health'] = dict(health, **dict.fromkeys(NATIVE_UNMEASURED))
+    job['drawlogs'] = bool(formats)
     return outs[0], None
 
 
@@ -1027,6 +1152,15 @@ def det_runs(store):
     return any(is_det_folder(d) for _c, _e, _s, d in scenario_dirs(store))
 
 
+def capture_env(base_env, native):
+    """The environment of one captured run: detrun's, and for a native client the state log of every frame."""
+    import detrun
+    env = detrun.build_run_env(base_env)
+    if native:
+        env['ENB_STATE_LOG'] = NATIVE_STATE_RANGE
+    return env
+
+
 def capture(args):
     """capture under the deterministic method: see the module's docstring."""
     import clientrun
@@ -1037,9 +1171,13 @@ def capture(args):
     if not os.path.isdir(os.path.join(store, '.git')):
         print(f'baseline: {store} is not a checkout of the store (git clone it there first)')
         return 2
+    native = args.binding == 'native'
     builds = buildinfo.all_builds()
-    stale = buildinfo.stale(builds)
-    if stale:
+    # what the runs use: a native client loads no proxy
+    loaded = {k: b for k, b in builds.items() if k == 'testserver'} if native else builds
+    stale = buildinfo.stale(loaded)
+    if stale or 'testserver' not in loaded:
+        stale = stale or ['testserver: no build known']
         print('baseline: not capturing over a stale or missing build:\n  ' + '\n  '.join(stale))
         return 2
     changes = harness_changes()
@@ -1054,12 +1192,22 @@ def capture(args):
     servers = {u: det_server(names) for u, names in units}
     client, exe, exe_sha, exe_info = capture_client(args.exe)
     ours = args.exe is not None
-    if ours:        # a build detcensus.py cannot read would run on real time in places: refused before any client
+    if native and client.startswith('client-exact-'):
+        print('baseline: --binding native refused for client-exact (a shim-only binary)')
+        return 2
+    if ours and not native:     # a build detcensus.py cannot read would run on real time in places: refused before
         try:
             detrun.get_barrier_env(*detrun.resolve_target('ours', exe))
         except RuntimeError as e:
             print(f'baseline: {e}')
             return 2
+    left_out = set(args.undeclared)
+    planned = native and {'declared': sorted(STORED_LAYERS - left_out), 'undeclared': sorted(left_out),
+                          'state_range': None if 'state' in left_out else NATIVE_STATE_RANGE} or None
+    mixed = [why for why in (native_mix(store, client, u, planned) for u, _names in units) if why]
+    if mixed:
+        print('baseline: not capturing: ' + '; '.join(mixed))
+        return 2
     gpu = machine.gpu_info()
     label = machine.get('label')
     recs = clientrun.recordings_folder()
@@ -1072,15 +1220,15 @@ def capture(args):
         'machine': {'label': label, 'gpu': gpu and gpu['name'], 'driver': gpu and gpu['driver'],
                     'os': machine.os_version()},
         'contract': contract,
-        'builds': {k: {f: v for f, v in b.items() if f != 'stale'} for k, b in builds.items()},
-        'proxy': {f'{k}_sha256': b['sha256'] for k, b in builds.items()},
+        'builds': {k: {f: v for f, v in b.items() if f != 'stale'} for k, b in loaded.items()},
+        'proxy': {f'{k}_sha256': b['sha256'] for k, b in loaded.items()},
         'enb': git_state(),
         'testbench': git_state(ROOT),
     }
     recordings = {'folder': recs, 'sha256': recs and folder_set_hash(recs),
                   'store_copy': bool(recs) and os.path.normcase(os.path.abspath(recs)) ==
                   os.path.normcase(os.path.join(store, INPUTS, 'captures'))}
-    staging = os.path.join(store, '.staging', time.strftime('%Y%m%d-%H%M%S'))
+    staging = detrun._unique_out_dir(os.path.join(store, '.staging'))
     os.makedirs(staging)
     lock_path = detrun.default_clientlock()
     print(f'baseline: {len(units)} unit(s) x {args.runs} runs of {client} under --det, at most {args.parallel} at '
@@ -1093,9 +1241,11 @@ def capture(args):
         instance = detrun.run_instance(args.instance, tag, args.parallel)
         manifest = out + '.manifest.json'
         cmd = detrun.build_e2e_cmd(names, 'ours' if ours else 'retail', out, instance, testserver=servers[unit],
-                                   exe_path=exe if ours else None, extra_args=['--keep', '--manifest', manifest])
+                                   exe_path=exe if ours else None, extra_args=['--keep', '--manifest', manifest],
+                                   binding=args.binding)
         cmd = detrun.wrap_with_lock(cmd, f'baseline-{tag}', lock_path, wait_min=args.wait, slot=args.parallel > 1)
-        return {'names': names, 'label': tag, 'out': out, 'manifest': manifest, 'instance': instance, 'cmd': cmd}
+        return {'names': names, 'label': tag, 'out': out, 'manifest': manifest, 'instance': instance, 'cmd': cmd,
+                'binding': args.binding, 'undeclared': args.undeclared}
 
     def run_job(tag, job, env, log_path):
         t0 = time.time()
@@ -1117,7 +1267,7 @@ def capture(args):
     rejected, reruns = [], {}                   # reruns: unit -> what was wrong with each run that was run again
     while todo:
         jobs = [make_job(*t) for t in todo]
-        detrun.run_all([(j['label'], j, detrun.build_run_env(os.environ), j['out'] + '.out') for j in jobs],
+        detrun.run_all([(j['label'], j, capture_env(os.environ, native), j['out'] + '.out') for j in jobs],
                        args.parallel, run_job)
         again = []
         for (unit, names, i, attempt), job in zip(todo, jobs):
@@ -1158,9 +1308,12 @@ def capture(args):
             session = j['session']
             results = [(n, read_json(os.path.join(session, f'result-{n}.json'))) for n in names]
             extra = {'det': {'switches': session_note(session, 'D3D8SHOT_CLOCK='), 'frames': frames or None,
-                             'drawlog_format': DET_DRAWLOG, 'health': j['health'], 'parallel': args.parallel},
+                             'drawlog_format': DET_DRAWLOG if j['drawlogs'] or not native else None, 'health': j['health'], 'parallel': args.parallel},
                      'reruns': reruns.get(unit, []),
                      'event_log': event_log_probes(session)}
+            if native:          # the proxies' own notes: a native client has none
+                extra['native'] = j['native']
+                del extra['det']['switches'], extra['event_log']
             dests.append(store_run(store, client, label, unit, session, None if is_set else results[0][1], j['t0'],
                                    run_common, j['ini'], None, lambda m: print(m, flush=True),
                                    set_scens=results if is_set else None, secs=j['secs'], extra=extra))
@@ -3522,8 +3675,9 @@ def build_guard(exe, retail, allow_stale, times=None, out=print, run_dlls=None):
 
 
 def det_session(dirs):
-    """Whether every session of an e2e run was on the virtual clock (e2e.log's note)."""
-    return bool(dirs) and all(session_note(d, 'D3D8SHOT_CLOCK=virtual') for d in dirs)
+    """Whether every session of an e2e run was on the virtual clock (e2e.log's note, or a native client's
+    detclock.json: e2e writes the note for the proxies only)."""
+    return bool(dirs) and all(session_note(d, 'D3D8SHOT_CLOCK=virtual') or native_clock(d) for d in dirs)
 
 
 def verify_run(args):
@@ -3947,7 +4101,7 @@ def _load_run_exact(run_arg, cut=None):
         has_ev = bool(own_dir and os.path.isfile(os.path.join(own_dir, 'events.log')))
         stamp_dir = dirs[0] if man is not None and dirs else own_dir     # the session's event log
         c_obj, c_err = _get_contract(stamp_dir) if stamp_dir else (None, None)
-        state_path = os.path.join(stamp_dir, 'state.jsonl') if stamp_dir else None
+        state_path = state_log_path(stamp_dir) if stamp_dir else None
         e2e_path = os.path.join(stamp_dir, 'e2e.log') if stamp_dir else None
         has_server_log = bool(stamp_dir and (
             os.path.isfile(os.path.join(stamp_dir, 'testserver.log'))
@@ -4008,6 +4162,7 @@ CONTRACT_PROFILES = frozenset(('core', 'network', 'state', 'draw', 'audio', 'pix
 CONTRACT_BINDINGS = frozenset(('native', 'shim'))
 CONTRACT_FILE_EVENTS = frozenset(('probes', 'load'))
 SHIM_DEFAULT_PROFILES = frozenset(('core', 'network', 'draw', 'audio', 'pixels'))
+STORED_LAYERS = SHIM_DEFAULT_PROFILES | {'state'}      # the profiles a stored native run declares or names as left out
 _CONTRACT_VER = re.compile(r'^(\d+)\.(\d+)$')
 
 
@@ -4071,7 +4226,10 @@ def compare_state_logs(path_a, path_b, e2e_a=None, e2e_b=None):
     """Compare two state.jsonl files via statelog (O-STA-1..5), bounded by e2e.log if present.
     Returns (verdict, detail) where verdict is 'SAME', 'DIFF', or 'NOT COMPARABLE'."""
     import statelog
-    (la, pa), (lb, pb) = statelog.by_frame(path_a), statelog.by_frame(path_b)
+    try:
+        (la, pa), (lb, pb) = statelog.by_frame(path_a), statelog.by_frame(path_b)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:       # a stored .gz cut short, or no gzip at all
+        return 'NOT COMPARABLE', f'a state log cannot be read ({type(e).__name__}: {e})'
     probs = pa + pb
     ranges, hi, bounds = None, None, (None, None)
     if e2e_a and e2e_b and os.path.isfile(e2e_a) and os.path.isfile(e2e_b):
@@ -4712,7 +4870,7 @@ def verify_exact_run(args):
                 b_contract, b_cerr = read_contract(en['dir']), None
             except ContractError as ce:
                 b_contract, b_cerr = None, str(ce)
-            b_state = os.path.join(en['dir'], 'state.jsonl')
+            b_state = state_log_path(en['dir'])
             b_e2e = os.path.join(en['dir'], 'e2e.log')
             b_has_srv = (os.path.isfile(os.path.join(en['dir'], 'testserver.log'))
                          or os.path.isfile(os.path.join(en['dir'], 'antprox.out')))
@@ -4971,6 +5129,12 @@ def gzip_copy(src, dest):
     with open(src, 'rb') as fi, open(dest, 'wb') as raw, \
             gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as fo:
         shutil.copyfileobj(fi, fo, 1 << 20)
+
+
+def state_log_path(run_dir):
+    """The run's state log: raw, else gzipped as a stored native run keeps it; the raw name when there is neither."""
+    raw, gz = os.path.join(run_dir, STATE_LOG), os.path.join(run_dir, STATE_GZ)
+    return gz if os.path.isfile(gz) and not os.path.isfile(raw) else raw
 
 
 def raw_audio_log(run_dir):
@@ -5267,6 +5431,10 @@ def main(argv=None):
     ap.add_argument('--alone', nargs='+', metavar='NAME', help='capture: scenarios each run alone, beside --set')
     ap.add_argument('--exe', metavar='PATH', help='capture: a build other than retail, run in ours-mode (its .map '
                     'beside it), stored as <kind>-<sha8>')
+    ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
+                    help='capture --exe: shim (default) or native (-HARNESS, no proxies)')
+    ap.add_argument('--undeclared', action='append', default=[], metavar='LAYER', choices=sorted(STORED_LAYERS - {'core'}),
+                    help='capture --binding native: a layer the client does not declare (repeatable)')
     ap.add_argument('--wait', type=int, default=60, metavar='MIN', help='capture: clientlock.py wait limit (60)')
     ap.add_argument('--allow-dirty', action='store_true', help='capture: with uncommitted harness changes')
     ap.add_argument('--live', nargs='?', const='localhost', metavar='SERVER', help='capture: e2e --live [SERVER]')
@@ -5316,6 +5484,10 @@ def main(argv=None):
             ap.error('capture NAME... | capture --set SET [NAME...] [--alone NAME...]')
         if args.live and args.exe is not None:
             ap.error('capture --live is the old method: no --exe')
+        if args.binding == 'native' and (args.exe is None or args.live):
+            ap.error('--binding native needs --exe, and not --live: retail runs only as the shim')
+        if args.undeclared and args.binding != 'native':
+            ap.error('--undeclared is for --binding native')
         if args.live:
             if args.det or args.alone:
                 ap.error('capture --live is the old method: no --det, no --alone')
