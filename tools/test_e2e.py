@@ -1358,10 +1358,12 @@ class NativeBindingE2eTest(unittest.TestCase):
                                side_effect=clientrun.Inst.use_native) as spy_native, \
              mock.patch.object(clientrun.Inst, 'use_audio_log') as spy_audio, \
              mock.patch.object(clientrun.detswitches, 'apply', return_value='det: stub') as spy_det, \
+             mock.patch('rampguard.ensure') as ramp_guard, \
              mock.patch.object(e2e.framesched, 'Schedule', side_effect=spy_sched), \
              mock.patch('importlib.util.spec_from_file_location', return_value=FakeSpec()), \
              mock.patch('importlib.util.module_from_spec', return_value=fake_ts_mod):
             sess = e2e.Session(args, scs)
+            ramp_guard.assert_called_once()     # every client start; never a real guard from a unit test
             try:
                 captured['binding'] = sess.binding
                 captured['proxy'] = sess.proxy
