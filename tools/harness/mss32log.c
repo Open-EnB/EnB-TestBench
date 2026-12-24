@@ -49,8 +49,9 @@
 ** MSS32GUARD_FILE names: one line per name, at its first call. e2e fails a run that has one. A run that calls none
 ** writes nothing: no file, and the log unchanged.
 **
-** AIL_background (undecided, being measured): forwarded unchanged. Under the virtual clock the exe's calls, their
-** non-zero answers and the frames of the first ten of those are counted in the file MSS32BACKGROUND_FILE names, one
+** AIL_background (contract C-AUD-6): Miles' count of background service in progress, which moves on real time. Under
+** the virtual clock the exe is answered 0; the call is still made, and the exe's calls, Miles' non-zero answers and
+** the frames of the first ten of those are counted in the file MSS32BACKGROUND_FILE names, one
 ** line rewritten at every counted call (the client is killed at a run's end), from AIL_startup on. Nothing goes to
 ** the audio log, no run fails on it, and the audio lock is not taken: the caller is WWAudio's delayed-release thread.
 */
@@ -1664,7 +1665,7 @@ static HANDLE BgFile = INVALID_HANDLE_VALUE;
 static unsigned long BgCalls, BgNonzero;
 static long BgFrames[BG_FIRST];
 
-/* A call from caller counted (answer: Miles' own), or with call 0 only the file written (calls=0: measured). */
+/* A call from caller counted (answer: Miles' own, whatever the caller then gets), or with call 0 only the file written (calls=0: measured). */
 static void Background_Count(void *caller, int call, long answer)
 {
     DWORD err = GetLastError(), n, w;
@@ -1707,7 +1708,9 @@ D long __stdcall AIL_background(void)
     void *c; long r;
     CALLER(c);
     r = ((T_l_v)R(AIL_background))();
-    Background_Count(c, 1, r);
+    Background_Count(c, 1, r);              /* Miles' own answer */
+    if (VirtualAudio == 1 && From_Exe(c))
+        return 0;
     return r;
 }
 

@@ -124,8 +124,8 @@ class Proxy(unittest.TestCase):
         self.assertEqual((got, text, events), (['7', '7'], None, ['log', 'startup']))
 
     def answers(self, real):
-        """What the exe gets under the virtual clock: Miles' own."""
-        return [str(x) for x in real]
+        """What the exe gets under the virtual clock: 0, whatever Miles answered (and that is what is counted)."""
+        return ['0'] * len(real)
 
 
 class FrameBound(unittest.TestCase):
