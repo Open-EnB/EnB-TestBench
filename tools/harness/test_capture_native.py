@@ -16,10 +16,15 @@ import baseline  # noqa: E402
 import clientrun  # noqa: E402
 import detrun  # noqa: E402
 import statelog  # noqa: E402
+from test_statelog import obj  # noqa: E402
 
 ALL = sorted(baseline.STORED_LAYERS)
 NO_DRAW = [p for p in ALL if p != 'draw']
 E2E_LOG = '10:00:00   result: {"name": "_det_idle", "frame_start": 1, "frame_end": 3}\n'
+
+
+def state_lines(frames):
+    return ''.join(json.dumps(obj(f, f * 16)) + '\n' for f in frames)
 
 
 class NativeLayers(unittest.TestCase):
@@ -38,7 +43,7 @@ class NativeLayers(unittest.TestCase):
                                                 'deviations': []}))
 
     def logs(self, frames=(1, 2, 3)):
-        self.write('state.jsonl', ''.join(f'{{"f": {f}}}\n' for f in frames))
+        self.write('state.jsonl', state_lines(frames))
         self.write('e2e.log', E2E_LOG)
         self.write('audio.jsonl', '{"f": 1}\n')
 
@@ -88,6 +93,8 @@ class NativeLayers(unittest.TestCase):
         self.assertIsNone(baseline.native_layers(self.dir)[1])
         self.logs((1, 2, 2, 3))
         self.assertIn('given twice', baseline.native_layers(self.dir)[1])
+        self.write('state.jsonl', state_lines((1, 2)) + '{"f": 3}\n')         # a frame number alone is no state
+        self.assertIn('frame 3: ', baseline.native_layers(self.dir)[1])
         self.logs()
         self.write('e2e.log', '')
         self.assertIn('cannot be checked', baseline.native_layers(self.dir)[1])
@@ -100,9 +107,10 @@ def native_session(folder, profiles=NO_DRAW, frames=(1, 2, 3)):
                                           'build': 'x', 'profiles': profiles, 'file_events': 'load',
                                           'deviations': []}),
              'detclock.json': json.dumps({'binding': 'native', 'barrier': {'timeouts': 0, 'worker_timeouts': 0}}),
-             'detclock_frames.txt': '1 0\n', 'detnet.log': '', 'd3d8shot.log': '', 'events.log': '',
+             'detclock_frames.txt': '1 0\n', 'detnet.log': 'x\n', 'd3d8shot.log': 'x\n',
+             'testserver.log': 'x\n', 'events.log': '',
              'audio.jsonl': '{"f": 1}\n', 'e2e.log': E2E_LOG,
-             'state.jsonl': ''.join(f'{{"f": {f}}}\n' for f in frames),
+             'state.jsonl': state_lines(frames),
              'result-_det_idle.json': json.dumps({'name': '_det_idle', 'passed': True, 'failure': None,
                                                   'expected_fail': None})}
     for n, text in files.items():
@@ -133,6 +141,12 @@ class RunCheck(unittest.TestCase):
     def test_a_sound_run(self):
         self.assertEqual(baseline.det_run_check(self.job), (self.session, None))
         self.assertEqual(self.job['native']['declared'], NO_DRAW)
+        self.assertIsNone(self.job['health']['device_lost'])                # no native client logs it: not a 0
+        self.assertEqual(self.job['health']['gate_lost_server'], 0)
+
+    def test_the_servers_side_counts(self):
+        self.write('testserver.log', 'gate: 3 bytes, the rest counted lost\n')
+        self.assertIn('gate_lost_server 1', self.why())
 
     def test_its_layers_are_checked(self):
         self.job['undeclared'] = []
@@ -143,6 +157,8 @@ class RunCheck(unittest.TestCase):
             path = os.path.join(self.session, name)
             os.replace(path, path + '.away')
             self.assertIn(name, self.why())
+            open(path, 'w').close()                                         # an empty one is none
+            self.assertIn(name if name != 'detclock.json' else 'barrier counts', self.why())
             os.replace(path + '.away', path)
         for text in ('{', '[]', '{"binding": "native"}', '{"binding": "native", "barrier": {"timeouts": 0}}',
                      '{"barrier": {"timeouts": 0, "worker_timeouts": 0}}'):

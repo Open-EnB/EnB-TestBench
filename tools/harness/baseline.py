@@ -966,7 +966,9 @@ def declared_profiles(run_dir):
 
 
 NATIVE_STATE_RANGE = '1-1000000'        # ENB_STATE_LOG of a native capture: without it only the shots' frames get a line
-NATIVE_EVIDENCE = ('d3d8shot.log', 'detnet.log', 'detclock_frames.txt')      # what run_health reads, or that the clock ran
+# what run_health reads, or that the clock ran; a sound run leaves none of them empty
+NATIVE_EVIDENCE = ('d3d8shot.log', 'detnet.log', 'detclock_frames.txt', 'testserver.log')
+NATIVE_UNMEASURED = ('device_lost',)     # run_health counts no native client logs: null in the manifest, never 0
 
 
 def native_clock(session):
@@ -983,13 +985,14 @@ def native_evidence(session):
     barrier = (native_clock(session) or {}).get('barrier')
     if not isinstance(barrier, dict) or not all(type(barrier.get(k)) is int for k in ('timeouts', 'worker_timeouts')):
         return 'no detclock.json of a native client with its barrier counts'
-    missing = [f for f in NATIVE_EVIDENCE if not os.path.isfile(os.path.join(session, f))]
-    return f'no {", ".join(missing)}: its health is not known' if missing else None
+    paths = {f: os.path.join(session, f) for f in NATIVE_EVIDENCE}
+    missing = [f for f, p in paths.items() if not (os.path.isfile(p) and os.path.getsize(p))]
+    return f'no {", ".join(missing)} (or empty): its health is not known' if missing else None
 
 
 def state_log_gaps(session):
-    """Why the session's state log is not whole, or None: a bad line, or no line for a frame from 1 to the last
-    scenario's frame_end."""
+    """Why the session's state log is not whole, or None: a bad line, one without C-STA-1's shape, or no line for a
+    frame from 1 to the last scenario's frame_end."""
     import statelog
     try:
         lines, problems = statelog.by_frame(os.path.join(session, STATE_LOG))
@@ -997,6 +1000,10 @@ def state_log_gaps(session):
         return f'{STATE_LOG} cannot be read ({e})'
     if problems:
         return f'{STATE_LOG}: {problems[0]}'
+    for f, line in lines.items():
+        shape = statelog.check_object(line)
+        if shape:
+            return f'{STATE_LOG}: frame {f}: {shape[0]}'
     log = os.path.join(session, 'e2e.log')
     ends = [end for _name, _start, end in statelog.scenario_ranges(log)] if os.path.isfile(log) else []
     if not ends:
@@ -1088,6 +1095,7 @@ def det_run_check(job):
         if why:
             return None, why
         job['native'] = layers
+        job['health'] = dict(health, **dict.fromkeys(NATIVE_UNMEASURED))
     job['drawlogs'] = bool(formats)
     return outs[0], None
 

@@ -1285,7 +1285,7 @@ out, and a declared state or audio log is there. (EnB-Next's client declares `au
 the environment; without it the run is refused, not stored with a layer less.) The capture sets `ENB_STATE_LOG=1-1000000`
 itself: without it only the shots' frames get a line, and a run whose state log lacks a frame from 1 to the last
 scenario's `frame_end` is refused. So is one without the files its health is read from (`detclock.json` with the barrier
-counts, `detclock_frames.txt`, `detnet.log`, `d3d8shot.log`), and runs whose binding or layers are not those of the runs
+counts, `detclock_frames.txt`, `detnet.log`, `d3d8shot.log`, `testserver.log`), or with one of them empty, and runs whose binding or layers are not those of the runs
 the store already holds for that client and scenario or set (the folder does not name the binding). Only the test server's build must be
 current: no proxy is loaded. To compare a later run with a stored one, set `ENB_STATE_LOG=1-1000000` for it too. A
 declared state log is stored as
@@ -1302,7 +1302,7 @@ camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.
 |---|---|
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
-| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
+| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is null: no native client logs a lost device yet, so it is not measured. Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
 | `contract` | `version` (1.1), `tag` (`contract-v1.1`), `tag_commit`, `document_matches_tag` |
