@@ -14,9 +14,12 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import baseline         # noqa: E402
+import builds           # noqa: E402
 import clientrun        # noqa: E402
 import detrun           # noqa: E402
 import e2e              # noqa: E402
@@ -119,7 +122,8 @@ class Refusals(unittest.TestCase):
     def test_e2e(self):
         self.assertIsNone(e2e.draw_proxy_refusal(self.args(draw_proxy=False, binding='shim', retail=True)))
         for kw, word in ((dict(binding='shim'), 'native'), (dict(retail=True), 'retail'),
-                         (dict(exe='x/Client-Exact.exe'), 'client-exact'), (dict(command='record'), 'run only')):
+                         (dict(exe='x/Client-Exact.exe'), 'client-exact'), (dict(command='record'), 'run only'),
+                         (dict(audio_observer=True), '--audio-observer')):
             self.assertIn(word, e2e.draw_proxy_refusal(self.args(**kw)), kw)
 
     def test_clientrun_retail(self):
@@ -190,6 +194,146 @@ class ErrorRule(unittest.TestCase):
         code, text = self.run_cmd('derive', p, '--out', out)
         self.assertEqual(2, code, text)
         self.assertEqual(['sem_a_00007.error'], os.listdir(out))
+
+    def out_dir(self):
+        d = tempfile.mkdtemp(prefix='d3d8log-out-')
+        self.addCleanup(shutil.rmtree, d, True)
+        return os.path.join(d, 'o')
+
+    def not_comparable(self, a, b, why):
+        code, text = self.run_cmd('compare', '--exact', a, b)
+        self.assertEqual(2, code, text)
+        self.assertIn('NOT COMPARABLE', text)
+        self.assertIn(why, text)
+
+    def test_a_shot_without_its_log_missing_in_both_runs(self):
+        outs = []
+        for run in ('a', 'b'):
+            self.write(f'{run}/s/d3d8log.log', 'x\n')
+            self.write(f'{run}/s/dev_a_00007.json', json.dumps(device_log()))
+            self.write(f'{run}/s/shot_a_00007.png', '')
+            self.write(f'{run}/s/shot_b_00009.png', '')
+            outs.append(self.out_dir())
+            code, text = self.run_cmd('derive', os.path.join(self.dir, run), '--out', outs[-1])
+            self.assertEqual(2, code, text)
+            self.assertEqual(['sem_a_00007.json', 'sem_b_00009.error'], sorted(os.listdir(os.path.join(outs[-1], 's'))))
+        self.not_comparable(*outs, 'a shot without its log')
+
+    def test_no_log_at_all(self):
+        for n, marker in enumerate((('d3d8log.log', 'x\n'), ('result-x.json', json.dumps({'draw_proxy': {'sha256': 'a'}})))):
+            self.write(f'{n}/shot_b_00009.bmp', '')
+            self.write(f'{n}/{marker[0]}', marker[1])
+            out = self.out_dir()
+            code, text = self.run_cmd('derive', os.path.join(self.dir, str(n)), '--out', out)
+            self.assertEqual(2, code, text)
+            self.assertEqual(['sem_b_00009.error'], os.listdir(out))
+
+    def test_a_full_proxys_run_asks_for_no_dev_log(self):
+        self.write('in/shot_a_00007.json', json.dumps(device_log()))
+        self.write('in/shot_b_00009.png', '')
+        self.write('in/result-x.json', '{}')
+        out = self.out_dir()
+        code, text = self.run_cmd('derive', os.path.join(self.dir, 'in'), '--out', out)
+        self.assertEqual(0, code, text)
+        self.assertEqual(['sem_a_00007.json'], os.listdir(out))
+
+    def test_a_malformed_log_leaves_an_error_in_place_of_an_older_log(self):
+        self.write('in/dev_a_00007.json', json.dumps(device_log()))
+        p = self.write('in/dev_b_00009.json', json.dumps(device_log()))
+        inp, out = os.path.join(self.dir, 'in'), self.out_dir()
+        self.assertEqual(0, self.run_cmd('derive', inp, '--out', out)[0])
+        good = self.out_dir()
+        shutil.copytree(out, good)
+        skin = device_log()
+        skin['draws'][0]['skin'] = 1
+        for text, why in (('{', 'not a readable'), (json.dumps(skin), 'skin mark')):
+            with open(p, 'w', encoding='utf-8') as f:
+                f.write(text)
+            code, got = self.run_cmd('derive', inp, '--out', out)
+            self.assertEqual(2, code, got)
+            self.assertEqual(['sem_a_00007.json', 'sem_b_00009.error'], sorted(os.listdir(out)))
+            self.not_comparable(out, out, why)          # malformed in both runs
+            self.not_comparable(good, out, why)
+        with open(p, 'w', encoding='utf-8') as f:       # whole again: the .error goes
+            f.write(json.dumps(device_log()))
+        self.assertEqual(0, self.run_cmd('derive', inp, '--out', out)[0])
+        self.assertEqual(['sem_a_00007.json', 'sem_b_00009.json'], sorted(os.listdir(out)))
+
+    def test_a_shot_and_a_dev_log_of_one_name(self):
+        self.write('in/dev_a_00007.json', json.dumps(device_log()))
+        self.write('in/shot_a_00007.json', json.dumps(device_log()))
+        out = self.out_dir()
+        code, text = self.run_cmd('derive', os.path.join(self.dir, 'in'), '--out', out)
+        self.assertEqual(2, code, text)
+        self.assertEqual(['sem_a_00007.error'], os.listdir(out))
+        self.not_comparable(out, out, 'derive them apart')
+
+
+class Record(unittest.TestCase):
+    REC = {'sha256': 'ab12cd34' + '0' * 56}
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='d3d8log-')
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_a_silent_dll_fails_the_session(self):
+        res = [{'name': 'a', 'passed': True}, {'name': 'b', 'passed': False, 'failure': 'x'}]
+        self.assertEqual(1, len(e2e.fail_draw_proxy_silent(self.dir, res)))
+        self.assertEqual([False, False], [r['passed'] for r in res])
+        self.assertTrue(res[1]['failure'].startswith('x; '))
+        with open(os.path.join(self.dir, 'result-a.json'), encoding='utf-8') as f:
+            self.assertIn('no d3d8log.log', json.load(f)['failure'])
+        with open(os.path.join(self.dir, 'd3d8log.log'), 'w') as f:
+            f.write('x')
+        res = [{'name': 'a', 'passed': True}]
+        self.assertEqual([], e2e.fail_draw_proxy_silent(self.dir, res))
+        self.assertTrue(res[0]['passed'])
+
+    def test_the_manifests_record(self):
+        off, on = types.SimpleNamespace(draw_proxy=False), types.SimpleNamespace(draw_proxy=True)
+        self.assertIsNone(e2e.run_draw_proxy(off, [{'name': 'a'}]))
+        self.assertEqual(self.REC, e2e.run_draw_proxy(on, [{'name': 'a', 'draw_proxy': self.REC}]))
+        with mock.patch.object(e2e, 'clientrun_sha256', return_value='ff'):
+            self.assertEqual({'sha256': 'ff'}, e2e.run_draw_proxy(on, []))
+
+    def test_never_stored_and_named(self):
+        job = {'rc': 0, 'manifest': os.path.join(self.dir, 'm.json'), 'names': ['s'], 'out': self.dir}
+        with open(job['manifest'], 'w') as f:
+            json.dump({'scenarios': [], 'draw_proxy': self.REC}, f)
+        session, why = baseline.det_run_check(job)
+        self.assertIsNone(session)
+        self.assertIn('--draw-proxy', why)
+        said = []
+        self.assertEqual('ab12cd34', baseline.draw_proxy_notice({'s': {'draw_proxy': self.REC}}, 'w: ', said.append))
+        self.assertEqual(['w: DRAW-PROXY: log-only d3d8 ab12cd34 beside the client'], said)
+        self.assertIsNone(baseline.draw_proxy_notice({'s': {}}, 'w: ', said.append))
+        line = detrun.res_summary([('a', 'ours-1 vs ours-2', 'SAME', '')], 0, {'ours-1': 0}, [], 'o',
+                                  draw_proxy=self.REC['sha256'])
+        self.assertEqual('RES PASS 1/1 exit=0 fail=[] run=o draw-proxy=ab12cd34', line)
+
+    def test_only_a_run_with_it_asks_for_the_build(self):
+        with mock.patch.multiple(builds, d3d8=lambda: {}, mss32log=lambda: {}, testserver=lambda: {},
+                                 d3d8log=lambda: {'stale': ['old']}):
+            self.assertNotIn('d3d8log', builds.all_builds())
+            self.assertIn('d3d8log', builds.all_builds(draw_log=True))
+
+    def test_detrun_stops_at_a_stale_dll(self):
+        exe = os.path.join(self.dir, 'enb_client.exe')
+        with open(exe, 'wb') as f:
+            f.write(b'MZ')
+        fake = {'d3d8': {'sha256': None, 'sources_sha256': None, 'stale': ['full proxy: not built']},
+                'd3d8log': {'sha256': 'a' * 64, 'sources_sha256': None, 'stale': ['log-only: another source']}}
+        out = io.StringIO()
+        with mock.patch.object(detrun.buildinfo, 'all_builds', return_value=fake) as ask, \
+                mock.patch.object(detrun, 'default_clientlock', return_value=os.path.join(self.dir, 'none')), \
+                mock.patch.object(detrun, '_run_one', side_effect=AssertionError('started')), \
+                contextlib.redirect_stdout(out):
+            rc = detrun.main(['_det_idle', '--retail', '0', '--ours', '1', '--exe', exe, '--binding', 'native',
+                              '--draw-proxy', '--no-lock', '--out', os.path.join(self.dir, 'o')])
+        self.assertEqual(2, rc, out.getvalue())
+        self.assertTrue(ask.call_args.kwargs['draw_log'])
+        self.assertIn('log-only: another source', out.getvalue())
+        self.assertNotIn('full proxy: not built', out.getvalue())
 
 
 @unittest.skipUnless(os.name == 'nt' and os.path.isfile(run_reference.LOG_DLL),

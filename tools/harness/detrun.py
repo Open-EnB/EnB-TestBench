@@ -559,10 +559,12 @@ def main(argv=None):
     os.makedirs(out_dir, exist_ok=True)
     lock_path = default_clientlock()
 
-    builds = buildinfo.all_builds(movie=args.movie)
+    builds = buildinfo.all_builds(movie=args.movie, draw_log=args.draw_proxy)
     if args.retail == 0 and args.binding == 'native':
         checked_builds = ({'testserver': builds['testserver']}
                           if args.testserver and 'testserver' in builds else {})
+        if args.draw_proxy:         # the one proxy a native client may have beside it
+            checked_builds['d3d8log'] = builds['d3d8log']
     else:
         checked_builds = builds
     problems, exact, manifest = buildinfo.gate(
@@ -576,7 +578,8 @@ def main(argv=None):
     for why in problems:
         print(f'detrun: STALE BUILD: {why}', flush=True)
     if problems and not args.allow_stale:
-        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build), '
+        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build'
+              + (', run_reference.py build-log' if args.draw_proxy else '') + '), '
               'or --allow-stale')
         return 2
 
@@ -681,7 +684,8 @@ def main(argv=None):
     background = [background_note(label, run_background(run_dirs[label]), kind == 'retail' or args.binding != 'native')
                   for label, kind in runs]
     print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
-                      background=[note for note in background if note]),
+                      background=[note for note in background if note],
+                      draw_proxy=(checked_builds.get('d3d8log') or {}).get('sha256')),
           flush=True)
     return rc
 
@@ -694,7 +698,7 @@ def batch_rc(rows, run_rcs, guarded=()):
     return 0 if rows else 2
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=()):
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=(), draw_proxy=None):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
@@ -706,6 +710,8 @@ def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()
     notes = [f'leak={",".join(leaked)}'] if leaked else []
     if background:          # background_note's, for the runs that have one
         notes.append(f'background={",".join(background)}')
+    if draw_proxy:          # the log-only d3d8 proxy's sha256 (--draw-proxy)
+        notes.append(f'draw-proxy={draw_proxy[:8]}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 

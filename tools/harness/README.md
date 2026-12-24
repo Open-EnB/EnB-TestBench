@@ -1840,14 +1840,19 @@ the Present count + 1, which the DLL counts itself. It writes to `D3D8LOG_DIR`: 
 `dev_NAME_FFFFF.error` (one line) means there is no log: a wrong frame number, another name already open for the
 frame, draws made before the call, or no Present after it (the file is written at the call and removed once the log is
 whole). `semdraw.py derive` takes `dev_*.json` as it takes `shot_*.json`; an `.error` file is carried into its output
-as `sem_NAME_FFFFF.error`, and `semdraw.py compare` of a folder or file with one is NOT COMPARABLE. A folder that
-holds none cannot show a call the client never made: the frames expected are the reader's to check.
+as `sem_NAME_FFFFF.error`, and `semdraw.py compare` of a folder or file with one is NOT COMPARABLE. So is a log that
+`derive` refuses, and, in the folder of a run with this proxy (`d3d8log.log`, a `dev_*` file or the result's
+`draw_proxy`), every shot that has no log: a call the client never made is found by its shot (contract C-DRW-4).
 `sets` holds the whole frame's VIEW / PROJECTION sets, those before the call included.
 
 `e2e.py run --binding native --draw-proxy` copies the DLL into the instance as `d3d8.dll`, sets `D3D8LOG_DIR` to the
 run folder and removes the DLL at close (a run that dies first leaves it; the next native run removes it).
-`detrun.py --binding native --retail 0 --draw-proxy` passes it on. Refused for retail, client-exact and the shim
-binding. Without the option nothing changes. Tests: `test_d3d8log.py`.
+`detrun.py --binding native --retail 0 --draw-proxy` passes it on. Refused for retail, client-exact, the shim binding and
+`--audio-observer`. Without the option nothing changes. A session whose folder has no `d3d8log.log` at the end fails:
+the client did not load the DLL. The DLL's sha256 is in every `result-*.json` and the `--manifest` (`draw_proxy`), on
+detrun's and verify's RES lines (`draw-proxy=<sha8>`), and in detrun's `builds.json` (`d3d8log`: a stale build stops
+the batch; `builds.py` holds and installs it when it is built). `baseline.py capture` never stores such a run.
+Tests: `test_d3d8log.py`.
 
 ## Debuggers (WinDbg / cdb, Frida; 2026-12-16)
 

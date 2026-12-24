@@ -186,6 +186,8 @@ def derive(path):
         if not isinstance(d, dict) or d.get('format') != DEVICE_FORMAT:
             got = d.get('format', 'd3d8shot-drawlog 1') if isinstance(d, dict) else type(d).__name__
             raise Bad(f'{got!r} is not {DEVICE_FORMAT!r} (format 1 holds no float bits: nothing to derive from)')
+        if os.path.basename(path).startswith('dev_') and any('skin' in dr for dr in d['draws']):
+            raise Bad('a skin mark in a dev_ log: the log-only proxy writes none (contract C-DRW-4)')
         loaded = baseline.load_drawlog(path)        # checks every float's bits
         return _derive(d, loaded)
     except Bad as e:
@@ -800,63 +802,110 @@ def report(res, done, mode, out=print):
 
 # -- command line --------------------------------------------------------------------------------------------------
 
+def _asks_dev_logs(folder, names):
+    """Whether the run in FOLDER (its file NAMES) had the log-only proxy: its files, or the run's own record."""
+    if any(n == 'd3d8log.log' or (n.startswith('dev_') and n.endswith(('.json', '.error'))) for n in names):
+        return True
+    for n in names:
+        if n.startswith('result-') and n.endswith('.json'):
+            try:
+                with open(os.path.join(folder, n), encoding='utf-8') as fh:
+                    rec = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get('draw_proxy'):
+                return True
+    return False
+
+
+def _shots_without_log(src):
+    """The shots (their paths) of every run with the log-only proxy under SRC that have neither a dev log nor an
+    .error: contract C-DRW-4, every shot of such a run must have its log."""
+    out = []
+    for folder, _, names in os.walk(src):
+        if _asks_dev_logs(folder, names):
+            have = {os.path.splitext(n)[0][len('dev_'):] for n in names
+                    if n.startswith('dev_') and n.endswith(('.json', '.error'))}
+            shots = {os.path.splitext(n)[0]: n for n in sorted(names)
+                     if n.startswith('shot_') and n.endswith(('.bmp', '.png'))}
+            out += [os.path.join(folder, n) for stem, n in shots.items() if stem[len('shot_'):] not in have]
+    return sorted(out)
+
+
 def derive_cmd(args):
     src = os.path.abspath(args.input)
+    shots = []
     if os.path.isdir(src):
         files = sorted(p for pat in ('shot_*.json', 'dev_*.json')
                        for p in glob.glob(os.path.join(glob.escape(src), '**', pat), recursive=True))
         errors = [p for p in _error_files(src) if os.path.basename(p).startswith('dev_')]
+        shots = _shots_without_log(src)
         top = src
     elif src.endswith('.error'):
         files, errors, top = [], [src], os.path.dirname(src)
     else:
         files, errors, top = [src], _error_files(src), os.path.dirname(src)
     out_top = os.path.abspath(args.out)
-    if not files and not errors:
+    if not files and not errors and not shots:
         print(f'NOT DERIVED: {src}: no shot_*.json or dev_*.json')
         return 2
     if os.path.normcase(out_top + os.sep).startswith(os.path.normcase(top + os.sep)):
         print('NOT DERIVED: --out is inside the input: nothing is written beside a run or into the store')
         return 2
-    def sem_path(p, ext):
+
+    def sem_path(p):
         rel = os.path.relpath(p, top)
         stem = os.path.splitext(os.path.basename(rel))[0]
         stem = stem.split('_', 1)[1] if stem.startswith(('shot_', 'dev_')) else stem
-        return os.path.join(out_top, os.path.dirname(rel), f'sem_{stem}{ext}')
+        return os.path.join(out_top, os.path.dirname(rel), f'sem_{stem}')
 
-    # a refused frame: its .error is carried into the output, so that a compare of it is NOT COMPARABLE
-    for p in errors:
-        why = _error_line(p)
-        dst = sem_path(p, '.error')
+    def put(dst, ext, text):
+        """dst.json or dst.error, never both: what an earlier derive left under the name goes."""
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(why + '\n')
+        other = dst + ('.error' if ext == '.json' else '.json')
+        if os.path.exists(other):
+            os.remove(other)
+        with open(dst + ext, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+
+    failed = set()
+
+    def refuse(p, why):
+        """No log for this frame: its .error in the output makes a compare of it NOT COMPARABLE."""
+        why = why.splitlines()[0] if why else 'no reason given'
+        dst = sem_path(p)
+        if dst not in failed:       # the first reason stays
+            put(dst, '.error', why + '\n')
+        failed.add(dst)
         print(f'NOT DERIVED: {p}: {why}')
-    refused = {os.path.splitext(p)[0] for p in errors}
-    files = [p for p in files if os.path.splitext(p)[0] not in refused]
-    missing, bad, written = collections.Counter(), 0, set()
+
+    for p in errors:
+        refuse(p, _error_line(p))
+    for p in shots:
+        refuse(p, 'a shot without its log (no dev_ log; contract C-DRW-4)')
+    by_name = collections.defaultdict(list)
     for p in files:
-        dst = sem_path(p, '.json')
-        if dst in written:
-            print(f'NOT DERIVED: {p}: a shot_ and a dev_ log of one name: derive them apart')
-            bad += 1
+        by_name[sem_path(p)].append(p)
+    missing, derived = collections.Counter(), 0
+    for dst, paths in by_name.items():
+        if dst in failed:
             continue
-        written.add(dst)
+        if len(paths) > 1:
+            refuse(paths[0], 'a shot_ and a dev_ log of one name: derive them apart')
+            continue
         try:
-            log = derive(p)
+            log = derive(paths[0])
             validate(log)
         except Bad as e:
-            print(f'NOT DERIVED: {e}')
-            bad += 1
+            refuse(paths[0], str(e))
             continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(dump(log))
+        put(dst, '.json', dump(log))
+        derived += 1
         missing += not_derived(log)
     nulls = ', '.join(f'{k} ({n})' for k, n in sorted(missing.items()))
-    print(f'derived {len(files) - bad} of {len(files)} logs into {out_top}; null, not in the device log: {nulls or "none"}'
-          + (f'; {len(errors)} refused frame(s) (.error)' if errors else ''))
-    return 2 if bad or errors else 0
+    print(f'derived {derived} of {len(files)} logs into {out_top}; null, not in the device log: {nulls or "none"}'
+          + (f'; {len(failed)} refused frame(s) (.error)' if failed else ''))
+    return 2 if failed else 0
 
 
 def compare_cmd(args):

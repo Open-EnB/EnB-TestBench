@@ -1082,6 +1082,8 @@ def det_run_check(job):
     if man.get('audio_observer'):
         return None, ('an e2e --audio-observer run (the passive audio proxy beside a native client) is an experiment: '
                       'never stored')
+    if man.get('draw_proxy'):
+        return None, 'an e2e --draw-proxy run (the log-only d3d8 proxy beside a native client) is never stored'
     rows = man['scenarios']
     bad = [r for r in rows if r['verdict'] != 'PASS'
            or not os.path.exists(os.path.join(r['out'] or '', f'result-{r["name"]}.json'))]
@@ -3719,6 +3721,7 @@ def verify_run(args):
     results, packets, shots = e2e.run_results(dirs), e2e.run_packets(dirs), indexed_shots(dirs)
     front_notice(results, 'baseline verify --run: ')
     observer_notice(results, 'baseline verify --run: ')
+    draw_proxy_notice(results, 'baseline verify --run: ')
     for d in dirs:                      # a stored run's packets.json is the same reading, kept
         if os.path.isfile(os.path.join(d, 'packets.json')):
             packets.update(read_json(os.path.join(d, 'packets.json')))
@@ -4632,6 +4635,17 @@ def observer_notice(results, who='', out=print):
     return rec
 
 
+def draw_proxy_notice(results, who='', out=print):
+    """Prints `DRAW-PROXY: ...` for a run whose results carry the draw_proxy record (e2e --draw-proxy: the log-only d3d8
+    proxy beside a native client); its sha8, or None. Not an experiment (contract C-DRW-4), but never stored."""
+    for r in (results or {}).values():
+        if isinstance(r, dict) and r.get('draw_proxy'):
+            sha8 = (r['draw_proxy'].get('sha256') or 'unknown')[:8]
+            out(f'{who}DRAW-PROXY: log-only d3d8 {sha8} beside the client')
+            return sha8
+    return None
+
+
 def _res_refused(rc, run, why):
     """verify --exact stopped before comparing: still end with the runner's RES line (resline.py)."""
     import resline
@@ -4809,6 +4823,7 @@ def verify_exact_run(args):
     dirs, man, results = loaded['dirs'], loaded['man'], loaded['results']
     front_rec = front_notice(results, 'baseline verify --exact --run: ')
     observer_rec = observer_notice(results, 'baseline verify --exact --run: ')
+    draw_proxy = draw_proxy_notice(results, 'baseline verify --exact --run: ')
     run_dlls = run_dlls_of(dirs, man)
     if man is None and not getattr(args, 'guarded', False):
         exe, retail = run_exe(dirs)
@@ -4998,7 +5013,8 @@ def verify_exact_run(args):
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
                            + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
                            + ([f'audio-observer={(observer_rec.get("proxy_sha256") or "unknown")[:8]}']
-                              if observer_rec else []),
+                              if observer_rec else [])
+                           + ([f'draw-proxy={draw_proxy}'] if draw_proxy else []),
                            experiment=bool(front_rec or observer_rec)), flush=True)
     return rc
 
@@ -5017,6 +5033,7 @@ def compare_runs_cmd(args):
     for side, run in (('first run: ', la), ('second run: ', lb)):
         front_notice(run['results'], f'baseline compare-runs: {side}')
         observer_notice(run['results'], f'baseline compare-runs: {side}')
+        draw_proxy_notice(run['results'], f'baseline compare-runs: {side}')
     if not la['results']:
         print(f'baseline: no result-*.json in {a_arg}')
         return 1
