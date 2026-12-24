@@ -351,7 +351,7 @@ need `alive 30 presenting` with no `CRASH:`: the client's presented-frame count 
 record, not an assertion; what it shows is not recorded. Selftest: `run.py selftest --python` checks each scenario's
 bytes as received (built from the key file), the silence or the close, the log lines, the unaltered message without a fault, and the refusals to start.
 
-Recorded 2026-12-24, one run each (retail; EnB-Next main bb435402a, native binding, with the length checks of its #126).
+Recorded 2026-12-24, one run each (retail; EnB-Next main bb435402a, native binding, with the length checks of its 5d618b73a).
 "Waits" = the connection was still open when the run ended the client, 30 s after the fault:
 
 | Fault | retail | EnB-Next bb435402a |
