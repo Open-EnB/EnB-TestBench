@@ -352,14 +352,14 @@ class Compare(Case):
         b['layers']['3d'][0]['texm'][0]['m'][1] = 'deadbeef'        # column 1: read
         self.assertIn('texm0.m', self.compare(a, b, True).diffs)
 
-    def three(self, **kw):
-        """Three 3d draws that differ in prims."""
-        return self.named(self.derive(device_log([device_draw(prims=n, **kw) for n in (1, 2, 3)])))
+    def three(self, prims=(1, 2, 3), **kw):
+        """3d draws that differ in prims."""
+        return self.named(self.derive(device_log([device_draw(prims=n, **kw) for n in prims])))
 
-    def skins(self):
+    def skins(self, prims=(1, 2, 3)):
         d = {'fvf': 0x252, 'stride': 44, 'skin': 1,
              'rs': [1 if n in ('ZENABLE', 'ZWRITEENABLE') else 0 for n in sorted(RS)]}
-        return self.three(**d)
+        return self.three(prims, **d)
 
     @staticmethod
     def swap(log, i, j):
@@ -429,7 +429,9 @@ class Compare(Case):
         one = self.swap(self.skins(), 0, 1)                                 # marked in one log only
         for d in one['layers']['3d']:
             del d['skin']
-        self.assertEqual('DIFF', self.compare(a, one, False).verdict())
+        for pair in ((a, one), (one, a)):
+            res = self.compare(*pair, False)
+            self.assertEqual(('DIFF', 0), (res.verdict(), res.relaxed['skin']))
         for log in (a, b):                                                  # the same draws, unmarked
             for d in log['layers']['3d']:
                 del d['skin']
@@ -462,13 +464,23 @@ class Compare(Case):
 
         def no_texture(d, log):
             d['tex'][0] = None
-        for change in (missing, doubled, one(state), one(stage), one(texture), one(no_texture),
+        def null_hash(d, log):                  # a null is never equal
+            texture(d, log)
+            log['textures'][-1]['hash'] = None
+        for change in (missing, doubled, one(state), one(null_hash), one(stage), one(texture), one(no_texture),
                        one(lambda d, log: d.update(verts=99)), one(lambda d, log: d.update(prims=99)),
                        one(lambda d, log: d.update(layout=['pos3', 'nrm3', 'uv0:2']))):
             a, b = self.skins(), self.swap(self.skins(), 0, 1)
             change(b)
             for exact in (True, False):
                 self.assertEqual('DIFF', self.compare(a, b, exact).verdict())
+        for exact in (True, False):             # a partial matching is none: one of the two draws fits
+            self.assertEqual('DIFF', self.compare(self.skins((1, 1)), self.skins((3, 1)), exact).verdict())
+
+    def test_skin_count_with_equal_draws(self):
+        for exact in (True, False):
+            res = self.compare(self.skins((1, 1, 2)), self.skins((2, 1, 1)), exact)
+            self.assertEqual((set(), 2), (set(res.diffs), res.relaxed['skin']))
 
     def test_skin_mark_alone_is_not_enough(self):
         for change in (lambda d: d.update(topo='tri_strip'), lambda d: d.update(layout=['pos3']),
@@ -494,9 +506,7 @@ class Compare(Case):
     def test_skin_blocks_change_order(self):
         def two_blocks(order):
             """Four skin draws, the prims in ORDER; the first two under one camera, the last two under another."""
-            log = self.named(self.derive(device_log([
-                device_draw(prims=n, fvf=0x252, stride=44, skin=1,
-                            rs=[1 if k in ('ZENABLE', 'ZWRITEENABLE') else 0 for k in sorted(RS)]) for n in order])))
+            log = self.skins(order)
             for d in log['layers']['3d'][2:]:
                 d['proj'] = bits([2] + IDENT[1:])
             return log
@@ -505,6 +515,31 @@ class Compare(Case):
         for order in ((3, 4, 1, 2), (1, 3, 2, 4)):
             for exact in (True, False):
                 self.assertEqual('DIFF', self.compare(a, two_blocks(order), exact).verdict())
+        # under one camera nothing in the logs parts them: one block by its definition
+        res = self.compare(self.skins((1, 2, 3, 4)), self.skins((3, 4, 1, 2)), False)
+        self.assertEqual(('PARTIAL', 4), (res.verdict(), res.relaxed['skin']))
+
+    def test_skin_block_ends_where_either_log_says(self):
+        def camera(field):
+            def change(log):
+                m = log['layers']['3d'][0][field]
+                for d in log['layers']['3d'][1:]:
+                    d[field] = m[:12] + bits([9]) + m[13:]
+            return change
+
+        def gap(log):
+            for d in log['layers']['3d'][1:]:
+                d['i'] += 1
+            two = self.derive(device_log([device_draw(view=0)]))['layers']['2d'][0]
+            log['layers']['2d'] = [dict(two, i=1, mesh={'name': 'C.M', 'hash': '4' * 16}, tex=[0, None])]
+            log['counts'] = {'draws': 4, '3d': 3, '2d': 1}
+        for change in (camera('view'), camera('proj'), gap):
+            for where in ((0,), (1,), (0, 1)):
+                logs = [self.skins(), self.swap(self.skins(), 0, 1)]
+                for n in where:
+                    change(logs[n])
+                res = self.compare(*logs, False)
+                self.assertEqual(('DIFF', 0), (res.verdict(), res.relaxed['skin']), where)
 
     def test_skin_run_ends_at_a_camera_change_and_a_gap(self):
         def two_cameras(log):

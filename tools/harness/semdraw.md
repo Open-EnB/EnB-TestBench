@@ -82,8 +82,9 @@ that only one side holds is not a difference; nothing else is relaxed.
 `--discrete` (O-DRW-4): counts, states, layouts, materials and textures, paired in submission order within a layer.
 Floats are not compared. A run of places where either log marks `sort: depth` is compared as a multiset: a largest
 one-to-one matching of draws that do not differ. The skin block's order
-(rule #37, under the preconditions above, `skin` in both logs) passes when the block holds the same draws, each equal
-in every field this mode compares. No other order is relaxed: not between two blocks, nor of a draw that leaves one.
+(rule #37) passes when the block holds the same draws, each equal in every field this mode compares, no required field
+null. A block, in both modes, is a run of consecutive skin draws that meet the preconditions above in both logs, at the
+same places, under one view and projection. No other order is relaxed.
 
 ## Verdicts
 

@@ -595,7 +595,8 @@ def _skin_reorder(res, a, ta, b, tb):
     """B's layer with each run of skin draws (in both logs at the same places, consecutive in the frame, one camera)
     put in A's order when the run holds the same draws: baseline.py's rule #37, on the sem draws. The same draws:
     --exact, equal in every field and bit; --discrete (O-DRW-4), a one-to-one matching of the whole run without a
-    difference in any field that mode compares. Without one the run stays as it is, and its places differ."""
+    difference in any field that mode compares, and with none of its required fields null. Without one the run stays
+    as it is, and its places differ. A run is the block: the logs hold no other mark of where one block ends."""
     if len(a) != len(b):
         return b
     def key(dr, textures):
@@ -612,11 +613,16 @@ def _skin_reorder(res, a, ta, b, tb):
                and (j == i or (a[j]['i'] == a[j - 1]['i'] + 1 and b[j]['i'] == b[j - 1]['i'] + 1))):
             j += 1
         if j > i and not res.exact:
-            matched = _match(res, a, ta, b, tb, range(i, j))
-            if len(matched) == j - i:
+            moved = 0
+            for n in range(i, j):
+                here = res.new()
+                compare_draw(here, a[n], ta, b[n], tb, '')
+                moved += bool(here.diffs)
+            matched = _match(res, a, ta, b, tb, range(i, j)) if moved else {}
+            if len(matched) == j - i and not any(pair.required() for _, pair in matched.values()):
                 for n, (m, _) in matched.items():
                     out[n] = dict(b[m], i=b[n]['i'])
-                    res.relaxed['skin'] += m != n
+                res.relaxed['skin'] += moved
         elif j > i:
             ka, kb = [key(x, ta) for x in a[i:j]], [key(x, tb) for x in b[i:j]]
             if ka != kb and sorted(ka) == sorted(kb):
