@@ -1302,7 +1302,7 @@ camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.
 |---|---|
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
-| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is null: no native client logs a lost device yet, so it is not measured. Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
+| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
 | `contract` | `version` (1.1), `tag` (`contract-v1.1`), `tag_commit`, `document_matches_tag` |
@@ -1873,7 +1873,9 @@ on the virtual clock:
   clock the proxy now waits the loss out inside the failed Present (`D3D8SHOT_LOSTWAIT`, d3d8shot.c), so the client
   resets at once and never sleeps on it; the reset itself still falls at the host's frame, so detrun counts
   `device_lost` (`Present failed ... (device lost` in d3d8shot.log) and capture runs such a run again.
-  `D3D8SHOT_LOSE_AT=FRAME:MS` simulates one in a single client.
+  `D3D8SHOT_LOSE_AT=FRAME:MS` simulates one in a single client. A native client that logs its losses says
+  `device loss: logged` at its start and writes one `(device lost N): not waited out` line for each, on whichever
+  call met it (Present, TestCooperativeLevel, Reset); it does not wait the loss out, so such a run is refused too.
 
 * **The stub log's own opens are not the game's (e2e `wait-quiet proxy`).** Our client tees each
   `G_ASSERT` / `FAIL_IF` into stubs.log, and `Stub_Log_Line` opens the file once a line, so d3d8shot.log
