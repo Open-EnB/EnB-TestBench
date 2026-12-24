@@ -92,6 +92,33 @@ class Changes(unittest.TestCase):
                 (2, 'the other client ended'), (3, start(7)), (4, 'client 7 ended'), (5, 'guard starts, pid 2')]
         self.assertFalse(rampcheck.changes(log(*rows), 7, T0)['gap'])
 
+    def test_watched_beside_another_client(self):
+        other, seen = [(2, start(8, False)), (2, rampguard.WATCHED)], r'\\.\DISPLAY1 changed to [1]: left alone beside another client'
+        end = [(4, 'client 8 ended'), (4, 'the other client ended')]
+        got = rampcheck.changes(log((1, start(7)), *other, *end), 7, T0)
+        self.assertEqual((False, []), (got['gap'], got['changes']))         # watched all the time, no change
+        got = rampcheck.changes(log((1, start(7)), *other, (3, seen), *end), 7, T0)
+        self.assertEqual([[8]], [c['beside'] for c in got['changes']])
+        got = rampcheck.changes(log(*other, (3, start(7)), *end), 7, T0)    # started beside it: watched too
+        self.assertEqual((False, []), (got['gap'], got['changes']))
+        got = rampcheck.changes(log(*other, (2.5, seen), *end, (5, start(7))), 7, T0)
+        self.assertFalse(got['gap'])
+        got = rampcheck.changes(log(*other, (2.5, seen), (3, start(7)), *end), 7, T0)
+        self.assertTrue(got['gap'])                 # the ramp stood changed: writing the same one again is not seen
+
+    def test_a_client_not_known_as_the_harnesss(self):
+        """Nothing is watched for it alone: its path could not be read, at first or all the time."""
+        rows = [(1, start(7, False)), (1, rampguard.WATCHED)]
+        for more in ([], [(1.2, start(7)), (1.2, 'the other client ended')]):
+            self.assertTrue(rampcheck.changes(log(*rows, *more, (5, 'client 7 ended')), 7, T0)['gap'])
+
+    def test_a_ramp_unread_or_put_back(self):
+        got = rampcheck.changes(log((1, start(7)), (2, r'\\.\DISPLAY1 cannot be read beside another client')), 7, T0)
+        self.assertTrue(got['gap'])
+        left = r'\\.\DISPLAY1 changed to [1]: left alone beside another client'       # one so short that only put() saw it
+        self.assertTrue(rampcheck.changes(log((1, left), (2, start(7))), 7, T0)['gap'])
+        self.assertFalse(rampcheck.changes(log((1, left), (1.1, CHANGE), (2, start(7))), 7, T0)['gap'])
+
     def test_never_seen(self):
         self.assertFalse(rampcheck.changes(log((1, start(8)), (2, CHANGE)), 7, T0)['seen'])
 
@@ -104,11 +131,12 @@ class Changes(unittest.TestCase):
             g.procs(1, {'D': 1}, True, False)
             g.ramps(2, {'D': 2})
             g.procs(3, {'D': 1}, True, True)
+            g.ramps(4, {'D': 3})
         self.assertTrue(said[0].startswith('original D '))
         rows = [(1, said[0]), (1, start(7))] + [(2, t) for t in said[1:]]
         got = rampcheck.changes(log(*rows), 7, T0)
-        self.assertEqual(1, len(got['changes']))
-        self.assertTrue(got['gap'])
+        self.assertEqual(2, len(got['changes']))
+        self.assertFalse(got['gap'])
 
 
 class Judge(unittest.TestCase):

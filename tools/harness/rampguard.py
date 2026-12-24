@@ -14,6 +14,8 @@ by e2e.py and clientrun.py before a client (ensure()), shared by every run and w
   the original back when it changed; at most once a second after a refusal or BURST writes in 10 s. A program that
   changes the ramp step by step (f.lux) is therefore undone during a run;
 - it writes nothing while any other client runs (the user's own game), nor to a display whose ramp cannot be read;
+  beside a harness client it goes on reading then, and logs when a ramp changed and it left it alone (once
+  until the original is back), or cannot be read (rampcheck.py);
 - it is no child of the run that started it, and it saves the originals while clients run: when it is killed all the
   same, the next guard puts them back;
 - it ends by itself IDLE s after the last client or ensure().
@@ -48,6 +50,7 @@ IDLE = 60.0
 FRESH = 3.0             # a beat this young is a running guard's
 START = 8.0             # ensure() waits this long for a new guard's first beat
 SAVED = 86400.0         # a killed guard's originals are used this long
+WATCHED = 'another client runs: nothing is written; beside a harness client changes are logged'
 ROOT = os.path.join(os.environ.get('LOCALAPPDATA') or tempfile.gettempdir(), 'EnbTestBench')
 
 
@@ -75,10 +78,12 @@ class Guard:
         self.writes = {}                # display -> the times of its last writes
         self.next = {}                  # display -> no write before
         self.told = {}                  # display -> the ramp a line already said is not taken
+        self.seen = set()               # the displays a line already said were left alone, or unread, beside another client
 
     def procs(self, now, ramps, own, other):
         if other != self.other:
-            self.say('another client runs: nothing is written' if other else 'the other client ended')
+            self.say(WATCHED if other else 'the other client ended')
+            self.seen = set()
         self.other = other
         for d, r in ramps.items():      # the plain curve is the original at any time
             if r != self.original.get(d) and self.plain(r):
@@ -112,16 +117,29 @@ class Guard:
         self.original[d] = r
         self.say(f'original {d} {show(r)}')
 
+    def _watch(self, ramps):
+        for d in {**self.original, **ramps}:
+            r = ramps.get(d)
+            if r is not None and (r == self.original.get(d) or self.plain(r)):
+                self.seen.discard(d)
+            elif d not in self.seen:
+                self.seen.add(d)
+                self.say(f'{d} cannot be read beside another client' if r is None else
+                         f'{d} changed to {show(r)}: left alone beside another client')
+
     def ramps(self, now, ramps):
-        if not self.active or self.other:
+        if not self.active:
             return
+        if self.other:
+            return self._watch(ramps)
         for d, r in ramps.items():
             o = self.original.get(d)
             if o is None or r == o or self.plain(r) or now < self.next.get(d, now):
                 continue
             ok = self.put(d, o)
-            if ok is None:
-                return
+            if ok is None:                          # another client has just started
+                return self._watch({**self.original, d: r})
+            self.seen.discard(d)
             w = self.writes[d] = [t for t in self.writes.get(d, []) if now - t < 10] + [now]
             slow = not ok or len(w) >= BURST
             if slow:
