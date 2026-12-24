@@ -790,7 +790,8 @@ and every waiter waited on it; removals now retry.
 machine, nor put a window in front of them. `deskguard.py` watches every e2e session from outside (the foreground
 window's process, the focus and capture of the foreground thread, the cursor clip, the client's top-level windows and
 whether any part of one is on a monitor; `desktop:` lines in e2e.log, a summary line at the end). With replayed input
-(`D3D8SHOT_DESKTOP=off`, set by `use_proxy`):
+(`D3D8SHOT_DESKTOP=off`, set by `use_proxy` and `use_native`) it also hands the foreground back to the window that had
+it, or to the desktop, when a client gets it all the same (the run still counts as TOUCHED), and:
 
 - from the client's first instruction (mss32log.c, the audio proxy: one of client.exe's own imports, loaded before
   WinMain): the terms box and WinMain's message boxes are answered IDOK and never shown (d3d8shot's D69 rule, which
@@ -810,6 +811,10 @@ whether any part of one is on a monitor; `desktop:` lines in e2e.log, a summary 
   whose parent is not a harness (the compatibility assistant's relaunch, §7).
 - `click_agree` (a run without the audio proxy) moves the terms box off-screen and presses its button with
   WM_COMMAND / BN_CLICKED: BM_CLICK fails on a dialog that is not active.
+
+A windowed client also writes its own gamma ramp to the real display, off the screen too, and leaves it there when it
+is killed. `rampguard.py` puts the display's own ramp back within some milliseconds (one guard per machine, started
+before a client, with a `ramp guard:` line in e2e.log).
 
 `D3D8SHOT_DESKTOP=on` keeps the old placement. A separate desktop (`CreateDesktop`, STARTUPINFO `lpDesktop`) was not
 needed and not tried: off-screen windows present and capture normally (the back buffer is read before Present).
@@ -1046,6 +1051,36 @@ Not moved on 2026-12-16, each for its own reason (all taken up on 2026-12-17: "T
 - **ui_charcreate, ui_charname, ui_charcreator**: character creation needs the global server's answers recorded
   (Net-7's name refusals), the created character's entry, and the Creator's `Avatar<N>.dat`; `ts_charcreate` covers
   UI-01's path.
+
+### Variants of a recording (2026-12-22)
+
+A scenario that needs a server state the recording does not have, but that differs from it in a few field values,
+takes a **variant**, not a second recording: `tools/testserver/scenarios/NAME.variant` names the base conversation,
+one or more of its server messages (session, time, opcode, name and the payload's SHA-256) and the fields to change,
+each with its recorded value. `--testserver live/NAME` builds `.work/testserver/variant/NAME.conv` from the base
+(`conv_variant.py`); any other payload or recorded value, or a message not found exactly once, refuses the run. A
+name without a `.variant` file is served as before, byte for byte. The C++ server is not changed. Only the
+`Visible` flags of the ManufacturingLab's categories can be changed today.
+
+**Where sb_manufacture carries them.** `ManufacturingLab.PrimaryCategories` is 2 primaries of 5 categories of 5
+subcategories, each subcategory `Name`, `ID`, `Visible` (EnB-Next's `aux_manufacturing_lab_schema`). The manufacturing
+object is GameID `0xC0000006`. Every AUX_DATA of it in sb_manufacture and sb_manufacture_make decodes with that
+schema to the last byte.
+
+| Message (session antprox#1) | What it says of the categories |
+|---|---|
+| the create, 856 ms, 796 bytes | names and IDs; **no `Visible` value** (the client's default: false) |
+| 76671 ms, 152 bytes: Net-7's answer to the first click in the window | `Visible` for all 50, every one `01` (the unnamed slots too) |
+| the other five | nothing |
+
+In the 152-byte payload (offsets from the payload's first byte, the GameID), primary `p`, category `c`, subcategory
+`s` is the byte at `19 + 68p + 13c + 2s`: 19 to 79 for primary 0, 87 to 147 for primary 1.
+
+**sb_manufacture_visible** sets 45 of them to `00` (the variant file's header gives the pattern and why). Its
+conversation is otherwise sb_manufacture's. Scenario `tools/harness/e2e/sb_manufacture_visible.scn`, named only.
+Retail passes 2 of 2 with equal runs (2026-12-22): one, three and two buttons (two under Weapons too), packed from
+the top, and the hidden rows do nothing. Nothing is stored for it: run retail in the same batch as the client under test
+(`detrun.py sb_manufacture_visible --det --retail 1 --ours 1 --testserver live/sb_manufacture_visible`).
 
 ### Runs (2026-12-16, retail 249f8524 and client-exact, `--det --testserver live/NAME`, this machine)
 

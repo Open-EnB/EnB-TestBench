@@ -26,10 +26,16 @@ Every run has:
                                                                       one already set in the environment wins)
     D3D8SHOT_DRAWLOG=1
     e2e.py --audio (mss32log)
+--movie (off by default) also loads the movie proxy (e2e.py --movie, movielog.py): movie.jsonl in each run folder,
+compared by `movielog.py compare`, not by this tool's table.
 
 After all runs finish, compares retail run pairs (retail-i vs retail-j) and each ours run against the first retail
 run (ours-k vs retail-1) with `baseline.py compare-runs`, and prints a per-scenario table of SAME / DIFF with the
 first differences. 'SAME (N declared deviation(s))' (deviations.py) is counted apart from SAME and is no DIFF.
+
+The last line is the RES line (resline.py) and the exit code: 0 everything compared SAME and every run exited 0; 1 a
+DIFF, a run that exited non-zero or one that made a real-time Miles call (miles-realtime:LABEL); 2 nothing compared (one run in the batch: `RES NOT COMPARED 0/0`, never a pass;
+its folder can still be verified against a stored reference), and also a stale build, refused before any run.
 """
 import argparse
 import concurrent.futures
@@ -93,7 +99,7 @@ def build_run_env(base_env):
 
 
 def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=None, extra_args=(), front=None,
-                  binding='shim'):
+                  binding='shim', draw_proxy=False):
     """Build the e2e.py command list for one run. front: e2e's --front value (detrun's --front with --experiment).
     binding: 'shim' (default) or 'native' (forwarded to e2e.py for --ours runs only; retail runs are always 'shim')."""
     cmd = [sys.executable, E2E, '--instance', instance, '--det', '--audio', '--out', run_out]
@@ -104,6 +110,8 @@ def build_e2e_cmd(scenarios, kind, run_out, instance, exe_path=None, testserver=
             cmd.extend(['--exe', exe_path])
         if binding == 'native':
             cmd.extend(['--binding', 'native'])
+            if draw_proxy:
+                cmd.append('--draw-proxy')
     if testserver:
         cmd.extend(['--testserver', testserver])
     if front:
@@ -280,16 +288,18 @@ def run_health(run_dir):
     """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
     (detnet.log, after 2 s) and the server's (testserver.log 'gate' events, after 1 s), e2e's steps scheduled for a
-    frame the client had passed (e2e.log 'LATE: frame'), the proxy's holds that ran out (d3d8shot.log 'schedule:
-    hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'Present
-    failed ... (device lost': the host took the D3D device at a real moment, all clients on the machine at once, and
-    the client reset it at that frame: #36). A run under contention (detrun --parallel) that reaches
+    frame the client had passed (e2e.log 'LATE: frame'; d3d8shot.log 'schedule: LATE': the client read an input or a shot
+    after its frame; one step can count in both logs: only 0 has a meaning), the proxy's holds that ran out (d3d8shot.log 'schedule:
+    hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'CALL
+    failed ... (device lost', CALL being Present or, from a native client, any call that met the loss: the host took the D3D device at a real moment, all clients on the machine at once, and
+    the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
+    miles_realtime.log, contract C-AUD-6; e2e also fails such a run). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
-     'hold_timeouts', 'device_lost'}"""
+     'hold_timeouts', 'device_lost', 'miles_realtime'}"""
     import json
     h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
-                       'late_steps', 'hold_timeouts', 'device_lost'), 0)
+                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -307,14 +317,57 @@ def run_health(run_dir):
         for fn, key, pat in (('detnet.log', 'gate_lost_client', 'counted lost'),
                              ('testserver.log', 'gate_lost_server', 'the rest counted lost'),
                              ('e2e.log', 'late_steps', 'LATE: frame'),
+                             ('d3d8shot.log', 'late_steps', 'schedule: LATE '),
                              ('d3d8shot.log', 'hold_timeouts', 'given up after'),
-                             ('d3d8shot.log', 'device_lost', '(device lost ')):
+                             ('d3d8shot.log', 'device_lost', '(device lost '),
+                             ('miles_realtime.log', 'miles_realtime', ' caller=')):
             try:
                 with open(os.path.join(d, fn), encoding='utf-8', errors='replace') as f:
                     h[key] += sum(1 for line in f if pat in line)
             except OSError:
                 pass
     return h
+
+
+def run_background(run_dir):
+    """AIL_background's counts over a run's sessions (mss32log.c's miles_background.txt): (calls, Miles' non-zero
+    answers, the frames of the first ten of those, the non-zero answers the exe was given), or None when no session has
+    the file (not measured). The last is None when a session's file has no `given`: a proxy from before EnB-TestBench
+    #144, which hands the exe Miles' own answer. A note, never a
+    verdict: not part of run_health."""
+    calls, nonzero, frames, given, seen = 0, 0, [], 0, False
+    for name in sorted(os.listdir(run_dir)) if os.path.isdir(run_dir) else ():
+        try:
+            with open(os.path.join(run_dir, name, 'miles_background.txt'), encoding='ascii', errors='replace') as f:
+                m = re.match(r'calls=(\d+) nonzero=(\d+)(?: given=(\d+))? frames=([-\d,]*)$', f.readline().strip())
+        except OSError:
+            continue
+        if not m:
+            continue
+        seen = True
+        calls, nonzero = calls + int(m[1]), nonzero + int(m[2])
+        given = None if given is None or m[3] is None else given + int(m[3])
+        frames += [int(x) for x in m[4].split(',') if x]
+    return (calls, nonzero, frames[:10], given) if seen else None
+
+
+def background_line(label, got):
+    if got is None:
+        return f'detrun: {label}: AIL_background not measured (no miles_background.txt)'
+    calls, nonzero, frames, given = got
+    return (f'detrun: {label}: AIL_background: {calls} call(s), {nonzero} non-zero'
+            + (f' (first at frames {", ".join(map(str, frames))})' if frames else '')
+            + ('; the exe was given 0' if given == 0 else '; the exe was given Miles\' own answer (C-AUD-8 not met)'))
+
+
+def background_note(label, got, expected):
+    """The RES line's note on a run's AIL_background, or None: nothing to say. expected: the run loads the proxy under the
+    virtual clock, so a missing count is worth saying."""
+    if got is None:
+        return f'{label}:not-measured' if expected else None
+    calls, nonzero, _, given = got
+    forwarded = calls and given != 0
+    return f'{label}:{nonzero}/{calls}' + (':forwarded' if forwarded else '') if nonzero or forwarded else None
 
 
 def health_line(label, h):
@@ -388,6 +441,13 @@ def run_all(jobs, parallel, run_fn):
     return results
 
 
+def is_audio_observer_arg(arg):
+    """Whether e2e.py would read ARG as --audio-observer: the option itself or any abbreviation of it argparse takes
+    (--audio-obs, --audio-o, --audio-, with or without =VALUE). --audio is e2e's own exact option: not this."""
+    core = arg.split('=', 1)[0]
+    return core.startswith('--audio-') and '--audio-observer'.startswith(core)
+
+
 def parse_args(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     if '--' in raw:
@@ -430,9 +490,13 @@ def parse_args(argv=None):
     ap.add_argument('--read-only', action='store_true',
                     help='e2e.py --read-only for every run (readonly.py, T4: the instance and its data copy denied to '
                          'writers; a client that honours the user roots, --testserver)')
+    ap.add_argument('--movie', action='store_true',
+                    help='e2e.py --movie for every run: the binkw32log proxy, movie.jsonl in the run folder (C16)')
     ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
                     help='harness-client binding for --ours runs: shim (default) or native (-HARNESS, no proxies; '
                          'retail runs always use shim)')
+    ap.add_argument('--draw-proxy', action='store_true',
+                    help='e2e.py --draw-proxy for every run: --binding native and --retail 0 only')
     ap.add_argument('--e2e-arg', action='append', default=[], metavar='ARG',
                     help='extra switch passed through to e2e.py (repeatable; or place switches after `--`)')
     args = ap.parse_args(raw)
@@ -446,8 +510,15 @@ def parse_args(argv=None):
     if args.parallel < 1:
         ap.error('--parallel must be at least 1')
     args.extra_e2e = list(args.e2e_arg) + ([] if args.tag is None else ['--tag', args.tag]) + passthrough
+    if any(a.startswith('--draw-p') for a in args.extra_e2e):
+        ap.error('--draw-proxy is detrun\'s own switch (not passed through to e2e)')
+    if args.draw_proxy and (args.binding != 'native' or args.retail):
+        ap.error('--draw-proxy needs --binding native and --retail 0 (refused for retail, client-exact and the shim)')
     if any(a == '--front' or a.startswith('--front=') for a in args.extra_e2e):
         ap.error('--front is detrun\'s own switch, with --experiment (not passed through to e2e)')
+    if any(is_audio_observer_arg(a) for a in args.extra_e2e):
+        ap.error('--audio-observer is an experiment of e2e.py alone (a detrun batch is compared and stored): '
+                 'run e2e.py --binding native --audio-observer')
     if args.front and not args.experiment:
         ap.error('--front puts antprox in front of the test server: an experiment, never a gate run; add --experiment')
     if args.experiment and not args.front:
@@ -470,6 +541,12 @@ def parse_args(argv=None):
             raise SystemExit('detrun: --read-only refused with retail runs (retail writes in place by design, C-PRC-8): '
                              '--retail 0')
         args.extra_e2e.append('--read-only')
+    args.movie = args.movie or os.environ.get('ENB_E2E_MOVIE') == '1' or '--movie' in args.extra_e2e
+    if args.movie:
+        if args.binding == 'native':
+            raise SystemExit('detrun: --movie refused with --binding native (no native movie layer yet)')
+        if '--movie' not in args.extra_e2e:
+            args.extra_e2e.append('--movie')
     if args.binding == 'native':
         if args.ours == 0:
             raise SystemExit('detrun: --binding native refused with --ours 0 (retail runs are shim-only)')
@@ -488,10 +565,12 @@ def main(argv=None):
     os.makedirs(out_dir, exist_ok=True)
     lock_path = default_clientlock()
 
-    builds = buildinfo.all_builds()
+    builds = buildinfo.all_builds(movie=args.movie, draw_log=args.draw_proxy)
     if args.retail == 0 and args.binding == 'native':
         checked_builds = ({'testserver': builds['testserver']}
                           if args.testserver and 'testserver' in builds else {})
+        if args.draw_proxy:         # the one proxy a native client may have beside it
+            checked_builds['d3d8log'] = builds['d3d8log']
     else:
         checked_builds = builds
     problems, exact, manifest = buildinfo.gate(
@@ -505,7 +584,8 @@ def main(argv=None):
     for why in problems:
         print(f'detrun: STALE BUILD: {why}', flush=True)
     if problems and not args.allow_stale:
-        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build), '
+        print('detrun: rebuild (run_reference.py build, audiolog.py build, tools/testserver/run.py build'
+              + (', run_reference.py build-log' if args.draw_proxy else '') + '), '
               'or --allow-stale')
         return 2
 
@@ -553,7 +633,7 @@ def main(argv=None):
             args.scenarios, kind, run_out, run_instance(args.instance or default_instance(out_dir), label, args.parallel),
             exe_path=exe_path if kind == 'ours' else None,
             testserver=args.testserver, extra_args=args.extra_e2e, front=args.front,
-            binding=args.binding,
+            binding=args.binding, draw_proxy=args.draw_proxy,
         )
         cmd = wrap_with_lock(e2e_cmd, f'detrun-{label}', lock_path if use_lock else None, wait_min=args.wait,
                              slot=args.parallel > 1)
@@ -585,6 +665,7 @@ def main(argv=None):
     print(f'detrun: {load.summary_line()}', flush=True)
     for label, _ in runs:
         print(health_line(label, run_health(run_dirs[label])), flush=True)
+        print(background_line(label, run_background(run_dirs[label])), flush=True)
     run_rcs = {label: rc for label, (rc, _) in results.items()}
     print(f'detrun: {len(runs)} runs, at most {args.parallel} at once, in {time.time() - t_all:.1f}s wall time, '
           f'{busy_seconds(spans):.1f}s of it with a client of this batch running (the waits for the lock left out; '
@@ -601,21 +682,42 @@ def main(argv=None):
     print(format_table(args.scenarios, retail_labels, ours_labels, pair_results), flush=True)
 
     rows = build_table_rows(args.scenarios, retail_labels, ours_labels, pair_results)
-    any_diff = any(not is_same(r[2]) for r in rows)
-    any_bad_rc = any(rc != 0 for rc in run_rcs.values())
-    rc = 1 if (any_diff or any_bad_rc) else 0
-    leaked = [label for label, _ in runs if any(v for k, v in run_health(run_dirs[label]).items() if k != 'sessions')]
-    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front)), flush=True)
+    health = {label: run_health(run_dirs[label]) for label, _ in runs}
+    guarded = [label for label, h in health.items() if h['miles_realtime']]
+    rc = batch_rc(rows, run_rcs, guarded)
+    leaked = [label for label, h in health.items() if any(v for k, v in h.items() if k != 'sessions')]
+    # every run has --det --audio, so only a native client's (no proxy) has no count to expect
+    background = [background_note(label, run_background(run_dirs[label]), kind == 'retail' or args.binding != 'native')
+                  for label, kind in runs]
+    print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
+                      background=[note for note in background if note],
+                      draw_proxy=(checked_builds.get('d3d8log') or {}).get('sha256')),
+          flush=True)
     return rc
 
 
-def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False):
+def batch_rc(rows, run_rcs, guarded=()):
+    """The batch's exit code: 1 a DIFF, a run that exited non-zero or one in which the Miles guard fired (guarded: its
+    labels), else 2 when there was nothing to compare, else 0."""
+    if guarded or any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
+        return 1
+    return 0 if rows else 2
+
+
+def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=(), draw_proxy=None):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
     fails = [f'{sc}({pair.replace(" vs ", "~")})' for sc, pair, verdict, _ in rows if not is_same(verdict)]
     fails += [f'exit:{label}' for label, r in run_rcs.items() if r != 0]
+    fails += [f'miles-realtime:{label}' for label in guarded]
+    if not rows and not fails:
+        fails = [resline.NOTHING_COMPARED]
     notes = [f'leak={",".join(leaked)}'] if leaked else []
+    if background:          # background_note's, for the runs that have one
+        notes.append(f'background={",".join(background)}')
+    if draw_proxy:          # the log-only d3d8 proxy's sha256 (--draw-proxy)
+        notes.append(f'draw-proxy={draw_proxy[:8]}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 

@@ -50,14 +50,23 @@ reason.
 
   python tools/harness/statelog.py compare A\\state.jsonl B\\state.jsonl [--from F] [--to L]
       [--e2e A\\e2e.log B\\e2e.log] [--samples N]
+
+vel: each line's ship.vel recomputed from the log's own pos and ms by C-STA-1's rule in exact arithmetic, whoever wrote
+it (the d3d8 proxy or a native client). Exit 0 all right, 1 a wrong one, 2 nothing to check (no line whose ship moved)
+or a line it cannot use (no JSON object, f or ms not an integer, no ship, a malformed one). Opt-in: check does not call it.
+
+  python tools/harness/statelog.py vel RUN\\state.jsonl
 """
 import argparse
 import datetime
+import gzip
 import json
 import math
 import os
 import re
+import struct
 import sys
+from fractions import Fraction
 
 KEYS = ('f', 'ms', 'task', 'view', 'ship', 'target', 'ui', 'audio')
 OPTIONAL = ('rng',)
@@ -79,9 +88,9 @@ def is_hex_float(v):
 
 
 def read(path):
-    """[(line number, object or None, error or None)] for each non-empty line of PATH."""
+    """[(line number, object or None, error or None)] for each non-empty line of PATH (.gz: a stored run's, gzipped)."""
     out = []
-    with open(path, encoding='utf-8') as f:
+    with (gzip.open(path, 'rt', encoding='utf-8') if path.endswith('.gz') else open(path, encoding='utf-8')) as f:
         for i, line in enumerate(f, 1):
             line = line.rstrip('\r\n')
             if not line.strip():
@@ -492,6 +501,88 @@ def compare_main(a):
     return 1 if diff else 0
 
 
+# ---- ship.vel recomputed (C-STA-1) ----
+
+def _f32(bits):
+    return struct.unpack('>f', bytes.fromhex(bits))[0]
+
+
+def _round32(x):
+    """The Fraction X correctly rounded to binary32 (to nearest, ties to even) as hex bits; None past its range."""
+    if not x:
+        return '00000000'
+    sign, x = (0x80000000, -x) if x < 0 else (0, x)
+    e = x.numerator.bit_length() - x.denominator.bit_length()
+    if Fraction(2) ** e > x:
+        e -= 1
+    e = max(e, -126)
+    q = x / Fraction(2) ** (e - 23)
+    n, r = divmod(q.numerator, q.denominator)
+    if 2 * r > q.denominator or (2 * r == q.denominator and n & 1):
+        n += 1
+    v = ((e + 126) << 23) + n if n else 0       # a carry out of n raises the exponent by itself
+    return None if v >= 0x7F800000 else f'{sign | v:08x}'
+
+
+def vel_of(pos, ms, last):
+    """The vel C-STA-1 gives a line's ship at POS and MS; LAST: (pos, ms) of the line before, None without a ship."""
+    zero = ['00000000'] * 3
+    dt = ms - last[1] if last else 0
+    if not 0 < dt < 1 << 24 or not all(math.isfinite(_f32(p)) for p in pos + last[0]):
+        return zero
+    out = []
+    for a, b in zip(pos, last[0]):
+        diff = _round32(Fraction(_f32(a)) - Fraction(_f32(b)))
+        v = _round32(Fraction(_f32(diff)) / dt) if diff else None
+        out.append(v if v and int(v, 16) & 0x7F800000 else '00000000')      # not finite, subnormal or a zero: 0
+    return out
+
+
+def _vel_line(o):
+    """Why check_vel cannot use the object O (f, ms, ship as C-STA-1 has them), None when it can."""
+    if not _int(o.get('f')) or not _int(o.get('ms')):
+        return 'f or ms is not an integer'
+    if 'ship' not in o:
+        return 'no "ship"'
+    ship = o['ship']
+    if ship is not None and not (isinstance(ship, dict) and all(
+            isinstance(ship.get(k), list) and len(ship[k]) == 3 and all(is_hex_float(v) for v in ship[k])
+            for k in ('pos', 'vel'))):
+        return 'ship is not null or an object with pos and vel of three hex floats'
+    return None
+
+
+def check_vel(lines):
+    """(components that moved, [(frame, axis, logged, right)], [(line number, why)] not read) of read()'s LINES."""
+    last, moved, wrong, bad = None, 0, [], []
+    for i, o, err in lines:
+        why = err or _vel_line(o)
+        if why:
+            bad.append((i, why))
+        ship = None if why else o['ship']
+        if ship is None:
+            last = None
+            continue
+        want = vel_of(ship['pos'], o['ms'], last)
+        for k, (have, right) in enumerate(zip(ship['vel'], want)):
+            moved += right != '00000000'
+            if have.lower() != right:
+                wrong.append((o['f'], 'xyz'[k], have, right))
+        last = (ship['pos'], o['ms'])
+    return moved, wrong, bad
+
+
+def vel_main(path):
+    moved, wrong, bad = check_vel(read(path))
+    for f, axis, have, right in wrong[:10]:
+        print(f'{path}: frame {f}: ship.vel {axis} {have}, C-STA-1 gives {right}')
+    for i, e in bad[:3]:
+        print(f'{path}:{i}: {e}')
+    print(f'ship.vel: {moved} moving components, {len(wrong)} wrong'
+          + (f', {len(bad)} lines not read' if bad else '') + ('' if moved or wrong else ': NOTHING CHECKED'))
+    return 1 if wrong else 2 if bad or not moved else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -509,7 +600,11 @@ def main(argv=None):
     m.add_argument('--to', dest='hi', type=int)
     m.add_argument('--e2e', nargs=2, metavar=('A_E2E', 'B_E2E'), help="the runs' e2e.log: pair frames per scenario")
     m.add_argument('--samples', type=int, default=1)
+    v = sub.add_parser('vel', help='recompute every ship.vel from the log (C-STA-1)')
+    v.add_argument('file')
     a = ap.parse_args(argv)
+    if a.cmd == 'vel':
+        return vel_main(a.file)
     if a.cmd == 'compare':
         return compare_main(a)
     if a.live and a.clock:

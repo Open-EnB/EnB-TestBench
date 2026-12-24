@@ -475,6 +475,12 @@ static void EnterCriticalSection(CRITICAL_SECTION *c) { (void)c; }
 static void LeaveCriticalSection(CRITICAL_SECTION *c) { (void)c; }
 static CRITICAL_SECTION Lock;
 static int Enabled, Opened, Started;
+typedef unsigned long DWORD;
+static DWORD Last_Err = 0;
+static DWORD GetLastError(void) { return Last_Err; }
+static void SetLastError(DWORD e) { Last_Err = e; }
+static int Passive = 0;         /* mss32log's default mode, the one this test holds */
+static DWORD Saved_Err;
 static unsigned long Index, Told = 0, Count = 0;
 static void Open_Log(void) { Opened++; Enabled = 0; }
 static int From_Exe(void *caller) { return caller != 0; }
@@ -522,6 +528,8 @@ static HANDLE LogFile = INVALID_HANDLE_VALUE;
 static LARGE_INTEGER Freq, T0;
 static volatile LONG Count = 0, Started = 0, Racing = 0;
 static unsigned long Index = 0;
+static int Passive = 0;         /* mss32log's default mode, the one this test holds */
+static DWORD Saved_Err;
 static volatile LONG SeenAtHeader = 99, SeenAtCreate = 99, CountAtCreate = -1, CountAtHeader = -1;
 static int From_Exe(void *caller) { return caller != 0; }
 static void Frame_Look(void) { }

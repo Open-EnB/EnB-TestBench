@@ -20,7 +20,7 @@ to run anything, [the runner card](docs/runner.md).
   which other providers can call with `--check`).
 - **Match the model to the role.** Running a gate or a capture by the card: the provider's smallest model. Building
   a specified harness change: a mid-tier model. Contract drafts, integrity reviews, diagnosing a DIFF or a flaky run,
-  and coordination: the strongest model. Independent review: Gemini (see G0).
+  and coordination: the strongest model. Independent review: a fresh Claude Opus (see G0).
 - **Keep context small.** Start long runs in the background and wait for the one completion notice; never poll with
   `sleep` and `tail`. Write logs to the run folder and read only the summary the tool prints. Never read screenshots,
   raw logs or draw dumps into context: the comparison tools give the verdict. Don't re-read docs the card already

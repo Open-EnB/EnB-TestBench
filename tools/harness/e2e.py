@@ -7,6 +7,9 @@ r"""End-to-end scenarios for client builds (D237): an input script plus log-even
                                                        FILE): per scenario verdicts, packets and shots, SAME / DIFF
     python tools/harness/e2e.py retail [NAME...] [--exe PATH] [--instance BASE] [--retail-run MANIFEST] [--detail]
                                                        ours and retail at once, then compare: one line a scenario
+    python tools/harness/e2e.py --binding native --audio --audio-observer run NAME...   an experiment (tools/harness/README.md,
+                                                       "Passive mode"): the passive mss32log proxy beside a native client,
+                                                       its log audio-observer.jsonl; audiolog.py observer compares it
     python tools/harness/e2e.py --testserver SCN --front antprox[:EXE] run NAME...
                                                        an experiment (RS56, front.py): antprox in front of the test server
     python tools/harness/e2e.py list                       the scenarios, in order, with their expected-fail notes
@@ -205,6 +208,7 @@ import subprocess
 import sys
 import time
 
+import audiolog
 import camchan
 import detswitches
 import framepilot
@@ -227,6 +231,8 @@ ORDER = ['world_entry', 'starmap', 'options', 'pda_pages', 'cargo', 'chat']
 LAST = []
 # The G3 scenarios (test-plan AUTH-01, AUTH-04, WB-01, WB-02) run only when named: tools/harness/README.md, "The G3 scenarios".
 NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_')
+# the same for one scenario by its whole name
+NAMED_ONLY_EXACT = ('sb_manufacture_visible',)
 STANDIN_HIT = 'stand-in hit:'
 SOURCES = ('antprox', 'stubs', 'msg', 'proxy', 'files', 'audio', 'any')
 ACTIONS = ('click', 'rclick', 'move', 'down', 'up', 'key', 'keydown', 'keyup', 'text', 'stray')
@@ -931,9 +937,10 @@ def scenario_names(live=False):
     The space ones (sp_*: live, another character in space, avatar 7) and the account screens' (ui_*: live, they
     create and delete characters, --db-snapshot schema) run only when named, and so do the G3 scenarios of the test
     server's own scripts (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*: each needs a server scenario of its own, the
-    ts_lkey_* ones an hour of virtual time), so that none joins the default set or a det capture's."""
+    ts_lkey_* ones an hour of virtual time), so that none joins the default set or a det capture's; and
+    sb_manufacture_visible, whose flags only its test server variant says (no --live default either)."""
     have = sorted(f[:-4] for f in os.listdir(SCN) if f.endswith('.scn') and not f.startswith(('_', 'sp_', 'ui_') + NAMED_ONLY)
-                  and f.startswith('sb_') == bool(live))
+                  and f[:-4] not in NAMED_ONLY_EXACT and f.startswith('sb_') == bool(live))
     return ([n for n in ORDER if n in have] + [n for n in have if n not in ORDER and n not in LAST]
             + [n for n in LAST if n in have])
 
@@ -1485,9 +1492,14 @@ class Session:
             self.note(line)
         # record: a person plays, so untagged input passes (the proxy logs it 'input: untagged ...')
         self.record = bool(getattr(args, 'record', False))
+        self.results = []       # the scenarios' results, failed at close by a session-wide finding (the Miles guard)
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
         if self.binding == 'native':
             self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
+            if getattr(args, 'draw_proxy', False):      # removed at close, as the shim's proxy is
+                self.proxy = self.inst.use_draw_proxy(env, self.out)
+                self.draw_proxy = {'sha256': clientrun_sha256(self.proxy)}      # in every result and the manifest
+                self.note(f'draw proxy: {self.proxy}, sha256 {self.draw_proxy["sha256"]}')
         else:
             self.proxy = self.inst.use_proxy(env, self.out, input=True, tag=not self.record)
         self.clock_virtual = detswitches.virtual(env)    # wait-since by the virtual clock (since_frame)
@@ -1497,17 +1509,34 @@ class Session:
         # test-plan C2: the Miles calls to audio.jsonl (audiolog.py reads it); off unless --audio / ENB_E2E_AUDIO=1
         self.audio = bool(getattr(args, 'audio', False)) or os.environ.get('ENB_E2E_AUDIO') == '1'
         import clientrun
+        self.audio_observer = bool(getattr(args, 'audio_observer', False))
+        if self.audio_observer and self.binding != 'native':
+            self.elog.close()
+            raise SystemExit(observer_refusal(args))
         if self.binding == 'native':
-            self.audio_proxy, why = False, None
+            self.audio_proxy, why = self.audio_observer, None       # the observer: the passive proxy, an experiment
             if self.audio:
-                env['MSS32LOG_FILE'] = os.path.join(self.out, 'audio.jsonl')
+                env['MSS32LOG_FILE'] = os.path.join(self.out, 'audio.jsonl')     # the client's own log
         else:
             self.audio_proxy, why = audio_proxy_wanted(self.audio, self.clock_virtual, self.inst.name,
                                                        clientrun.AUDIO_PROXY)
         if why:
             self.note(why)
-        if self.audio_proxy:
+        if self.audio_observer:
+            self.inst.use_audio_log(env, os.path.join(self.out, audiolog.OBSERVER_NAME), passive=True)
+            self.note(f'AUDIO-OBSERVER: the passive mss32log proxy in the instance, its log {audiolog.OBSERVER_NAME} '
+                      f'(MSS32LOG_PASSIVE=1); the client\'s own audio log, with --audio, stays MSS32LOG_FILE; an '
+                      f'experiment, never a gate result')
+        elif self.audio_proxy:
             self.inst.use_audio_log(env, os.path.join(self.out, 'audio.jsonl') if self.audio else None)
+        # test-plan C16: the Bink calls to movie.jsonl (movielog.py reads it); off unless --movie / ENB_E2E_MOVIE=1,
+        # and without it no DLL of ours is added
+        self.movie = bool(getattr(args, 'movie', False)) or os.environ.get('ENB_E2E_MOVIE') == '1'
+        if self.movie:
+            if self.binding == 'native':
+                raise SystemExit('e2e: --movie is the shim\'s binkw32.dll proxy: no native movie layer yet')
+            self.inst.use_movie_log(env, os.path.join(self.out, 'movie.jsonl'))
+        miles_env(env, self.out, self.audio_proxy and not self.audio_observer)     # a passive proxy writes neither file
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -1571,6 +1600,8 @@ class Session:
             self.note(f'message port {clientrun.message_port(env, self.out)} (msgport.txt: the client\'s)')
         if self.read_only:
             self.inst.before_launch = self._deny      # testserver.start calls it after its last write, before launch
+        import rampguard
+        rampguard.ensure(self.note)     # the client writes its gamma ramp to the user's display: put back at once
         if getattr(args, 'testserver', None):
             import importlib.util
             front_fn = front_starter(args, self.out)
@@ -1625,7 +1656,8 @@ class Session:
         self.desk = None
         if self.pid:
             import deskguard
-            self.desk = deskguard.Watch({self.pid}, self.note).start()
+            self.desk = deskguard.Watch({self.pid}, self.note,
+                                        give_back=env.get('D3D8SHOT_DESKTOP', '').lower() == 'off').start()
             # WinMain's own refusal ("already running": its mutex held) is a modal box on the user's screen before
             # any proxy: killed at once, the run fails on the dead client
             clientrun.watch_refused(self.pid, lambda line: (self.note(line), print(line, flush=True)))
@@ -2618,9 +2650,15 @@ class Session:
                 res['crash_at'] = [f'{v:08X} {symbolize.name_of(syms, v)}' for v in symbolize.crash_addrs(crash[0])[:5]]
             if getattr(self, 'front_record', None):
                 res['front'] = self.front_record
+            if getattr(self, 'audio_observer', False):
+                import clientrun
+                res['audio_observer'] = audiolog.observer_record(clientrun.AUDIO_PROXY)     # an experiment (baseline.py)
+            if getattr(self, 'draw_proxy', None):
+                res['draw_proxy'] = self.draw_proxy
             note(f'result: {json.dumps(res)}')
             with open(os.path.join(self.out, f'result-{sc["name"]}.json'), 'w', encoding='utf-8') as f:
                 json.dump(res, f, indent=1)
+            self.results.append(res)
             return res
         finally:
             if self.held and self.hwnd is not None:      # a scenario that failed between its keydown and keyup
@@ -2740,6 +2778,7 @@ class Session:
             got = outfiles.snapshot(self.out, user_root=user, temp_root=temp, instance_base=self.inst.base,
                                     exe_dlls=[d['file'] for d in self.inst.exe_dlls],
                                     no_restore=getattr(self, 'no_restore', False),
+                                    movie=getattr(self, 'movie', False),
                                     det=bool(getattr(self.args, 'det', False)))
             self.note(outfiles.summary_line(got))
         except Exception as e:      # noqa: BLE001: advisory, never fails the session
@@ -2765,6 +2804,13 @@ class Session:
             import ctypes
             ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(self.client_handle))
             self.client_handle = None
+        for line in fail_miles_realtime(self.out, self.results):     # the client is dead: its guard file is final
+            self.note(line)
+            print(line, flush=True)
+        if getattr(self, 'draw_proxy', None):
+            for line in fail_draw_proxy_silent(self.out, self.results):
+                self.note(line)
+                print(line, flush=True)
         # --read-only: lifted before any of the harness's own cleanup writes into the instance
         self._lift()
         if getattr(self, 'panelhost', None):
@@ -2791,6 +2837,16 @@ class Session:
                     self.inst.unuse_audio_log()
                 except PermissionError as e:
                     self.note(f'CLOSE: the real Mss32.dll not put back ({e}); prepare() restores it next run')
+        if self.movie:
+            try:
+                try:
+                    self.inst.unuse_movie_log()
+                except PermissionError:
+                    stale = self.inst.kill_stale()      # as for Mss32.dll above
+                    self.note(f'CLOSE: binkw32.dll in use; killed client(s) {stale} of instance {self.inst.name}')
+                    self.inst.unuse_movie_log()
+            except OSError as e:
+                self.note(f'CLOSE: the real binkw32.dll not put back ({e}); prepare() restores it next run')
         if self.inst.name:
             # 90 s: any client.exe starting from the instance that no harness started is killed (relaunch_guard.log)
             self.cp.guard_relaunch(self.inst.base, log=os.path.join(self.out, 'relaunch_guard.log'))
@@ -3627,12 +3683,65 @@ def crash_end(expect_crash, crashed, fail):
 
 def verdict(res):
     """PASS / FAIL / XFAIL (expected-fail, and it failed only on a `stand-in` step: every other step held) / XPASS
-    (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not."""
+    (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not.
+    A recorded real-time Miles call (fail_miles_realtime) is FAIL whatever else the result says."""
+    if res.get('miles_realtime'):
+        return 'FAIL'
     if res['passed']:
         return 'XPASS' if res['expected_fail'] else 'PASS'
     if res['expected_fail'] and (res['failure'] or '').startswith(STANDIN_HIT):
         return 'XFAIL'
     return 'FAIL'
+
+
+MILES_GUARD_LOG = 'miles_realtime.log'      # mss32log.c's real-time guard (MSS32GUARD_FILE) in a session's folder
+
+
+MILES_BACKGROUND_LOG = 'miles_background.txt'    # mss32log.c's AIL_background counts (MSS32BACKGROUND_FILE)
+
+
+def miles_env(env, out, proxy):
+    """The mss32log proxy's files in a session's folder, when the proxy is loaded: the real-time guard's (written only
+    when the client calls a watched export) and AIL_background's counts."""
+    for name, file in (('MSS32GUARD_FILE', MILES_GUARD_LOG), ('MSS32BACKGROUND_FILE', MILES_BACKGROUND_LOG)):
+        env.pop(name, None)
+        if proxy:
+            env[name] = os.path.join(out, file)
+
+
+def fail_miles_realtime(out, results):
+    """A session in which the client called a real-time Miles getter or callback registration (MILES_GUARD_LOG,
+    contract C-AUD-6) is not on the virtual clock: every one of its results fails, on disk too. -> the lines to
+    report; nothing, and nothing changed, without the file."""
+    try:
+        with open(os.path.join(out, MILES_GUARD_LOG), encoding='ascii', errors='replace') as f:
+            names = sorted({line.split()[0] for line in f if line.strip()})
+    except OSError:
+        return []
+    if not names:
+        return []
+    why = f'real-time Miles call(s): {", ".join(names)} ({MILES_GUARD_LOG}, contract C-AUD-6)'
+    for res in results:
+        res['passed'] = False
+        res['miles_realtime'] = names
+        res['failure'] = why if not res.get('failure') else f'{res["failure"]}; {why}'
+        with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+    return [f'MILES: {why}: {len(results)} result(s) of this session fail']
+
+
+def fail_draw_proxy_silent(out, results):
+    """A --draw-proxy session without the DLL's d3d8log.log: the client did not load the DLL, or it could not write
+    (it says nothing then). Every result fails, on disk too. -> the lines to report."""
+    if not results or os.path.isfile(os.path.join(out, 'd3d8log.log')):
+        return []
+    why = '--draw-proxy: no d3d8log.log: the log-only proxy was not loaded or could not write'
+    for res in results:
+        res['passed'] = False       # the reason first: verdict() reads an expected-fail's stand-in at the start
+        res['failure'] = why if not res.get('failure') else f'{why}; {res["failure"]}'
+        with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+    return [f'{why}: {len(results)} result(s) of this session fail']
 
 
 def audio_proxy_wanted(audio, clock_virtual, instance, proxy):
@@ -4154,6 +4263,44 @@ def run_net_profile(results):
     return None
 
 
+def run_audio_observer(args, results):
+    """The --manifest's `audio_observer` (audiolog.observer_record) of an --audio-observer run, else None."""
+    for r in results:
+        if r.get('audio_observer'):
+            return r['audio_observer']
+    if not getattr(args, 'audio_observer', False):
+        return None
+    import clientrun
+    return audiolog.observer_record(clientrun.AUDIO_PROXY)
+
+
+def run_draw_proxy(args, results):
+    """The --manifest's `draw_proxy` ({'sha256'}) of a --draw-proxy run, else None."""
+    for r in results:
+        if r.get('draw_proxy'):
+            return r['draw_proxy']
+    if not getattr(args, 'draw_proxy', False):
+        return None
+    import clientrun
+    return {'sha256': clientrun_sha256(clientrun.DRAW_PROXY)}
+
+
+def observer_refusal(args):
+    """Why --audio-observer is refused, or None. It places the passive proxy beside a native client that writes its own
+    audio log (MSS32LOG_FILE): only `run` with --binding native, never the shim binding (whose proxy is the audio log) or
+    retail / client-exact (shim-only binaries, which --binding native refuses too)."""
+    if not getattr(args, 'audio_observer', False):
+        return None
+    if args.command != 'run':
+        return 'e2e: --audio-observer is for run'
+    if args.binding != 'native':
+        return ('e2e: --audio-observer needs --binding native (an experiment: the passive proxy beside the native client\'s '
+                'own audio log; the shim binding loads the proxy as its audio log, and retail runs only as the shim)')
+    if args.retail:
+        return 'e2e: --audio-observer refused for retail / client-exact (shim-only binaries)'
+    return None
+
+
 def run_front(args, results):
     """The --manifest's `front` (front.record: exe, sha256, listening) of a --front run, else None."""
     for r in results:
@@ -4177,10 +4324,36 @@ def server_mismatch(ours, retail):
     return None
 
 
+def clientrun_sha256(path):
+    import clientrun
+    return clientrun._sha256_file(path)
+
+
+def draw_proxy_refusal(args):
+    """Why --draw-proxy cannot be honoured, or None. Retail and client-exact are refused with --binding native
+    before this; they are refused here too, whatever the binding."""
+    if not getattr(args, 'draw_proxy', False):
+        return None
+    if args.command != 'run':
+        return 'for run only'
+    if getattr(args, 'retail', False) or os.path.basename(args.exe or '').lower() == 'client-exact.exe':
+        return 'refused for retail / client-exact'
+    if args.binding != 'native':
+        return 'needs --binding native (the shim binding has the d3d8shot proxy and its own draw logs)'
+    if getattr(args, 'audio_observer', False):
+        return 'not with --audio-observer (one proxy beside a native client at a time)'
+    import clientrun
+    if not os.path.exists(clientrun.DRAW_PROXY):
+        return f'{clientrun.DRAW_PROXY} missing: python tools/harness/run_reference.py build-log'
+    return None
+
+
 def main(argv=None):
     del RUN_EXE_DLLS[:]                 # this run's own (main may be called more than once in one process)
     del READONLY_RESULTS[:]
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    # whole option names only: callers check for some by name (detrun.py refuses --front among the switches it passes
+    # on; argparse would take --fro for it, and the experiment would end in an ordinary RES PASS)
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], allow_abbrev=False)
     ap.add_argument('command', choices=['run', 'list', 'check', 'compare', 'record', 'retail', 'gadgets'])
     ap.add_argument('names', nargs='*')
     ap.add_argument('--instance', default='e2e', help='clientrun.py instance name (default e2e)')
@@ -4193,6 +4366,13 @@ def main(argv=None):
                          'barrier / no-advance / rebase switches of the exe (detswitches.py; test-plan section 11)')
     ap.add_argument('--audio', action='store_true',
                     help='the mss32log proxy: audio.jsonl in the run folder (test-plan C2; env ENB_E2E_AUDIO=1)')
+    ap.add_argument('--movie', action='store_true',
+                    help='the binkw32log proxy: movie.jsonl in the run folder (test-plan C16; env ENB_E2E_MOVIE=1)')
+    ap.add_argument('--audio-observer', action='store_true',
+                    help='an experiment (audiolog.py observer; tools/harness/README.md "Passive mode"), with --binding native '
+                         'only: the passive mss32log proxy (MSS32LOG_PASSIVE=1) in the instance beside the native '
+                         'client, its log audio-observer.jsonl in the run folder; with --audio the client\'s own '
+                         'audio.jsonl as well. Marks the run an experiment: baseline.py capture refuses it')
     ap.add_argument('--tag', metavar='TEXT',
                     help='the window title\'s build tag in place of the one told from the exe ("" for none; '
                          'clientrun.py window_tag)')
@@ -4236,10 +4416,18 @@ def main(argv=None):
     ap.add_argument('--binding', choices=('shim', 'native'), default='shim',
                     help='harness-client binding: shim (d3d8.dll/mss32.dll proxies, default) or native (-HARNESS, '
                          'no proxy DLLs, file-backed framemap; contract 1.8 TB-3)')
+    ap.add_argument('--draw-proxy', action='store_true',
+                    help='run --binding native only: the log-only d3d8 proxy (run_reference.py build-log) beside the '
+                         'exe as d3d8.dll, the client\'s D3D8Log_Frame frames logged to dev_NAME_<frame>.json in the run '
+                         'folder; removed at close (README.md)')
     ap.add_argument('--camera-track', action='store_true',
                     help="camera-track.txt: the camera's view matrix about every 2nd frame, the whole session")
     args = ap.parse_args(argv)
     args.record = args.command == 'record'
+    why = observer_refusal(args)
+    if why:
+        print(why)
+        return 2
     if getattr(args, 'panel_redirect', None) and not getattr(args, 'panels', False):
         print('e2e: --panel-redirect needs --panels')
         return 2
@@ -4320,6 +4508,10 @@ def main(argv=None):
                 clientrun.window_tag(args.exe), args.retail):
             print('e2e: --binding native refused for retail / client-exact (shim-only binaries)')
             return 2
+    why = draw_proxy_refusal(args)
+    if why:
+        print(f'e2e --draw-proxy: {why}')
+        return 2
     if args.read_only:
         # refused before anything is lifted, copied or denied: retail, client-exact, another kind, no test server
         import clientrun
@@ -4371,10 +4563,13 @@ def main(argv=None):
             db_restore(snap, args.net7bin, lambda m: print(m, flush=True))
     bad = sum(verdict(res) in ('FAIL', 'XPASS') for res in results)
     if args.manifest:
+        observer, draw_proxy = run_audio_observer(args, results), run_draw_proxy(args, results)
         with open(args.manifest, 'w', encoding='utf-8') as f:
             json.dump({'instance': args.instance, 'retail': bool(args.retail), 'exe': args.exe,
                        'binding': args.binding,
                        'server': run_server(args), 'front': run_front(args, results),
+                       **({'audio_observer': observer} if observer else {}),      # only an experiment has the key
+                       **({'draw_proxy': draw_proxy} if draw_proxy else {}),
                        'exe_dlls': RUN_EXE_DLLS, 'net_profile': run_net_profile(results),
                        'scenarios': [{'name': r['name'], 'verdict': verdict(r), 'out': r.get('out'),
                                       'failure': r.get('failure'), 'window_tag': r.get('window_tag'),

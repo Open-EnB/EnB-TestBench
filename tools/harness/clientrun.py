@@ -201,8 +201,13 @@ def antprox_exe():
     return ANTPROX
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PROXY = os.path.join(ROOT, 'build', 'd3d8shot', 'd3d8.dll')
+# the log-only proxy (run_reference.py build-log): a native run's --draw-proxy alone
+DRAW_PROXY = os.path.join(ROOT, 'build', 'd3d8log', 'd3d8.dll')
 AUDIO_PROXY = (os.environ.get('ENB_AUDIO_PROXY')                         # test-plan C2 (audiolog.py build)
                or os.path.join(ROOT, 'build', 'mss32log', 'mss32.dll'))
+MOVIE_PROXY = (os.environ.get('ENB_MOVIE_PROXY')                         # test-plan C16 (movielog.py build)
+               or os.path.join(ROOT, 'build', 'binkw32log', 'binkw32.dll'))
+MOVIE_REAL_DIR = 'binkw32real'          # beside the exe: the real binkw32.dll, under its own name (binkw32log.c)
 SHOTS = os.path.join(ROOT, '.work', 'poc', 'shots')
 # the one client build of this tree (a worktree's own build/ in a worktree): every run's default exe
 # ours (D326): the reconstruction's two-stage exact image (enb_root), run as retail is: the terms box, no stubs.log.
@@ -358,6 +363,7 @@ class Inst:
             if problems:
                 raise SystemExit(f'instance {self.name}: a read-only deny could not be lifted: {"; ".join(problems)} '
                                  f'(python tools/harness/readonly.py lift --instance {self.name})')
+        self.unuse_movie_log()          # a crashed --movie run's proxy, before the overlay and the restore
         self.exe_dlls = []
         lifted = self._lift_overlay() if self.name else []
         if self.name:
@@ -653,6 +659,7 @@ class Inst:
             if self.dir == RELEASE:
                 raise SystemExit(f'{proxy} exists in shared release folder: cannot run native binding beside d3d8.dll')
             _remove_file(proxy)
+        self.unuse_movie_log()
         mss32r = os.path.join(self.dir, 'mss32r.dll')
         mss32 = os.path.join(self.dir, 'Mss32.dll')
         src_mss = os.path.join(self.source, 'Mss32.dll')
@@ -686,17 +693,43 @@ class Inst:
                 env.setdefault('D3D8SHOT_DESKTOP', 'off')
         return None
 
-    def use_audio_log(self, env, log):
+    def use_draw_proxy(self, env, out):
+        """--draw-proxy (README.md, "The log-only d3d8 proxy"): after use_native, the log-only d3d8 proxy beside the
+        exe as d3d8.dll, with D3D8LOG_DIR=out, where the client's D3D8Log_Frame calls put dev_NAME_<frame>.json.
+        Instance only; refused for retail and client-exact. Returns its path (remove it after the run)."""
+        import userroots
+        if userroots._is_retail_kind(self.window_tag, self.retail) or runs_as_retail(self.src_exe):
+            raise SystemExit('clientrun: the draw proxy is refused for retail / client-exact (native runs only)')
+        if self.dir == RELEASE:
+            raise SystemExit('clientrun: the draw proxy needs an instance (never the shared release folder)')
+        if not os.path.exists(DRAW_PROXY):
+            raise SystemExit(f'{DRAW_PROXY} missing: python tools/harness/run_reference.py build-log')
+        proxy = os.path.join(self.dir, 'd3d8.dll')
+        shutil.copyfile(DRAW_PROXY, proxy)
+        env['D3D8LOG_DIR'] = os.path.abspath(out)
+        return proxy
+
+    def use_audio_log(self, env, log, passive=False):
         """The mss32log proxy (test-plan C2, tools/harness/mss32log.c, built by audiolog.py build): the source's
         Mss32.dll copied beside the exe as mss32r.dll, the proxy over Mss32.dll, MSS32LOG_FILE=log (log None: the
         proxy without its log, which still counts the audio items for the state log, contract C-STA-1). An instance
-        only (never the shared release folder); unuse_audio_log puts the real DLL back."""
+        only (never the shared release folder); unuse_audio_log puts the real DLL back.
+
+        passive (e2e --audio-observer, an experiment, native binding only): MSS32LOG_PASSIVE=1 and the log in
+        MSS32OBSERVER_FILE; MSS32LOG_FILE is left as it is, the native client's own audio log. Without passive both
+        passive variables are removed from env, so one a person left set cannot turn an ordinary run passive."""
         if not self.name:
             raise SystemExit('the audio log needs --instance (it replaces the instance\'s Mss32.dll)')
         if not os.path.exists(AUDIO_PROXY):
             raise SystemExit(f'{AUDIO_PROXY} missing: python tools/harness/audiolog.py build')
         shutil.copyfile(os.path.join(self.source, 'Mss32.dll'), os.path.join(self.dir, 'mss32r.dll'))
         shutil.copyfile(AUDIO_PROXY, os.path.join(self.dir, 'Mss32.dll'))
+        if passive:
+            env['MSS32LOG_PASSIVE'] = '1'
+            env['MSS32OBSERVER_FILE'] = log
+            return
+        env.pop('MSS32LOG_PASSIVE', None)
+        env.pop('MSS32OBSERVER_FILE', None)
         if log:
             env['MSS32LOG_FILE'] = log
         else:
@@ -707,6 +740,44 @@ class Inst:
         if self.name and os.path.exists(os.path.join(self.dir, 'mss32r.dll')):
             shutil.copy2(os.path.join(self.source, 'Mss32.dll'), os.path.join(self.dir, 'Mss32.dll'))
             os.remove(os.path.join(self.dir, 'mss32r.dll'))
+
+    def use_movie_log(self, env, log):
+        """The binkw32log proxy (test-plan C16, tools/harness/binkw32log.c, built by movielog.py build): the
+        instance's binkw32.dll (the release folder's, or the one laid over it from beside the exe) moved into
+        binkw32real\\ under its own name, the proxy over binkw32.dll, BINKW32LOG_FILE=log. Only e2e --movie calls it.
+        An instance only (never the shared release folder); unuse_movie_log puts the DLL back."""
+        if not self.name:
+            raise SystemExit('the movie log needs --instance (it replaces the instance\'s binkw32.dll)')
+        if not os.path.exists(MOVIE_PROXY):
+            raise SystemExit(f'{MOVIE_PROXY} missing: python tools/harness/movielog.py build')
+        self.unuse_movie_log()                          # an earlier run's proxy left behind
+        target = os.path.join(self.dir, 'binkw32.dll')
+        real = os.path.join(self.dir, MOVIE_REAL_DIR, 'binkw32.dll')
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        shutil.copy2(target, real + '.tmp')             # whole or not there: a run stopped here leaves no half DLL
+        os.replace(real + '.tmp', real)
+        shutil.copyfile(MOVIE_PROXY, target)
+        env['BINKW32LOG_FILE'] = log
+
+    def unuse_movie_log(self):
+        """The instance's own binkw32.dll back over the proxy, checked by hash, and binkw32real\\ removed; nothing to
+        do without that folder. Called at a session's close, and by prepare() and use_native() for what a crashed
+        --movie run left."""
+        if not self.name:
+            return
+        folder = os.path.join(self.dir, MOVIE_REAL_DIR)
+        if not os.path.isdir(folder):
+            return
+        target = os.path.join(self.dir, 'binkw32.dll')
+        real = os.path.join(folder, 'binkw32.dll')
+        if not os.path.isfile(real):                    # stopped before the move: the target is still the game's
+            real = os.path.join(self.source, 'binkw32.dll')
+        want = _sha256_file(real)
+        if not os.path.isfile(target) or _sha256_file(target) != want:
+            shutil.copy2(real, target)
+            if _sha256_file(target) != want:
+                raise OSError(f'{target}: the real binkw32.dll was not put back')
+        shutil.rmtree(folder)
 
     # Data\client's folders the instance gets its own copy of (antprox writes ini\auth.ini); the rest are junctions
     OWN = {'ini', 'output'}
@@ -1116,6 +1187,8 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
     if messages:
         args = ['-ENABLE_MESSAGES'] + list(args)
         print(f'message port {message_port(env, out)}', flush=True)
+    import rampguard
+    rampguard.ensure()
     try:
         p = subprocess.Popen([EXE] + list(args), cwd=RELEASE, env=env)
         print(f'client pid {p.pid}, window tag {env.get("D3D8SHOT_TITLE_TAG") or "none"}', flush=True)

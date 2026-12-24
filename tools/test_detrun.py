@@ -413,6 +413,22 @@ class ParallelTest(unittest.TestCase):
                     detrun.main(['s', '--retail', '1', '--no-lock', '--out', os.path.join(tmp, 'out')])
             self.assertNotIn(lock_file, seen[0])
 
+    def test_main_one_run_is_not_compared(self):
+        for run_rc, rc_want, word in ((0, 2, 'RES NOT COMPARED 0/0 exit=2 fail=[nothing-compared] '),
+                                      (7, 1, 'RES FAIL 0/0 exit=1 fail=[exit:retail-1] ')):
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(detrun, 'default_clientlock', return_value=os.path.join(tmp, 'none')), \
+                     mock.patch.object(detrun.buildinfo, 'all_builds', return_value=dict()), \
+                     mock.patch.object(detrun, 'resolve_target', side_effect=lambda k, exe=None: (f'/{k}.exe', None)), \
+                     mock.patch.object(detrun, 'get_barrier_env', return_value=(
+                         {'D3D8SHOT_BARRIER_LOADER': '1,2', 'D3D8SHOT_BARRIER_EXIT': '3'}, False)), \
+                     mock.patch.object(detrun, '_run_one', side_effect=lambda c, e, l, prefix='  ': (run_rc, 1.0)):
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = detrun.main(['s', '--retail', '1', '--no-lock', '--out', os.path.join(tmp, 'out')])
+            self.assertEqual(rc, rc_want, buf.getvalue())
+            self.assertTrue(buf.getvalue().strip().splitlines()[-1].startswith(word), buf.getvalue())
+
     def test_busy_seconds(self):
         self.assertEqual(detrun.busy_seconds([]), 0.0)
         self.assertEqual(detrun.busy_seconds([(0, 10), (20, 25)]), 15.0)        # a wait for the lock left out
@@ -442,7 +458,7 @@ class HealthTest(unittest.TestCase):
                 f.write('10:00:28   LATE: frame 156, the client at 186: this run\'s frames differ\n')
             self.assertEqual(h, {'sessions': 2, 'barrier_timeouts': 2, 'worker_timeouts': 1,
                                  'gate_lost_client': 1, 'gate_lost_server': 1, 'late_steps': 0, 'hold_timeouts': 0,
-                                 'device_lost': 0})
+                                 'device_lost': 0, 'miles_realtime': 0})
             self.assertEqual(detrun.run_health(tmp)['late_steps'], 1)
             with open(os.path.join(b, 'd3d8shot.log'), 'w') as f:
                 f.write('  410681968 frame 196: Present failed 88760868 (device lost 1): waiting until '

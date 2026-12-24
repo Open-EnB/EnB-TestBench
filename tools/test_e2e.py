@@ -4,6 +4,8 @@
 
 Standard library only; no client is run.
 """
+import contextlib
+import io
 import os
 import re
 import sys
@@ -1226,6 +1228,18 @@ class WaitExitTest(unittest.TestCase):
         self.assertEqual(self.run_loop(self.Fake(), within=100, deadline=4), 'scenario timeout')
 
 
+class WholeOptionNamesTest(unittest.TestCase):
+    """main takes no abbreviated option: detrun.py refuses some by their whole name."""
+
+    def test_abbreviations_are_refused(self):
+        for short in ('--fro=antprox', '--fron', '--li', '--testserv=replay', '--bind=native'):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as c:
+                e2e.main(['run', 'world_entry', short])
+            self.assertEqual(c.exception.code, 2, short)
+            self.assertIn('unrecognized arguments: ' + short, err.getvalue())
+
+
 class DefaultSetTest(unittest.TestCase):
     """The default set of docs/runner.md: `e2e.py list` without the ts_* scenarios, the ones the stored reference
     next-transitional-c70ae740 holds. A scenario added to the list fails this until someone decides it joins the
@@ -1297,7 +1311,10 @@ class NativeBindingE2eTest(unittest.TestCase):
             def poll(self):
                 return None
 
+        order = []
+
         def fake_ts_start(inst, out, env, client_args, scenario, stderr=None, front=None):
+            order.append('client')
             captured['inst'] = inst
             captured['out'] = out
             captured['env'] = dict(env)
@@ -1344,10 +1361,12 @@ class NativeBindingE2eTest(unittest.TestCase):
                                side_effect=clientrun.Inst.use_native) as spy_native, \
              mock.patch.object(clientrun.Inst, 'use_audio_log') as spy_audio, \
              mock.patch.object(clientrun.detswitches, 'apply', return_value='det: stub') as spy_det, \
+             mock.patch('rampguard.ensure', side_effect=lambda say: order.append('guard')), \
              mock.patch.object(e2e.framesched, 'Schedule', side_effect=spy_sched), \
              mock.patch('importlib.util.spec_from_file_location', return_value=FakeSpec()), \
              mock.patch('importlib.util.module_from_spec', return_value=fake_ts_mod):
             sess = e2e.Session(args, scs)
+            self.assertEqual(['guard', 'client'], order)    # and never a real guard from a unit test
             try:
                 captured['binding'] = sess.binding
                 captured['proxy'] = sess.proxy
