@@ -237,27 +237,37 @@ class ErrorRule(unittest.TestCase):
         self.assertEqual(0, code, text)
         self.assertEqual(['sem_a_00007.json'], os.listdir(out))
 
-    def test_a_malformed_log_leaves_an_error_in_place_of_an_older_log(self):
+    def test_a_malformed_log_leaves_an_error(self):
         self.write('in/dev_a_00007.json', json.dumps(device_log()))
         p = self.write('in/dev_b_00009.json', json.dumps(device_log()))
-        inp, out = os.path.join(self.dir, 'in'), self.out_dir()
-        self.assertEqual(0, self.run_cmd('derive', inp, '--out', out)[0])
-        good = self.out_dir()
-        shutil.copytree(out, good)
+        inp, good = os.path.join(self.dir, 'in'), self.out_dir()
+        self.assertEqual(0, self.run_cmd('derive', inp, '--out', good)[0])
         skin = device_log()
         skin['draws'][0]['skin'] = 1
         for text, why in (('{', 'not a readable'), (json.dumps(skin), 'skin mark')):
             with open(p, 'w', encoding='utf-8') as f:
                 f.write(text)
+            out = self.out_dir()
             code, got = self.run_cmd('derive', inp, '--out', out)
             self.assertEqual(2, code, got)
             self.assertEqual(['sem_a_00007.json', 'sem_b_00009.error'], sorted(os.listdir(out)))
             self.not_comparable(out, out, why)          # malformed in both runs
             self.not_comparable(good, out, why)
-        with open(p, 'w', encoding='utf-8') as f:       # whole again: the .error goes
-            f.write(json.dumps(device_log()))
-        self.assertEqual(0, self.run_cmd('derive', inp, '--out', out)[0])
-        self.assertEqual(['sem_a_00007.json', 'sem_b_00009.json'], sorted(os.listdir(out)))
+
+    def test_an_output_folder_with_logs_is_refused(self):
+        # an older run's log would stand in for a frame the new run does not have
+        self.write('in/dev_a_00007.json', json.dumps(device_log()))
+        self.write('empty/x.txt', '')
+        for old in ('sem_b_00009.json', 'sub/sem_b_00009.error'):
+            out = self.out_dir()
+            os.makedirs(os.path.dirname(os.path.join(out, old)))
+            with open(os.path.join(out, old), 'w') as f:
+                f.write('x')
+            for run in ('in', 'empty'):
+                code, text = self.run_cmd('derive', os.path.join(self.dir, run), '--out', out)
+                self.assertEqual(2, code, text)
+                self.assertIn('already holds sem_ logs', text)
+            self.assertFalse(os.path.exists(os.path.join(out, 'sem_a_00007.json')))
 
     def test_a_shot_and_a_dev_log_of_one_name(self):
         self.write('in/dev_a_00007.json', json.dumps(device_log()))
@@ -280,7 +290,11 @@ class Record(unittest.TestCase):
         res = [{'name': 'a', 'passed': True}, {'name': 'b', 'passed': False, 'failure': 'x'}]
         self.assertEqual(1, len(e2e.fail_draw_proxy_silent(self.dir, res)))
         self.assertEqual([False, False], [r['passed'] for r in res])
-        self.assertTrue(res[1]['failure'].startswith('x; '))
+        self.assertTrue(res[1]['failure'].endswith('; x'))
+        res = [{'name': 'a', 'passed': False, 'expected_fail': 'n', 'failure': e2e.STANDIN_HIT + ' s'}]
+        self.assertEqual('XFAIL', e2e.verdict(res[0]))
+        e2e.fail_draw_proxy_silent(self.dir, res)
+        self.assertEqual('FAIL', e2e.verdict(res[0]))
         with open(os.path.join(self.dir, 'result-a.json'), encoding='utf-8') as f:
             self.assertIn('no d3d8log.log', json.load(f)['failure'])
         with open(os.path.join(self.dir, 'd3d8log.log'), 'w') as f:

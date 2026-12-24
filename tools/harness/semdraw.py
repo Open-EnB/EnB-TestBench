@@ -846,11 +846,16 @@ def derive_cmd(args):
     else:
         files, errors, top = [src], _error_files(src), os.path.dirname(src)
     out_top = os.path.abspath(args.out)
-    if not files and not errors and not shots:
-        print(f'NOT DERIVED: {src}: no shot_*.json or dev_*.json')
-        return 2
     if os.path.normcase(out_top + os.sep).startswith(os.path.normcase(top + os.sep)):
         print('NOT DERIVED: --out is inside the input: nothing is written beside a run or into the store')
+        return 2
+    # an earlier derive's logs would stand in for frames this run does not have
+    if any(glob.glob(os.path.join(glob.escape(out_top), '**', pat), recursive=True)
+           for pat in ('sem_*.json', 'sem_*.error')):
+        print(f'NOT DERIVED: {out_top} already holds sem_ logs: derive into an empty folder')
+        return 2
+    if not files and not errors and not shots:
+        print(f'NOT DERIVED: {src}: no shot_*.json or dev_*.json')
         return 2
 
     def sem_path(p):
@@ -860,11 +865,7 @@ def derive_cmd(args):
         return os.path.join(out_top, os.path.dirname(rel), f'sem_{stem}')
 
     def put(dst, ext, text):
-        """dst.json or dst.error, never both: what an earlier derive left under the name goes."""
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        other = dst + ('.error' if ext == '.json' else '.json')
-        if os.path.exists(other):
-            os.remove(other)
         with open(dst + ext, 'w', encoding='utf-8', newline='\n') as fh:
             fh.write(text)
 

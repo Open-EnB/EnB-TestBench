@@ -1843,6 +1843,8 @@ whole). `semdraw.py derive` takes `dev_*.json` as it takes `shot_*.json`; an `.e
 as `sem_NAME_FFFFF.error`, and `semdraw.py compare` of a folder or file with one is NOT COMPARABLE. So is a log that
 `derive` refuses, and, in the folder of a run with this proxy (`d3d8log.log`, a `dev_*` file or the result's
 `draw_proxy`), every shot that has no log: a call the client never made is found by its shot (contract C-DRW-4).
+`derive` refuses an output folder that already holds `sem_*` logs. Known limit: a CreateDevice or Reset inside a frame
+being logged can leave a partial log that looks whole.
 `sets` holds the whole frame's VIEW / PROJECTION sets, those before the call included.
 
 `e2e.py run --binding native --draw-proxy` copies the DLL into the instance as `d3d8.dll`, sets `D3D8LOG_DIR` to the

@@ -3673,8 +3673,8 @@ def fail_draw_proxy_silent(out, results):
         return []
     why = '--draw-proxy: no d3d8log.log: the log-only proxy was not loaded or could not write'
     for res in results:
-        res['passed'] = False
-        res['failure'] = why if not res.get('failure') else f'{res["failure"]}; {why}'
+        res['passed'] = False       # the reason first: verdict() reads an expected-fail's stand-in at the start
+        res['failure'] = why if not res.get('failure') else f'{why}; {res["failure"]}'
         with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
             json.dump(res, f, indent=1)
     return [f'{why}: {len(results)} result(s) of this session fail']
