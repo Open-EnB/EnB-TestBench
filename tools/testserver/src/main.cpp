@@ -390,8 +390,14 @@ public:
             if (use_replay()) {
                 replay_.on_peer_closed(peer);
             }
+            if (timed_peer_ == peer.key()) {
+                timed_stop();
+            }
         };
     }
+
+    // Whether a LOGIN is answered from the world file: only then are its timed lines sent
+    [[nodiscard]] bool serves_world() const { return !world_.empty() && !use_replay() && scenario_.conversation.empty(); }
 
     bool load_replay(std::string &error) { return !use_replay() || replay_.load_catalog(error); }
 
@@ -1678,10 +1684,8 @@ private:
             return;
         }
         auto *peer = sector_.find_peer(*timed_peer_);
-        if (!peer) {
-            log_.event("sector", "the timed lines stop: the connection is gone, " +
-                                     std::to_string(timed_.size() - timed_next_) + " not sent");
-            timed_peer_.reset();
+        if (!peer || peer->silent || !peer->conn || peer->conn->state() != enb::CordState::open) {
+            timed_stop();
             return;
         }
         const std::uint64_t since_login = clock_.now_ms() - world_login_at_;
@@ -1689,6 +1693,14 @@ private:
             const auto &m = timed_[timed_next_];
             sector_.send_frame(*peer, m.opcode, m.payload, m.name + " (timed, due at " + std::to_string(m.at_ms) + " ms)");
         }
+    }
+
+    void timed_stop() {
+        if (timed_next_ < timed_.size()) {
+            log_.event("sector", "the timed lines stop: the connection is gone, " +
+                                     std::to_string(timed_.size() - timed_next_) + " not sent");
+        }
+        timed_peer_.reset();
     }
 
     // ---- the control port: the test's clock ----
@@ -1943,6 +1955,11 @@ int run(int argc, char **argv) {
                 m.payload.push_back(static_cast<std::uint8_t>(std::stoi(data.substr(i, 2), nullptr, 16)));
             }
             (timed ? server.timed_ : server.world_).push_back(std::move(m));
+        }
+        if (!server.timed_.empty() && !server.serves_world()) {
+            std::fprintf(stderr, "%s: timed lines, but no recorded entry before them, or a scenario that does not serve the world file\n",
+                         o.world.c_str());
+            return 1;
         }
     }
     bool bound = false;

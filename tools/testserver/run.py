@@ -696,18 +696,33 @@ def timed_scenario(lines, name):
 
 
 def timed_selftest():
-    """A world file's timed lines: none with the entry, each once, in order and at its time after LOGIN; bad ones refused."""
-    due = (0, 300, 300, 1250)
+    """A world file's timed lines: each once, in order and at its time after each LOGIN, none once the connection is
+    gone (the last line is due long after it); bad ones refused."""
+    due = (0, 300, 300, 1250, 60000)
     path, _ = timed_scenario([f'@{ms} s>c 0x0007 REMOVE {n:02x}000040' for n, ms in enumerate(due, 1)], 'timed')
-    rc, out = selftest_once(path, timed=len(due))
+    rc, out = selftest_once(path, timed=len(due) - 1)
     if rc:
         return rc
     with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
         log = f.read()
-    login = re.search(r'(?m)^t=(\d+) #\d+ sector#\d+ <- LOGIN ', log)
-    at = [(int(d), int(t) - int(login[1])) for t, d in re.findall(r'(?m)^t=(\d+) .* REMOVE \(timed, due at (\d+) ms\)', log)]
-    ok = [d for d, _ in at] == list(due) and all(0 <= t - d <= 20 for d, t in at)
+    at, login = [], 0
+    for t, d in re.findall(r'(?m)^t=(\d+) #\d+ sector#\d+ (?:<- LOGIN |-> .* REMOVE \(timed, due at (\d+) ms\))', log):
+        if d:
+            at.append((int(d), int(t) - login))
+        else:
+            login = int(t)
+    ok = [d for d, _ in at] == 2 * list(due[:-1]) and all(0 <= t - d <= 20 for d, t in at)
     print(('ok   ' if ok else 'FAIL: ') + f'timed lines: due and sent, ms after LOGIN: {at}')
+    if not ok:
+        return 1
+    ok = log.count('the timed lines stop: the connection is gone, 1 not sent') == 1 and 'NOT SENT' not in log
+    print(('ok   ' if ok else 'FAIL: ') + 'timed lines: one stop line when the client is gone, nothing sent after it')
+    if not ok:
+        return 1
+    path, world = timed_scenario(['@5 s>c 0x0007 REMOVE 00'], 'timed_home')
+    r = subprocess.run([EXE, '--scenario', scenario_path('late_none'), '--key', KEY, '--world', world], capture_output=True, text=True, timeout=10)
+    ok = r.returncode != 0 and 'does not serve the world file' in r.stderr
+    print(('ok   ' if ok else 'FAIL: ') + 'timed lines in a scenario with a home world: the server refuses to start')
     if not ok:
         return 1
     good = '@5 s>c 0x0007 REMOVE 00'

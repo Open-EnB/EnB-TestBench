@@ -379,7 +379,7 @@ int run(int argc, char **argv) {
     std::string drop;     // --drop master|sector|sector_refuse|sector_silent: AUTH-02, the drop scenarios
     std::string conv_adv; // --conv-adv on|off: the live conversation fixture (scenarios/conv_adv.conv), its ADVs checked
     long late = 0;        // --late MS
-    long timed = 0;       // --timed N: the world has N timed lines
+    long timed = 0;       // --timed N: the world has N timed lines soon after LOGIN and one much later
     long adv_expect = -1; // --adv-expect N: the TimeStamp session 2 of the synthetic recording's ADVANCED_POSITIONAL_UPDATE must carry
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -721,22 +721,28 @@ int run(int argc, char **argv) {
             ok("sector: the recorded entry to START, " + std::to_string(sector.packets.size()) + " packets");
         }
         if (timed) { // the world's timed lines, REMOVE messages here; run.py checks their times in the server's log
-            if (sector.has(enb::PacketOpcode::remove)) {
-                fail("a timed line came with the entry");
-            }
-            run_until([&] { sector.step(); },
-                      [&] { return sector.count(enb::PacketOpcode::remove) >= static_cast<std::size_t>(timed); }, "the timed lines");
-            idle([&] { sector.step(); }, 50);
-            std::string order;
-            for (const auto &[op, p] : sector.packets) {
-                if (op == static_cast<std::uint16_t>(enb::PacketOpcode::remove) && !p.empty()) {
-                    order += std::to_string(p[0]);
+            const auto lines = std::string("123456789").substr(0, static_cast<std::size_t>(timed));
+            std::string want;
+            for (int round = 0; round < 2; ++round) { // a second LOGIN starts them again
+                if (round) {
+                    login.time_sent = static_cast<std::uint32_t>(g_clock.now_ms());
+                    sector.send(login);
+                }
+                want += lines;
+                run_until([&] { sector.step(); },
+                          [&] { return sector.count(enb::PacketOpcode::remove) >= want.size(); }, "the timed lines");
+                idle([&] { sector.step(); }, 50);
+                std::string order;
+                for (const auto &[op, p] : sector.packets) {
+                    if (op == static_cast<std::uint16_t>(enb::PacketOpcode::remove) && !p.empty()) {
+                        order += std::to_string(p[0]);
+                    }
+                }
+                if (order != want) {
+                    fail("the timed lines came as " + order + ", not " + want);
                 }
             }
-            if (order != std::string("123456789").substr(0, static_cast<std::size_t>(timed))) {
-                fail("the timed lines came as " + order);
-            }
-            ok("sector: " + std::to_string(timed) + " timed lines after START, each once and in order");
+            ok("sector: " + std::to_string(timed) + " timed lines after each of two LOGINs, once and in order");
         }
         if (late && conv_adv.empty()) {
             const auto clocks = sector.count(enb::PacketOpcode::set_client_time);

@@ -441,8 +441,11 @@ game id), so the slot's `Id` must be the recording's (Karen's 208841).
 **Timed lines** (for load scenes: EnB-Next's `tools/crowd/crowd_scene.py` writes them). After the recorded lines a world
 file may have `@MS s>c 0xOP NAME HEX`, in ascending order: the server sends each once, MS milliseconds after the LOGIN on
 its own clock, not with the entry; a new LOGIN starts them again, a lost connection ends them (`the timed lines stop`).
-Under `--pace wall` a line goes out up to about 10 ms late. The log marks them `(timed, due at MS ms)`. An `@` line that
-is not a number, not `s>c` or out of order: no start. A file without them works as before. `run.py selftest` checks it.
+The log marks them `(timed, due at MS ms)`, with the time they are queued: under `--pace wall` up to about 10 ms late. CORD
+sends at most 64 KiB of new data a second and what the client's window allows, so a denser scene arrives later than the log
+says, and with 4 MiB waiting a line is lost: look for `NOT SENT` after a load run. No start with an `@` line that is not a
+number, not `s>c` or out of order, or in a scenario that does not serve the world file (home world, recordings,
+conversation). A file without them works as before. `run.py selftest` checks it.
 
 ## 6. Runs (2026-12-15/16, this machine, e2e.py --testserver, the client lock)
 
