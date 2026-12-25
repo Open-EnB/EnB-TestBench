@@ -330,7 +330,7 @@ def cmd_build(_a):
 
 
 def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_expect=None, auth=None, drop=None, cpp_drop=None,
-                  renewal=False, fault=None, master=None, late=None, cpp_late=None, cpp_conv=None):
+                  renewal=False, fault=None, master=None, late=None, cpp_late=None, cpp_conv=None, timed=0):
     """One self-test against a fresh server: the C++ one (testserver_selftest) in lock-step with the server under
     --pace manual, or with python the Python one (selftest.py: the account login and the global server only, the
     server under --pace wall); (exit code, run folder)."""
@@ -355,7 +355,8 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
             argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else []) \
                 + (['--adv-expect', str(adv_expect)] if adv_expect is not None else []) \
                 + (['--drop', cpp_drop] if cpp_drop else []) \
-                + (['--late', str(cpp_late)] if cpp_late else []) + (['--conv-adv', cpp_conv] if cpp_conv else [])
+                + (['--late', str(cpp_late)] if cpp_late else []) + (['--conv-adv', cpp_conv] if cpp_conv else []) \
+                + (['--timed', str(timed)] if timed else [])
             r = subprocess.run(argv, timeout=120)
         if r.returncode == 0:
             server.wait(10)         # the self-test's 'quit'; a failed one leaves the server to the kill below
@@ -678,6 +679,51 @@ def bad_late_options_check():
     return rc
 
 
+def timed_scenario(lines, name):
+    """jupiter_karen with a made-up world in place of the recorded one: an empty entry (LOGIN, START), then lines."""
+    d = os.path.join(REPO, '.work', 'testserver', 'opts')
+    os.makedirs(d, exist_ok=True)
+    world, path = os.path.join(d, name + '.world'), os.path.join(d, name + '.ini')
+    with open(world, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('c>s 0x0002 LOGIN 00\ns>c 0x0005 START 01000000\n' + ''.join(l + '\n' for l in lines))
+    with open(scenario_path('jupiter_karen'), encoding='utf-8') as f:
+        text, n = re.subn(r'(?ms)^\[World\]\n.*?(?=^\[)', lambda _: f'[World]\nFile={world}\n\n', f.read())
+    if n != 1:
+        raise SystemExit('jupiter_karen.ini: no [World] section to replace')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    return path, world
+
+
+def timed_selftest():
+    """A world file's timed lines: none with the entry, each once, in order and at its time after LOGIN; bad ones refused."""
+    due = (0, 300, 300, 1250)
+    path, _ = timed_scenario([f'@{ms} s>c 0x0007 REMOVE {n:02x}000040' for n, ms in enumerate(due, 1)], 'timed')
+    rc, out = selftest_once(path, timed=len(due))
+    if rc:
+        return rc
+    with open(os.path.join(out, 'testserver.log'), encoding='utf-8') as f:
+        log = f.read()
+    login = re.search(r'(?m)^t=(\d+) #\d+ sector#\d+ <- LOGIN ', log)
+    at = [(int(d), int(t) - int(login[1])) for t, d in re.findall(r'(?m)^t=(\d+) .* REMOVE \(timed, due at (\d+) ms\)', log)]
+    ok = [d for d, _ in at] == list(due) and all(0 <= t - d <= 20 for d, t in at)
+    print(('ok   ' if ok else 'FAIL: ') + f'timed lines: due and sent, ms after LOGIN: {at}')
+    if not ok:
+        return 1
+    good = '@5 s>c 0x0007 REMOVE 00'
+    for n, bad in enumerate((['@ s>c 0x0007 REMOVE 00'], ['@-5 s>c 0x0007 REMOVE 00'], ['@5ms s>c 0x0007 REMOVE 00'],
+                             ['@5 c>s 0x0007 REMOVE 00'], ['@6 s>c 0x0007 REMOVE 00', good])):
+        path, world = timed_scenario(bad, f'timed_bad{n}')
+        try:        # a server that starts runs on: killed at the timeout, and that is this case's failure
+            r = subprocess.run([EXE, '--scenario', path, '--key', KEY, '--world', world], capture_output=True, text=True, timeout=10)
+            ok = r.returncode != 0 and f':{len(bad) + 2}: a timed line is' in r.stderr
+        except subprocess.TimeoutExpired:
+            ok = False
+        print(('ok   ' if ok else 'FAIL: ') + f'{" / ".join(bad)}: the server refuses to start')
+        rc |= 0 if ok else 1
+    return rc
+
+
 def late_python_selftest():
     four = {p: LATE_MS for p in ('Auth', 'Avatars', 'Ticket', 'Master')}
     rc = 0
@@ -741,7 +787,7 @@ def cmd_selftest(a):
         has_ack = any(d[3] == 1 for d in lines)
         print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
         rc = 0 if has_login and has_ack else 1
-    return rc or drop_selftest() or late_selftest()
+    return rc or drop_selftest() or late_selftest() or timed_selftest()
 
 
 def baseline_check(baseline_exe):

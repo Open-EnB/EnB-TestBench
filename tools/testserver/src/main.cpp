@@ -46,6 +46,7 @@
 #include <ws2tcpip.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -83,6 +84,7 @@ struct Options {
 // One recorded message of a world file (world_from_trace.py): direction, opcode, name, payload
 struct WorldMessage {
     bool to_client = false;
+    std::uint64_t at_ms = 0; // a timed line ("@MS s>c ..."): ms after LOGIN
     std::uint16_t opcode = 0;
     std::string name;
     std::vector<std::uint8_t> payload;
@@ -581,6 +583,7 @@ public:
         timeval tv{0, wait_ms * 1000};
         const int ready = select(0, &reads, &writes, nullptr, &tv);
         if (game) {
+            timed_tick();
             if (use_replay()) {
                 replay_.tick();
             }
@@ -1636,6 +1639,8 @@ private:
     // answered in the recording and are not waited for.
     void replay_entry(CordPeer &peer, std::span<const std::uint8_t> client_sent) {
         world_login_at_ = clock_.now_ms();
+        timed_peer_ = peer.key(); // the timed lines start again with each LOGIN, to who sent it
+        timed_next_ = 0;
         std::size_t i = 0;
         while (i < world_.size() && !(!world_[i].to_client && world_[i].opcode == 2)) {
             ++i;
@@ -1664,6 +1669,26 @@ private:
             }
         }
         log_.event(peer.name_, "the recorded entry sent: " + std::to_string(sent) + " messages");
+    }
+
+    // The world file's timed lines ("@MS s>c 0xOP NAME HEX"), each once MS ms have passed since the last LOGIN; what is
+    // still due when that connection is gone is not sent.
+    void timed_tick() {
+        if (!timed_peer_ || timed_next_ >= timed_.size() || clock_.now_ms() - world_login_at_ < timed_[timed_next_].at_ms) {
+            return;
+        }
+        auto *peer = sector_.find_peer(*timed_peer_);
+        if (!peer) {
+            log_.event("sector", "the timed lines stop: the connection is gone, " +
+                                     std::to_string(timed_.size() - timed_next_) + " not sent");
+            timed_peer_.reset();
+            return;
+        }
+        const std::uint64_t since_login = clock_.now_ms() - world_login_at_;
+        for (; timed_next_ < timed_.size() && timed_[timed_next_].at_ms <= since_login; ++timed_next_) {
+            const auto &m = timed_[timed_next_];
+            sector_.send_frame(*peer, m.opcode, m.payload, m.name + " (timed, due at " + std::to_string(m.at_ms) + " ms)");
+        }
     }
 
     // ---- the control port: the test's clock ----
@@ -1764,9 +1789,12 @@ private:
 
     std::uint32_t world_server_time_ = 0;
     std::uint64_t world_login_at_ = 0;
+    std::optional<std::uint64_t> timed_peer_; // whose LOGIN the timed lines count from; none before the first
+    std::size_t timed_next_ = 0;
 
 public:
     std::vector<WorldMessage> world_;
+    std::vector<WorldMessage> timed_; // the timed lines, in ascending order
 
 private:
     int auth_count_ = 0;
@@ -1884,21 +1912,37 @@ int run(int argc, char **argv) {
             return 1;
         }
         std::string line;
+        std::size_t line_number = 0;
         while (std::getline(world, line)) {
+            ++line_number;
             if (line.empty() || line[0] == '#') {
                 continue;
             }
             std::istringstream fields(line);
             std::string dir, op, name, data;
-            fields >> dir >> op >> name >> data;
+            fields >> dir;
             WorldMessage m;
+            const bool timed = dir[0] == '@';
+            if (timed) {
+                const char *const end = dir.data() + dir.size();
+                const auto at = std::from_chars(dir.data() + 1, end, m.at_ms);
+                const bool number = dir.size() > 1 && at.ec == std::errc() && at.ptr == end;
+                dir.clear();
+                fields >> dir;
+                if (!number || dir != "s>c" || (!server.timed_.empty() && m.at_ms < server.timed_.back().at_ms)) {
+                    std::fprintf(stderr, "%s:%zu: a timed line is \"@MS s>c OPCODE NAME HEX\", the lines in ascending order\n",
+                                 o.world.c_str(), line_number);
+                    return 1;
+                }
+            }
+            fields >> op >> name >> data;
             m.to_client = dir == "s>c";
             m.opcode = static_cast<std::uint16_t>(std::stoul(op, nullptr, 16));
             m.name = name;
             for (std::size_t i = 0; i + 1 < data.size(); i += 2) {
                 m.payload.push_back(static_cast<std::uint8_t>(std::stoi(data.substr(i, 2), nullptr, 16)));
             }
-            server.world_.push_back(std::move(m));
+            (timed ? server.timed_ : server.world_).push_back(std::move(m));
         }
     }
     bool bound = false;
@@ -1930,7 +1974,8 @@ int run(int argc, char **argv) {
                             std::to_string(o.sector_port) + " (data " + std::to_string(o.sector_data_port) + "), control " + std::to_string(o.control_port) +
                             (server.panel_port() ? ", panel 127.0.0.1:" + std::to_string(server.panel_port()) : std::string()) +
                             ", pace " + o.pace +
-                            (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages") +
+                            (o.world.empty() ? std::string() : ", world of " + std::to_string(server.world_.size()) + " recorded messages" +
+                                                                (server.timed_.empty() ? "" : " and " + std::to_string(server.timed_.size()) + " timed ones")) +
                             (server.conversation_sessions() ? ", a recorded conversation of " +
                                                                   std::to_string(server.conversation_sessions()) + " sector session(s)" +
                                                                   (server.conversation_global() ? " and the login connections" : "")
