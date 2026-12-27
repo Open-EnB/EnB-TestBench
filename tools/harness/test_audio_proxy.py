@@ -65,6 +65,30 @@ class MilesGuardFailsTheSession(unittest.TestCase):
         self.assertIn('REAL TIME LEAKED: miles_realtime 1', detrun.health_line('ours-1', health))
 
 
+class AbsentObserverFailsTheSession(unittest.TestCase):
+    """--audio-observer: without the passive proxy's own log a silent real-time guard proves nothing."""
+
+    def run_on(self, first_line):
+        with tempfile.TemporaryDirectory() as out:
+            if first_line is not None:
+                with open(os.path.join(out, 'audio-observer.jsonl'), 'w', encoding='utf-8') as f:
+                    f.write(first_line)
+            res = {'name': 'a', 'passed': False, 'failure': f'{e2e.STANDIN_HIT} a:3: stub', 'expected_fail': 'a stand-in'}
+            lines = e2e.fail_audio_observer_silent(out, [res])
+            if lines:
+                with open(os.path.join(out, 'result-a.json'), encoding='utf-8') as f:
+                    self.assertFalse(json.load(f)['passed'])
+            return len(lines), e2e.verdict(res)
+
+    def test_a_passive_header_changes_nothing(self):
+        self.assertEqual(self.run_on('{"i":0,"ev":"log","version":1,"passive":1}\n'), (0, 'XFAIL'))
+
+    def test_no_log_an_empty_one_or_another_proxy_fails(self):
+        for first in (None, '', 'not json\n', '[]\n', '{"i":0,"ev":"log","version":1}\n'):
+            with self.subTest(first=first):
+                self.assertEqual(self.run_on(first), (1, 'FAIL'))
+
+
 class MilesGuardIsNeverExpected(unittest.TestCase):
     """An expected-fail scenario that hit its stand-in AND made a real-time Miles call is FAIL, and so is the batch."""
 

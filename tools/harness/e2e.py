@@ -2847,6 +2847,10 @@ class Session:
         for line in fail_miles_realtime(self.out, self.results):     # the client is dead: its guard file is final
             self.note(line)
             print(line, flush=True)
+        if getattr(self, 'audio_observer', None):
+            for line in fail_audio_observer_silent(self.out, self.results):
+                self.note(line)
+                print(line, flush=True)
         if getattr(self, 'draw_proxy', None):
             for line in fail_draw_proxy_silent(self.out, self.results):
                 self.note(line)
@@ -3728,7 +3732,7 @@ def verdict(res):
     """PASS / FAIL / XFAIL (expected-fail, and it failed only on a `stand-in` step: every other step held) / XPASS
     (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not.
     A recorded real-time Miles call (fail_miles_realtime) is FAIL whatever else the result says."""
-    if res.get('miles_realtime'):
+    if res.get('miles_realtime') or res.get('audio_observer_silent'):
         return 'FAIL'
     if res['passed']:
         return 'XPASS' if res['expected_fail'] else 'PASS'
@@ -3772,6 +3776,29 @@ def fail_miles_realtime(out, results):
         with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
             json.dump(res, f, indent=1)
     return [f'MILES: {why}: {len(results)} result(s) of this session fail']
+
+
+def fail_audio_observer_silent(out, results):
+    """An --audio-observer session without the passive proxy's own log (audio-observer.jsonl, its first line with
+    "passive": 1): the client did not load the proxy, or it could not write, and then a missing guard file
+    (MILES_GUARD_LOG) says nothing about real-time calls. Every result fails, on disk too. -> the lines to report."""
+    if not results:
+        return []
+    try:
+        with open(os.path.join(out, audiolog.OBSERVER_NAME), encoding='utf-8', errors='replace') as f:
+            head = json.loads(f.readline())
+    except (OSError, ValueError):
+        head = None
+    if isinstance(head, dict) and head.get('ev') == 'log' and head.get('passive') == 1:
+        return []
+    why = f'--audio-observer: no passive log ({audiolog.OBSERVER_NAME}): the proxy was not loaded or could not write'
+    for res in results:
+        res['passed'] = False
+        res['audio_observer_silent'] = True         # verdict(): never an expected fail
+        res['failure'] = why if not res.get('failure') else f'{why}; {res["failure"]}'
+        with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+    return [f'{why}: {len(results)} result(s) of this session fail']
 
 
 def fail_draw_proxy_silent(out, results):
