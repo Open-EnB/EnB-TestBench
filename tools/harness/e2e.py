@@ -1538,7 +1538,7 @@ class Session:
             if self.binding == 'native':
                 raise SystemExit('e2e: --movie is the shim\'s binkw32.dll proxy: no native movie layer yet')
             self.inst.use_movie_log(env, os.path.join(self.out, 'movie.jsonl'))
-        miles_env(env, self.out, self.audio_proxy and not self.audio_observer)     # a passive proxy writes neither file
+        miles_env(env, self.out, self.audio_proxy, passive=self.audio_observer)
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -3743,12 +3743,13 @@ MILES_GUARD_LOG = 'miles_realtime.log'      # mss32log.c's real-time guard (MSS3
 MILES_BACKGROUND_LOG = 'miles_background.txt'    # mss32log.c's AIL_background counts (MSS32BACKGROUND_FILE)
 
 
-def miles_env(env, out, proxy):
+def miles_env(env, out, proxy, passive=False):
     """The mss32log proxy's files in a session's folder, when the proxy is loaded: the real-time guard's (written only
-    when the client calls a watched export) and AIL_background's counts."""
+    when the client calls a watched export) and AIL_background's counts, which a passive proxy (--audio-observer) does
+    not take."""
     for name, file in (('MSS32GUARD_FILE', MILES_GUARD_LOG), ('MSS32BACKGROUND_FILE', MILES_BACKGROUND_LOG)):
         env.pop(name, None)
-        if proxy:
+        if proxy and not (passive and name == 'MSS32BACKGROUND_FILE'):
             env[name] = os.path.join(out, file)
 
 

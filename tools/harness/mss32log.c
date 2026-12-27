@@ -20,8 +20,8 @@
 **   MSS32LOG_PASSIVE  1: passive mode (an experiment, off unless set): the proxy only watches. Every call is forwarded
 **                  with its own arguments and the real DLL's answer and out-parameters come back as they are: no virtual-clock
 **                  answers (D3D8SHOT_CLOCK is ignored), no frame ("f" is never written, the header's "frames" is 0: nothing is
-**                  looked up in d3d8.dll), no report to the d3d8 proxy, no real-time guard file, no AIL_background count and
-**                  none of the early window and dialog hooks. The log goes to the file MSS32OBSERVER_FILE names, never to
+**                  looked up in d3d8.dll), no report to the d3d8 proxy, no AIL_background count and none of the early window
+**                  and dialog hooks. The real-time guard (below) works as ever: it only writes down the call. The log goes to the file MSS32OBSERVER_FILE names, never to
 **                  MSS32LOG_FILE (which a native client uses for its own audio log), and its header carries "passive":1.
 **                  The last error the real call left is the one the client reads. README.md "Audio log", "Passive mode".
 **   MSS32OBSERVER_FILE  the passive log (JSON lines, the same events and format); unset: nothing is logged. Read only in
@@ -1190,8 +1190,6 @@ static void __stdcall Miles_Realtime(int id, void *caller)
     DWORD err = GetLastError(), n, w;
     char path[MAX_PATH], line[128];
     HANDLE f;
-    if (Passive)
-        return;                     /* a watcher writes nothing but its one log */
     if (From_Exe(caller) && !InterlockedExchange(&seen[id], 1)) {
         n = GetEnvironmentVariableA("MSS32GUARD_FILE", path, sizeof(path));
         if (n > 0 && n < sizeof(path)) {
