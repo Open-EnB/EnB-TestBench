@@ -77,7 +77,7 @@ Of 2026-12-26, against the text of test-plan section 9. Working runs on TestBenc
 | The gate asks | Result |
 |---|---|
 | Static check (`milesimports.py`) | PASS for retail, and for EnB-Next's last builds with Miles: `m3c-ceac8038f` and `m3-main-02324d538` (checked again 2026-12-26) |
-| Run-time guard | retail and `next-transitional-6de744a8`, two runs each of the default set, 26/26, no call reported (2026-12-23). **Open:** the same guard on EnB-Next's last Miles build itself |
+| Run-time guard | retail and `next-transitional-6de744a8`, two runs each of the default set, 26/26, no call reported (2026-12-23). **Open:** the same guard on EnB-Next's last Miles build itself. That build runs natively, and beside a native client the proxy only watches and writes no guard file. The static check leaves such a call no usual way in: no import, no delay-load entry, no name as a string |
 | `AIL_background` measured | busy in 1 to 4 of 228 calls a run; no stored reference changes when it answers 0 (section 1) |
 | Native audio log, Miles still playing, against the stored reference | `m3c-ceac8038f`: 26/26 in each of three runs, audio declared |
 | The same against the wide recordings (P3b, f81e616d) | 41 scenarios: 34 the same in every layer, 7 with a difference. In six of them it is not in the sound: the older proxy's `ship.vel` (4) and the test server's replies for two job scenes (2), both proven. In `ui_chardecal_secret` the recording has 3 more audio lines at frame 1686, after its last frame |
