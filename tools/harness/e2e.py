@@ -1538,7 +1538,7 @@ class Session:
             if self.binding == 'native':
                 raise SystemExit('e2e: --movie is the shim\'s binkw32.dll proxy: no native movie layer yet')
             self.inst.use_movie_log(env, os.path.join(self.out, 'movie.jsonl'))
-        miles_env(env, self.out, self.audio_proxy and not self.audio_observer)     # a passive proxy writes neither file
+        miles_env(env, self.out, self.audio_proxy, passive=self.audio_observer)
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
@@ -2847,6 +2847,10 @@ class Session:
         for line in fail_miles_realtime(self.out, self.results):     # the client is dead: its guard file is final
             self.note(line)
             print(line, flush=True)
+        if getattr(self, 'audio_observer', None):
+            for line in fail_audio_observer_silent(self.out, self.results):
+                self.note(line)
+                print(line, flush=True)
         if getattr(self, 'draw_proxy', None):
             for line in fail_draw_proxy_silent(self.out, self.results):
                 self.note(line)
@@ -3727,8 +3731,9 @@ def crash_end(expect_crash, crashed, fail):
 def verdict(res):
     """PASS / FAIL / XFAIL (expected-fail, and it failed only on a `stand-in` step: every other step held) / XPASS
     (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not.
-    A recorded real-time Miles call (fail_miles_realtime) is FAIL whatever else the result says."""
-    if res.get('miles_realtime'):
+    A recorded real-time Miles call (fail_miles_realtime) or an absent observer (fail_audio_observer_silent) is FAIL
+    whatever else the result says."""
+    if res.get('miles_realtime') or res.get('audio_observer_silent'):
         return 'FAIL'
     if res['passed']:
         return 'XPASS' if res['expected_fail'] else 'PASS'
@@ -3743,12 +3748,13 @@ MILES_GUARD_LOG = 'miles_realtime.log'      # mss32log.c's real-time guard (MSS3
 MILES_BACKGROUND_LOG = 'miles_background.txt'    # mss32log.c's AIL_background counts (MSS32BACKGROUND_FILE)
 
 
-def miles_env(env, out, proxy):
+def miles_env(env, out, proxy, passive=False):
     """The mss32log proxy's files in a session's folder, when the proxy is loaded: the real-time guard's (written only
-    when the client calls a watched export) and AIL_background's counts."""
+    when the client calls a watched export) and AIL_background's counts, which a passive proxy (--audio-observer) does
+    not take."""
     for name, file in (('MSS32GUARD_FILE', MILES_GUARD_LOG), ('MSS32BACKGROUND_FILE', MILES_BACKGROUND_LOG)):
         env.pop(name, None)
-        if proxy:
+        if proxy and not (passive and name == 'MSS32BACKGROUND_FILE'):
             env[name] = os.path.join(out, file)
 
 
@@ -3771,6 +3777,29 @@ def fail_miles_realtime(out, results):
         with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
             json.dump(res, f, indent=1)
     return [f'MILES: {why}: {len(results)} result(s) of this session fail']
+
+
+def fail_audio_observer_silent(out, results):
+    """An --audio-observer session without the passive proxy's own log (audio-observer.jsonl, its first line with
+    "passive": 1): the client did not load the proxy, or it could not write, and then a missing guard file
+    (MILES_GUARD_LOG) says nothing about real-time calls. Every result fails, on disk too. -> the lines to report."""
+    if not results:
+        return []
+    try:
+        with open(os.path.join(out, audiolog.OBSERVER_NAME), encoding='utf-8', errors='replace') as f:
+            head = json.loads(f.readline())
+    except (OSError, ValueError):
+        head = None
+    if isinstance(head, dict) and head.get('ev') == 'log' and head.get('passive') == 1:
+        return []
+    why = f'--audio-observer: no passive log ({audiolog.OBSERVER_NAME}): the proxy was not loaded or could not write'
+    for res in results:
+        res['passed'] = False
+        res['audio_observer_silent'] = True         # verdict(): never an expected fail
+        res['failure'] = why if not res.get('failure') else f'{why}; {res["failure"]}'
+        with open(os.path.join(out, f'result-{res["name"]}.json'), 'w', encoding='utf-8') as f:
+            json.dump(res, f, indent=1)
+    return [f'{why}: {len(results)} result(s) of this session fail']
 
 
 def fail_draw_proxy_silent(out, results):

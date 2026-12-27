@@ -198,7 +198,8 @@ class Proxy(unittest.TestCase):
         # Miles' own answers, though the virtual clock is on: 5 loops left (not the 3 set), the position 1234 (not 0)
         self.assertEqual(seen, {'loop': '5', 'pos': '1234/2000', 'status': '3', 'err': '77', 'stoperr': '1234',
                                 'queries': '1', 'dialog': '-1', 'items': '0'})
-        self.assertIsNone(guard)                                # the real-time guard writes nothing
+        # the guard names the call that asks Miles for a status, and the client reads its own answer all the same
+        self.assertEqual([line.split()[0] for line in guard.splitlines()], ['AIL_sample_status'])
         self.assertIsNone(log)
 
     def test_passive_log_has_no_frame_and_is_marked(self):
@@ -691,10 +692,10 @@ class Wiring(unittest.TestCase):
                 clientrun.Inst.use_audio_log(fake, env, None)
                 self.assertEqual(env, {})
 
-    def test_a_passive_proxy_gets_no_guard_or_background_file(self):
+    def test_a_passive_proxy_gets_the_guard_but_no_background_file(self):
         env = {'MSS32GUARD_FILE': 'stale', 'MSS32BACKGROUND_FILE': 'stale'}
-        e2e.miles_env(env, 'out', False)            # what e2e passes for the observer: the proxy is not the guard's
-        self.assertEqual(env, {})
+        e2e.miles_env(env, 'out', 'mss32.dll', passive=True)                 # what e2e passes for the observer
+        self.assertEqual(env, {'MSS32GUARD_FILE': os.path.join('out', e2e.MILES_GUARD_LOG)})
 
     def test_the_record_and_its_label(self):
         with tempfile.TemporaryDirectory() as tmp:
