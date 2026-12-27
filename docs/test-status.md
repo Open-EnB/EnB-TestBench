@@ -73,7 +73,7 @@ contract's text beside each rule says what they show.
 Of 2026-12-26, against the text of test-plan section 9. Working runs on TestBench's machine, not stored. Both
 removals merged before these parts were met: Miles (EnB-Next #135) and Bink (EnB-Next #141).
 
-**(c) Sound: every run passed, acceptance pending.** The last open run, the run-time guard on EnB-Next's last Miles build,
+**(c) Sound: the guard run passed, acceptance pending.** The last open run, the run-time guard on EnB-Next's last Miles build,
 passed on 2026-12-26. Its guard ran in the passive proxy, which the contract calls "an experiment, never a gate result"
 (contract 1.9, the shim-only variables). (c) counts as met when the owner accepts the passive guard's verdict for it.
 

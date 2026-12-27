@@ -3731,7 +3731,8 @@ def crash_end(expect_crash, crashed, fail):
 def verdict(res):
     """PASS / FAIL / XFAIL (expected-fail, and it failed only on a `stand-in` step: every other step held) / XPASS
     (expected-fail but passed: the stand-in is gone, remove the note). Any other failure is FAIL, expected-fail or not.
-    A recorded real-time Miles call (fail_miles_realtime) is FAIL whatever else the result says."""
+    A recorded real-time Miles call (fail_miles_realtime) or an absent observer (fail_audio_observer_silent) is FAIL
+    whatever else the result says."""
     if res.get('miles_realtime') or res.get('audio_observer_silent'):
         return 'FAIL'
     if res['passed']:
