@@ -1,0 +1,42 @@
+name: the options window's pages (ui_option_main.cpp's buttons): Interface, Graphics, Sound and Fonts, each shown and cancelled (EnB-Next's pages: the graphics page moved, owner 2026-12-24)
+# A copy of option_pages.scn for EnB-Next's approved options pages (owner, 2026-12-23 and 2026-12-24; EnB-Next's
+# docs/migration/ledger.md, "One Sound page" and "Graphics pages change places"). Only the Graphics page's load event
+# (its page loads fc_option_font.ini) and the Cancel of the Graphics and Sound pages (OptionSettingsInterface) differ;
+# the steps, waits and checks are the same. Runs only when named: not in the default set.
+# From the main page (hud.options, 'opt01a') a page opens in its place: OptionSliderInterface (ui_option_slider.cpp,
+# mode 0) loads 'opt04a' with its kind's file; its Cancel returns to the main page (ChatPanel request 1). Fonts opens
+# the chat panel's font window (0x56C7E0, ui_option_font.cpp's fc_option_font.ini), whose Cancel only closes it.
+# Control (ui_option_control_keys.cpp) is _wip_option_control's.
+timeout: 400
+include _login
+click gadget hud.options
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget optmain.interface
+expect-event proxy '^load: .*fa_opt04a-interface\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+shot options_interface
+click gadget optslider.cancel
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget optmain.graphics
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+shot options_graphics
+click gadget @OptionSettingsInterface/OPT04A.CANCEL
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget optmain.sound
+expect-event proxy '^load: .*fa_opt04a-sound\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+shot options_sound
+click gadget @OptionSettingsInterface/OPT04A.CANCEL
+expect-event proxy '^load: .*fa_opt01a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget optmain.fonts
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+shot options_fonts
+click gadget optfont.cancel
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
