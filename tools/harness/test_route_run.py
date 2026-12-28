@@ -183,6 +183,15 @@ class PlaceTest(unittest.TestCase):
             self.assertEqual(place.map, os.path.join(build, 'enb_client_x64.map'))
 
 
+def small_program(path):
+    """A real program at PATH that lives for the seconds it is given: a copy of sleep. macOS kills a copy of a program of its own
+    at once, and writes a crash report, unless the copy is signed again. Not sys.executable: Apple's becomes another program."""
+    shutil.copy(shutil.which('sleep'), path)
+    if sys.platform == 'darwin':
+        subprocess.run(['codesign', '-f', '-s', '-', path], check=True, capture_output=True)
+    subprocess.run([path, '0'], check=True)
+
+
 @unittest.skipIf(os.name == 'nt', 'off Windows')
 class NativePlaceTest(unittest.TestCase):
     def test_the_libraries_beside_the_program(self):
@@ -226,15 +235,17 @@ class NativePlaceTest(unittest.TestCase):
 
     def test_the_system_is_asked_for_the_folder(self):
         with tempfile.TemporaryDirectory() as d:
-            process = subprocess.Popen([sys.executable, '-c', 'import os, sys; os.chdir(sys.argv[1]); print(1, flush=True); input()', d],
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            program, folder = os.path.join(d, 'sleep'), os.path.join(d, 'folder')
+            small_program(program)
+            os.mkdir(folder)
+            process = subprocess.Popen([program, '60'], cwd=folder)
             try:
-                process.stdout.readline()
-                programs, folder = route_run.running(process.pid)
-                self.assertEqual(os.path.realpath(folder), os.path.realpath(d))
-                self.assertIn(os.path.realpath(sys.executable), map(os.path.realpath, programs))
+                programs, said = route_run.running(process.pid)
+                self.assertEqual(os.path.realpath(said), os.path.realpath(folder))
+                self.assertIn(os.path.realpath(program), map(os.path.realpath, programs))
             finally:
-                process.communicate(b'\n')
+                process.kill()
+                process.wait()
         self.assertIsNone(route_run.running(process.pid))
 
 
@@ -383,25 +394,31 @@ class SessionTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == 'nt', 'off Windows')
     def test_real_start_scripts(self):
-        """The client is a copy of sleep. A script that becomes it passes; one with the client as a child does not. None of
-        them leaves a process."""
+        """A script that becomes the client passes; one with the client as a child does not. None of them leaves a process,
+        and a watcher that sees the end can still write its last line."""
+        built = tempfile.TemporaryDirectory()
+        self.addCleanup(built.cleanup)
+        client = os.path.join(built.name, 'sleep')
+        small_program(client)
         for name, line, passes in (('exec', 'exec "$client" 60', True), ('child', '"$client" 60', False),
                                    ('child waited for', '"$client" 60 & wait', False),
                                    ('the script has ended', '"$client" 60 & exit 0', False)):
             with self.subTest(name), tempfile.TemporaryDirectory() as d:
-                script, pids = os.path.join(d, 'start.sh'), os.path.join(d, 'pids')
+                script, pids, last = (os.path.join(d, x) for x in ('start.sh', 'pids', 'last'))
                 with open(script, 'w') as f:        # a helper beside the client, as a hidden start's watcher
-                    f.write(f'#!/bin/sh\nclient=$1\nsleep 60 & echo $! > "{pids}"\n{line}\n')
+                    f.write(f'#!/bin/sh\nclient=$1\nsleep 60 & echo $! > "{pids}"\n'
+                            f'(while kill -0 $$; do sleep 0.1; done; echo ended > "{last}") 2>/dev/null &\n{line}\n')
                 os.chmod(script, 0o755)
 
                 def launch(argv, cwd, env, stderr, flags):
-                    shutil.copy(shutil.which('sleep'), argv[1])
+                    shutil.copy(client, argv[1])
                     return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                             stderr=stderr, **flags)
                 s, _, _ = self.session(d, e2e.parse('alive 0.5\n', 's'), launch, program='sleep', start=script)
                 self.assertEqual(self.result(s)['passed'], passes, self.failed)
                 if passes:
                     self.assertEqual(self.failed, [])
+                    self.assertTrue(os.path.isfile(last))
                 self.assertRaises(ProcessLookupError, os.killpg, s.pid, 0)
                 with open(pids) as f:
                     self.assertRaises(ProcessLookupError, os.kill, int(f.read()), 0)

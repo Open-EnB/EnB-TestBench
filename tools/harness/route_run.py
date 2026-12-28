@@ -141,11 +141,19 @@ def same(a, b):
 
 
 def end_client(process):
-    """Kills the client; off Windows its whole process group, also when the process started has already ended."""
+    """Kills the client; off Windows its whole process group, also when the process started has already ended. What was started
+    with the client has a second to write its last line (a hidden start's watcher: the program in front at the end)."""
     if WINDOWS:
         if process.poll() is None:
             process.kill()
         return
+    try:
+        process.kill()
+        process.wait(1)
+        group_gone(process.pid, 1)
+        return
+    except (subprocess.TimeoutExpired, RuntimeError):
+        pass
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
