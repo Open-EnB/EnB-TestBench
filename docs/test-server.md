@@ -385,6 +385,33 @@ OK; Esc gives up at once, with no message, and connects anew by itself. Three pr
 
 `_ts_silent_master` asks for an end within 90 s and is not changed by these. c33b2748a passes all three (2026-12-24).
 
+### The whole route in one client process (`_whole_route`)
+
+Login, world, dock, launch, a gate to another sector, chat, a sector connection lost during play, the return and the
+logout, on the real clock (EnB-Next's Phase 7 exit row; named only, in no default set, no reference and no picture
+comparison). `make_route.py` joins stored conversations (`sp_dock`, `sp_gate`, `ui_chat_rejoin`) into the recording it
+plays and writes the server scenario beside it: `live` + `[Conversation]` + `[Drop]` at the 19th CLIENT_CHAT_REQUEST.
+The joined recording holds the store's packets, so it stays outside every repository.
+
+```
+python tools/harness/make_route.py STORE/inputs/conversations tools/testserver/scenarios/live.ini .work/route
+ENB_STATE_LOG=1-1000000 python tools/harness/e2e.py --binding native --exe EXE --testserver .work/route/whole_route.ini --out DIR run _whole_route
+python tools/harness/route_check.py RUN_DIR --prove
+```
+
+The verdict is `route_check.py`'s `RES` line, not the runner's PASS: it reads, in order, the server's log (character,
+sector, recorded session, each request and answer, on the right connection), the client's messages and its state log,
+exact counts, no crash, one client process. `--prove` damages a copy of the run's own logs one line at a time; every
+copy must fail. `note` lines are requests the recording does not have; they do not fail the run and each one must be
+explained in the result. Not covered: that the chat line is shown (pictures only), a server's own rules, sound, and
+the client's own exit (the runner ends it at the login screen).
+
+EnB-Next e9ec365fb, x64, passes twice (2026-12-27): `RES PASS 115/115`, 135 of 135 damaged copies fail. The same six
+notes in both, all met in stored retail runs too: a second VERB_REQUEST for the last target (`sp_dock`, `sp_gate`), and
+SELECT_TALK_TREE after LOGOFF_REQUEST, the talk window closing (`ui_chat_rejoin`). A trial before them passed the
+checker of its day although its last chat line went out before the client had reported its room; the scenario now waits
+for that report and the checker requires the order.
+
 ### A late server (`[Late]`)
 
 For a client that must keep drawing however late the server answers. The named answer waits; the server's loop does

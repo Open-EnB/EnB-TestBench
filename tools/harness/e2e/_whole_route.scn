@@ -1,0 +1,177 @@
+# The whole route in one client process (EnB-Next, Phase 7 exit row; named only, never in a default set): login, world,
+# dock, launch, transfer to another sector, chat, a sector connection lost during play, the return, logout.
+# It needs the JOINED recording: make_route.py (kept with the checker) joins the stored conversations sp_dock (sessions
+# 1-3), sp_gate (1-2) and ui_chat_rejoin (1-2, then 2 again), and writes the server scenario whole_route.ini = live.ini
+# + [Conversation] + [Drop] (the 19th CLIENT_CHAT_REQUEST of the run closes the sector connection). Each LOGIN takes the
+# next recorded session, so one LOGIN too many shifts all that follow: route_check.py reads character and sector too.
+#   ENB_STATE_LOG=1-1000000 e2e.py --binding native --exe EXE --testserver .../whole_route.ini --out DIR run _whole_route
+#   route_check.py RUN_DIR        the verdict; a PASS of the steps below alone is not one
+# Picture only (no log line proves it): that the chat line is SHOWN (shots chat_line, chat_line_again).
+name: the whole route: login, world, dock, launch, gate, chat, a lost sector connection, the return, logout
+timeout: 1200
+messages: on
+# 1-2. login, Elanor in Jupiter (session 1)
+include _login_space
+# 3. warp to Jove's Fury and dock (sp_dock's steps; session 2)
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 120
+wait-quiet proxy 1.0 within 20
+click 1238,672 until antprox 'received ACTION\b' every 3 within 60
+wait-event antprox 'sent SERVER_HANDOFF' within 45
+wait-event msg 'Changing room from -1 to 0' within 120
+wait-quiet proxy 2.0 within 30
+move 1000,880
+pose
+shot docked
+# 4. walk to the ship and launch (session 3)
+walk-to 60,3
+walk-to 60,-1
+walk-to 50,-5
+face -124 tol 5
+move 1000,880
+wait-quiet proxy 0.5 within 10
+pose
+click 770,284 until msg 'Changing room from 0 to -1' every 2 within 20
+wait-event antprox 'received STARBASE_REQUEST' within 30
+wait-event antprox 'sent SERVER_HANDOFF' within 60
+move 1000,880
+wait-event antprox 'received START_ACK' within 120
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
+wait-since antprox 'sent CAMERA_CONTROL\b' 6
+shot launched
+# 5. Quit to Character Selection, Elanor again (session 4)
+key esc
+alive 2
+click gadget quit.charselect
+wait-event antprox 'received LOGOFF_REQUEST' within 30
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 60
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget select.slot1
+wait-quiet proxy 1.0 within 20
+alive 2
+click gadget select.enter until antprox 'received LOGIN' every 1.5 within 60
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 60
+# 6. transfer: warp to the gate and jump (sp_gate's steps; session 5, Saturn)
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 120
+wait-quiet proxy 1.0 within 20
+click 1238,672 until antprox 'received ACTION\b' every 3 within 60
+expect-event antprox 'sent ACTIVATE_NEXT_RENDER_STATE\b' within 10
+wait-event antprox 'sent SERVER_HANDOFF' within 45
+move 1000,880
+wait-event antprox 'received START_ACK\b' within 120
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
+wait-since antprox 'sent CAMERA_CONTROL\b' 6
+shot saturn
+# 7. Quit to Character Selection, Zanor, docked (session 6); General joined as recorded, quit and enter again (session 7)
+key esc
+alive 2
+click gadget quit.charselect
+wait-event antprox 'received LOGOFF_REQUEST' within 30
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 60
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+alive 2
+click gadget select.enter until antprox 'received LOGIN' every 1.5 within 60
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 60
+click gadget chat.tab.chat
+alive 0.5
+click gadget chat.channels
+expect-event proxy '^load: .*opt06a\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click 572,347
+alive 0.5
+click 471,596
+expect-event antprox 'received CLIENT_CHAT_REQUEST .*\| [0-9a-f]{8}060000000000070047656e6572616c01002000000000' within 10
+wait-quiet proxy 1.0 within 15
+key esc
+wait-quiet proxy 1.0 within 15
+click gadget quit.charselect
+wait-event antprox 'received LOGOFF_REQUEST' within 30
+wait-event antprox 'GLOBAL_AVATAR_LIST' within 60
+wait-quiet proxy 1.5 within 40
+alive 3
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+alive 2
+click gadget select.enter until antprox 'received LOGIN' every 1.5 within 60
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 60
+expect-event antprox 'received CLIENT_CHAT_REQUEST .*\| [0-9a-f]{8}060000000000070047656e6572616c01002000000000' within 20
+wait-event antprox 'received STARBASE_ROOM_CHANGE .*\| [0-9a-f]{8}00000000ffffffff' within 30
+wait-quiet antprox 1.0 within 20
+# 8. chat: '/gen hi', the recorded echo
+key enter
+alive 0.5
+text '/gen hi'
+key enter
+expect-event antprox 'received CLIENT_CHAT_REQUEST .*\| [0-9a-f]{16}0000070047656e6572616c02006869' within 10
+expect-event antprox 'sent CLIENT_CHAT_EVENT' within 10
+alive 1
+shot chat_line
+# 9. the next chat line makes the server close the sector connection
+key enter
+alive 0.5
+text '/gen bye'
+key enter
+expect-event antprox 'Sector connection #\d+: drop: closed by the server after client message 19th' within 10
+alive 3
+shot connection_lost
+# 10. OK, the sign-in, Zanor again (session 8)
+click gadget dialog.ok_short
+wait-event antprox 'Global connection #\d+: sent VERSION_RESPONSE' within 60
+shot back_at_login
+include _login_live_relogin
+alive 3
+click gadget select.slot0
+wait-quiet proxy 1.0 within 20
+alive 2
+click gadget select.enter until antprox 'received LOGIN' every 1.5 within 60
+wait-event antprox 'received START_ACK' within 120
+wait-quiet proxy 1.5 within 60
+expect-event antprox 'received CLIENT_CHAT_REQUEST .*\| [0-9a-f]{8}060000000000070047656e6572616c01002000000000' within 20
+wait-event antprox 'received STARBASE_ROOM_CHANGE .*\| [0-9a-f]{8}00000000ffffffff' within 30
+wait-quiet antprox 1.0 within 20
+key enter
+alive 0.5
+text '/gen hi'
+key enter
+expect-event antprox 'received CLIENT_CHAT_REQUEST .*\| [0-9a-f]{16}0000070047656e6572616c02006869' within 10
+expect-event antprox 'sent CLIENT_CHAT_EVENT' within 10
+alive 1
+shot chat_line_again
+# 11. logout: Quit to Login
+key esc
+wait-quiet proxy 1.0 within 15
+click gadget quit.login
+wait-event antprox 'received LOGOFF_REQUEST' within 30
+wait-event antprox 'sent LOGOFF_CONFIRMATION' within 10
+wait-event msg 'LoginTask: accepting focus' within 60
+alive 5
+shot logged_out
+expect-no CRASH
