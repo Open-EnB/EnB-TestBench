@@ -374,13 +374,15 @@ class Pilot:
         """Turns to yaw in short right-button pulses at the full offset: each walks a little (the walk's first
         0.15 s covers about half a unit) and turns a lot. The client turns by whole frames, so with slow frames the
         shortest pulse can turn further than the tolerance is wide (240 degrees a second: 17 in a frame of 73 ms) and
-        the heading only jumps over the goal: from the third overshoot on, each one halves the offset."""
+        the heading only jumps over the goal: from the third overshoot on, each one halves the offset. Only when the
+        frames counted here are that slow: a client that turns too fast at normal frames must go on failing."""
         end = time.time() + within
-        reach, last, over = self.REACH, 0.0, 0
+        reach, last, over, first = self.REACH, 0.0, 0, None
         while True:
             p = self.still(3.0)
             if p is None:
                 return 'no camera from the proxy (run_reference.py build)'
+            first = first or (time.time(), p['frame'])
             err = _wrap(yaw - p['yaw'])
             if abs(err) < tol:
                 return None
@@ -391,7 +393,8 @@ class Pilot:
                 return fail
             if err * last < 0:
                 over += 1
-                if over > 2:
+                frames = p['frame'] - first[1]
+                if over > 2 and frames > 0 and self.RATE * self.REACH * (time.time() - first[0]) / frames > 2 * tol:
                     reach = max(self.REACH / 16, reach / 2)
             last = err
             self._rdown()

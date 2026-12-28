@@ -1,5 +1,6 @@
 """The live pilot's face(): it must also reach a heading when the client's frames are slow. The client here is a model:
-it turns by whole frames, by the drag offset it sees at the frame, as the real one does. No game needed."""
+it turns by whole frames, by the drag offset it sees at the frame, as the real one does. Left out: the walking while it
+turns, the coasting after it and any dead zone of the drag. No game needed."""
 import random
 import unittest
 from unittest import mock
@@ -19,10 +20,10 @@ class Clock:
 
 
 class Model(e2e.Pilot):
-    def __init__(self, clock, frame, yaw, seed):
+    def __init__(self, clock, frame, yaw, seed, fast=1.0):
         self.clock, self.yaw, self.rnd, self.mean = clock, yaw, random.Random(seed), frame
         self.down, self.dx, self.at, self.pulses, self.offsets = False, 0.0, clock.t, 0, []
-        self.next = clock.t + self.length()
+        self.next, self.frames, self.fast = clock.t + self.length(), 0, fast
 
     def length(self):
         return self.mean * self.rnd.uniform(0.7, 1.5)
@@ -30,7 +31,8 @@ class Model(e2e.Pilot):
     def run(self):
         while self.next <= self.clock.t:
             if self.down:
-                self.yaw = e2e._wrap(self.yaw - self.dx * self.RATE * (self.next - self.at))
+                self.yaw = e2e._wrap(self.yaw - self.dx * self.RATE * self.fast * (self.next - self.at))
+            self.frames += 1
             self.at, self.next = self.next, self.next + self.length()
 
     def _mouse(self, msg, keys, x, y):
@@ -46,19 +48,19 @@ class Model(e2e.Pilot):
     def still(self, within=20.0):
         self.clock.sleep(0.65)
         self.run()
-        return {'yaw': self.yaw, 'pitch': 0.0, 'x': 0.0, 'y': 0.0, 'z': 0.0, 'frame': 0}
+        return {'yaw': self.yaw, 'pitch': 0.0, 'x': 0.0, 'y': 0.0, 'z': 0.0, 'frame': self.frames}
 
     def tick(self):
         return None
 
 
-def turns(frame, tol, n=60, within=12.2):
+def turns(frame, tol, n=60, within=12.2, fast=1.0):
     """How many of N turns from random headings arrive, and the models."""
     done, models = 0, []
     for seed in range(n):
         clock = Clock()
         with mock.patch.object(e2e, 'time', clock):
-            m = Model(clock, frame, random.Random(-seed - 1).uniform(-180, 180), seed)
+            m = Model(clock, frame, random.Random(-seed - 1).uniform(-180, 180), seed, fast)
             fail = m.face(0.0, tol, within)
         done += fail is None
         models.append((m, fail))
@@ -76,10 +78,18 @@ class FaceTest(unittest.TestCase):
             self.assertEqual(fail is None, abs(m.yaw) < 4.0)
 
     def test_normal_frames_keep_the_full_offset(self):
-        """At a normal rate nearly every turn is made as before: a smaller offset only after three overshoots."""
+        """At a normal rate every turn is made as before."""
         done, models = turns(1 / 60, 4.0)
         self.assertEqual(done, 60)
-        self.assertLessEqual(sum(set(m.offsets) - {m.REACH} != set() for m, _ in models), 3)
+        self.assertEqual(sum(set(m.offsets) - {m.REACH} != set() for m, _ in models), 0)
+
+    def test_a_client_that_turns_too_fast_still_fails(self):
+        """A wrong turn rate at normal frames is the client's fault: no finer turn may hide it."""
+        for fast in (2.0, 3.0):
+            with self.subTest(fast=fast):
+                done, models = turns(1 / 60, 4.0, fast=fast)
+                self.assertLess(done, 20)
+                self.assertTrue(all(set(m.offsets) == {m.REACH} for m, _ in models if m.offsets))
 
     def test_a_client_that_does_not_turn_still_fails(self):
         clock = Clock()
