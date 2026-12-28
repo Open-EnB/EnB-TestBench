@@ -4,7 +4,7 @@ state.jsonl (what the client itself did) and d3d8shot.log / the runner's result.
     python route_check.py RUN_DIR            one line a step, then RES PASS / FAIL (exit 0 / 1)
     python route_check.py RUN_DIR --prove    a run that passes: every expected line taken out of a copy, one at a time,
                                              requests added or changed, and other damage; each copy must FAIL
-A request the recording does not have, or one that differs from it, fails unless KNOWN lists it for that session.
+A sector request that the test server finds missing in the recording, or different, fails unless KNOWN lists it for that session.
 Pictures are never read. That the chat line is shown on the screen is not judged here."""
 import glob
 import json
@@ -74,19 +74,21 @@ COUNTS = ((r'received LOGIN ', 8), (r'MASTER_JOIN for character ', 8), (r'sent C
           (r'sent SERVER_HANDOFF ', 3), (r'Sector connection #\d+: reconnect after the drop: accepted', 1),
           (r'no recorded session left', 0))
 # what the server says when a request is not the recording's, and the only such lines a run may have: at most one of each
-# in the sessions named. A known target's second VERB_REQUEST and the talk window closing after LOGOFF_REQUEST are in
+# in the sessions named. A second VERB_REQUEST (the server's line does not name the target, so that is not checked) and the talk window closing after LOGOFF_REQUEST are in
 # stored retail runs too; the first chat request starts with two bytes that change from run to run; "bye" is the
 # scenario's own second line (the recording's has another text).
 NOTES = r"not in the recording|again, the same as|passed over|NOT SENT|differ from the recording's|bytes, the recording's"
 KNOWN = ((r'VERB_REQUEST not in the recording \(0 recorded triggers left\)', (1, 4)),
-         (r'SELECT_TALK_TREE not in the recording \([01] recorded triggers left\)', (3, 5, 6, 8)),
-         (r"CLIENT_CHAT_REQUEST is trigger 1: \d+ replies; [12] of 18 bytes differ from the recording's, the first at [01]", (1, 4, 6, 7, 8)),
+         (r'SELECT_TALK_TREE not in the recording \(0 recorded triggers left\)', (3, 5, 6)),
+         (r'SELECT_TALK_TREE not in the recording \(1 recorded triggers left\)', (8,)),
+         (r"CLIENT_CHAT_REQUEST is trigger 1: \d+ replies; (2 of 18 bytes differ from the recording's, the first at 0|1 of 18 bytes differ from the recording's, the first at [01])", (1, 4, 6, 7, 8)),
          (r"CLIENT_CHAT_REQUEST is trigger 8: 0 replies; 28 bytes, the recording's 25", (7,)))
 MESSAGES = ['LoginTask: accepting focus', r'\(Elanor\) Changing room from -1 to 0', r'\(Elanor\) Changing room from 0 to -1',
             'LoginTask: accepting focus', 'LoginTask: accepting focus', r'\(Zanor\) Changing room from -1 to 0',
             'LoginTask: accepting focus', r'\(Zanor\) Changing room from -1 to 0', 'LoginTask: accepting focus',
             r'\(Zanor\) Changing room from -1 to 0', 'LoginTask: accepting focus']
 SPACE, BASE, LOGIN = 'MainViewClass', 'StarbaseViewClass', 'login'
+FIRST_CHAT = r'\| [0-9a-f]{4}00001e0{26}$'     # the first chat request: the two bytes that change, then always the same
 NO_BOX = (1, 2, 3, 5, 7, 11)     # the views in which no message box may come
 VIEWS = [LOGIN, SPACE, BASE, SPACE, LOGIN, SPACE, LOGIN, BASE, LOGIN, BASE, LOGIN, BASE, LOGIN]
 
@@ -120,18 +122,21 @@ def state(path):
 
 def unknown_notes(server):
     """The lines in which a request is not the recording's and that KNOWN does not allow"""
-    session, seen, out = {}, set(), []
+    session, chat, seen, out = {}, {}, set(), []
     for x in server:
         m = re.match(S, x)
         c = m and m['c']
         begins = re.search(r'LOGIN begins recorded session (\d+) ', x)
         if begins:
             session[c] = int(begins[1])
+        if 'received CLIENT_CHAT_REQUEST ' in x:
+            chat[c] = x
         if not re.search(NOTES, x):
             continue
         key = next((k for k, (pattern, sessions) in enumerate(KNOWN)
                     if session.get(c) in sessions and re.search('conversation: ' + pattern + '$', x)), None)
-        if key is None or (key, c) in seen:
+        first = 'CLIENT_CHAT_REQUEST is trigger 1:' in x
+        if key is None or (key, c) in seen or first and not re.search(FIRST_CHAT, chat.get(c, '')):
             out.append(x)
         seen.add((key, c))
     return out

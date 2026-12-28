@@ -404,7 +404,8 @@ The verdict is `route_check.py`'s `RES` line, not the runner's PASS. It checks:
 - **the way, in order, on the right connection**: character, sector, recorded session, START and its answer, and for each
   part of the route the requests and answers its step list (`SERVER`) names; not every packet;
 - **how often** the requests that move the route came (`COUNTS`), and exactly eight sector connections;
-- **every request against the recording**: the test server says when one is missing there, differs, repeats or passes
+- **every sector request the test server compares with the recording** (not the contents of LOGIN, REQUEST_TIME,
+  LOGOFF_REQUEST, STARBASE_AVATAR_CHANGE, DEBUG, nor master and global requests): it says when one is missing there, differs, repeats or passes
   over another. Only the lines in `KNOWN` may come, each once in its session; anything else fails;
 - **the client's own account**: its messages (focus, rooms) and its state log (the views in order, a message box where
   the connection was cut and nowhere else in the game, the login window at the end);

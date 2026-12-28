@@ -1,7 +1,7 @@
 """Unit tests of route_check.py and make_route.py (e2e/_whole_route.scn's checker and its recording).
 
 The server log is tools/fixtures/whole_route_server_log.txt: a passing run's (record-1, 2026-12-27), only the lines the
-checker reads, without the packets' bytes except the client's own chat and room requests. The rest is written out here,
+checker reads, without the packets' bytes except the client's own chat and room requests and the channel and text of two chat answers. The rest is written out here,
 so a step, id or count that is dropped or changed in the checker fails a test."""
 import contextlib
 import io
@@ -80,6 +80,11 @@ class RouteCheckTest(unittest.TestCase):
         self.assertEqual(len(self.changed('VERB_REQUEST not in', lambda x: [x, x])), 1)
         self.assertEqual(len(self.changed('VERB_REQUEST not in', lambda x: [x.replace('#1:', '#2:')])), 1)
         self.assertEqual(self.changed('VERB_REQUEST not in', lambda x: []), [])
+
+    def test_the_first_chat_request_may_only_change_in_its_first_two_bytes(self):
+        first = r'#4: received CLIENT_CHAT_REQUEST .*00001e0+$'
+        self.assertEqual(self.changed(first, lambda x: [re.sub(r'\| ....', '| abcd', x)]), [])
+        self.assertEqual(len(self.changed(first, lambda x: [x.replace('00001e', '00001d')])), 1)
 
     def test_a_message_box_fails_except_where_the_connection_was_cut(self):
         for i, view in enumerate(VIEWS):
