@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'harness'))
@@ -122,6 +123,57 @@ class E2EGadgetSyntaxTest(unittest.TestCase):
         for bad in ('gadgets 0\n', 'gadgets 1 2\n', 'click gadget @\n'):
             with self.assertRaises(e2e.ScenarioError):
                 e2e.parse(bad, 't', {})
+
+
+class DisabledClickTest(unittest.TestCase):
+    """A click on a gadget the client still has disabled is lost: on the real clock it waits for it."""
+
+    def click(self, answers, sched=None, alive=True):
+        """The step's point, the lines noted, and how often the client was asked, with ANSWERS (enabled or not, or None:
+        the gadget is gone) for each lookup in turn; the last one stays."""
+        s = e2e.Session.__new__(e2e.Session)
+        s.sched, asked, lines, clock = sched, [], [], [0.0]
+
+        def locate(key):
+            on = answers[min(len(asked), len(answers) - 1)]
+            asked.append(key)
+            g = None if on is None else {'key': key, 'class': 'B', 'enabled': on, 'front': (10, 10, 20, 20), 'point': (15, 15)}
+            return g, {'gadgets': [], 'source': 'login'}
+
+        def sleep(t):
+            clock[0] += t
+        with mock.patch.object(s, '_ui', lambda: mock.Mock(locate=locate), create=True), \
+                mock.patch.object(s, 'alive', lambda: alive), mock.patch.dict(e2e.GADGET_KEYS, {'n': 'W/N'}), \
+                mock.patch.object(e2e, 'time', mock.Mock(time=lambda: clock[0], sleep=sleep)):
+            st, fail = s._gadget_point({'gadget': 'n', 'x': 12, 'y': 12, 'line': 1}, lines.append)
+        self.assertIsNone(fail)
+        self.assertFalse(any('lookup failed' in x for x in lines), lines)
+        return (st['x'], st['y']), lines, len(asked)
+
+    def test_waits_until_it_is_enabled(self):
+        point, lines, asked = self.click([False, False, True])
+        self.assertEqual((point, asked), ((12, 12), 3))
+        self.assertTrue(any('enabled after 0.2 s' in x for x in lines), lines)
+        self.assertNotIn('disabled', lines[-1])
+
+    def test_an_enabled_one_is_clicked_at_once(self):
+        self.assertEqual(self.click([True])[2], 1)
+
+    def test_one_that_stays_disabled_is_clicked_all_the_same(self):
+        point, lines, asked = self.click([False])
+        self.assertEqual(point, (12, 12))
+        self.assertTrue(any('still disabled after 5.' in x for x in lines), lines)
+        self.assertLess(asked, 60)
+
+    def test_one_that_goes_away_and_a_dead_client_end_the_wait(self):
+        self.assertEqual(self.click([False, None])[2], 2)
+        self.assertEqual(self.click([False], alive=False)[2], 1)
+
+    def test_scheduled_frames_never_wait(self):
+        point, lines, asked = self.click([False, True], sched=object())
+        self.assertEqual((point, asked), ((12, 12), 1))
+        self.assertEqual(len(lines), 1)
+        self.assertIn('disabled', lines[0])
 
 
 if __name__ == '__main__':

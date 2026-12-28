@@ -536,6 +536,7 @@ def load_gadgets(path=None, keys=None):
     return g
 
 
+ENABLED_WITHIN = 5.0        # s, a click's wait for a disabled gadget on the real clock (Session._wait_enabled)
 GADGET_KEYS = {}        # gadgets.txt's NAME -> its @KEY (the client's name, uilookup.py), filled by load_gadgets
 
 
@@ -1876,6 +1877,8 @@ class Session:
             elif not g['front']:
                 note(f'  gadget {name}: {uilookup.describe(g)}')
                 g = None
+            elif not g['enabled'] and not self.sched:
+                g = self._wait_enabled(ui, key, name, g, note)
         if g and table and uilookup.inside(g, *table):
             note(f'  gadget {name}: {uilookup.describe(g)}; gadgets.txt\'s {table[0]},{table[1]} inside')
             return st, None
@@ -1886,6 +1889,23 @@ class Session:
         if table:
             return st, None
         return st, f'{st["line"]}: gadget {name}: not found by the lookup, and no gadgets.txt entry'
+
+    def _wait_enabled(self, ui, key, name, g, note):
+        """A disabled gadget takes no click: on the real clock the click waits for it (a page enables its buttons some
+        time after it is drawn), at most ENABLED_WITHIN s, then clicks all the same, as before. Not on scheduled frames:
+        there the click's frame is part of the recorded run."""
+        t0 = time.time()
+        while time.time() - t0 < ENABLED_WITHIN and self.alive():
+            time.sleep(0.1)
+            now, _ = ui.locate(key)
+            if now is None or not now['front']:     # gone or covered meanwhile: the point it had
+                break
+            g = now
+            if g['enabled']:
+                note(f'  gadget {name}: enabled after {time.time() - t0:.1f} s')
+                return g
+        note(f'  gadget {name}: still disabled after {time.time() - t0:.1f} s: clicked all the same')
+        return g
 
     def _gadgets_check(self, st, note):
         """The gadgets step: the whole manager probed, and every gadgets.txt entry against it."""

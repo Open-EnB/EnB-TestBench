@@ -390,7 +390,7 @@ character select, the HUD, the options window) logs every gadget's key and box a
 them (`ok` / `MISMATCH`, or the key of the gadget at an unkeyed entry's point); `ENB_E2E_GADGETS=check` asks at
 every gadget click which gadget a click at the entry's point goes to (`gadget-check NAME X,Y: @KEY`: the proxy's
 `at:X,Y` probe, the first gadget in the manager's order whose `Is_Over` answers there), and `e2e.py gadgets RUN_DIR... [--exe PATH | --retail]` prints
-it again from a run's `gadgets_*.txt`; `python tools/harness/gadgetkeys.py RUN_DIR... [--apply]` collects a run's gadget-check lines into the table's keys. `ENB_E2E_LOOKUP=0` turns the lookup off. Probing runs `Is_Over` inside
+it again from a run's `gadgets_*.txt`; `python tools/harness/gadgetkeys.py RUN_DIR... [--apply]` collects a run's gadget-check lines into the table's keys. `ENB_E2E_LOOKUP=0` turns the lookup off. On the real clock a click on a gadget that is still disabled waits up to 5 s for it, then clicks all the same (e2e.log says which); on scheduled frames (`--det`) it never waits. Probing runs `Is_Over` inside
 Present on the client's thread (about 80-140 ms for the HUD's 150 gadgets on an 8-pixel grid); the overrides that
 keep hover state are asked once more at the virtual cursor afterwards. Reading is checked with VirtualQuery first,
 so no first-chance exception reaches the crash log. `python tools/harness/uilookup.py show FILE` lists an answer.
