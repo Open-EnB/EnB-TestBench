@@ -145,5 +145,66 @@ class AimTest(unittest.TestCase):
         self.assertLess(abs(bearing(self.after(p, pilot.aim(p, 60, -1)))), 1e-6)
 
 
+class Walker(Model):
+    """The model on its feet: it walks along its heading while the button is down near the middle or the walk key is
+    held, and turns about a point PIVOT ahead of the place pose() gives. No coasting."""
+    SPEED = 26.0        # units a second
+
+    def __init__(self, clock, frame, x, y, yaw, seed):
+        super().__init__(clock, frame, yaw, seed)
+        a = math.radians(yaw)
+        self.x, self.y = x + self.PIVOT * math.cos(a), y + self.PIVOT * math.sin(a)
+        self.walks, self.faces = False, 0
+
+    def run(self):
+        while self.next <= self.clock.t:
+            dt = self.next - self.at
+            if self.walks or self.down and abs(self.dx) < 0.3 * 2 * self.CX:
+                self.x += self.SPEED * dt * math.cos(math.radians(self.yaw))
+                self.y += self.SPEED * dt * math.sin(math.radians(self.yaw))
+            if self.down:
+                self.yaw = e2e._wrap(self.yaw - self.dx * self.RATE * dt)
+            self.frames += 1
+            self.at, self.next = self.next, self.next + self.length()
+
+    def pose(self, tries=50):
+        self.run()
+        a = math.radians(self.yaw)
+        return {'x': self.x - self.PIVOT * math.cos(a), 'y': self.y - self.PIVOT * math.sin(a), 'z': 0.0,
+                'yaw': self.yaw, 'pitch': 0.0, 'frame': self.frames}
+
+    def still(self, within=20.0):
+        self.clock.sleep(0.65)
+        return self.pose()
+
+    def key(self, vk, down):
+        self.run()
+        self.walks = down
+
+    def note(self, text):
+        pass
+
+    def face(self, *a):
+        self.faces += 1
+        return super().face(*a)
+
+
+class WalkTest(unittest.TestCase):
+    def test_a_walk_turns_seldom(self):
+        """The walk of the failed runs, 61.5,3.0 to 60,-1: with the bearing from the place itself 45 and 42 of 60
+        arrive, with 6.4 and 5.6 turns a walk."""
+        for frame, least, most in ((1 / 60, 57, 3.5), (0.05, 54, 3.5)):
+            with self.subTest(frame=frame):
+                done = faces = 0
+                for seed in range(60):
+                    clock = Clock()
+                    with mock.patch.object(e2e, 'time', clock):
+                        m = Walker(clock, frame, 61.53, 3.05, 1.28, seed)
+                        done += m.walk_to(60.0, -1.0, 2.0, 30.0) is None
+                    faces += m.faces
+                self.assertGreaterEqual(done, least)
+                self.assertLess(faces / 60, most)
+
+
 if __name__ == '__main__':
     unittest.main()
