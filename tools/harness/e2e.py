@@ -301,6 +301,7 @@ class Pilot:
     TRAIL = 6.4         # the camera's distance behind the avatar (two camera places at one avatar place)
     RATE = 0.43         # degrees a second per pixel of drag offset
     REACH = 560         # the largest offset used (pixels from the window's middle)
+    PIVOT = 4.6         # the avatar turns about a point this far ahead of the place pose() gives (169 turns in place: 4.55-4.64)
     COAST = 4.5         # units the avatar still walks after the button or key is let go
     CX, CY = 640, 512
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
@@ -462,6 +463,18 @@ class Pilot:
                 best = (v[kind], p)
         return best
 
+    def aim(self, p, x, y, tol=2.0):
+        """The turn (degrees) after which a walk straight ahead from pose p passes x, y. The avatar turns about a point
+        PIVOT ahead of the pose's place, so a turn moves that place: the bearing taken from the place itself is wrong
+        after the turn, near the point by so much that the next turn is as large again."""
+        yaw = math.radians(p['yaw'])
+        dx, dy = x - p['x'] - self.PIVOT * math.cos(yaw), y - p['y'] - self.PIVOT * math.sin(yaw)
+        n = math.hypot(dx, dy)
+        if n < tol / 2:                 # the point is where the avatar turns: every heading passes it
+            return 0.0
+        a = _wrap(math.degrees(math.atan2(dy, dx)) - p['yaw'])
+        return _wrap(a + 180) if n < self.PIVOT and abs(a) > 90 else a      # still ahead of the place, if behind the pivot
+
     def walk_to(self, x, y, tol=2.0, within=30.0):
         """Walks with the right button held, steering by the cursor's offset; lets go a coast's length before the
         point and closes the rest in short pulses of the walk key."""
@@ -492,8 +505,8 @@ class Pilot:
                 elif d < tol:
                     self.note(f'  at {self.say(p)}')
                     return None
-                elif abs(err) > (8 if d > 6 else 20):
-                    fail = self.face(p['yaw'] + err, 4.0, max(1.0, end - time.time()))
+                elif abs(self.aim(p, x, y, tol)) > (8 if d > 6 else 20):
+                    fail = self.face(p['yaw'] + self.aim(p, x, y, tol), 4.0, max(1.0, end - time.time()))
                 elif d >= self.COAST + 2:
                     self._rdown()
                     holding = True
