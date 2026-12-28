@@ -372,8 +372,11 @@ class Pilot:
 
     def face(self, yaw, tol=2.0, within=15.0):
         """Turns to yaw in short right-button pulses at the full offset: each walks a little (the walk's first
-        0.15 s covers about half a unit) and turns a lot."""
+        0.15 s covers about half a unit) and turns a lot. The client turns by whole frames, so with slow frames the
+        shortest pulse can turn further than the tolerance is wide (240 degrees a second: 17 in a frame of 73 ms) and
+        the heading only jumps over the goal: from the third overshoot on, each one halves the offset."""
         end = time.time() + within
+        reach, last, over = self.REACH, 0.0, 0
         while True:
             p = self.still(3.0)
             if p is None:
@@ -386,9 +389,14 @@ class Pilot:
                 fail = f'face {yaw:.1f}: at {self.say(p)} after {within:g} s'
             if fail:
                 return fail
+            if err * last < 0:
+                over += 1
+                if over > 2:
+                    reach = max(self.REACH / 16, reach / 2)
+            last = err
             self._rdown()
-            self._steer(-math.copysign(self.REACH, err))        # a drag to the right turns the heading down
-            time.sleep(max(0.04, min(0.16, abs(err) / (self.RATE * self.REACH))))
+            self._steer(-math.copysign(reach, err))             # a drag to the right turns the heading down
+            time.sleep(max(0.04, min(0.16, abs(err) / (self.RATE * reach))))
             self._rup()
 
     def key(self, vk, down):
