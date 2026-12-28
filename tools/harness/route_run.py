@@ -15,17 +15,23 @@ NAME      a scenario of tools/harness/e2e, as for e2e.py
 --files   a folder whose files are copied into the client's working folder (tutorial.dat, as an instance has it)
 
 Windows clients belong to e2e.py. --windows-proof runs one here all the same, to compare the two: under clientlock.py,
-with the ramp guard and the focus guard as e2e.py has them; without a ramp guard it starts nothing.
+with the ramp guard and the focus guard as e2e.py has them; without a ramp guard it starts nothing. Retail and
+client-exact are refused, as e2e.py refuses them for the native binding.
 
-Exit code 0: every step passed. 1: a step failed. 2: nothing was run.
+Off Windows a click outside the client's area is not refused as such (no window to measure): its step times out.
+
+Exit code 0: every step passed. 1: a step, or the end of the run, failed. 2: nothing was run.
 """
 import argparse
+import contextlib
 import importlib.util
+import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -202,39 +208,88 @@ class RouteSession(e2e.Session):
         return None         # gadgets by gadgets.txt: the lookup knows the 32-bit exe's addresses only
 
     def close(self):
-        """Ends what _start began, however far it came."""
-        if self.presents:
-            got = self.presents.stop(self.out)
-            if got and got['first']:
-                self.note(f'presents (livequeue.py): {livequeue.measure(got)}, poll at most {got["poll_ms"]} ms')
-        if self.desk:
-            self.note(self.desk.stop())
-        for process in (self.client_proc, self.a):
-            if process is not None:
-                if process.poll() is None:
-                    process.kill()
-                process.wait(15)
-        if self.camera:
-            self.camera.save(os.path.join(self.out, 'camera.txt'))
-            self.camera.close()
-        clientrun.stop_listener(self.listener)
-        if self.ev:
-            self.ev.poll()
-            self.note(self.ev.loads.summary())
-            self.ev.close()
-        if self.gate:
-            self.gate.close()
-        if self.live_queue:
-            self.live_queue.close()
-        if WINDOWS:
-            self._record_ramp()
+        """Ends what _start began, however far it came. Every step is tried whatever the others do, and no signal cuts it
+        short: no job object ends a server left over here. -> what failed; a result already written then says failed."""
+        failed = []
+
+        def step(what, do):
+            try:
+                do()
+            except BaseException as e:      # noqa: BLE001: the steps after it are still to be done
+                failed.append(f'{what}: {type(e).__name__}: {e}')
+        with quiet():
+            step('presents', self._end_presents)        # before the client is ended (Watcher.stop)
+            if self.desk:
+                step('desktop', lambda: self.note(self.desk.stop()))
+            running = [(w, p) for w, p in (('client', self.client_proc), ('test server', self.a)) if p is not None]
+            for what, process in running:       # both are told before either is waited for
+                step(f'{what} kill', lambda process=process: process.poll() is None and process.kill())
+            for what, process in running:
+                step(f'{what} end', lambda process=process: process.wait(15))
+            if self.camera:
+                step('camera', lambda: self.camera.save(os.path.join(self.out, 'camera.txt')))
+                step('camera block', self.camera.close)
+            if WINDOWS and self.client_proc is not None:        # as e2e.py: a client restarted by Windows is no child
+                step('relaunch guard', lambda: clientrun.guard_relaunch(
+                    self.out, log=os.path.join(self.out, 'relaunch_guard.log')))
+            step('listener', lambda: clientrun.stop_listener(self.listener))
+            if self.ev:
+                step('events', self.ev.poll)
+                step('loads', lambda: self.note(self.ev.loads.summary()))
+                step('events.log', self.ev.close)
+            if self.gate:
+                step('gate', self.gate.close)
+            if self.live_queue:
+                step('queue', self.live_queue.close)
+            if WINDOWS:
+                step('ramp', self._record_ramp)
+            step('shots', self._shots_to_png)
+            if failed:
+                step('result', lambda: self._fail_results(failed))
+                step('note', lambda: self.note('CLOSE: failed: ' + '; '.join(failed)))
+            step('e2e.log', self.elog.close)
+        return failed
+
+    def _end_presents(self):
+        got = self.presents.stop(self.out) if self.presents else None
+        if got and got['first']:
+            self.note(f'presents (livequeue.py): {livequeue.measure(got)}, poll at most {got["poll_ms"]} ms')
+
+    def _shots_to_png(self):
         for name in sorted(os.listdir(self.out)):
             if name.endswith('.bmp'):
                 import bmp2png
                 bmp = os.path.join(self.out, name)
                 bmp2png.write_png(bmp[:-4] + '.png', *bmp2png.read_bmp(bmp))
                 os.remove(bmp)
-        self.elog.close()
+
+    def _fail_results(self, failed):
+        """route_check.py reads the result file, not this program's exit code."""
+        for res in self.results:
+            res.update(passed=False, failure=res.get('failure') or 'the end of the run failed: ' + '; '.join(failed))
+            path = os.path.join(self.out, f'result-{res["name"]}.json')
+            try:
+                with open(path + '.new', 'w', encoding='utf-8') as f:
+                    json.dump(res, f, indent=1)
+                os.replace(path + '.new', path)
+            except OSError:             # a full disk: no result is no pass either
+                os.remove(path)
+                raise
+
+
+@contextlib.contextmanager
+def quiet():
+    """No signal ends this process inside (the main thread's to set; elsewhere none arrives)."""
+    before = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+            if hasattr(signal, name):
+                before[getattr(signal, name)] = signal.signal(getattr(signal, name), signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def under_clientlock():
@@ -269,6 +324,8 @@ def main(argv=None):
         why = 'on Windows the runner is e2e.py (--windows-proof: this one all the same)'
     if not why and WINDOWS and not under_clientlock():
         why = 'start it through clientlock.py --slot'
+    if not why and userroots._is_retail_kind(clientrun.window_tag(args.client), False):
+        why = 'refused for retail / client-exact (shim-only binaries)'
     if why:
         print(f'route_run: {why}', file=sys.stderr)
         return 2
@@ -282,7 +339,9 @@ def main(argv=None):
     try:
         res = session.run(sc)
     finally:
-        session.close()
+        failed = session.close()
+        if failed:
+            print(f'route_run: the end of the run failed: {"; ".join(failed)}', file=sys.stderr)
     verdict = 'PASS' if res['passed'] else 'FAIL'
     print(f'{verdict} {sc["name"]} in {res["seconds"]} s: {res["failure"] or "every step"}; {session.out}')
     return 0 if res['passed'] else 1

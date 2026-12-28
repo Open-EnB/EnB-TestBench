@@ -1,7 +1,10 @@
 """route_run.py, and what the harness does where there is no Windows: no client and no test server is started."""
 import argparse
+import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import tempfile
 import types
@@ -112,6 +115,16 @@ class RefusalTest(unittest.TestCase):
             self.assertEqual(route_run.main(args + ['--windows-proof']), 2)
             session.assert_not_called()
 
+    def test_retail_and_client_exact(self):
+        args = ['s', '--data', 'd', '--server', 't', '--server-scenario', 'i', '--out', 'o', '--windows-proof', '--client']
+        with mock.patch.object(route_run, 'RouteSession') as session, mock.patch('sys.stderr'), \
+                mock.patch.object(e2e, 'load', return_value=scenario([{'op': 'alive'}])), \
+                mock.patch.object(route_run, 'under_clientlock', return_value=True):
+            self.assertEqual(route_run.main(args + ['client-exact.exe']), 2)
+            with mock.patch.object(clientrun, 'window_tag', return_value='retail-net7'):
+                self.assertEqual(route_run.main(args + ['client.exe']), 2)
+            session.assert_not_called()
+
     def test_ports(self):
         self.assertEqual(route_run.ports('1,2,3,4,5'), [1, 2, 3, 4, 5])
         for text in ('1,2,3,4', '1,2,3,4,4', '0,1,2,3,4'):
@@ -167,10 +180,10 @@ class Process:
 class SessionTest(unittest.TestCase):
     """A whole session with stand-ins for the two processes: what it writes, and that it cannot pass by mistake."""
 
-    def session(self, d, sc, client):
+    def session(self, d, sc, client, before_close=None, server=None):
         exe = os.path.join(d, 'client')
         open(exe, 'wb').close()
-        server = Process(11)
+        server = server or Process(11)
         module = mock.Mock()
         module.start_server.return_value = (server, {'address': '127.0.0.1'})
         module.launch_client.return_value = client
@@ -186,9 +199,11 @@ class SessionTest(unittest.TestCase):
         s = route_run.RouteSession(args, sc)
         try:
             res = s.run(sc)
+            if before_close:
+                before_close(s)
         finally:
-            s.close()
-        self.assertTrue(server.killed)
+            self.failed = s.close()
+        self.assertIsNotNone(server.poll())
         self.assertEqual(module.start_server.call_args.kwargs['more'][:4], ['--bind', '127.0.0.1', '--auth-port', '1'])
         with open(os.path.join(s.out, 'e2e.log'), encoding='utf-8') as f:
             return s, res, f.read()
@@ -198,6 +213,7 @@ class SessionTest(unittest.TestCase):
             client = Process(12)
             s, res, log = self.session(d, e2e.parse('alive 0.2\n', 's'), client)
             self.assertTrue(res['passed'], res['failure'])
+            self.assertEqual(self.failed, [])
             self.assertTrue(client.killed)
             self.assertEqual(re.findall(r'client pid \d+', log), ['client pid 12'])
             self.assertTrue(os.path.isfile(os.path.join(s.out, 'events.log')))
@@ -218,6 +234,96 @@ class SessionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             _, res, _ = self.session(d, dict(e2e.parse('alive 30\n', 's'), timeout=0.3), Process(12))
             self.assertIn('timeout', res['failure'])
+
+    def test_a_server_that_ends(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, res, _ = self.session(d, e2e.parse('alive 5\n', 's'), Process(12), server=Process(11, after=6, code=1))
+            self.assertFalse(res['passed'])
+
+    def result(self, s):
+        with open(os.path.join(s.out, 'result-s.json'), encoding='utf-8') as f:
+            return json.load(f)
+
+    def test_a_failed_end_does_the_rest_and_is_no_pass(self):
+        def hangs(s):
+            s.client_proc.wait = mock.Mock(side_effect=subprocess.TimeoutExpired('client', 15))
+
+        def disk_full(s):       # any OSError
+            stop = s.presents.stop
+            s.presents.stop = mock.Mock(side_effect=lambda out: (stop(out), os.stat(os.path.join(out, 'none'))))
+
+        def signalled(s):
+            close = s.live_queue.close
+            s.live_queue.close = lambda: (close(), sys.exit('signal'))
+        for name, damage in (('client end', hangs), ('presents', disk_full), ('queue', signalled)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                client = Process(12)
+                stop_listener = mock.patch.object(clientrun, 'stop_listener')
+                with stop_listener as listener:
+                    s, _, log = self.session(d, e2e.parse('alive 0.2\n', 's'), client, damage)     # the server: killed
+                self.assertTrue(client.killed)
+                listener.assert_called_once()
+                self.assertTrue(s.ev is not None and s.elog.closed)
+                self.assertTrue(self.failed[0].startswith(name), self.failed)
+                self.assertIn('CLOSE: failed', log)
+                self.assertIs(self.result(s)['passed'], False)
+                self.assertIn(name, self.result(s)['failure'])
+
+    def test_no_signal_cuts_the_end_short(self):
+        seen = []
+        before = signal.getsignal(signal.SIGTERM)
+
+        def look(s):
+            close = s.camera.close
+            s.camera.close = lambda: (close(), seen.append([signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGINT)]))
+        with tempfile.TemporaryDirectory() as d:
+            self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), look)
+        self.assertEqual(seen, [[signal.SIG_IGN, signal.SIG_IGN]])
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+
+class StartTest(unittest.TestCase):
+    def test_a_signal_while_the_server_starts_ends_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'server')
+            open(exe, 'wb').close()
+            module, server = route_run.load_testserver(exe), Process(11)
+            with mock.patch.object(module, 'world_file', return_value=None), mock.patch.object(module, 'replay_files'), \
+                    mock.patch.object(module, 'scenario_path', return_value='i'), \
+                    mock.patch.object(module.subprocess, 'Popen', return_value=server) as popen, \
+                    mock.patch.object(module.time, 'sleep', side_effect=SystemExit('signal')):
+                self.assertRaises(SystemExit, module.start_server, d, 'i')
+            popen.call_args.kwargs['stdout'].close()
+            self.assertTrue(server.killed)
+
+    def test_no_ramp_guard_no_client(self):
+        import rampguard
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'client.exe')
+            open(exe, 'wb').close()
+            args = argparse.Namespace(client=exe, data=d, server='t', server_scenario='i', testserver='i',
+                                      out=os.path.join(d, 'o'), ports=[1, 2, 3, 4, 5], files=None)
+            with mock.patch.object(route_run, 'WINDOWS', True), mock.patch.object(rampguard, 'want'), \
+                    mock.patch.object(rampguard, 'ensure', return_value=None), \
+                    mock.patch.object(clientrun, 'guard_relaunch') as relaunch, \
+                    mock.patch.object(route_run, 'load_testserver') as server:
+                self.assertRaises(SystemExit, route_run.RouteSession, args, scenario([]))
+            server.assert_not_called()
+            relaunch.assert_not_called()
+
+
+class LockTest(unittest.TestCase):
+    def test_the_parent_must_hold_it(self):
+        import clientlock
+        me = os.getppid()
+        for state, owner, slots, want in (('none', None, {}, False), ('ok', {'pid': me}, {}, True),
+                                          ('ok', {'pid': me + 1}, {}, False),
+                                          ('ok', {'mode': 'slots'}, {1: {'pid': me}}, True),
+                                          ('ok', {'mode': 'slots'}, {1: {'pid': me + 1}}, False)):
+            with mock.patch.object(clientlock, 'paths', return_value={'owner': 'x'}), \
+                    mock.patch.object(clientlock, 'read_owner', return_value=(state, owner)), \
+                    mock.patch.object(clientlock, 'live_slots', return_value=slots):
+                self.assertIs(route_run.under_clientlock(), want, (state, owner, slots))
 
 
 if __name__ == '__main__':

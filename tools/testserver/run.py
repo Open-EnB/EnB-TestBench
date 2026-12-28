@@ -222,12 +222,16 @@ def start_server(out, scenario, pace='wall', expect_client=False, more=()):
                               + (['--world', world] if world else []) + list(more),
                               cwd=out, stdout=open(os.path.join(out, 'testserver.out'), 'w'), stderr=subprocess.STDOUT)
     end = time.time() + 10
-    while time.time() < end:
-        if os.path.exists(ready) and 'control_port' in open(ready).read():
-            return server, read_ready(ready)
-        if server.poll() is not None:
-            break
-        time.sleep(0.1)
+    try:
+        while time.time() < end:
+            if os.path.exists(ready) and 'control_port' in open(ready).read():
+                return server, read_ready(ready)
+            if server.poll() is not None:
+                break
+            time.sleep(0.1)
+    except BaseException:       # a signal here: the caller has no server to end yet
+        server.kill()
+        raise
     server.kill()
     raise SystemExit(f'the test server did not start: {open(os.path.join(out, "testserver.out")).read()}')
 
