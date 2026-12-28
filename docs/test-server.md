@@ -385,6 +385,46 @@ OK; Esc gives up at once, with no message, and connects anew by itself. Three pr
 
 `_ts_silent_master` asks for an end within 90 s and is not changed by these. c33b2748a passes all three (2026-12-24).
 
+### The whole route in one client process (`_whole_route`)
+
+Login, world, dock, launch, a gate to another sector, chat, a sector connection lost during play, the return and the
+logout, on the real clock (EnB-Next's Phase 7 exit row; named only, in no default set, no reference and no picture
+comparison). `make_route.py` joins stored conversations (`sp_dock`, `sp_gate`, `ui_chat_rejoin`) into the recording it
+plays and writes the server scenario beside it: `live` + `[Conversation]` + `[Drop]` at the 19th CLIENT_CHAT_REQUEST.
+The joined recording holds the store's packets, so it stays outside every repository.
+
+```
+python tools/harness/make_route.py STORE/inputs/conversations tools/testserver/scenarios/live.ini .work/route
+ENB_STATE_LOG=1-1000000 python tools/harness/e2e.py --binding native --exe EXE --testserver .work/route/whole_route.ini --out DIR run _whole_route
+python tools/harness/route_check.py RUN_DIR --prove
+```
+
+The verdict is `route_check.py`'s `RES` line, not the runner's PASS. It checks:
+
+- **the way, in order, on the right connection**: character, sector, recorded session, START and its answer, and for each
+  part of the route the requests and answers its step list (`SERVER`) names; not every packet;
+- **how often** the requests that move the route came (`COUNTS`), and exactly eight sector connections;
+- **every sector request the test server compares with the recording** (not the contents of LOGIN, REQUEST_TIME,
+  LOGOFF_REQUEST, STARBASE_AVATAR_CHANGE, DEBUG, nor master and global requests): it says when one is missing there, differs, repeats or passes
+  over another. Only the lines in `KNOWN` may come, each once in its session; anything else fails;
+- **the client's own account**: its messages (focus, rooms) and its state log (the views in order, a message box where
+  the connection was cut and nowhere else in the game, the login window at the end);
+- no crash line (a missing `d3d8shot.log` or `events.log` fails) and one client process started by the runner.
+
+`--prove` damages copies of the run's own logs: each expected line out, requests changed, added or repeated, boxes, views.
+Every copy must fail; it does not run on a run that fails. `note` lines are the known differences and the steps that
+needed more than one click. Not covered: that the chat line is shown (pictures only), a server's own rules, sound, and
+the client's own exit (the runner ends it at the login screen).
+
+EnB-Next e9ec365fb, x64, passes twice (2026-12-27): `RES PASS 128/128 notes=12`, 272 of 272 damaged copies fail. The
+twelve notes are the same in both. Six are requests the recording lacks, all met in stored retail runs too: a second
+VERB_REQUEST for the last target (`sp_dock`, `sp_gate`), and SELECT_TALK_TREE after LOGOFF_REQUEST, the talk window
+closing (`ui_chat_rejoin`). Six are chat requests that differ from the recording's: the first one of five sessions, in
+its first two bytes, which change from run to run, and the scenario's own second line, "bye". The second run needed two
+clicks at two of the character selection's Enter steps. A trial before them passed the checker of its day although its last
+chat line went out before the client had reported its room; the scenario now waits for that report and the checker
+requires the order.
+
 ### A late server (`[Late]`)
 
 For a client that must keep drawing however late the server answers. The named answer waits; the server's loop does
