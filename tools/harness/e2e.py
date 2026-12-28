@@ -536,6 +536,7 @@ def load_gadgets(path=None, keys=None):
     return g
 
 
+ENABLED_WITHIN = 5.0        # s, about: a click's wait for a disabled gadget on the real clock (Session._wait_enabled)
 GADGET_KEYS = {}        # gadgets.txt's NAME -> its @KEY (the client's name, uilookup.py), filled by load_gadgets
 
 
@@ -1541,6 +1542,7 @@ class Session:
         self.trigger = os.path.join(self.out, 'trigger.txt')
         # input and shots by frame (framesched.py): under the clock layer, or ENB_E2E_FRAMES=1
         self.sched = None
+        self.gadget_waits = []      # [name, seconds, how it ended] of the scenario running (_wait_enabled)
         if framesched.wanted(env) and not self.record:
             self.sched = framesched.Schedule(self.out, env, file_backed=(self.binding == 'native'))
             env.update(self.sched.env())
@@ -1876,6 +1878,8 @@ class Session:
             elif not g['front']:
                 note(f'  gadget {name}: {uilookup.describe(g)}')
                 g = None
+            elif not g['enabled'] and not self.sched:
+                g = self._wait_enabled(ui, key, name, g, note)
         if g and table and uilookup.inside(g, *table):
             note(f'  gadget {name}: {uilookup.describe(g)}; gadgets.txt\'s {table[0]},{table[1]} inside')
             return st, None
@@ -1886,6 +1890,32 @@ class Session:
         if table:
             return st, None
         return st, f'{st["line"]}: gadget {name}: not found by the lookup, and no gadgets.txt entry'
+
+    def _wait_enabled(self, ui, key, name, g, note):
+        """A disabled gadget takes no click: on the real clock the click waits for it (a page enables its buttons some
+        time after it is drawn), about ENABLED_WITHIN s at most, then clicks all the same, as before. Not on scheduled
+        frames: there the click's frame is part of the recorded run. The wait is in the result (gadget_waits)."""
+        t0, end = time.time(), None
+        while end is None:
+            if not self.alive():
+                end = 'the client or the server ended'
+            elif time.time() - t0 >= ENABLED_WITHIN:
+                end = 'still disabled'
+            else:
+                time.sleep(0.1)
+                try:
+                    now, dump = ui.locate(key)
+                except Exception as e:      # noqa: BLE001 - the lookup must never stop a run
+                    now, dump, end = None, None, f'lookup failed ({type(e).__name__}: {e})'
+                if now and now['front']:
+                    g = now
+                    end = 'enabled' if g['enabled'] else None
+                elif end is None:
+                    end = 'no answer from the proxy' if dump is None else 'covered' if now else 'gone'
+        seconds = round(time.time() - t0, 1)
+        self.gadget_waits.append([name, seconds, end])
+        note(f'  gadget {name}: was disabled; {end} after {seconds} s' + ('' if end == 'enabled' else ': clicked all the same'))
+        return g
 
     def _gadgets_check(self, st, note):
         """The gadgets step: the whole manager probed, and every gadgets.txt entry against it."""
@@ -1908,6 +1938,7 @@ class Session:
         ev, cp = self.ev, self.cp
         note = self.note
         fail, standing, standins = None, [], []
+        self.gadget_waits = []
         posted = []                 # this scenario's input steps so far (click ... until ... redo K)
         reached_own = False
         start_line = ev.total
@@ -2653,6 +2684,8 @@ class Session:
                    'login_failed': fail is not None and first and not reached_own, 'window_tag': self.window_tag,
                    'net_profile': getattr(self, 'net_profile', None),
                    'binding': getattr(self, 'binding', 'shim')}
+            if self.gadget_waits:
+                res['gadget_waits'] = self.gadget_waits
             if self.virtual:
                 res['clock'] = 'virtual'
                 if self.sched:
@@ -3846,6 +3879,8 @@ def summary_line(res):
         tail.append('expected-fail: ' + res['expected_fail'])
     if res['human_dropped']:
         tail.append(f'{res["human_dropped"]} untagged (human) input dropped')
+    if res.get('gadget_waits'):
+        tail.append('clicks waited for a disabled gadget: ' + ', '.join(f'{n} {t} s ({how})' for n, t, how in res['gadget_waits']))
     if res.get('seconds'):
         tail.append(f'{res["seconds"]:.0f} s')
     return f'{v:5s} {res["name"]}: {gen}' + ('; ' + '; '.join(tail) if tail else '')
