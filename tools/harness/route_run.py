@@ -1,7 +1,7 @@
 """One scenario through one native client on macOS and Linux: the client, the test server and e2e.py's own step code.
 
     python3 tools/harness/route_run.py NAME --client EXE --data DATA --server TESTSERVER --server-scenario INI --out DIR
-                                       [--ports A,G,M,S,C] [--files DIR] [--windows-proof]
+                                       [--ports A,G,M,S,C] [--files DIR] [--start PROGRAM] [--windows-proof]
 
 It is not a port of e2e.py. Session.run, which carries out and judges every step, is e2e.py's, unchanged; only the start and
 the end differ: no instance folder, no proxy DLL, no window handle. It runs one scenario in one client on the real clock,
@@ -12,7 +12,19 @@ NAME      a scenario of tools/harness/e2e, as for e2e.py
 --data    the game's Data folder, only read
 --ports   the server's auth, global, master, sector and control ports (default 5800,5805,5801,5500,5899). Off Windows it
           is bound to 127.0.0.1, and its other data ports are fixed: one server at a time (EnB-Next's testserver_lock.py)
---files   a folder whose files are copied into the client's working folder (tutorial.dat, as an instance has it)
+--files   a folder whose files are copied into the client's own folder (tutorial.dat, as an instance has it); none may have
+          the name of a file of the client's
+--start   off Windows: a program that is started as PROGRAM CLIENT ARGUMENTS and becomes the client (exec: the same
+          process), such as a script that keeps it hidden; the run's folder is D3D8SHOT_DIR in its environment. A program
+          that starts the client as a child fails the run
+
+Every run has its own copy of the client: the whole NAME.app, or the program and the libraries beside it (a package with
+bin/ and lib/ is refused). For the client changes into its program's folder when it starts, reads --files there and writes
+there. At the end the system is asked which program ran and in which folder (e2e.log). Another program or folder than the
+copy's fails the run, and so does no answer while the client is there; only of a client that had ended nothing is asked
+(so a --start program that ends in the moment before that check is not found out; its client is ended all the same).
+Start from a clean build: what an earlier client left beside the program is copied with an .app.
+Off Windows the client has a process group of its own, and the whole group is ended with the run.
 
 Windows clients belong to e2e.py. --windows-proof runs one here all the same, to compare the two: under clientlock.py,
 with the ramp guard and the focus guard as e2e.py has them; without a ramp guard it starts nothing. Retail and
@@ -21,12 +33,14 @@ client-exact are refused, as e2e.py refuses them for the native binding.
 Off Windows a click outside the client's area is not refused as such (no window to measure): its step times out.
 
 Exit code 0: every step passed. 1: a step, or the end of the run, failed. 2: nothing was run.
+A refusal after the run's folder was made (--files, no ramp guard) is a 1 too, with no result file.
 """
 import argparse
 import contextlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -88,24 +102,111 @@ def client_env(base, out, data):
     return env
 
 
+def bundle_of(exe):
+    """The macOS application EXE is the program of (X.app/Contents/MacOS/EXE), or None."""
+    folder, app = os.path.dirname(exe), os.path.dirname(os.path.dirname(os.path.dirname(exe)))
+    return app if app.endswith('.app') and folder == os.path.join(app, 'Contents', 'MacOS') else None
+
+
+def running(pid):
+    """What the system says of the process PID off Windows: (the files of its program, its working folder), or None when it
+    says nothing (no such process, no lsof). macOS names the program among the libraries that are mapped with it."""
+    if os.path.isdir('/proc/self'):
+        try:
+            return [os.readlink(f'/proc/{pid}/exe')], os.readlink(f'/proc/{pid}/cwd')
+        except OSError:
+            return None
+    try:
+        got = subprocess.run(['lsof', '-a', '-p', str(pid), '-d', 'cwd,txt', '-Ffn'], capture_output=True, timeout=20,
+                             encoding='utf-8', errors='surrogateescape', env=dict(os.environ, LC_ALL='en_US.UTF-8'))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    kind, programs, folder = '', [], None
+    for x in got.stdout.splitlines():
+        if x.startswith('f'):
+            kind = x[1:]
+        elif x.startswith('n') and kind == 'txt':
+            programs.append(x[1:])
+        elif x.startswith('n') and kind == 'cwd':
+            folder = x[1:]
+    return (programs, folder) if programs and folder else None
+
+
+def same(a, b):
+    """A and B are one file or folder, however each is spelt (macOS: upper and lower case)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def end_client(process):
+    """Kills the client; off Windows its whole process group, also when the process started has already ended. What was started
+    with the client has a second to write its last line (a hidden start's watcher: the program in front at the end)."""
+    if WINDOWS:
+        if process.poll() is None:
+            process.kill()
+        return
+    try:
+        process.kill()
+        process.wait(1)
+        group_gone(process.pid, 1)
+        return
+    except (subprocess.TimeoutExpired, RuntimeError):
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:         # macOS: nobody but processes that have ended; group_gone tells
+        pass
+
+
+def group_gone(pid, seconds=10):
+    """Waits until the process group PID has no member. Its first process has been waited for before."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:     # as above: they are still to be taken off the list
+            pass
+        if time.monotonic() > end:
+            raise RuntimeError(f'the process group {pid} still has a member after {seconds} s')
+        time.sleep(0.05)
+
+
 class Place:
-    """What Session asks of clientrun.Inst: where the client is. It is run from its own folder; on Windows a copy in CWD
-    is, as client.exe, because the ramp guard knows a harness client by its name and folder (rampguard.NAMES, is_ours)."""
+    """What Session asks of clientrun.Inst: where the client is. A copy in CWD is run. On Windows it is named client.exe,
+    because the ramp guard knows a harness client by its name and folder (rampguard.NAMES, is_ours)."""
     base = name = mutex_name = None
 
     def __init__(self, exe, cwd):
+        if not WINDOWS:
+            exe = os.path.realpath(exe)         # its libraries lie beside the program, not beside a link to it
         self.exe = self.src_exe = exe
         self.dir = cwd
         self.map = os.path.splitext(exe)[0] + '.map'
         self.log = os.path.join(cwd, 'stubs.log')
-        folder = os.path.dirname(exe)
-        self.exe_dlls = [{'file': f} for f in sorted(os.listdir(folder)) if f.lower().endswith('.dll')]
+        self.app = None if WINDOWS else bundle_of(exe)
+        names = [] if self.app else sorted(os.listdir(os.path.dirname(exe)))
+        self.exe_dlls = [{'file': f} for f in names if (f.lower().endswith('.dll') if WINDOWS else
+                                                       re.search(r'\.(dylib|so(\.\d+)*)$', f))]
 
     def copy(self):
+        """Copies the client into the run and makes DIR the folder it will work in: its program's."""
+        if self.app:
+            app = os.path.join(self.dir, os.path.basename(self.app))
+            shutil.copytree(self.app, app, symlinks=True)
+            self.exe = os.path.join(app, os.path.relpath(self.src_exe, self.app))
+            self.dir = os.path.dirname(self.exe)
+            return
         for name in [d['file'] for d in self.exe_dlls]:
             shutil.copyfile(os.path.join(os.path.dirname(self.src_exe), name), os.path.join(self.dir, name))
-        self.exe = os.path.join(self.dir, 'client.exe')
+        self.exe = os.path.join(self.dir, 'client.exe' if WINDOWS else os.path.basename(self.src_exe))
         shutil.copyfile(self.src_exe, self.exe)
+        shutil.copymode(self.src_exe, self.exe)
 
 
 def load_testserver(exe):
@@ -144,12 +245,18 @@ class RouteSession(e2e.Session):
         out = self.out
         self.trigger = os.path.join(out, 'trigger.txt')
         self.stderr_path = os.path.join(out, 'client-stderr.txt')
-        cwd = os.path.join(out, 'release')
-        os.makedirs(cwd)
+        release = os.path.join(out, 'release')
+        os.makedirs(release)
+        self.inst = Place(os.path.abspath(args.client), release)
+        self.inst.copy()
+        cwd = self.inst.dir
+        self.note(f'the client\'s own folder: {cwd}')
         for name in sorted(os.listdir(args.files)) if args.files else ():
+            if os.path.lexists(os.path.join(cwd, name)):
+                raise SystemExit(f'route_run: --files: {name} is already in the client\'s folder (its own file, '
+                                 'or left there by an earlier run: take a clean build): no client started')
             shutil.copyfile(os.path.join(args.files, name), os.path.join(cwd, name))
-            self.note(f'file for the working folder: {name}')
-        self.inst = Place(os.path.abspath(args.client), cwd)
+            self.note(f'file for the client\'s own folder: {name}')
         env = client_env(os.environ, out, args.data)
         for line in (userroots.net_profile(env, TAG, False, (TAG,), native=True)
                      + userroots.display_config(env, TAG, False, (TAG,), native=True)):
@@ -165,7 +272,6 @@ class RouteSession(e2e.Session):
         self.ramp_since = time.time()
         if WINDOWS:
             import rampguard
-            self.inst.copy()
             rampguard.want(rampguard.ROOT, [out])
             self.ramp_guard = rampguard.ensure(self.note)
             if self.ramp_guard is None:
@@ -176,13 +282,14 @@ class RouteSession(e2e.Session):
         self.a, ready = server.start_server(out, args.server_scenario, expect_client=True, more=more)
         clientrun.to_job(self.a)
         server.point_client(env, ready)
-        flags = {}
+        flags = {'start_new_session': True}         # its own process group: end_client
         if WINDOWS:
             import deskguard
             flags = deskguard.launch_flags()
         with open(self.stderr_path, 'wb') as stderr:
-            self.client_proc = server.launch_client([self.inst.exe, '-PROTOCOL', 'UDP', '-HARNESS', '-ENABLE_MESSAGES'],
-                                                    cwd, env, stderr, flags)
+            self.client_proc = server.launch_client(
+                ([os.path.abspath(args.start)] if args.start else [])
+                + [self.inst.exe, '-PROTOCOL', 'UDP', '-HARNESS', '-ENABLE_MESSAGES'], cwd, env, stderr, flags)
         self.pid = self.client_proc.pid
         # the checker counts this line: written here only, once for the client just started
         self.note(f'test server pid {self.a.pid}, client pid {self.pid}, window tag {TAG}')
@@ -221,11 +328,16 @@ class RouteSession(e2e.Session):
             step('presents', self._end_presents)        # before the client is ended (Watcher.stop)
             if self.desk:
                 step('desktop', lambda: self.note(self.desk.stop()))
-            running = [(w, p) for w, p in (('client', self.client_proc), ('test server', self.a)) if p is not None]
-            for what, process in running:       # both are told before either is waited for
-                step(f'{what} kill', lambda process=process: process.poll() is None and process.kill())
-            for what, process in running:
+            step('client', self._check_client)       # while it is there to be asked
+            processes = [(w, p) for w, p in (('client', self.client_proc), ('test server', self.a)) if p is not None]
+            if self.client_proc is not None:        # both are told before either is waited for
+                step('client kill', lambda: end_client(self.client_proc))
+            if self.a is not None:
+                step('test server kill', lambda: self.a.poll() is None and self.a.kill())
+            for what, process in processes:
                 step(f'{what} end', lambda process=process: process.wait(15))
+            if self.client_proc is not None and not WINDOWS:
+                step('client group', lambda: group_gone(self.client_proc.pid))
             if self.camera:
                 step('camera', lambda: self.camera.save(os.path.join(self.out, 'camera.txt')))
                 step('camera block', self.camera.close)
@@ -249,6 +361,23 @@ class RouteSession(e2e.Session):
                 step('note', lambda: self.note('CLOSE: failed: ' + '; '.join(failed)))
             step('e2e.log', self.elog.close)
         return failed
+
+    def _check_client(self):
+        """The run is only what it says if the process started is the run's own copy, in its own folder."""
+        if self.client_proc is None or WINDOWS:
+            return
+        got = running(self.pid) if self.client_proc.poll() is None else None
+        if got is None:
+            if self.client_proc.poll() is None:
+                raise RuntimeError('the system does not say which program the client is and in which folder')
+            self.note('the folder the client worked in: not known, the client had ended')
+            return
+        programs, folder = got
+        self.note(f'the folder the client worked in: {folder}')
+        if not any(same(self.inst.exe, p) for p in programs):
+            raise RuntimeError(f'the process started is {programs[0]}, not {self.inst.exe} (--start: it must exec the client)')
+        if not same(folder, self.inst.dir):
+            raise RuntimeError(f'the client worked in {folder}, not in {self.inst.dir}: --files had no effect')
 
     def _end_presents(self):
         got = self.presents.stop(self.out) if self.presents else None
@@ -311,6 +440,7 @@ def main(argv=None):
         ap.add_argument('--' + name, required=True)
     ap.add_argument('--ports', type=ports, default=ports('5800,5805,5801,5500,5899'))
     ap.add_argument('--files')
+    ap.add_argument('--start')
     ap.add_argument('--windows-proof', action='store_true')
     args = ap.parse_args(argv)
     args.testserver = args.server_scenario      # Session's texts name the server by it
@@ -320,6 +450,12 @@ def main(argv=None):
         why = str(e)
     else:
         why = refusal(sc)
+    if not why and WINDOWS and args.start:
+        why = '--start: not on Windows'
+    program = os.path.realpath(args.client)
+    if not why and not WINDOWS and os.path.basename(os.path.dirname(program)) == 'bin' and os.path.isdir(
+            os.path.join(os.path.dirname(os.path.dirname(program)), 'lib')):
+        why = f'{program}: a package with bin/ and lib/: give the build\'s own program, its libraries beside it, or an .app'
     if not why and WINDOWS and not args.windows_proof:
         why = 'on Windows the runner is e2e.py (--windows-proof: this one all the same)'
     if not why and WINDOWS and not under_clientlock():
