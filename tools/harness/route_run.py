@@ -62,6 +62,7 @@ SOURCES = {'antprox', 'proxy', 'msg', 'any'}        # those this runner has a lo
 PORTS = ('auth', 'global', 'master', 'sector', 'control')
 TAG = 'next-transitional'
 WINDOWS = os.name == 'nt'
+EMULATOR = '/run/rosetta/rosetta'       # an x86-64 program in Docker on an ARM Mac: /proc/PID/exe is this for each of them
 
 
 def refusal(sc):
@@ -108,12 +109,22 @@ def bundle_of(exe):
     return app if app.endswith('.app') and folder == os.path.join(app, 'Contents', 'MacOS') else None
 
 
-def running(pid):
+def executable_files(maps):
+    """The files a process has mapped to be executed, from the text of its /proc/PID/maps; one that is only read is none."""
+    return list(dict.fromkeys(re.findall(r'(?m)^\S+ ..x. \S+ \S+ \S+ +(/.*)$', maps)))
+
+
+def running(pid, proc='/proc'):
     """What the system says of the process PID off Windows: (the files of its program, its working folder), or None when it
-    says nothing (no such process, no lsof). macOS names the program among the libraries that are mapped with it."""
-    if os.path.isdir('/proc/self'):
+    says nothing (no such process, no lsof). macOS names the program among the libraries that are mapped with it. So does
+    Linux here under EMULATOR, and only there: the emulator comes first, then what is mapped to be executed."""
+    if os.path.isdir(os.path.join(proc, 'self')):
         try:
-            return [os.readlink(f'/proc/{pid}/exe')], os.readlink(f'/proc/{pid}/cwd')
+            programs = [os.readlink(f'{proc}/{pid}/exe')]
+            if programs[0] == EMULATOR:
+                with open(f'{proc}/{pid}/maps', encoding='utf-8', errors='surrogateescape') as f:
+                    programs += executable_files(f.read())
+            return programs, os.readlink(f'{proc}/{pid}/cwd')
         except OSError:
             return None
     try:
@@ -384,8 +395,11 @@ class RouteSession(e2e.Session):
             return
         programs, folder = got
         self.note(f'the folder the client worked in: {folder}')
+        if programs[0] == EMULATOR:
+            self.note(f'the client ran under an emulator: {EMULATOR}')
         if not any(same(self.inst.exe, p) for p in programs):
-            raise RuntimeError(f'the process started is {programs[0]}, not {self.inst.exe} (--start: it must exec the client)')
+            raise RuntimeError(f'the process started is {programs[0]}, not {self.inst.exe} (--start: it must exec the client)'
+                               + (f'; executable in it: {", ".join(programs[1:])}' if programs[0] == EMULATOR else ''))
         if not same(folder, self.inst.dir):
             raise RuntimeError(f'the client worked in {folder}, not in {self.inst.dir}: --files had no effect')
 
