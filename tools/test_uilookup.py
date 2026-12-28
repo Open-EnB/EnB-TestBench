@@ -128,52 +128,66 @@ class E2EGadgetSyntaxTest(unittest.TestCase):
 class DisabledClickTest(unittest.TestCase):
     """A click on a gadget the client still has disabled is lost: on the real clock it waits for it."""
 
-    def click(self, answers, sched=None, alive=True):
-        """The step's point, the lines noted, and how often the client was asked, with ANSWERS (enabled or not, or None:
-        the gadget is gone) for each lookup in turn; the last one stays."""
+    def click(self, answers, sched=None, alive=True, by_key=False):
+        """The step's point, the lines noted, how often the client was asked and what the result says, with ANSWERS for each
+        lookup in turn: enabled or not, 'gone', 'covered', 'no answer' or an exception; the last one stays."""
         s = e2e.Session.__new__(e2e.Session)
-        s.sched, asked, lines, clock = sched, [], [], [0.0]
+        s.sched, s.gadget_waits, asked, lines, clock = sched, [], [], [], [0.0]
 
         def locate(key):
-            on = answers[min(len(asked), len(answers) - 1)]
+            is_ = answers[min(len(asked), len(answers) - 1)]
             asked.append(key)
-            g = None if on is None else {'key': key, 'class': 'B', 'enabled': on, 'front': (10, 10, 20, 20), 'point': (15, 15)}
-            return g, {'gadgets': [], 'source': 'login'}
+            if isinstance(is_, Exception):
+                raise is_
+            g = {'key': key, 'class': 'B', 'enabled': is_ is True, 'front': None if is_ == 'covered' else (10, 10, 20, 20),
+                 'point': (15, 15)}
+            return None if is_ in ('gone', 'no answer') else g, None if is_ == 'no answer' else {'gadgets': [], 'source': 'login'}
 
         def sleep(t):
             clock[0] += t
+        step = {'gadget': '@W/N', 'line': 1} if by_key else {'gadget': 'n', 'x': 12, 'y': 12, 'line': 1}
         with mock.patch.object(s, '_ui', lambda: mock.Mock(locate=locate), create=True), \
                 mock.patch.object(s, 'alive', lambda: alive), mock.patch.dict(e2e.GADGET_KEYS, {'n': 'W/N'}), \
                 mock.patch.object(e2e, 'time', mock.Mock(time=lambda: clock[0], sleep=sleep)):
-            st, fail = s._gadget_point({'gadget': 'n', 'x': 12, 'y': 12, 'line': 1}, lines.append)
+            st, fail = s._gadget_point(step, lines.append)
         self.assertIsNone(fail)
-        self.assertFalse(any('lookup failed' in x for x in lines), lines)
-        return (st['x'], st['y']), lines, len(asked)
+        return (st['x'], st['y']), lines, len(asked), s.gadget_waits
 
     def test_waits_until_it_is_enabled(self):
-        point, lines, asked = self.click([False, False, True])
-        self.assertEqual((point, asked), ((12, 12), 3))
-        self.assertTrue(any('enabled after 0.2 s' in x for x in lines), lines)
+        point, lines, asked, waits = self.click([False, False, True])
+        self.assertEqual((point, asked, waits), ((12, 12), 3, [['n', 0.2, 'enabled']]))
+        self.assertIn('was disabled; enabled after 0.2 s', lines[0])
         self.assertNotIn('disabled', lines[-1])
 
     def test_an_enabled_one_is_clicked_at_once(self):
-        self.assertEqual(self.click([True])[2], 1)
+        self.assertEqual(self.click([True])[2:], (1, []))
 
     def test_one_that_stays_disabled_is_clicked_all_the_same(self):
-        point, lines, asked = self.click([False])
-        self.assertEqual(point, (12, 12))
-        self.assertTrue(any('still disabled after 5.' in x for x in lines), lines)
+        point, lines, asked, waits = self.click([False])
+        self.assertEqual((point, waits[0][2]), ((12, 12), 'still disabled'))
         self.assertLess(asked, 60)
+        self.assertIn('clicked all the same', lines[0])
 
-    def test_one_that_goes_away_and_a_dead_client_end_the_wait(self):
-        self.assertEqual(self.click([False, None])[2], 2)
-        self.assertEqual(self.click([False], alive=False)[2], 1)
+    def test_what_else_ends_the_wait_is_named_and_still_clicks(self):
+        for last, how in (('gone', 'gone'), ('covered', 'covered'), ('no answer', 'no answer from the proxy'),
+                          (PermissionError('held'), 'lookup failed (PermissionError: held)')):
+            for by_key in (False, True):
+                with self.subTest(how, by_key=by_key):
+                    point, _, asked, waits = self.click([False, last], by_key=by_key)
+                    self.assertEqual((point, asked), ((15, 15) if by_key else (12, 12), 2))
+                    self.assertEqual(waits[0][2], how)
+        _, _, asked, waits = self.click([False], alive=False)
+        self.assertEqual((asked, waits), (1, [['n', 0.0, 'the client or the server ended']]))
 
     def test_scheduled_frames_never_wait(self):
-        point, lines, asked = self.click([False, True], sched=object())
-        self.assertEqual((point, asked), ((12, 12), 1))
-        self.assertEqual(len(lines), 1)
+        point, lines, asked, waits = self.click([False, True], sched=object())
+        self.assertEqual((point, asked, waits), ((12, 12), 1, []))
         self.assertIn('disabled', lines[0])
+
+    def test_the_summary_line_says_it(self):
+        res = {'name': 's', 'passed': True, 'failure': None, 'expected_fail': None, 'gen': [], 'gen_own': [], 'human_dropped': 0}
+        self.assertNotIn('disabled', e2e.summary_line(res))
+        self.assertIn('disabled gadget: n 0.4 s (enabled)', e2e.summary_line(dict(res, gadget_waits=[['n', 0.4, 'enabled']])))
 
 
 if __name__ == '__main__':
