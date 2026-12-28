@@ -276,6 +276,23 @@ class NativePlaceTest(unittest.TestCase):
         self.assertNotIn(mine, self.asked(emulator, ('r-xp', mine + ' (deleted)'))[0])
 
 
+class RosettaMapTest(unittest.TestCase):
+    """Also on Windows: lines of a real map (Docker on an ARM Mac, 2026-12-28)."""
+    def test_what_is_executed(self):
+        self.assertEqual(route_run.EMULATOR, '/run/rosetta/rosetta')
+        self.assertEqual(route_run.executable_files("""\
+00400000-00420000 r--p 00000000 00:4d 34669760                           /tmp/own-path/my-python
+00420000-00701000 r-xp 00020000 00:4d 34669760                           /tmp/own-path/my-python
+00a27000-00ba5000 rw-p 00626000 00:4d 34669760                           /tmp/own-path/my-python
+00ba5000-00c4e000 rw-p 00000000 00:00 0
+7fffff41b000-7fffff474000 r--p 00000000 00:4d 34567271                   /usr/lib/locale/C.utf8/LC_CTYPE
+7fffff49e000-7fffff626000 r-xp 00028000 00:4d 34572059                   /usr/lib/x86_64-linux-gnu/libc.so.6
+800000026000-800000098000 r-xp 00026000 00:3c 2                          /run/rosetta/rosetta
+effff7ff8000-efffffff8000 rwxp 00000000 00:00 0
+ffff802b2000-ffff802b4000 r-xp 00000000 00:00 0                          [vdso]
+"""), ['/tmp/own-path/my-python', '/usr/lib/x86_64-linux-gnu/libc.so.6', '/run/rosetta/rosetta'])
+
+
 class Process:
     """A stand-in for a Popen: it ends with CODE once it has been asked AFTER times."""
     def __init__(self, pid, after=None, code=0):
