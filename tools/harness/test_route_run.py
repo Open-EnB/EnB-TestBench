@@ -18,6 +18,7 @@ import camchan      # noqa: E402
 import clientrun    # noqa: E402
 import e2e          # noqa: E402
 import msglisten    # noqa: E402
+import route_check  # noqa: E402
 import route_run    # noqa: E402
 
 POSIX = mock.patch.object(clientrun, 'os', types.SimpleNamespace(name='posix'))
@@ -431,6 +432,7 @@ class SessionTest(unittest.TestCase):
             with self.subTest(code), tempfile.TemporaryDirectory() as d:
                 s, res, log = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), ended)
                 self.assertIn('the client had ended by itself', log)
+                self.assertIn('the client had ended before the runner ended it', route_check.crash_signs(s.out))   # the same words
                 self.assertIn(f"the client's system: {sys.platform}", log)
                 self.assertEqual(self.result(s)['passed'], code == 0)
                 self.assertEqual([x for x in self.failed if text and text in x], self.failed)
