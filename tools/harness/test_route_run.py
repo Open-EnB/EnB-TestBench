@@ -151,13 +151,63 @@ class PlaceTest(unittest.TestCase):
             for name in ('enb_client_x64.exe', 'a.dll', 'enb_client_x64.map'):
                 with open(os.path.join(build, name), 'w') as f:
                     f.write(name)
-            place = route_run.Place(os.path.join(build, 'enb_client_x64.exe'), release)
-            self.assertFalse(rampguard.is_ours(place.exe, [os.path.join(d, 'out')]))
-            place.copy()
+            with mock.patch.object(route_run, 'WINDOWS', True):
+                place = route_run.Place(os.path.join(build, 'enb_client_x64.exe'), release)
+                self.assertFalse(rampguard.is_ours(place.exe, [os.path.join(d, 'out')]))
+                place.copy()
             self.assertTrue(rampguard.is_ours(place.exe, [os.path.join(d, 'out')]))
             self.assertIn(os.path.basename(place.exe), rampguard.NAMES)
             self.assertEqual(sorted(os.listdir(release)), ['a.dll', 'client.exe'])
             self.assertEqual(place.map, os.path.join(build, 'enb_client_x64.map'))
+
+
+@unittest.skipIf(os.name == 'nt', 'off Windows')
+class NativePlaceTest(unittest.TestCase):
+    def test_the_libraries_beside_the_program(self):
+        with tempfile.TemporaryDirectory() as d:
+            build, release = os.path.join(d, 'build'), os.path.join(d, 'release')
+            os.makedirs(build)
+            os.makedirs(release)
+            for name in ('enb_client', 'enb_client.map', 'libopenal.so.1.24', 'libavcodec.63.dylib', 'notes.so.txt'):
+                with open(os.path.join(build, name), 'w') as f:
+                    f.write(name)
+            os.symlink('libopenal.so.1.24', os.path.join(build, 'libopenal.so.1'))
+            os.chmod(os.path.join(build, 'enb_client'), 0o755)
+            place = route_run.Place(os.path.join(build, 'enb_client'), release)
+            place.copy()
+            self.assertEqual(sorted(os.listdir(release)),
+                             ['enb_client', 'libavcodec.63.dylib', 'libopenal.so.1', 'libopenal.so.1.24'])
+            self.assertTrue(os.access(place.exe, os.X_OK))
+            self.assertEqual(place.dir, release)
+
+    def test_the_whole_application(self):
+        with tempfile.TemporaryDirectory() as d:
+            app, release = os.path.join(d, 'client.app'), os.path.join(d, 'release')
+            for folder in ('MacOS', 'Frameworks'):
+                os.makedirs(os.path.join(app, 'Contents', folder))
+            os.makedirs(release)
+            for name in ('Info.plist', 'MacOS/client', 'Frameworks/libopenal.1.24.dylib'):
+                with open(os.path.join(app, 'Contents', name), 'w') as f:
+                    f.write(name)
+            os.symlink('libopenal.1.24.dylib', os.path.join(app, 'Contents', 'Frameworks', 'libopenal.1.dylib'))
+            place = route_run.Place(os.path.join(app, 'Contents', 'MacOS', 'client'), release)
+            place.copy()
+            contents = os.path.join(release, 'client.app', 'Contents')
+            self.assertEqual(place.dir, os.path.join(contents, 'MacOS'))
+            self.assertEqual(place.exe, os.path.join(contents, 'MacOS', 'client'))
+            self.assertTrue(os.path.isfile(os.path.join(contents, 'Info.plist')))
+            self.assertEqual(os.readlink(os.path.join(contents, 'Frameworks', 'libopenal.1.dylib')), 'libopenal.1.24.dylib')
+
+    def test_the_system_is_asked_for_the_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            process = subprocess.Popen([sys.executable, '-c', 'import os, sys; os.chdir(sys.argv[1]); print(1, flush=True); input()', d],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            try:
+                process.stdout.readline()
+                self.assertEqual(os.path.realpath(route_run.folder_of(process.pid)), os.path.realpath(d))
+            finally:
+                process.communicate(b'\n')
+        self.assertIsNone(route_run.folder_of(process.pid))
 
 
 class Process:
@@ -180,16 +230,21 @@ class Process:
 class SessionTest(unittest.TestCase):
     """A whole session with stand-ins for the two processes: what it writes, and that it cannot pass by mistake."""
 
-    def session(self, d, sc, client, before_close=None, server=None):
-        exe = os.path.join(d, 'client')
-        open(exe, 'wb').close()
+    def session(self, d, sc, client, before_close=None, server=None, program='client', folder=None, **more):
+        """FOLDER: where the client works, as the system says, from what it was started with; None: not known."""
+        exe = os.path.join(d, *program.split('/'))
+        os.makedirs(os.path.dirname(exe), exist_ok=True)
+        with open(exe, 'w') as f:
+            f.write('the program')
         server = server or Process(11)
         module = mock.Mock()
         module.start_server.return_value = (server, {'address': '127.0.0.1'})
         module.launch_client.return_value = client
-        args = argparse.Namespace(client=exe, data=d, server='t', server_scenario='i', testserver='i',
-                                  out=os.path.join(d, 'o'), ports=[1, 2, 3, 4, 5], files=None)
-        stack = [mock.patch.object(route_run, 'WINDOWS', False),
+        args = argparse.Namespace(**dict(dict(client=exe, data=d, server='t', server_scenario='i', testserver='i', start=None,
+                                              out=os.path.join(d, 'o'), ports=[1, 2, 3, 4, 5], files=None), **more))
+        self.launch = module.launch_client
+        said = mock.Mock(side_effect=lambda pid: folder and folder(self.launch.call_args.args[0]))
+        stack = [mock.patch.object(route_run, 'folder_of', said, create=True), mock.patch.object(route_run, 'WINDOWS', False),
                  mock.patch.object(route_run, 'load_testserver', return_value=module),
                  mock.patch.object(clientrun, 'start_listener', return_value=None), mock.patch.object(clientrun, 'to_job'),
                  mock.patch.object(clientrun, 'find_window', return_value=0)]
@@ -218,6 +273,42 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(re.findall(r'client pid \d+', log), ['client pid 12'])
             self.assertTrue(os.path.isfile(os.path.join(s.out, 'events.log')))
             self.assertFalse(os.path.exists(os.path.join(s.out, 'd3d8shot.log')))       # the client's to write, never ours
+
+    def files(self, d):
+        os.makedirs(os.path.join(d, 'files'))
+        with open(os.path.join(d, 'files', 'tutorial.dat'), 'w') as f:
+            f.write('done')
+        return os.path.join(d, 'files')
+
+    def test_the_files_lie_beside_the_program_that_is_started(self):
+        """The client changes into its program's folder: beside it, and in a folder of this run, never in the build."""
+        for program in ('build/enb_client', 'build/client.app/Contents/MacOS/client'):
+            with self.subTest(program), tempfile.TemporaryDirectory() as d:
+                s, res, log = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), program=program,
+                                           files=self.files(d), folder=lambda argv: os.path.dirname(argv[0]))
+                started = self.launch.call_args.args[0][0]
+                beside = os.path.join(os.path.dirname(started), 'tutorial.dat')
+                self.assertTrue(os.path.isfile(beside), beside)
+                self.assertEqual(os.path.commonpath([started, s.out]), s.out)
+                with open(started) as f:
+                    self.assertEqual(f.read(), 'the program')
+                self.assertEqual(os.listdir(os.path.dirname(os.path.join(d, *program.split('/')))), [program.split('/')[-1]])
+                self.assertEqual(self.launch.call_args.args[1], os.path.dirname(started))
+                self.assertIn(f'the folder the client worked in: {os.path.dirname(started)}', log)
+                self.assertEqual(self.failed, [])
+
+    def test_a_client_in_another_folder_is_no_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            s, _, log = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), folder=lambda argv: d)
+            self.assertIn('client folder: ', self.failed[0])
+            self.assertFalse(self.result(s)['passed'])
+            self.assertIn(f'the folder the client worked in: {d}', log)
+
+    def test_a_program_that_becomes_the_client(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), start=os.path.join(d, 'hidden.sh'))
+            argv = self.launch.call_args.args[0]
+            self.assertEqual([os.path.basename(x) for x in argv[:3]], ['hidden.sh', 'client', '-PROTOCOL'])
 
     def test_a_client_that_ends(self):
         with tempfile.TemporaryDirectory() as d:
@@ -311,7 +402,7 @@ class StartTest(unittest.TestCase):
             exe = os.path.join(d, 'client.exe')
             open(exe, 'wb').close()
             args = argparse.Namespace(client=exe, data=d, server='t', server_scenario='i', testserver='i',
-                                      out=os.path.join(d, 'o'), ports=[1, 2, 3, 4, 5], files=None)
+                                      out=os.path.join(d, 'o'), ports=[1, 2, 3, 4, 5], files=None, start=None)
             with mock.patch.object(route_run, 'WINDOWS', True), mock.patch.object(rampguard, 'want'), \
                     mock.patch.object(rampguard, 'ensure', return_value=None), \
                     mock.patch.object(camchan, 'CameraChannel') as camera, \
