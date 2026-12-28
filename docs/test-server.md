@@ -409,7 +409,10 @@ The verdict is `route_check.py`'s `RES` line, not the runner's PASS. It checks:
   over another. Only the lines in `KNOWN` may come, each once in its session; anything else fails;
 - **the client's own account**: its messages (focus, rooms) and its state log (the views in order, a message box where
   the connection was cut and nowhere else in the game, the login window at the end);
-- no crash line (a missing `d3d8shot.log` or `events.log` fails) and one client process started by the runner.
+- no crash: no `CRASH:` line, nothing in the run's `user/crashes`, no crash report in `client-stderr.txt`, and the client
+  still there when the runner ends it. A missing one of these files or the folder fails. On macOS and Linux the client
+  never writes a `CRASH:` line, only the report;
+- one client process started by the runner.
 
 `--prove` damages copies of the run's own logs: each expected line out, requests changed, added or repeated, boxes, views.
 Every copy must fail; it does not run on a run that fails. `note` lines are the known differences and the steps that
