@@ -281,6 +281,15 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(seen, [[signal.SIG_IGN, signal.SIG_IGN]])
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
+    def test_a_windows_run_is_followed_by_the_relaunch_guard(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(clientrun, 'guard_relaunch') as relaunch, \
+                mock.patch.object(route_run.RouteSession, '_record_ramp') as ramp:
+            s, _, _ = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12),
+                                   lambda s: setattr(route_run, 'WINDOWS', True))       # session() puts it back
+            relaunch.assert_called_once_with(s.out, log=os.path.join(s.out, 'relaunch_guard.log'))
+            ramp.assert_called_once()
+            self.assertEqual(self.failed, [])
+
 
 class StartTest(unittest.TestCase):
     def test_a_signal_while_the_server_starts_ends_it(self):
@@ -305,9 +314,11 @@ class StartTest(unittest.TestCase):
                                       out=os.path.join(d, 'o'), ports=[1, 2, 3, 4, 5], files=None)
             with mock.patch.object(route_run, 'WINDOWS', True), mock.patch.object(rampguard, 'want'), \
                     mock.patch.object(rampguard, 'ensure', return_value=None), \
+                    mock.patch.object(camchan, 'CameraChannel') as camera, \
                     mock.patch.object(clientrun, 'guard_relaunch') as relaunch, \
                     mock.patch.object(route_run, 'load_testserver') as server:
                 self.assertRaises(SystemExit, route_run.RouteSession, args, scenario([]))
+            camera.return_value.close.assert_called_once()
             server.assert_not_called()
             relaunch.assert_not_called()
 
