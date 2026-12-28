@@ -42,6 +42,14 @@ LEVELS = {1: 'DEBUG', 2: 'INFO', 4: 'WARN', 8: 'ERROR', 0x10: 'STAT', 0x20: 'L20
 
 def pid_alive(pid):
     """True while the process runs (asked of the system: tasklist took seconds on a loaded host)."""
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
     k32 = ctypes.windll.kernel32
     h = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
@@ -63,7 +71,10 @@ def file_port(path):
 
 
 def pid_port(pid):
-    """The port of 9999-10009 the process listens on, and the address it bound, or (None, None)."""
+    """The port of 9999-10009 the process listens on, and the address it bound, or (None, None): also off
+    Windows, where the client's port comes from --port-file alone."""
+    if os.name != 'nt':
+        return None, None
     out = subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True).stdout
     for line in out.splitlines():
         f = line.split()

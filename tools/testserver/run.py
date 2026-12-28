@@ -203,9 +203,10 @@ def _replay_files(scenario):
             raise SystemExit(f'the replay file {path} could not be made: {r.stdout}{r.stderr}')
 
 
-def start_server(out, scenario, pace='wall', expect_client=False):
+def start_server(out, scenario, pace='wall', expect_client=False, more=()):
     """The server for one run, its files in out; (Popen, ready dict). Exits if it does not come up in 10 s.
-    expect_client: the game's sockets are not read until control(ready, 'client PID') has named the client."""
+    expect_client: the game's sockets are not read until control(ready, 'client PID') has named the client.
+    more: further arguments of the server's (route_run.py: --bind and the ports, where 127.0.0.1 is the only address)."""
     if not os.path.isfile(EXE):
         raise SystemExit(f'{EXE}: missing (python tools/testserver/run.py build)')
     out = os.path.abspath(out)
@@ -218,15 +219,19 @@ def start_server(out, scenario, pace='wall', expect_client=False):
     server = subprocess.Popen([EXE, '--scenario', scenario_path(scenario), '--key', KEY, '--pace', pace,
                                '--root', REPO, '--log', os.path.join(out, 'testserver.log'), '--ready', ready]
                               + (['--expect-client', '1'] if expect_client else [])
-                              + (['--world', world] if world else []),
+                              + (['--world', world] if world else []) + list(more),
                               cwd=out, stdout=open(os.path.join(out, 'testserver.out'), 'w'), stderr=subprocess.STDOUT)
     end = time.time() + 10
-    while time.time() < end:
-        if os.path.exists(ready) and 'control_port' in open(ready).read():
-            return server, read_ready(ready)
-        if server.poll() is not None:
-            break
-        time.sleep(0.1)
+    try:
+        while time.time() < end:
+            if os.path.exists(ready) and 'control_port' in open(ready).read():
+                return server, read_ready(ready)
+            if server.poll() is not None:
+                break
+            time.sleep(0.1)
+    except BaseException:       # a signal here: the caller has no server to end yet
+        server.kill()
+        raise
     server.kill()
     raise SystemExit(f'the test server did not start: {open(os.path.join(out, "testserver.out")).read()}')
 

@@ -935,6 +935,9 @@ def read_input(path):
 
 
 def find_window(pid, skip_dialogs=False):
+    """The process's first visible window, or None. Off Windows 0, "no handle": input reaches the client by its queue."""
+    if os.name != 'nt':
+        return 0
     user32 = ctypes.windll.user32
     found = []
     proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -957,9 +960,45 @@ def find_window(pid, skip_dialogs=False):
 EXTENDED_VKS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x6F, 0x90, 0xA3, 0xA5}
 
 
+# MapVirtualKeyW(vk, 0) on the US layout, for the systems without it; a key that is not here is refused there
+SCAN_CODES = {0x08: 14, 0x09: 15, 0x0D: 28, 0x10: 42, 0x11: 29, 0x12: 56, 0x14: 58, 0x1B: 1, 0x20: 57,
+              0x21: 73, 0x22: 81, 0x23: 79, 0x24: 71, 0x25: 75, 0x26: 72, 0x27: 77, 0x28: 80, 0x2D: 82, 0x2E: 83,
+              0xBA: 39, 0xBB: 13, 0xBC: 51, 0xBD: 12, 0xBE: 52, 0xBF: 53, 0xC0: 41, 0xDB: 26, 0xDC: 43, 0xDD: 27,
+              0xDE: 40, 0x7A: 87, 0x7B: 88, 0x30: 11, **{0x31 + i: 2 + i for i in range(9)},
+              **{0x70 + i: 59 + i for i in range(10)},
+              **{ord(c): 16 + i for i, c in enumerate('QWERTYUIOP')},
+              **{ord(c): 30 + i for i, c in enumerate('ASDFGHJKL')},
+              **{ord(c): 44 + i for i, c in enumerate('ZXCVBNM')}}
+
+
+def scan_code(vk):
+    if os.name == 'nt':
+        return ctypes.windll.user32.MapVirtualKeyW(vk, 0)
+    if vk not in SCAN_CODES:
+        raise ValueError(f'VK 0x{vk:02X}: no scan code known off Windows (clientrun.SCAN_CODES)')
+    return SCAN_CODES[vk]
+
+
+CHAR_KEYS = {' ': 0x20, ';': 0xBA, '=': 0xBB, ',': 0xBC, '-': 0xBD, '.': 0xBE, '/': 0xBF, '`': 0xC0, '[': 0xDB, '\\': 0xDC,
+             ']': 0xDD, "'": 0xDE}
+
+
+def char_key(ch):
+    """(VK, with shift) of the key that types CH: VkKeyScanW's; off Windows the US layout's letters, digits and the
+    unshifted signs, any other refused."""
+    if os.name == 'nt':
+        vs = ctypes.windll.user32.VkKeyScanW(ord(ch))
+        return vs & 0xFF, bool(vs & 0x100)
+    if ch.isascii() and ch.isalnum():
+        return ord(ch.upper()), ch.isupper()
+    if ch not in CHAR_KEYS:
+        raise ValueError(f'{ch!r}: no key known off Windows (clientrun.CHAR_KEYS)')
+    return CHAR_KEYS[ch], False
+
+
 def key_lparam(vk, up=False):
     """A key message's lParam as the keyboard gives it: repeat 1, the scan code, the extended bit, up's bits 30-31."""
-    lp = 1 | (ctypes.windll.user32.MapVirtualKeyW(vk, 0) << 16) | ((1 << 24) if vk in EXTENDED_VKS else 0)
+    lp = 1 | (scan_code(vk) << 16) | ((1 << 24) if vk in EXTENDED_VKS else 0)
     return lp | (3 << 30) if up else lp
 
 
@@ -1053,11 +1092,15 @@ def key_messages(edges, held):
 HELD = set()            # the keys clientrun's own --input steps hold down (keydown / keyup)
 
 
+def _poster(hwnd):
+    user32 = ctypes.windll.user32
+    return lambda m, w, l: user32.PostMessageW(hwnd, m, w, l)
+
+
 def post_keys(hwnd, edges, held, tag=False, gap=0.05, send=None, pause=None):
     """Posts a chord's or a held key's edges [(vk, up)], gap seconds apart, the way a keyboard sends them; held
     (the caller's set of the keys down) is updated. send / pause: see post_step."""
-    user32 = ctypes.windll.user32
-    send = send or (lambda m, w, l: user32.PostMessageW(hwnd, m, w, l))
+    send = send or _poster(hwnd)
     pause = pause or time.sleep
     t = TAG if tag else 0
     for k, (msg, vk, lp) in enumerate(key_messages(edges, held)):
@@ -1087,9 +1130,8 @@ def plan_step(op, rest, tag=False, held=None):
 def post_step(hwnd, op, rest, tag=False, held=None, send=None, pause=None):
     """Posts one input step. tag: wParam's high word carries TAG (the d3d8shot proxy strips it and logs the message
     as 'replayed'; with D3D8SHOT_INPUT_TAG=1 it drops untagged input, a person's)."""
-    user32 = ctypes.windll.user32
     t = TAG if tag else 0
-    send = send or (lambda m, w, l: user32.PostMessageW(hwnd, m, w, l))
+    send = send or _poster(hwnd)
     pause = pause or time.sleep
     post = lambda m, w, l: send(m, w | t, l)
     if op in ('move', 'click', 'rclick'):
@@ -1116,13 +1158,12 @@ def post_step(hwnd, op, rest, tag=False, held=None, send=None, pause=None):
         post_keys(hwnd, edges, HELD if held is None else held, tag, send=send, pause=pause)
     elif op == 'text':
         for ch in rest:
-            vs = user32.VkKeyScanW(ord(ch))
-            vk, shift = vs & 0xFF, bool(vs & 0x100)
+            vk, shift = char_key(ch)
             if shift:
-                post(WM['keydown'], 0x10, 1 | (user32.MapVirtualKeyW(0x10, 0) << 16))
+                post(WM['keydown'], 0x10, 1 | (scan_code(0x10) << 16))
             post_step(hwnd, 'key', str(vk), tag, held, send, pause)
             if shift:
-                post(WM['keyup'], 0x10, 1 | (user32.MapVirtualKeyW(0x10, 0) << 16) | (3 << 30))
+                post(WM['keyup'], 0x10, 1 | (scan_code(0x10) << 16) | (3 << 30))
             pause(0.03)
     else:
         raise SystemExit(f'--input: unknown step {op!r}')

@@ -306,9 +306,8 @@ class Pilot:
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
 
     def __init__(self, hwnd, camera, tick, note, held=None, send=None):
-        import ctypes
-        self.user32 = ctypes.windll.user32
-        self.send = send or (lambda m, w, l: self.user32.PostMessageW(hwnd, m, w, l))
+        import clientrun
+        self.send = send or clientrun._poster(hwnd)
         self.hwnd, self.camera, self.tick, self.note = hwnd, camera, tick, note
         self.held = set() if held is None else held     # the session's keys held down (keydown steps)
 
@@ -3182,6 +3181,9 @@ def _exit_code(handle):
 
 
 def _alive(pid):
+    if os.name != 'nt':
+        import msglisten
+        return msglisten.pid_alive(pid)
     import ctypes
     k = ctypes.windll.kernel32
     h = k.OpenProcess(0x1000, False, pid)
