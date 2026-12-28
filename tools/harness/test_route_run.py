@@ -249,6 +249,49 @@ class NativePlaceTest(unittest.TestCase):
                 process.wait()
         self.assertIsNone(route_run.running(process.pid))
 
+    def asked(self, exe, *maps):
+        """running() of a process in a /proc of our own. MAPS: (permissions, file)."""
+        with tempfile.TemporaryDirectory() as proc:
+            os.makedirs(os.path.join(proc, 'self'))
+            os.makedirs(os.path.join(proc, '7'))
+            os.symlink(exe, os.path.join(proc, '7', 'exe'))
+            os.symlink('/run', os.path.join(proc, '7', 'cwd'))
+            with open(os.path.join(proc, '7', 'maps'), 'w') as f:
+                f.writelines(f'7f0000{i:02x}0000-7f0000{i:02x}1000 {how} 00000000 fe:01 {i + 9}{" " * 20}{name}\n'
+                             for i, (how, name) in enumerate(maps))
+            return route_run.running(7, proc)
+
+    def test_a_program_under_the_emulator(self):
+        """There the program is what is mapped to be executed; a program the client's file is only data for is another one."""
+        emulator, mine, other = route_run.EMULATOR, '/run/my client', '/usr/bin/other'
+        for exe, how, seen in ((emulator, 'r-xp', True), (emulator, 'r--p', False), (emulator, 'rw-s', False),
+                               ('/usr/bin/other', 'r-xp', False), ('/tmp/rosetta', 'r-xp', False)):
+            with self.subTest(exe, how=how):
+                programs, folder = self.asked(exe, ('r-xp', emulator), ('r-xp', other), (how, mine), ('rw-p', '[heap]'))
+                self.assertEqual((programs[0], folder), (exe, '/run'))
+                self.assertEqual(mine in programs, seen)
+                if exe != emulator:
+                    self.assertEqual(programs, [exe])
+        self.assertNotIn(mine, self.asked(emulator, ('r-xp', emulator), ('r-xp', other))[0])
+        self.assertNotIn(mine, self.asked(emulator, ('r-xp', mine + ' (deleted)'))[0])
+
+
+class RosettaMapTest(unittest.TestCase):
+    """Also on Windows: lines of a real map (Docker on an ARM Mac, 2026-12-28)."""
+    def test_what_is_executed(self):
+        self.assertEqual(route_run.EMULATOR, '/run/rosetta/rosetta')
+        self.assertEqual(route_run.executable_files("""\
+00400000-00420000 r--p 00000000 00:4d 34669760                           /tmp/own-path/my-python
+00420000-00701000 r-xp 00020000 00:4d 34669760                           /tmp/own-path/my-python
+00a27000-00ba5000 rw-p 00626000 00:4d 34669760                           /tmp/own-path/my-python
+00ba5000-00c4e000 rw-p 00000000 00:00 0
+7fffff41b000-7fffff474000 r--p 00000000 00:4d 34567271                   /usr/lib/locale/C.utf8/LC_CTYPE
+7fffff49e000-7fffff626000 r-xp 00028000 00:4d 34572059                   /usr/lib/x86_64-linux-gnu/libc.so.6
+800000026000-800000098000 r-xp 00026000 00:3c 2                          /run/rosetta/rosetta
+effff7ff8000-efffffff8000 rwxp 00000000 00:00 0
+ffff802b2000-ffff802b4000 r-xp 00000000 00:00 0                          [vdso]
+"""), ['/tmp/own-path/my-python', '/usr/lib/x86_64-linux-gnu/libc.so.6', '/run/rosetta/rosetta'])
+
 
 class Process:
     """A stand-in for a Popen: it ends with CODE once it has been asked AFTER times."""
@@ -368,6 +411,22 @@ class SessionTest(unittest.TestCase):
             argv = self.launch.call_args.args[0]
             self.assertEqual(self.failed, [])
             self.assertEqual([os.path.basename(x) for x in argv[:3]], ['hidden.sh', 'client', '-PROTOCOL'])
+
+    def test_under_the_emulator(self):
+        """The run's own copy passes, and the log names the emulator; a foreign program, or the build the copy is of, fails."""
+        for what, passes in (('copy', True), ('foreign', False), ('build', False), ('none', False)):
+            with self.subTest(what), tempfile.TemporaryDirectory() as d:
+                foreign = os.path.join(d, 'foreign')
+                open(foreign, 'w').close()
+
+                def said(argv, what=what):
+                    mapped = {'copy': [foreign, argv[0]], 'foreign': [foreign], 'build': [os.path.join(d, 'client')], 'none': []}
+                    return [route_run.EMULATOR] + mapped[what], os.path.dirname(argv[0])
+                s, _, log = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), said=said)
+                self.assertIn(f'the client ran under an emulator: {route_run.EMULATOR}', log)
+                self.assertEqual(self.result(s)['passed'], passes, self.failed)
+                if not passes:
+                    self.assertIn(f'the process started is {route_run.EMULATOR}, not ', self.failed[0])
 
     def test_no_answer_about_a_client_that_is_there_is_no_pass(self):
         with tempfile.TemporaryDirectory() as d:
