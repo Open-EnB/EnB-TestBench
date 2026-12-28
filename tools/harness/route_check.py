@@ -3,7 +3,8 @@ state.jsonl (what the client itself did) and d3d8shot.log / the runner's result.
 
     python route_check.py RUN_DIR            one line a step, then RES PASS / FAIL (exit 0 / 1)
     python route_check.py RUN_DIR --prove    a run that passes: every expected line taken out of a copy, one at a time,
-                                             and other damage; each copy must FAIL
+                                             requests added or changed, and other damage; each copy must FAIL
+A request the recording does not have, or one that differs from it, fails unless KNOWN lists it for that session.
 Pictures are never read. That the chat line is shown on the screen is not judged here."""
 import glob
 import json
@@ -66,15 +67,27 @@ SERVER = (
     [on('General joined after the cut', 'received CLIENT_CHAT_REQUEST .*' + GENERAL),
      on('in the station (8)', IN_ROOM), on('chat line after the cut', 'received CLIENT_CHAT_REQUEST .*' + HI),
      on('chat answer after the cut', 'sent CLIENT_CHAT_EVENT .*' + '47656e6572616c0200686900')] + leave(8))
-COUNTS = ((r'received LOGIN ', 8), (r'sent GLOBAL_AVATAR_LIST ', 5), (r'received LOGOFF_REQUEST ', 4), (r': drop: ', 1),
+COUNTS = ((r'received LOGIN ', 8), (r'MASTER_JOIN for character ', 8), (r'sent CLIENT_REDIRECT ', 8), (r'received START_ACK ', 8),
+          (r'received (GET|POST) /AuthLogin ', 5), (r'sent VERSION_RESPONSE ', 6), (r'received WARP ', 2), (r'received ACTION ', 4),
+          (r'received STARBASE_REQUEST ', 1), (r'received STARBASE_ROOM_CHANGE ', 5), (r'received CLIENT_CHAT_REQUEST ', 24),
+          (r'sent GLOBAL_AVATAR_LIST ', 5), (r'received LOGOFF_REQUEST ', 4), (r': drop: ', 1),
           (r'sent SERVER_HANDOFF ', 3), (r'Sector connection #\d+: reconnect after the drop: accepted', 1),
           (r'no recorded session left', 0))
-NOTES = r'not in the recording|again, the same as|passed over|NOT SENT'
+# what the server says when a request is not the recording's, and the only such lines a run may have: at most one of each
+# in the sessions named. A known target's second VERB_REQUEST and the talk window closing after LOGOFF_REQUEST are in
+# stored retail runs too; the first chat request starts with two bytes that change from run to run; "bye" is the
+# scenario's own second line (the recording's has another text).
+NOTES = r"not in the recording|again, the same as|passed over|NOT SENT|differ from the recording's|bytes, the recording's"
+KNOWN = ((r'VERB_REQUEST not in the recording \(0 recorded triggers left\)', (1, 4)),
+         (r'SELECT_TALK_TREE not in the recording \([01] recorded triggers left\)', (3, 5, 6, 8)),
+         (r"CLIENT_CHAT_REQUEST is trigger 1: \d+ replies; [12] of 18 bytes differ from the recording's, the first at [01]", (1, 4, 6, 7, 8)),
+         (r"CLIENT_CHAT_REQUEST is trigger 8: 0 replies; 28 bytes, the recording's 25", (7,)))
 MESSAGES = ['LoginTask: accepting focus', r'\(Elanor\) Changing room from -1 to 0', r'\(Elanor\) Changing room from 0 to -1',
             'LoginTask: accepting focus', 'LoginTask: accepting focus', r'\(Zanor\) Changing room from -1 to 0',
             'LoginTask: accepting focus', r'\(Zanor\) Changing room from -1 to 0', 'LoginTask: accepting focus',
             r'\(Zanor\) Changing room from -1 to 0', 'LoginTask: accepting focus']
 SPACE, BASE, LOGIN = 'MainViewClass', 'StarbaseViewClass', 'login'
+NO_BOX = (1, 2, 3, 5, 7, 11)     # the views in which no message box may come
 VIEWS = [LOGIN, SPACE, BASE, SPACE, LOGIN, SPACE, LOGIN, BASE, LOGIN, BASE, LOGIN, BASE, LOGIN]
 
 
@@ -105,6 +118,25 @@ def state(path):
     return out
 
 
+def unknown_notes(server):
+    """The lines in which a request is not the recording's and that KNOWN does not allow"""
+    session, seen, out = {}, set(), []
+    for x in server:
+        m = re.match(S, x)
+        c = m and m['c']
+        begins = re.search(r'LOGIN begins recorded session (\d+) ', x)
+        if begins:
+            session[c] = int(begins[1])
+        if not re.search(NOTES, x):
+            continue
+        key = next((k for k, (pattern, sessions) in enumerate(KNOWN)
+                    if session.get(c) in sessions and re.search('conversation: ' + pattern + '$', x)), None)
+        if key is None or (key, c) in seen:
+            out.append(x)
+        seen.add((key, c))
+    return out
+
+
 def judge(server, messages, views, crash, passed):
     """[(ok, text)], and {index of a server line: step} for the lines the steps used"""
     out, used, at, conn, seen = [], {}, 0, None, set()
@@ -127,6 +159,10 @@ def judge(server, messages, views, crash, passed):
     for pattern, n in COUNTS:
         have = sum(bool(re.search(pattern, x)) for x in server)
         out.append((have == n, f'server log: {have} x "{pattern}", expected {n}'))
+    conns = {m['c'] for m in map(re.compile(S).search, server) if m}
+    out.append((len(conns) == 8, f'server log: {len(conns)} sector connections, expected 8'))
+    odd = unknown_notes(server)
+    out.append((not odd, f'server log: {len(odd)} requests that are not the recording\'s and not known' + ''.join(f'\n       {x[:200]}' for x in odd[:5])))
     at = 0
     for pattern in MESSAGES:
         hit = next((i for i in range(at, len(messages)) if re.search(pattern, messages[i])), None)
@@ -140,13 +176,28 @@ def judge(server, messages, views, crash, passed):
     out.append((got == VIEWS, f'state log: views {got}'))
     if got == VIEWS:
         out.append(('DialogBoxInterface' in views[9][4], 'state log: a message box in the station where the connection was cut'))
+        boxes = [i for i in NO_BOX if 'DialogBoxInterface' in views[i][4]]
+        out.append((not boxes, f'state log: no message box anywhere else in the game {boxes}'))
         out.append(('LoginInterface' in views[10][4], 'state log: the login window after the cut'))
         end = views[12]
         out.append(('LoginInterface' in end[4] and end[3] - end[2] >= 3000,
                     f'state log: the login window at the end, {end[3] - end[2]} ms'))
     out.append((not crash, f'no crash line {crash[:2]}'))
-    out.append((passed, 'the runner: every step passed, one client process'))
+    out.append((passed, 'the runner: every step passed, one client process started by it'))
     return out, used
+
+
+def clicks(path):
+    """The steps of e2e.log that needed more than one click"""
+    step, out = '', []
+    for x in open(path, encoding='utf-8', errors='replace'):
+        m = re.search(r' step (\S+): click', x)
+        n = re.search(r'^\S+\s+(\d+) click\(s\)', x)
+        if ' step ' in x:
+            step = m[1] if m else ''
+        elif n and step and int(n[1]) > 1:
+            out.append(f'{step} {n[1]} clicks')
+    return out
 
 
 def load(run):
@@ -155,7 +206,9 @@ def load(run):
     crash = []
     for name in ('d3d8shot.log', 'events.log'):
         path = os.path.join(run, name)
-        if os.path.isfile(path):
+        if not os.path.isfile(path):
+            crash.append(f'{name} is missing: a crash would not be seen')
+        else:
             crash += [x[:120] for x in open(path, encoding='utf-8', errors='replace') if re.search(r'(^|\s)CRASH:', x)]
     results = glob.glob(os.path.join(run, 'result-*.json'))
     started = len(re.findall(r'client pid \d+', open(os.path.join(run, 'e2e.log'), encoding='utf-8', errors='replace').read()))
@@ -165,6 +218,9 @@ def load(run):
 
 def prove(server, messages, views, crash, passed):
     ok = lambda *a: all(x for x, _ in judge(*a)[0])
+    if not ok(server, messages, views, crash, passed):
+        print('PROOF NOT RUN: the undamaged run does not pass')
+        return False
     bad, n = [], 0
     _, used = judge(server, messages, views, crash, passed)
 
@@ -182,6 +238,19 @@ def prove(server, messages, views, crash, passed):
     for i in joins:
         x = server[i].replace(str(ELANOR), 'X').replace(str(ZANOR), str(ELANOR)).replace('X', str(ZANOR))
         must_fail('the other character', server[:i] + [x] + server[i + 1:], messages, views, crash, passed)
+    for i, x in enumerate(server):
+        m = re.search(r'conversation: (\S+) is trigger \d+: \d+ replies$', x)
+        if m:
+            must_fail(f'line {i + 1}, {m[1]} with another payload',
+                      server[:i] + [x + "; 1 of 10 bytes differ from the recording's, the first at 6"] + server[i + 1:], messages, views, crash, passed)
+        if re.search(NOTES, x):
+            must_fail(f'line {i + 1} twice', server[:i + 1] + server[i:], messages, views, crash, passed)
+    for i, c in [(i, re.search(S, server[i])['c']) for i in logins]:
+        extra = f'Sector connection #{c}: conversation: WARP not in the recording (0 recorded triggers left)'
+        must_fail(f'a WARP too many on connection {c}', server[:i + 2] + [extra] + server[i + 2:], messages, views, crash, passed)
+    for i, x in enumerate(server):
+        if re.search(r': received (WARP|ACTION|STARBASE_REQUEST|STARBASE_ROOM_CHANGE|CLIENT_CHAT_REQUEST|START_ACK) ', x):
+            must_fail(f'line {i + 1} received twice', server[:i + 1] + server[i:], messages, views, crash, passed)
     must_fail('no cut', [x for x in server if ': drop: ' not in x], messages, views, crash, passed)
     must_fail('log ends at the cut', server[:next(i for i, x in enumerate(server) if ': drop: ' in x) + 1], messages, views, crash, passed)
     for i, x in enumerate(messages):
@@ -191,6 +260,9 @@ def prove(server, messages, views, crash, passed):
         must_fail(f'without view {i}', server, messages, views[:i] + views[i + 1:], crash, passed)
     nobox = [v[:4] + [[w for w in v[4] if w != 'DialogBoxInterface']] for v in views]
     must_fail('no message box', server, messages, nobox, crash, passed)
+    for i in NO_BOX:
+        box = views[:i] + [views[i][:4] + [views[i][4] + ['DialogBoxInterface']]] + views[i + 1:]
+        must_fail(f'a message box in view {i}', server, messages, box, crash, passed)
     must_fail('a crash', server, messages, views, ['CRASH:'], passed)
     must_fail('the runner failed', server, messages, views, crash, False)
     print(f'PROOF {n - len(bad)} of {n} damaged copies fail' + ''.join(f'\n  STILL PASSES: {x}' for x in bad))
@@ -202,13 +274,13 @@ def main():
     items, _ = judge(*data)
     for good, text in items:
         print('ok  ' if good else 'FAIL', text)
-    for x in data[0]:
-        if re.search(NOTES, x):
-            print('note', x[:200])
+    notes = [x[:200] for x in data[0] if re.search(NOTES, x)]
+    for x in notes + clicks(os.path.join(sys.argv[1], 'e2e.log')):
+        print('note', x)
     good = all(x for x, _ in items)
     if '--prove' in sys.argv[2:]:
         good = prove(*data) and good
-    print('RES', 'PASS' if good else 'FAIL', f'{sum(x for x, _ in items)}/{len(items)}')
+    print('RES', 'PASS' if good else 'FAIL', f'{sum(x for x, _ in items)}/{len(items)} notes={len(notes)}')
     return 0 if good else 1
 
 

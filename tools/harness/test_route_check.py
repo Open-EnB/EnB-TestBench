@@ -1,7 +1,8 @@
 """Unit tests of route_check.py and make_route.py (e2e/_whole_route.scn's checker and its recording).
 
-The ideal log is made from the checker's own expectations, so these tests show that every expected line is needed and
-other damage fails, not that a pattern fits a real log: `route_check.py RUN --prove` on a real run shows that."""
+The server log is tools/fixtures/whole_route_server_log.txt: a passing run's (record-1, 2026-12-27), only the lines the
+checker reads, without the packets' bytes except the client's own chat and room requests. The rest is written out here,
+so a step, id or count that is dropped or changed in the checker fails a test."""
 import contextlib
 import io
 import os
@@ -17,22 +18,20 @@ import route_check as rc  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+LOG = os.path.join(os.path.dirname(HERE), 'fixtures', 'whole_route_server_log.txt')
+FOCUS = 'LoginTask: accepting focus'
+MESSAGES = [FOCUS, '(Elanor) Changing room from -1 to 0', '(Elanor) Changing room from 0 to -1', FOCUS, FOCUS,
+            '(Zanor) Changing room from -1 to 0', FOCUS, '(Zanor) Changing room from -1 to 0', FOCUS,
+            '(Zanor) Changing room from -1 to 0', FOCUS]
+VIEWS = ['login', 'MainViewClass', 'StarbaseViewClass', 'MainViewClass', 'login', 'MainViewClass', 'login',
+         'StarbaseViewClass', 'login', 'StarbaseViewClass', 'login', 'StarbaseViewClass', 'login']
+
+
 def ideal():
-    """(server lines, messages, views, crash lines, runner passed) that satisfy every expectation"""
-    conn, lines = 0, []
-    for name, pattern, bind in rc.SERVER:
-        conn += bind == 'new'
-        text = pattern.replace('^', '').replace('$', '')
-        for old, new in ((r'(?P<c>\d+)', str(conn)), (r'\d+', '1'), (r'\(', '('), (r'\| ', '| '),
-                         ('[0-9a-f]{8}', '06000000'), ('.*', ''), ('(GET|POST)', 'POST')):
-            text = text.replace(old, new)
-        assert re.search(pattern, text), (name, pattern, text)
-        lines.append(text)
-        if 'drop:' in text:
-            lines.append(f'Sector connection #{conn + 1}: reconnect after the drop: accepted')
-    messages = [m.replace('\\', '') for m in rc.MESSAGES]
-    views = [[v, 100, 0, 5000, ['LoginInterface' if v == rc.LOGIN else 'DialogBoxInterface']] for v in rc.VIEWS]
-    return lines, messages, views, [], True
+    """(server lines, messages, views, crash lines, runner passed) of a run that passes"""
+    views = [[v, 100, 0, 5000, ['LoginInterface'] if v == 'login' else ['DialogBoxInterface'] if i == 9 else []]
+             for i, v in enumerate(VIEWS)]
+    return rc.server_lines(LOG), list(MESSAGES), views, [], True
 
 
 class RouteCheckTest(unittest.TestCase):
@@ -49,15 +48,59 @@ class RouteCheckTest(unittest.TestCase):
         self.assertTrue(good, out.getvalue())
         done, all_ = map(int, re.match(r'PROOF (\d+) of (\d+) ', out.getvalue()).groups())
         self.assertEqual(done, all_)
-        self.assertGreaterEqual(all_, len(rc.SERVER) + len(rc.MESSAGES) + len(rc.VIEWS))
+        self.assertGreaterEqual(all_, 212)
+
+    def test_the_steps_and_ids_are_all_there(self):
+        self.assertEqual(len(rc.SERVER), 90)
+        self.assertEqual((rc.ELANOR, rc.ZANOR), (117440576, 100663360))
+        self.assertEqual((rc.JUPITER, rc.SATURN, rc.STATION), (1070, 1071, 10701))
+        self.assertEqual(len(rc.judge(*ideal())[0]), 128)
+
+    def changed(self, pattern, new):
+        """The ideal run with the first server line that has `pattern` replaced by the lines new(line)"""
+        lines, *rest = ideal()
+        at = next(i for i, x in enumerate(lines) if re.search(pattern, x))
+        return self.failed(lines[:at] + new(lines[at]) + lines[at + 1:], *rest)
+
+    def test_a_request_with_another_payload_fails(self):
+        for name in ('WARP', 'ACTION', 'STARBASE_REQUEST'):
+            for tail in ("; 1 of 16 bytes differ from the recording's, the first at 8", "; 12 bytes, the recording's 16"):
+                with self.subTest(name=name, tail=tail):
+                    self.assertEqual(len(self.changed(f'conversation: {name} is trigger', lambda x: [x + tail])), 1)
+
+    def test_a_request_the_recording_lacks_fails(self):
+        for line in ('conversation: WARP not in the recording (0 recorded triggers left)',
+                     'conversation: SELECT_TALK_TREE not in the recording (0 recorded triggers left)',
+                     'conversation: REQUEST_TARGET is trigger 6, again, the same as before',
+                     'conversation: ACTION is trigger 19: 1 replies; passed over 1 recorded: WARP', 'WARP_INDEX NOT SENT'):
+            with self.subTest(line=line):   # in session 1, where only VERB_REQUEST is known
+                self.assertEqual(len(self.changed('#1: conversation: ACTION', lambda x: [x, 'Sector connection #1: ' + line])), 1)
+
+    def test_a_known_note_passes_once_and_only_in_its_session(self):
+        self.assertEqual(len(self.changed('VERB_REQUEST not in', lambda x: [x, x])), 1)
+        self.assertEqual(len(self.changed('VERB_REQUEST not in', lambda x: [x.replace('#1:', '#2:')])), 1)
+        self.assertEqual(self.changed('VERB_REQUEST not in', lambda x: []), [])
+
+    def test_a_message_box_fails_except_where_the_connection_was_cut(self):
+        for i, view in enumerate(VIEWS):
+            data = ideal()
+            data[2][i][4].append('DialogBoxInterface')
+            self.assertEqual(bool(self.failed(*data)), view != 'login' and i != 9, i)
+
+    def test_the_proof_is_not_run_on_a_failed_run(self):
+        lines, *rest = ideal()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertFalse(rc.prove([x for x in lines if ': drop: ' not in x], *rest))
+        self.assertIn('PROOF NOT RUN', out.getvalue())
 
     def test_the_chat_line_before_the_room_report_fails(self):
         # the run that led to this order (trial-cut, 2026-12-27): its last chat line went out 0.9 s before the client
         # reported its room
         lines, *rest = ideal()
         at = max(i for i, x in enumerate(lines) if 'STARBASE_ROOM_CHANGE' in x)
-        self.assertRegex(lines[at + 1], rc.HI)
-        lines[at], lines[at + 1] = lines[at + 1], lines[at]
+        hi = next(i for i in range(at, len(lines)) if re.search(rc.HI, lines[i]))
+        lines.insert(at, lines.pop(hi))
         self.assertTrue(self.failed(lines, *rest))
 
     def test_an_answer_on_another_connection_fails(self):
@@ -65,6 +108,34 @@ class RouteCheckTest(unittest.TestCase):
         at = next(i for i, x in enumerate(lines) if 'sent CLIENT_CHAT_EVENT' in x)
         lines[at] = re.sub(r'#\d+', '#99', lines[at])
         self.assertTrue(self.failed(lines, *rest))
+
+
+class LoadTest(unittest.TestCase):
+    def run_dir(self, d, leave_out=None, started=1):
+        files = {'testserver.log': 't=5 #1 auth#1: x\n', 'messages.log': 'm\n', 'd3d8shot.log': '', 'events.log': '',
+                 'e2e.log': 'client pid 7\n' * started, 'result-_whole_route.json': '{"passed": true}', 'state.jsonl': ''}
+        for name, text in files.items():
+            if name != leave_out:
+                with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
+                    f.write(text)
+        return rc.load(d)
+
+    def test_a_missing_log_counts_as_a_crash(self):
+        for name in (None, 'd3d8shot.log', 'events.log'):
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(len(self.run_dir(d, name)[3]), int(name is not None), name)
+
+    def test_one_client_start(self):
+        for n in (0, 1, 2):
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(self.run_dir(d, started=n)[4], n == 1)
+
+    def test_steps_with_more_than_one_click(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'e2e.log')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write("1:00 step a:1: click (1,2) until x 'y'\n1:00   1 click(s)\n1:01 step a:2: click (1,2) until x\n1:01   2 click(s)\n")
+            self.assertEqual(rc.clicks(path), ['a:2 2 clicks'])
 
 
 def request(payload, opcode='0x00a3'):

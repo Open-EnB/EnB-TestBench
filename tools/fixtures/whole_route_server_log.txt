@@ -1,0 +1,138 @@
+Global connection #1: sent VERSION_RESPONSE 0x0001, 4 bytes (status 0)
+auth#2: received POST /AuthLogin 
+Global connection #1: sent GLOBAL_AVATAR_LIST 0x0070, 1958 bytes
+Master connection #1: MASTER_JOIN for character 117440576
+Master connection #1: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 1070 at 127.0.0.1:3500)
+Sector connection #1: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #1: conversation: LOGIN begins recorded session 1 (sp_dock#1, sector 0, 19 triggers): 6 replies
+Sector connection #1: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 240500001e00000000000000000000000000
+Sector connection #1: conversation: CLIENT_CHAT_REQUEST is trigger 1: 0 replies; 2 of 18 bytes differ from the recording's, the first at 0
+Sector connection #1: sent START 0x0005, 4 bytes: (recorded, trigger 2)
+Sector connection #1: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #1: received CLIENT_CHAT_REQUEST 0x00a3, 30 bytes on channel 1 | 070000000600000000000b004e657720506c617965727301002000000000
+Sector connection #1: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 070000001d00000000000000000000000000
+Sector connection #1: received WARP 0x009b, 10 bytes on channel 1
+Sector connection #1: conversation: WARP is trigger 17: 59 replies
+Sector connection #1: sent WARP_INDEX 0x009c, 4 bytes: (recorded, trigger 17)
+Sector connection #1: received ACTION 0x002c, 16 bytes on channel 1
+Sector connection #1: conversation: ACTION is trigger 18: 6 replies
+Sector connection #1: sent CAMERA_CONTROL 0x0092, 8 bytes: (recorded, trigger 18)
+Sector connection #1: received ACTION 0x002c, 16 bytes on channel 1
+Sector connection #1: conversation: ACTION is trigger 19: 1 replies
+Sector connection #1: sent SERVER_HANDOFF 0x003a, 108 bytes: (recorded, trigger 19)
+Master connection #1: MASTER_JOIN for character 117440576
+Master connection #1: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 10701 at 127.0.0.1:3500)
+Sector connection #1: conversation: VERB_REQUEST not in the recording (0 recorded triggers left)
+Sector connection #2: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #2: conversation: LOGIN begins recorded session 2 (sp_dock#2, sector 0, 5 triggers): 39 replies
+Sector connection #2: sent START 0x0005, 4 bytes: (recorded, trigger 0)
+Sector connection #2: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #2: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 070000001e00000000000000000000000000
+Sector connection #2: received STARBASE_ROOM_CHANGE 0x009f, 12 bytes on channel 1 | 0700004000000000ffffffff
+Sector connection #2: received STARBASE_ROOM_CHANGE 0x009f, 12 bytes on channel 1 | 07000040ffffffff00000000
+Sector connection #2: received STARBASE_REQUEST 0x004e, 9 bytes on channel 1
+Sector connection #2: conversation: STARBASE_REQUEST is trigger 5: 4 replies
+Sector connection #2: sent SERVER_HANDOFF 0x003a, 92 bytes: (recorded, trigger 5)
+Master connection #1: MASTER_JOIN for character 117440576
+Master connection #1: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 1070 at 127.0.0.1:3500)
+Sector connection #3: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #3: conversation: LOGIN begins recorded session 3 (sp_dock#3, sector 0, 3 triggers): 4 replies
+Sector connection #3: sent START 0x0005, 4 bytes: (recorded, trigger 1)
+Sector connection #3: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #3: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 070000001e00000000000000000000000000
+Sector connection #3: received LOGOFF_REQUEST 0x00b9, 4 bytes on channel 1
+Sector connection #3: sent LOGOFF_CONFIRMATION 0x00ba, 0 bytes: (the client logs off)
+Sector connection #3: conversation: SELECT_TALK_TREE not in the recording (0 recorded triggers left)
+Global connection #2: sent VERSION_RESPONSE 0x0001, 4 bytes (status 0)
+auth#3: received POST /AuthLogin 
+Global connection #2: sent GLOBAL_AVATAR_LIST 0x0070, 1958 bytes
+Master connection #2: MASTER_JOIN for character 117440576
+Master connection #2: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 1070 at 127.0.0.1:3500)
+Sector connection #4: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #4: conversation: LOGIN begins recorded session 4 (sp_gate#1, sector 0, 22 triggers): 6 replies
+Sector connection #4: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 251300001e00000000000000000000000000
+Sector connection #4: conversation: CLIENT_CHAT_REQUEST is trigger 1: 0 replies; 2 of 18 bytes differ from the recording's, the first at 0
+Sector connection #4: sent START 0x0005, 4 bytes: (recorded, trigger 2)
+Sector connection #4: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #4: received CLIENT_CHAT_REQUEST 0x00a3, 30 bytes on channel 1 | 070000000600000000000b004e657720506c617965727301002000000000
+Sector connection #4: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 070000001d00000000000000000000000000
+Sector connection #4: received WARP 0x009b, 10 bytes on channel 1
+Sector connection #4: conversation: WARP is trigger 20: 77 replies
+Sector connection #4: sent WARP_INDEX 0x009c, 4 bytes: (recorded, trigger 20)
+Sector connection #4: received ACTION 0x002c, 16 bytes on channel 1
+Sector connection #4: conversation: ACTION is trigger 21: 20 replies
+Sector connection #4: sent ACTIVATE_NEXT_RENDER_STATE 0x0031, 8 bytes: (recorded, trigger 21)
+Sector connection #4: received ACTION 0x002c, 16 bytes on channel 1
+Sector connection #4: conversation: ACTION is trigger 22: 1 replies
+Sector connection #4: sent SERVER_HANDOFF 0x003a, 104 bytes: (recorded, trigger 22)
+Master connection #2: MASTER_JOIN for character 117440576
+Master connection #2: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 1071 at 127.0.0.1:3500)
+Sector connection #4: conversation: VERB_REQUEST not in the recording (0 recorded triggers left)
+Sector connection #5: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #5: conversation: LOGIN begins recorded session 5 (sp_gate#2, sector 0, 3 triggers): 4 replies
+Sector connection #5: sent START 0x0005, 4 bytes: (recorded, trigger 1)
+Sector connection #5: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #5: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 070000001e00000000000000000000000000
+Sector connection #5: received LOGOFF_REQUEST 0x00b9, 4 bytes on channel 1
+Sector connection #5: sent LOGOFF_CONFIRMATION 0x00ba, 0 bytes: (the client logs off)
+Sector connection #5: conversation: SELECT_TALK_TREE not in the recording (0 recorded triggers left)
+Global connection #3: sent VERSION_RESPONSE 0x0001, 4 bytes (status 0)
+auth#4: received POST /AuthLogin 
+Global connection #3: sent GLOBAL_AVATAR_LIST 0x0070, 1958 bytes
+Master connection #3: MASTER_JOIN for character 100663360
+Master connection #3: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 10701 at 127.0.0.1:3500)
+Sector connection #6: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #6: conversation: LOGIN begins recorded session 6 (ui_chat_rejoin#1, sector 0, 6 triggers): 37 replies
+Sector connection #6: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | d90f00001e00000000000000000000000000
+Sector connection #6: conversation: CLIENT_CHAT_REQUEST is trigger 1: 7 replies; 2 of 18 bytes differ from the recording's, the first at 0
+Sector connection #6: sent START 0x0005, 4 bytes: (recorded, trigger 1)
+Sector connection #6: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #6: received CLIENT_CHAT_REQUEST 0x00a3, 30 bytes on channel 1 | 060000000600000000000b004e657720506c617965727301002000000000
+Sector connection #6: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 060000001d00000000000000000000000000
+Sector connection #6: received STARBASE_ROOM_CHANGE 0x009f, 12 bytes on channel 1 | 0600004000000000ffffffff
+Sector connection #6: received CLIENT_CHAT_REQUEST 0x00a3, 26 bytes on channel 1 | 06000000060000000000070047656e6572616c01002000000000
+Sector connection #6: received LOGOFF_REQUEST 0x00b9, 4 bytes on channel 1
+Sector connection #6: sent LOGOFF_CONFIRMATION 0x00ba, 0 bytes: (the client logs off)
+Sector connection #6: conversation: SELECT_TALK_TREE not in the recording (0 recorded triggers left)
+Global connection #4: sent VERSION_RESPONSE 0x0001, 4 bytes (status 0)
+auth#5: received POST /AuthLogin 
+Global connection #4: sent GLOBAL_AVATAR_LIST 0x0070, 1958 bytes
+Master connection #4: MASTER_JOIN for character 100663360
+Master connection #4: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 10701 at 127.0.0.1:3500)
+Sector connection #7: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #7: conversation: LOGIN begins recorded session 7 (ui_chat_rejoin#2, sector 0, 8 triggers): 37 replies
+Sector connection #7: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 902900001e00000000000000000000000000
+Sector connection #7: conversation: CLIENT_CHAT_REQUEST is trigger 1: 7 replies; 2 of 18 bytes differ from the recording's, the first at 0
+Sector connection #7: sent START 0x0005, 4 bytes: (recorded, trigger 1)
+Sector connection #7: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #7: received CLIENT_CHAT_REQUEST 0x00a3, 26 bytes on channel 1 | 06000000060000000000070047656e6572616c01002000000000
+Sector connection #7: received CLIENT_CHAT_REQUEST 0x00a3, 30 bytes on channel 1 | 060000000600000000000b004e657720506c617965727301002000000000
+Sector connection #7: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 060000001d00000000000000000000000000
+Sector connection #7: received STARBASE_ROOM_CHANGE 0x009f, 12 bytes on channel 1 | 0600004000000000ffffffff
+Sector connection #7: received CLIENT_CHAT_REQUEST 0x00a3, 27 bytes on channel 1 | 06000000000000000000070047656e6572616c0200686900000000
+Sector connection #7: sent CLIENT_CHAT_EVENT 0x00a5, 59 bytes: (recorded, trigger 7) | 47656e6572616c0200686900
+Sector connection #7: received CLIENT_CHAT_REQUEST 0x00a3, 28 bytes on channel 1 | 06000000000000000000070047656e6572616c030062796500000000
+Sector connection #7: conversation: CLIENT_CHAT_REQUEST is trigger 8: 0 replies; 28 bytes, the recording's 25
+Sector connection #7: drop: closed by the server after client message 19th CLIENT_CHAT_REQUEST (0x00a3)
+Global connection #5: sent VERSION_RESPONSE 0x0001, 4 bytes (status 0)
+auth#6: received POST /AuthLogin 
+Global connection #5: sent GLOBAL_AVATAR_LIST 0x0070, 1958 bytes
+Master connection #5: MASTER_JOIN for character 100663360
+Master connection #5: sent CLIENT_REDIRECT 0x0036, 10 bytes: (sector 10701 at 127.0.0.1:3500)
+Sector connection #8: reconnect after the drop: accepted
+Sector connection #8: received LOGIN 0x0002, 137 bytes on channel 1
+Sector connection #8: conversation: LOGIN begins recorded session 8 (ui_chat_rejoin#2, sector 0, 8 triggers): 37 replies
+Sector connection #8: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 116200001e00000000000000000000000000
+Sector connection #8: conversation: CLIENT_CHAT_REQUEST is trigger 1: 7 replies; 2 of 18 bytes differ from the recording's, the first at 0
+Sector connection #8: sent START 0x0005, 4 bytes: (recorded, trigger 1)
+Sector connection #8: received START_ACK 0x0006, 4 bytes on channel 1
+Sector connection #8: received CLIENT_CHAT_REQUEST 0x00a3, 26 bytes on channel 1 | 06000000060000000000070047656e6572616c01002000000000
+Sector connection #8: received CLIENT_CHAT_REQUEST 0x00a3, 30 bytes on channel 1 | 060000000600000000000b004e657720506c617965727301002000000000
+Sector connection #8: received CLIENT_CHAT_REQUEST 0x00a3, 18 bytes on channel 1 | 060000001d00000000000000000000000000
+Sector connection #8: received STARBASE_ROOM_CHANGE 0x009f, 12 bytes on channel 1 | 0600004000000000ffffffff
+Sector connection #8: received CLIENT_CHAT_REQUEST 0x00a3, 27 bytes on channel 1 | 06000000000000000000070047656e6572616c0200686900000000
+Sector connection #8: sent CLIENT_CHAT_EVENT 0x00a5, 59 bytes: (recorded, trigger 7) | 47656e6572616c0200686900
+Sector connection #8: received LOGOFF_REQUEST 0x00b9, 4 bytes on channel 1
+Sector connection #8: sent LOGOFF_CONFIRMATION 0x00ba, 0 bytes: (the client logs off)
+Sector connection #8: conversation: SELECT_TALK_TREE not in the recording (1 recorded triggers left)
+Global connection #6: sent VERSION_RESPONSE 0x0001, 4 bytes (status 0)

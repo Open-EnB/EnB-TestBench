@@ -399,18 +399,30 @@ ENB_STATE_LOG=1-1000000 python tools/harness/e2e.py --binding native --exe EXE -
 python tools/harness/route_check.py RUN_DIR --prove
 ```
 
-The verdict is `route_check.py`'s `RES` line, not the runner's PASS: it reads, in order, the server's log (character,
-sector, recorded session, each request and answer, on the right connection), the client's messages and its state log,
-exact counts, no crash, one client process. `--prove` damages a copy of the run's own logs one line at a time; every
-copy must fail. `note` lines are requests the recording does not have; they do not fail the run and each one must be
-explained in the result. Not covered: that the chat line is shown (pictures only), a server's own rules, sound, and
+The verdict is `route_check.py`'s `RES` line, not the runner's PASS. It checks:
+
+- **the way, in order, on the right connection**: character, sector, recorded session, START and its answer, and for each
+  part of the route the requests and answers its step list (`SERVER`) names; not every packet;
+- **how often** the requests that move the route came (`COUNTS`), and exactly eight sector connections;
+- **every request against the recording**: the test server says when one is missing there, differs, repeats or passes
+  over another. Only the lines in `KNOWN` may come, each once in its session; anything else fails;
+- **the client's own account**: its messages (focus, rooms) and its state log (the views in order, a message box where
+  the connection was cut and nowhere else in the game, the login window at the end);
+- no crash line (a missing `d3d8shot.log` or `events.log` fails) and one client process started by the runner.
+
+`--prove` damages copies of the run's own logs: each expected line out, requests changed, added or repeated, boxes, views.
+Every copy must fail; it does not run on a run that fails. `note` lines are the known differences and the steps that
+needed more than one click. Not covered: that the chat line is shown (pictures only), a server's own rules, sound, and
 the client's own exit (the runner ends it at the login screen).
 
-EnB-Next e9ec365fb, x64, passes twice (2026-12-27): `RES PASS 115/115`, 135 of 135 damaged copies fail. The same six
-notes in both, all met in stored retail runs too: a second VERB_REQUEST for the last target (`sp_dock`, `sp_gate`), and
-SELECT_TALK_TREE after LOGOFF_REQUEST, the talk window closing (`ui_chat_rejoin`). A trial before them passed the
-checker of its day although its last chat line went out before the client had reported its room; the scenario now waits
-for that report and the checker requires the order.
+EnB-Next e9ec365fb, x64, passes twice (2026-12-27): `RES PASS 128/128 notes=12`, 272 of 272 damaged copies fail. The
+twelve notes are the same in both. Six are requests the recording lacks, all met in stored retail runs too: a second
+VERB_REQUEST for the last target (`sp_dock`, `sp_gate`), and SELECT_TALK_TREE after LOGOFF_REQUEST, the talk window
+closing (`ui_chat_rejoin`). Six are chat requests that differ from the recording's: the first one of five sessions, in
+its first two bytes, which change from run to run, and the scenario's own second line, "bye". The second run needed two
+clicks at two of the character selection's Enter steps. A trial before them passed the checker of its day although its last
+chat line went out before the client had reported its room; the scenario now waits for that report and the checker
+requires the order.
 
 ### A late server (`[Late]`)
 
