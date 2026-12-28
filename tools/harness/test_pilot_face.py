@@ -1,6 +1,7 @@
 """The live pilot's face(): it must also reach a heading when the client's frames are slow. The client here is a model:
 it turns by whole frames, by the drag offset it sees at the frame, as the real one does. Left out: the walking while it
 turns, the coasting after it and any dead zone of the drag. No game needed."""
+import math
 import random
 import unittest
 from unittest import mock
@@ -103,6 +104,45 @@ class FaceTest(unittest.TestCase):
             m = Model(clock, 0.073, 90.0, 1)
             m._mouse = lambda *a: None
             self.assertIn('after 5 s', m.face(0.0, 4.0, 5.0))
+
+
+class AimTest(unittest.TestCase):
+    """aim(): the turn before a walk. The avatar turns about a point PIVOT ahead of the place pose() gives."""
+    def after(self, p, turn):
+        a, b = math.radians(p['yaw']), math.radians(p['yaw'] + turn)
+        r = e2e.Pilot.PIVOT
+        return {'x': p['x'] + r * (math.cos(a) - math.cos(b)), 'y': p['y'] + r * (math.sin(a) - math.sin(b)),
+                'yaw': p['yaw'] + turn}
+
+    def poses(self):
+        rnd = random.Random(1)
+        for _ in range(2000):
+            yield ({'x': 0.0, 'y': 0.0, 'yaw': rnd.uniform(-180, 180)}, rnd.uniform(-25, 25), rnd.uniform(-25, 25))
+
+    def ahead(self, p, x, y):
+        """How far x, y lies ahead of the pose, and how far beside its heading."""
+        a, dx, dy = math.radians(p['yaw']), x - p['x'], y - p['y']
+        return dx * math.cos(a) + dy * math.sin(a), abs(dy * math.cos(a) - dx * math.sin(a))
+
+    def test_one_turn_is_enough(self):
+        pilot = e2e.Pilot.__new__(e2e.Pilot)
+        for p, x, y in self.poses():
+            on, beside = self.ahead(self.after(p, pilot.aim(p, x, y)), x, y)
+            self.assertGreater(on, 0.0)
+            self.assertLess(beside, 1.0)
+
+    def test_the_turn_stays_once_it_is_made(self):
+        pilot = e2e.Pilot.__new__(e2e.Pilot)
+        for p, x, y in self.poses():
+            self.assertAlmostEqual(pilot.aim(self.after(p, pilot.aim(p, x, y)), x, y), 0.0, places=6)
+
+    def test_the_walk_of_the_failed_runs(self):
+        """From 61.5,3.0 to 60,-1: the bearing from the place itself asks for a second large turn, the aim does not."""
+        p = {'x': 61.53, 'y': 3.05, 'yaw': 1.28}
+        bearing = lambda q: e2e._wrap(math.degrees(math.atan2(-1 - q['y'], 60 - q['x'])) - q['yaw'])
+        self.assertGreater(abs(bearing(self.after(p, bearing(p)))), 20)
+        pilot = e2e.Pilot.__new__(e2e.Pilot)
+        self.assertLess(abs(bearing(self.after(p, pilot.aim(p, 60, -1)))), 1e-6)
 
 
 if __name__ == '__main__':
