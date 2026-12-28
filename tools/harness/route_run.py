@@ -21,7 +21,9 @@ NAME      a scenario of tools/harness/e2e, as for e2e.py
 Every run has its own copy of the client: the whole NAME.app, or the program and the libraries beside it (a package with
 bin/ and lib/ is refused). For the client changes into its program's folder when it starts, reads --files there and writes
 there. At the end the system is asked which program ran and in which folder (e2e.log). Another program or folder than the
-copy's fails the run, and so does no answer while the client is there; only of a client that had ended nothing is asked.
+copy's fails the run, and so does no answer while the client is there; only of a client that had ended nothing is asked
+(so a --start program that ends in the moment before that check is not found out; its client is ended all the same).
+Start from a clean build: what an earlier client left beside the program is copied with an .app.
 Off Windows the client has a process group of its own, and the whole group is ended with the run.
 
 Windows clients belong to e2e.py. --windows-proof runs one here all the same, to compare the two: under clientlock.py,
@@ -31,6 +33,7 @@ client-exact are refused, as e2e.py refuses them for the native binding.
 Off Windows a click outside the client's area is not refused as such (no window to measure): its step times out.
 
 Exit code 0: every step passed. 1: a step, or the end of the run, failed. 2: nothing was run.
+A refusal after the run's folder was made (--files, no ramp guard) is a 1 too, with no result file.
 """
 import argparse
 import contextlib
@@ -114,8 +117,8 @@ def running(pid):
         except OSError:
             return None
     try:
-        got = subprocess.run(['lsof', '-a', '-p', str(pid), '-d', 'cwd,txt', '-Ffn'], capture_output=True, text=True,
-                             timeout=20)
+        got = subprocess.run(['lsof', '-a', '-p', str(pid), '-d', 'cwd,txt', '-Ffn'], capture_output=True, timeout=20,
+                             encoding='utf-8', errors='surrogateescape', env=dict(os.environ, LC_ALL='en_US.UTF-8'))
     except (OSError, subprocess.TimeoutExpired):
         return None
     kind, programs, folder = '', [], None
@@ -127,6 +130,14 @@ def running(pid):
         elif x.startswith('n') and kind == 'cwd':
             folder = x[1:]
     return (programs, folder) if programs and folder else None
+
+
+def same(a, b):
+    """A and B are one file or folder, however each is spelt (macOS: upper and lower case)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def end_client(process):
@@ -234,7 +245,8 @@ class RouteSession(e2e.Session):
         self.note(f'the client\'s own folder: {cwd}')
         for name in sorted(os.listdir(args.files)) if args.files else ():
             if os.path.lexists(os.path.join(cwd, name)):
-                raise SystemExit(f'route_run: --files: {name} is a file of the client\'s own: no client started')
+                raise SystemExit(f'route_run: --files: {name} is already in the client\'s folder (its own file, '
+                                 'or left there by an earlier run: take a clean build): no client started')
             shutil.copyfile(os.path.join(args.files, name), os.path.join(cwd, name))
             self.note(f'file for the client\'s own folder: {name}')
         env = client_env(os.environ, out, args.data)
@@ -354,9 +366,9 @@ class RouteSession(e2e.Session):
             return
         programs, folder = got
         self.note(f'the folder the client worked in: {folder}')
-        if os.path.realpath(self.inst.exe) not in map(os.path.realpath, programs):
+        if not any(same(self.inst.exe, p) for p in programs):
             raise RuntimeError(f'the process started is {programs[0]}, not {self.inst.exe} (--start: it must exec the client)')
-        if os.path.realpath(folder) != os.path.realpath(self.inst.dir):
+        if not same(folder, self.inst.dir):
             raise RuntimeError(f'the client worked in {folder}, not in {self.inst.dir}: --files had no effect')
 
     def _end_presents(self):

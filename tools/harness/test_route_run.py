@@ -339,6 +339,16 @@ class SessionTest(unittest.TestCase):
             self.assertFalse(self.result(s)['passed'])
             self.assertIn(f'the folder the client worked in: {d}', log)
 
+    def test_the_same_folder_in_another_spelling(self):
+        with tempfile.TemporaryDirectory() as d:
+            mark = os.path.join(d, 'Mark')
+            open(mark, 'w').close()
+            spelt = str.swapcase if os.path.exists(os.path.join(d, 'mARK')) else lambda x: os.path.join(x, '..', os.path.basename(x))
+            self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12),
+                         said=lambda argv: ([argv[0]], spelt(os.path.dirname(argv[0]))))
+            self.assertEqual(self.failed, [])
+        self.assertFalse(route_run.same(mark, mark))        # gone: no match, no error
+
     def test_a_program_that_becomes_the_client(self):
         with tempfile.TemporaryDirectory() as d:
             self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), start=os.path.join(d, 'hidden.sh'),
@@ -367,7 +377,7 @@ class SessionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             files = self.files(d)
             os.rename(os.path.join(files, 'tutorial.dat'), os.path.join(files, 'client'))
-            with self.assertRaisesRegex(SystemExit, 'client is a file of the client'):
+            with self.assertRaisesRegex(SystemExit, 'client is already in the client'):
                 self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), files=files)
             self.launch.assert_not_called()
 
