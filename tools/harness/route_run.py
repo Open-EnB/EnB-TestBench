@@ -1,0 +1,292 @@
+"""One scenario through one native client on macOS and Linux: the client, the test server and e2e.py's own step code.
+
+    python3 tools/harness/route_run.py NAME --client EXE --data DATA --server TESTSERVER --server-scenario INI --out DIR
+                                       [--ports A,G,M,S,C] [--files DIR] [--windows-proof]
+
+It is not a port of e2e.py. Session.run, which carries out and judges every step, is e2e.py's, unchanged; only the start and
+the end differ: no instance folder, no proxy DLL, no window handle. It runs one scenario in one client on the real clock,
+and only the kinds of step in OPS; it refuses a scenario with any other. The run's folder (DIR/STAMP-NAME) holds what
+route_check.py reads; the verdict on a route is that checker's, not this program's.
+
+NAME      a scenario of tools/harness/e2e, as for e2e.py
+--data    the game's Data folder, only read
+--ports   the server's auth, global, master, sector and control ports (default 5800,5805,5801,5500,5899). Off Windows it
+          is bound to 127.0.0.1, and its other data ports are fixed: one server at a time (EnB-Next's testserver_lock.py)
+--files   a folder whose files are copied into the client's working folder (tutorial.dat, as an instance has it)
+
+Windows clients belong to e2e.py. --windows-proof runs one here all the same, to compare the two: under clientlock.py,
+with the ramp guard and the focus guard as e2e.py has them; without a ramp guard it starts nothing.
+
+Exit code 0: every step passed. 1: a step failed. 2: nothing was run.
+"""
+import argparse
+import importlib.util
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import camchan          # noqa: E402
+import clientrun        # noqa: E402
+import e2e              # noqa: E402
+import livequeue        # noqa: E402
+import userroots        # noqa: E402
+
+OPS = {'alive', 'click', 'expect-event', 'expect-no', 'face', 'key', 'move', 'pose', 'shot', 'text', 'wait-event',
+       'wait-quiet', 'wait-since', 'walk-to'}
+SOURCES = {'antprox', 'proxy', 'msg', 'any'}        # those this runner has a log for
+PORTS = ('auth', 'global', 'master', 'sector', 'control')
+TAG = 'next-transitional'
+WINDOWS = os.name == 'nt'
+
+
+def refusal(sc):
+    """Why SC cannot run here, or None."""
+    for st in sc['steps']:
+        if st['op'] not in OPS or st.get('presenting') or st.get('frame'):
+            return f'{st["line"]}: {st["op"]}: a step this runner does not have (e2e.py does)'
+        for src in (st.get('source'), (st.get('until') or {}).get('source')):
+            if src and src not in SOURCES:
+                return f'{st["line"]}: the source {src}: no such log here'
+    for key in ('frames', 'creator_avatar', 'tutorial_fresh', 'expect_crash', 'expected_fail'):
+        if sc.get(key):
+            return f'{sc["name"]}: {key}: not in this runner'
+    return None
+
+
+def ports(text):
+    got = [int(p) for p in text.split(',')]
+    if len(got) != len(PORTS) or len(set(got)) != len(got) or not all(0 < p < 65536 for p in got):
+        raise argparse.ArgumentTypeError(f'{len(PORTS)} different ports: {",".join(PORTS)}')
+    return got
+
+
+def client_env(base, out, data):
+    """The client's environment: BASE without another run's harness keys, then this run's."""
+    env = {k: v for k, v in base.items() if not k.startswith(('D3D8SHOT_', 'DETNET_', 'MSS32', 'ENB_'))
+           or k in (userroots.BACKBUFFER, userroots.GPU_ADAPTER, 'ENB_STATE_LOG')}
+    user, temp, creator = (os.path.join(out, d) for d in ('user', 'temp', 'creator'))
+    for folder in (user, temp, creator):
+        os.makedirs(folder)
+    env.update(ENB_USER_ROOT=user, ENB_TEMP_ROOT=temp, ENB_CREATOR_DIR=creator, D3D8SHOT_CREATOR_DIR=creator,
+               ENB_DATA_ROOT=os.path.abspath(data), D3D8SHOT_DIR=out, D3D8SHOT_TITLE_TAG=TAG, D3D8SHOT_INPUT='1',
+               D3D8SHOT_INPUT_TAG='1', D3D8SHOT_DESKTOP='off', D3D8SHOT_DRAWLOG='1', D3D8SHOT_MAX='20',
+               D3D8SHOT_STABLE=e2e.STABLE, D3D8SHOT_TRIGGER=os.path.join(out, 'trigger.txt'), TZ='UTC0')
+    env.setdefault('ENB_STATE_LOG', '1-1000000')
+    if not WINDOWS:         # no Dock icon, no focus, no sound device
+        env.update(SDL_MAC_BACKGROUND_APP='1', SDL_AUDIO_DRIVER='dummy', ALSOFT_DRIVERS='null')
+    return env
+
+
+class Place:
+    """What Session asks of clientrun.Inst: where the client is. It is run from its own folder; on Windows a copy in CWD
+    is, as client.exe, because the ramp guard knows a harness client by its name and folder (rampguard.NAMES, is_ours)."""
+    base = name = mutex_name = None
+
+    def __init__(self, exe, cwd):
+        self.exe = self.src_exe = exe
+        self.dir = cwd
+        self.map = os.path.splitext(exe)[0] + '.map'
+        self.log = os.path.join(cwd, 'stubs.log')
+        folder = os.path.dirname(exe)
+        self.exe_dlls = [{'file': f} for f in sorted(os.listdir(folder)) if f.lower().endswith('.dll')]
+
+    def copy(self):
+        for name in [d['file'] for d in self.exe_dlls]:
+            shutil.copyfile(os.path.join(os.path.dirname(self.src_exe), name), os.path.join(self.dir, name))
+        self.exe = os.path.join(self.dir, 'client.exe')
+        shutil.copyfile(self.src_exe, self.exe)
+
+
+def load_testserver(exe):
+    spec = importlib.util.spec_from_file_location(
+        'testserver_run', os.path.join(os.path.dirname(HERE), 'testserver', 'run.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.EXE = os.path.abspath(exe)
+    return module
+
+
+class RouteSession(e2e.Session):
+    """e2e.Session with a start and an end of its own; everything between is e2e's."""
+
+    def __init__(self, args, sc):
+        # what Session.run reads and this runner does not have
+        self.retail = self.read_only = self.virtual = self.clock_virtual = False
+        self.sched = self.counter = self.track = self.client_handle = self.db_start = None
+        self.audio_proxy = self.audio_observer = self.stderr_not_ours = self.hwnd = self.marker = self.dead = None
+        self.a = self.client_proc = self.pid = self.listener = self.presents = self.desk = self.ev = self.gate = None
+        self.camera = self.live_queue = self.ramp_guard = None
+        self.mark = self.drawn_after = 0
+        self.mark_time = 0.0
+        self.logged_in, self.gen_before, self.results, self.held, self.shot_frames = False, [], [], set(), {}
+        self.args, self.cp, self.binding, self.window_tag, self.messages = args, clientrun, 'native', TAG, True
+        self.out = os.path.join(os.path.abspath(args.out), time.strftime(e2e.STAMP) + '-' + sc['name'])
+        os.makedirs(self.out)           # never another run's folder
+        self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
+        try:
+            self._start(args, sc)
+        except BaseException:
+            self.close()
+            raise
+
+    def _start(self, args, sc):
+        out = self.out
+        self.trigger = os.path.join(out, 'trigger.txt')
+        self.stderr_path = os.path.join(out, 'client-stderr.txt')
+        cwd = os.path.join(out, 'release')
+        os.makedirs(cwd)
+        for name in sorted(os.listdir(args.files)) if args.files else ():
+            shutil.copyfile(os.path.join(args.files, name), os.path.join(cwd, name))
+            self.note(f'file for the working folder: {name}')
+        self.inst = Place(os.path.abspath(args.client), cwd)
+        env = client_env(os.environ, out, args.data)
+        for line in (userroots.net_profile(env, TAG, False, (TAG,), native=True)
+                     + userroots.display_config(env, TAG, False, (TAG,), native=True)):
+            self.note(line)
+        self.net_profile = env[userroots.NET_PROFILE]
+        self.live_queue = livequeue.LiveQueue(out)
+        env.update(self.live_queue.env())
+        self.camera = camchan.CameraChannel(folder=None if WINDOWS else out)
+        env.update(self.camera.env())
+        self.note(f'route_run.py: {sc["name"]}; exe {self.inst.exe}, sha256 {clientrun._sha256_file(self.inst.exe)}, '
+                  f'binding native, out {out}')
+        self.note(f'message port {clientrun.message_port(env, out)} (msgport.txt: the client\'s)')
+        self.ramp_since = time.time()
+        if WINDOWS:
+            import rampguard
+            self.inst.copy()
+            rampguard.want(rampguard.ROOT, [out])
+            self.ramp_guard = rampguard.ensure(self.note)
+            if self.ramp_guard is None:
+                raise SystemExit('route_run: no ramp guard: no client started')
+        server = load_testserver(args.server)
+        more = [] if WINDOWS else ['--bind', '127.0.0.1'] + [
+            v for name, port in zip(PORTS, args.ports) for v in (f'--{name}-port', str(port))]
+        self.a, ready = server.start_server(out, args.server_scenario, expect_client=True, more=more)
+        clientrun.to_job(self.a)
+        server.point_client(env, ready)
+        flags = {}
+        if WINDOWS:
+            import deskguard
+            flags = deskguard.launch_flags()
+        with open(self.stderr_path, 'wb') as stderr:
+            self.client_proc = server.launch_client([self.inst.exe, '-PROTOCOL', 'UDP', '-HARNESS', '-ENABLE_MESSAGES'],
+                                                    cwd, env, stderr, flags)
+        self.pid = self.client_proc.pid
+        # the checker counts this line: written here only, once for the client just started
+        self.note(f'test server pid {self.a.pid}, client pid {self.pid}, window tag {TAG}')
+        clientrun.to_job(self.client_proc)
+        server.control(ready, f'client {self.pid}')
+        self.ev = e2e.Events({'antprox': os.path.join(out, 'testserver.log'), 'stubs': self.inst.log,
+                              'proxy': os.path.join(out, 'd3d8shot.log'), 'msg': os.path.join(out, 'messages.log')},
+                             log=os.path.join(out, 'events.log'),
+                             roots=[('exe', cwd), ('data', os.path.abspath(args.data))])
+        self.ev.on_file_events = self._note_file_events
+        self.gate = e2e.GateRows(os.path.join(out, 'detnet_gate.txt'))
+        if WINDOWS:
+            self.desk = deskguard.Watch({self.pid}, self.note, give_back=True).start()
+            clientrun.watch_refused(self.pid, self.note)
+        self.listener = clientrun.start_listener(self.pid, out, sc['timeout'] + 10)
+        self.presents = livequeue.Watcher(self.live_queue.frame, self.ev.now,
+                                          lambda: self.client_exit_code() is not None).start()
+
+    def alive(self):
+        return self.a.poll() is None and self.client_proc.poll() is None
+
+    def _ui(self):
+        return None         # gadgets by gadgets.txt: the lookup knows the 32-bit exe's addresses only
+
+    def close(self):
+        """Ends what _start began, however far it came."""
+        if self.presents:
+            got = self.presents.stop(self.out)
+            if got and got['first']:
+                self.note(f'presents (livequeue.py): {livequeue.measure(got)}, poll at most {got["poll_ms"]} ms')
+        if self.desk:
+            self.note(self.desk.stop())
+        for process in (self.client_proc, self.a):
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(15)
+        if self.camera:
+            self.camera.save(os.path.join(self.out, 'camera.txt'))
+            self.camera.close()
+        clientrun.stop_listener(self.listener)
+        if self.ev:
+            self.ev.poll()
+            self.note(self.ev.loads.summary())
+            self.ev.close()
+        if self.gate:
+            self.gate.close()
+        if self.live_queue:
+            self.live_queue.close()
+        if WINDOWS:
+            self._record_ramp()
+        for name in sorted(os.listdir(self.out)):
+            if name.endswith('.bmp'):
+                import bmp2png
+                bmp = os.path.join(self.out, name)
+                bmp2png.write_png(bmp[:-4] + '.png', *bmp2png.read_bmp(bmp))
+                os.remove(bmp)
+        self.elog.close()
+
+
+def under_clientlock():
+    """Whether the clientlock.py that started this process holds a slot or the whole lock."""
+    import clientlock
+    p, parent = clientlock.paths(), os.getppid()
+    state, owner = clientlock.read_owner(p['owner'])
+    if state != 'ok':
+        return False
+    if owner.get('mode') != 'slots':
+        return owner.get('pid') == parent
+    return any(v['pid'] == parent for v in clientlock.live_slots(p).values())
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('scenario', metavar='NAME')
+    for name in ('client', 'data', 'server', 'server-scenario', 'out'):
+        ap.add_argument('--' + name, required=True)
+    ap.add_argument('--ports', type=ports, default=ports('5800,5805,5801,5500,5899'))
+    ap.add_argument('--files')
+    ap.add_argument('--windows-proof', action='store_true')
+    args = ap.parse_args(argv)
+    args.testserver = args.server_scenario      # Session's texts name the server by it
+    try:
+        sc = e2e.load(args.scenario)
+    except e2e.ScenarioError as e:
+        why = str(e)
+    else:
+        why = refusal(sc)
+    if not why and WINDOWS and not args.windows_proof:
+        why = 'on Windows the runner is e2e.py (--windows-proof: this one all the same)'
+    if not why and WINDOWS and not under_clientlock():
+        why = 'start it through clientlock.py --slot'
+    if why:
+        print(f'route_run: {why}', file=sys.stderr)
+        return 2
+
+    def stop(number, _frame):
+        raise SystemExit(f'route_run: ended by signal {number}')     # close() still ends the client and the server
+    for name in ('SIGTERM', 'SIGHUP'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
+    session = RouteSession(args, sc)
+    try:
+        res = session.run(sc)
+    finally:
+        session.close()
+    verdict = 'PASS' if res['passed'] else 'FAIL'
+    print(f'{verdict} {sc["name"]} in {res["seconds"]} s: {res["failure"] or "every step"}; {session.out}')
+    return 0 if res['passed'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

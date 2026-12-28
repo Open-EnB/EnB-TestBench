@@ -5,6 +5,9 @@ creates, as the text camera.txt used to hold ('frame N view K of M:' and 16 floa
 per publication: a file rewritten every 2 frames was created, scanned by Defender and renamed each time (2026-12-16,
 tools/harness/README.md "Defender and file churn").
 
+macOS and Linux have no named mapping: there the block is a file of zeros in the run's folder and its path is the name,
+as framesched.py's frame map. The client maps it and writes no file of its own (EnB-Next, frame_map_posix.cpp).
+
 The block (d3d8shot.c CameraBlock): LONG count (publications so far; the newest is slot count & 1), LONG len[2], LONG
 pad, char text[2][TEXT]. The proxy fills the other slot and raises count after it: a reader that sees count unchanged
 after copying a slot has a whole one (read() retries otherwise), and a client killed while writing leaves the last
@@ -23,9 +26,17 @@ _serial = itertools.count()     # in the block's name: monotonic_ns() alone repe
 
 
 class CameraChannel:
-    def __init__(self, name=None):
+    def __init__(self, name=None, folder=None):
+        """folder: the block is a new file there (needed off Windows); None: a named mapping, the proxy's."""
         self.name = name or f'enb-camera-{os.getpid()}-{time.monotonic_ns()}-{next(_serial)}'
-        self.map = mmap.mmap(-1, SIZE, tagname=self.name)     # the proxy opens the same block by this name
+        if folder is None:
+            self.map = mmap.mmap(-1, SIZE, tagname=self.name)     # the proxy opens the same block by this name
+            return
+        self.name = os.path.join(os.path.abspath(folder), self.name + '.map')
+        with open(self.name, 'x+b') as f:       # x: never the block of an earlier run
+            f.write(bytes(SIZE))
+            f.flush()
+            self.map = mmap.mmap(f.fileno(), SIZE)
 
     def env(self):
         return {'D3D8SHOT_CAMERAMAP': self.name}
