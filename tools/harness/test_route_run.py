@@ -423,6 +423,18 @@ class SessionTest(unittest.TestCase):
                 with open(pids) as f:
                     self.assertRaises(ProcessLookupError, os.kill, int(f.read()), 0)
 
+    def test_a_client_that_ended_after_the_last_step(self):
+        """A crash that no step saw fails the run; an end with 0 is said."""
+        for code, text in ((0, None), (3, 'exit code 3'), (-11, 'by signal 11')):
+            def ended(s, code=code):
+                s.client_proc.code, s.client_proc.killed = code, True
+            with self.subTest(code), tempfile.TemporaryDirectory() as d:
+                s, res, log = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), ended)
+                self.assertIn('the client had ended by itself', log)
+                self.assertIn(f"the client's system: {sys.platform}", log)
+                self.assertEqual(self.result(s)['passed'], code == 0)
+                self.assertEqual([x for x in self.failed if text and text in x], self.failed)
+
     def test_a_client_that_ends(self):
         with tempfile.TemporaryDirectory() as d:
             _, res, log = self.session(d, e2e.parse('alive 5\n', 's'), Process(12, after=6, code=3))

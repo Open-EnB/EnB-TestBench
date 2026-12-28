@@ -147,6 +147,14 @@ class LoadTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:        # what else a client says on stderr is no crash
             self.assertEqual(self.run_dir(d, files={'client-stderr.txt': 'nice(5) failed\n'})[3], [])
 
+    def test_the_system_is_the_runs_own(self):
+        for text, of in (("05:54:20 the client's system: darwin\n", 'darwin'), ('05:54:20 route_run.py: s; exe /a/client, sha256 1\n', None),
+                         ('05:46:23 route_run.py: s; exe C:\\a\\client.exe, sha256 1\n', 'win32'),
+                         ('18:39:40 session of 1: s; exe C:/a/client.exe, instance route\n', 'win32')):
+            with self.subTest(text), tempfile.TemporaryDirectory() as d:
+                self.run_dir(d, files={'e2e.log': text})
+                self.assertEqual(rc.system(d), of)
+
     def test_one_client_start(self):
         for n in (0, 1, 2):
             with tempfile.TemporaryDirectory() as d:

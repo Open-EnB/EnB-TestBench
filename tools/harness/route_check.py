@@ -207,6 +207,16 @@ def clicks(path):
     return out
 
 
+REPORT = 'EnB-Next POSIX Crash Report'      # the first line of the client's report (EnB-Next's src/platform/posix/crash_posix.cpp)
+
+
+def system(run):
+    """The system the run came from, by its own log; never by the machine this runs on. -> sys.platform's word, or None"""
+    log = open(os.path.join(run, 'e2e.log'), encoding='utf-8', errors='replace').read()
+    m = re.search(r"(?m)^\S+ the client's system: (\S+)$", log)
+    return m[1] if m else 'win32' if re.search(r'(?m)^\S+ .*; exe [A-Za-z]:[\\/]', log) else None
+
+
 def crash_signs(run):
     """What only the client's own files say of a crash. macOS and Linux need them: there no CRASH: line is ever written."""
     out, folder, stderr = [], os.path.join(run, 'user', 'crashes'), os.path.join(run, 'client-stderr.txt')
@@ -216,7 +226,7 @@ def crash_signs(run):
         out.append('user/crashes is missing: a crash would not be seen')
     if not os.path.isfile(stderr):
         out.append('client-stderr.txt is missing: a crash would not be seen')
-    elif 'Crash Report' in open(stderr, encoding='utf-8', errors='replace').read():     # it could not make the file
+    elif REPORT in open(stderr, encoding='utf-8', errors='replace').read():     # it could not make the file
         out.append('client-stderr.txt holds a crash report')
     if 'the client had ended' in open(os.path.join(run, 'e2e.log'), encoding='utf-8', errors='replace').read():    # route_run.py
         out.append('the client had ended before the runner ended it')
@@ -288,16 +298,22 @@ def prove(server, messages, views, crash, passed):
         box = views[:i] + [views[i][:4] + [views[i][4] + ['DialogBoxInterface']]] + views[i + 1:]
         must_fail(f'a message box in view {i}', server, messages, box, crash, passed)
     must_fail('a crash', server, messages, views, ['CRASH:'], passed)
-    for name, text in (('user/crashes/crash-001.txt', ''), ('client-stderr.txt', 'EnB-Next POSIX Crash Report\n'),
-                       ('e2e.log', 'the folder the client worked in: not known, the client had ended\n')):
+    ended = 'the folder the client worked in: not known, the client had ended\n'
+    for name, text in (('user/crashes/crash-001.txt', ''), ('client-stderr.txt', REPORT + '\n'), ('e2e.log', ended),
+                       ('user/crashes', None), ('client-stderr.txt', None)):       # None: taken away
         with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, name)
             os.makedirs(os.path.join(d, 'user', 'crashes'))
             for x in ('client-stderr.txt', 'e2e.log'):
                 open(os.path.join(d, x), 'w').close()
             clean = crash_signs(d)
-            with open(os.path.join(d, name), 'w') as f:
-                f.write(text)
-            must_fail(f'a crash told by {name}', server, messages, views, [x for x in crash_signs(d) if x not in clean], passed)
+            if text is not None:
+                with open(path, 'w') as f:
+                    f.write(text)
+            else:
+                (os.rmdir if os.path.isdir(path) else os.remove)(path)
+            must_fail(f'a crash told by {name}' if text is not None else f'without {name}', server, messages, views,
+                      [x for x in crash_signs(d) if x not in clean], passed)
     must_fail('the runner failed', server, messages, views, crash, False)
     print(f'PROOF {n - len(bad)} of {n} damaged copies fail' + ''.join(f'\n  STILL PASSES: {x}' for x in bad))
     return not bad
@@ -308,6 +324,9 @@ def main():
     items, _ = judge(*data)
     for good, text in items:
         print('ok  ' if good else 'FAIL', text)
+    of = system(sys.argv[1])
+    print('system', of or 'not known (the log does not say it)',
+          '' if of == 'win32' else '- on macOS and Linux "no crash line" says nothing: the crash reports are what counts')
     notes = [x[:200] for x in data[0] if re.search(NOTES, x)]
     for x in notes + clicks(os.path.join(sys.argv[1], 'e2e.log')):
         print('note', x)

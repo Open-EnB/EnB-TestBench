@@ -268,6 +268,7 @@ class RouteSession(e2e.Session):
         env.update(self.camera.env())
         self.note(f'route_run.py: {sc["name"]}; exe {self.inst.exe}, sha256 {clientrun._sha256_file(self.inst.exe)}, '
                   f'binding native, out {out}')
+        self.note(f'the client\'s system: {sys.platform}')       # route_check.py reads it
         self.note(f'message port {clientrun.message_port(env, out)} (msgport.txt: the client\'s)')
         self.ramp_since = time.time()
         if WINDOWS:
@@ -331,6 +332,7 @@ class RouteSession(e2e.Session):
             step('client', self._check_client)       # while it is there to be asked
             processes = [(w, p) for w, p in (('client', self.client_proc), ('test server', self.a)) if p is not None]
             if self.client_proc is not None:        # both are told before either is waited for
+                step('client exit', self._check_exit)
                 step('client kill', lambda: end_client(self.client_proc))
             if self.a is not None:
                 step('test server kill', lambda: self.a.poll() is None and self.a.kill())
@@ -361,6 +363,14 @@ class RouteSession(e2e.Session):
                 step('note', lambda: self.note('CLOSE: failed: ' + '; '.join(failed)))
             step('e2e.log', self.elog.close)
         return failed
+
+    def _check_exit(self):
+        """A crash after the last step. No step of OPS lets the client end; an end with 0 is only noted."""
+        code = self.client_proc.poll()
+        if code:
+            raise RuntimeError('the client had ended by itself, ' + (f'by signal {-code}' if code < 0 else f'exit code {code}'))
+        if code == 0:
+            self.note('the client had ended by itself, exit code 0')
 
     def _check_client(self):
         """The run is only what it says if the process started is the run's own copy, in its own folder."""
