@@ -77,19 +77,25 @@ class FaceTest(unittest.TestCase):
         for m, fail in turns(0.073, 4.0)[1]:
             self.assertEqual(fail is None, abs(m.yaw) < 4.0)
 
+    def finer(self, models):
+        return sum(set(m.offsets) - {m.REACH} != set() for m, _ in models)
+
     def test_normal_frames_keep_the_full_offset(self):
-        """At a normal rate every turn is made as before."""
-        done, models = turns(1 / 60, 4.0)
-        self.assertEqual(done, 60)
-        self.assertEqual(sum(set(m.offsets) - {m.REACH} != set() for m, _ in models), 0)
+        """At a normal rate every turn is made as before, at walk-to's tolerance and at face's own (2)."""
+        for tol, least, within in ((4.0, 60, 12.2), (2.0, 55, 15.0)):
+            with self.subTest(tol=tol):
+                done, models = turns(1 / 60, tol, within=within)
+                self.assertGreaterEqual(done, least)
+                self.assertEqual(self.finer(models), 0)
 
     def test_a_client_that_turns_too_fast_still_fails(self):
         """A wrong turn rate at normal frames is the client's fault: no finer turn may hide it."""
-        for fast in (2.0, 3.0):
-            with self.subTest(fast=fast):
-                done, models = turns(1 / 60, 4.0, fast=fast)
-                self.assertLess(done, 20)
-                self.assertTrue(all(set(m.offsets) == {m.REACH} for m, _ in models if m.offsets))
+        for tol, within in ((4.0, 12.2), (2.0, 15.0)):
+            for fast in (2.0, 3.0):
+                with self.subTest(tol=tol, fast=fast):
+                    done, models = turns(1 / 60, tol, within=within, fast=fast)
+                    self.assertLess(done, 20)
+                    self.assertEqual(self.finer(models), 0)
 
     def test_a_client_that_does_not_turn_still_fails(self):
         clock = Clock()

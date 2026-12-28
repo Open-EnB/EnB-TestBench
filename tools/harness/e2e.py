@@ -375,7 +375,7 @@ class Pilot:
         0.15 s covers about half a unit) and turns a lot. The client turns by whole frames, so with slow frames the
         shortest pulse can turn further than the tolerance is wide (240 degrees a second: 17 in a frame of 73 ms) and
         the heading only jumps over the goal: from the third overshoot on, each one halves the offset. Only when the
-        frames counted here are that slow: a client that turns too fast at normal frames must go on failing."""
+        frames counted here are that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing."""
         end = time.time() + within
         reach, last, over, first = self.REACH, 0.0, 0, None
         while True:
@@ -394,7 +394,7 @@ class Pilot:
             if err * last < 0:
                 over += 1
                 frames = p['frame'] - first[1]
-                if over > 2 and frames > 0 and self.RATE * self.REACH * (time.time() - first[0]) / frames > 2 * tol:
+                if over > 2 and frames > 0 and self.RATE * self.REACH * (time.time() - first[0]) / frames > 2 * max(tol, 4.0):
                     reach = max(self.REACH / 16, reach / 2)
             last = err
             self._rdown()
