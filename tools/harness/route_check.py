@@ -1,5 +1,6 @@
 """Judges a run of _whole_route by its logs: testserver.log (what the client sent and got, in order), messages.log and
-state.jsonl (what the client itself did) and d3d8shot.log / the runner's result.
+state.jsonl (what the client itself did), and for a crash d3d8shot.log, events.log, the client's own crash reports and its stderr;
+and the runner's result.
 
     python route_check.py RUN_DIR            one line a step, then RES PASS / FAIL (exit 0 / 1)
     python route_check.py RUN_DIR --prove    a run that passes: every expected line taken out of a copy, one at a time,
@@ -11,6 +12,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 ELANOR, ZANOR = 117440576, 100663360        # the recorded test characters' game ids
 JUPITER, SATURN, STATION = 1070, 1071, 10701
@@ -205,6 +207,32 @@ def clicks(path):
     return out
 
 
+REPORT = 'EnB-Next POSIX Crash Report'      # the first line of the client's report (EnB-Next's src/platform/posix/crash_posix.cpp)
+
+
+def system(run):
+    """The system the run came from, by its own log; never by the machine this runs on. -> sys.platform's word, or None"""
+    log = open(os.path.join(run, 'e2e.log'), encoding='utf-8', errors='replace').read()
+    m = re.search(r"(?m)^\S+ the client's system: (\S+)$", log)
+    return m[1] if m else 'win32' if re.search(r'(?m)^\S+ .*; exe [A-Za-z]:[\\/]', log) else None
+
+
+def crash_signs(run):
+    """What only the client's own files say of a crash. macOS and Linux need them: there no CRASH: line is ever written."""
+    out, folder, stderr = [], os.path.join(run, 'user', 'crashes'), os.path.join(run, 'client-stderr.txt')
+    if os.path.isdir(folder):
+        out += [f'user/crashes holds {name}' for name in sorted(os.listdir(folder))]
+    else:
+        out.append('user/crashes is missing: a crash would not be seen')
+    if not os.path.isfile(stderr):
+        out.append('client-stderr.txt is missing: a crash would not be seen')
+    elif REPORT in open(stderr, encoding='utf-8', errors='replace').read():     # it could not make the file
+        out.append('client-stderr.txt holds a crash report')
+    if 'the client had ended' in open(os.path.join(run, 'e2e.log'), encoding='utf-8', errors='replace').read():    # route_run.py
+        out.append('the client had ended before the runner ended it')
+    return out
+
+
 def load(run):
     server = server_lines(os.path.join(run, 'testserver.log'))
     messages = open(os.path.join(run, 'messages.log'), encoding='utf-8', errors='replace').read().splitlines()
@@ -215,6 +243,7 @@ def load(run):
             crash.append(f'{name} is missing: a crash would not be seen')
         else:
             crash += [x[:120] for x in open(path, encoding='utf-8', errors='replace') if re.search(r'(^|\s)CRASH:', x)]
+    crash += crash_signs(run)
     results = glob.glob(os.path.join(run, 'result-*.json'))
     started = len(re.findall(r'client pid \d+', open(os.path.join(run, 'e2e.log'), encoding='utf-8', errors='replace').read()))
     passed = len(results) == 1 and started == 1 and json.load(open(results[0], encoding='utf-8')).get('passed') is True
@@ -269,6 +298,22 @@ def prove(server, messages, views, crash, passed):
         box = views[:i] + [views[i][:4] + [views[i][4] + ['DialogBoxInterface']]] + views[i + 1:]
         must_fail(f'a message box in view {i}', server, messages, box, crash, passed)
     must_fail('a crash', server, messages, views, ['CRASH:'], passed)
+    ended = 'the folder the client worked in: not known, the client had ended\n'
+    for name, text in (('user/crashes/crash-001.txt', ''), ('client-stderr.txt', REPORT + '\n'), ('e2e.log', ended),
+                       ('user/crashes', None), ('client-stderr.txt', None)):       # None: taken away
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, name)
+            os.makedirs(os.path.join(d, 'user', 'crashes'))
+            for x in ('client-stderr.txt', 'e2e.log'):
+                open(os.path.join(d, x), 'w').close()
+            clean = crash_signs(d)
+            if text is not None:
+                with open(path, 'w') as f:
+                    f.write(text)
+            else:
+                (os.rmdir if os.path.isdir(path) else os.remove)(path)
+            must_fail(f'a crash told by {name}' if text is not None else f'without {name}', server, messages, views,
+                      [x for x in crash_signs(d) if x not in clean], passed)
     must_fail('the runner failed', server, messages, views, crash, False)
     print(f'PROOF {n - len(bad)} of {n} damaged copies fail' + ''.join(f'\n  STILL PASSES: {x}' for x in bad))
     return not bad
@@ -279,6 +324,9 @@ def main():
     items, _ = judge(*data)
     for good, text in items:
         print('ok  ' if good else 'FAIL', text)
+    of = system(sys.argv[1])
+    print('system', of or 'not known (the log does not say it)',
+          '' if of == 'win32' else '- on macOS and Linux "no crash line" says nothing: the crash reports are what counts')
     notes = [x[:200] for x in data[0] if re.search(NOTES, x)]
     for x in notes + clicks(os.path.join(sys.argv[1], 'e2e.log')):
         print('note', x)

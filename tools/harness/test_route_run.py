@@ -18,6 +18,7 @@ import camchan      # noqa: E402
 import clientrun    # noqa: E402
 import e2e          # noqa: E402
 import msglisten    # noqa: E402
+import route_check  # noqa: E402
 import route_run    # noqa: E402
 
 POSIX = mock.patch.object(clientrun, 'os', types.SimpleNamespace(name='posix'))
@@ -422,6 +423,19 @@ class SessionTest(unittest.TestCase):
                 self.assertRaises(ProcessLookupError, os.killpg, s.pid, 0)
                 with open(pids) as f:
                     self.assertRaises(ProcessLookupError, os.kill, int(f.read()), 0)
+
+    def test_a_client_that_ended_after_the_last_step(self):
+        """A crash that no step saw fails the run; an end with 0 is said."""
+        for code, text in ((0, None), (3, 'exit code 3'), (-11, 'by signal 11')):
+            def ended(s, code=code):
+                s.client_proc.code, s.client_proc.killed = code, True
+            with self.subTest(code), tempfile.TemporaryDirectory() as d:
+                s, res, log = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12), ended)
+                self.assertIn('the client had ended by itself', log)
+                self.assertIn('the client had ended before the runner ended it', route_check.crash_signs(s.out))   # the same words
+                self.assertIn(f"the client's system: {sys.platform}", log)
+                self.assertEqual(self.result(s)['passed'], code == 0)
+                self.assertEqual([x for x in self.failed if text and text in x], self.failed)
 
     def test_a_client_that_ends(self):
         with tempfile.TemporaryDirectory() as d:

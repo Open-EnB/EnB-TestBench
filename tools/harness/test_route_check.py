@@ -116,9 +116,13 @@ class RouteCheckTest(unittest.TestCase):
 
 
 class LoadTest(unittest.TestCase):
-    def run_dir(self, d, leave_out=None, started=1):
+    def run_dir(self, d, leave_out=None, started=1, **more):
         files = {'testserver.log': 't=5 #1 auth#1: x\n', 'messages.log': 'm\n', 'd3d8shot.log': '', 'events.log': '',
-                 'e2e.log': 'client pid 7\n' * started, 'result-_whole_route.json': '{"passed": true}', 'state.jsonl': ''}
+                 'e2e.log': 'client pid 7\n' * started, 'result-_whole_route.json': '{"passed": true}', 'state.jsonl': '',
+                 'client-stderr.txt': ''}
+        files.update(more.get('files', {}))
+        if leave_out != 'user/crashes':
+            os.makedirs(os.path.join(d, 'user', 'crashes'))
         for name, text in files.items():
             if name != leave_out:
                 with open(os.path.join(d, name), 'w', encoding='utf-8') as f:
@@ -126,9 +130,30 @@ class LoadTest(unittest.TestCase):
         return rc.load(d)
 
     def test_a_missing_log_counts_as_a_crash(self):
-        for name in (None, 'd3d8shot.log', 'events.log'):
+        for name in (None, 'd3d8shot.log', 'events.log', 'client-stderr.txt', 'user/crashes'):
             with tempfile.TemporaryDirectory() as d:
                 self.assertEqual(len(self.run_dir(d, name)[3]), int(name is not None), name)
+
+    def test_a_crash_without_a_crash_line(self):
+        """macOS and Linux: the client's hook that writes the line is empty there."""
+        ended = '05:54:20 the folder the client worked in: not known, the client had ended\n'
+        for name, text in (('user/crashes/crash-001.txt', ''), ('client-stderr.txt', 'x\nEnB-Next POSIX Crash Report\n'),
+                           ('e2e.log', 'client pid 7\n' + ended)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                crash = self.run_dir(d, files={name: text})[3]
+                self.assertEqual(len(crash), 1, crash)
+                server, messages, views, _, passed = ideal()
+                self.assertFalse(all(good for good, _ in rc.judge(server, messages, views, crash, passed)[0]))
+        with tempfile.TemporaryDirectory() as d:        # what else a client says on stderr is no crash
+            self.assertEqual(self.run_dir(d, files={'client-stderr.txt': 'nice(5) failed\n'})[3], [])
+
+    def test_the_system_is_the_runs_own(self):
+        for text, of in (("05:54:20 the client's system: darwin\n", 'darwin'), ('05:54:20 route_run.py: s; exe /a/client, sha256 1\n', None),
+                         ('05:46:23 route_run.py: s; exe C:\\a\\client.exe, sha256 1\n', 'win32'),
+                         ('18:39:40 session of 1: s; exe C:/a/client.exe, instance route\n', 'win32')):
+            with self.subTest(text), tempfile.TemporaryDirectory() as d:
+                self.run_dir(d, files={'e2e.log': text})
+                self.assertEqual(rc.system(d), of)
 
     def test_one_client_start(self):
         for n in (0, 1, 2):

@@ -409,7 +409,13 @@ The verdict is `route_check.py`'s `RES` line, not the runner's PASS. It checks:
   over another. Only the lines in `KNOWN` may come, each once in its session; anything else fails;
 - **the client's own account**: its messages (focus, rooms) and its state log (the views in order, a message box where
   the connection was cut and nowhere else in the game, the login window at the end);
-- no crash line (a missing `d3d8shot.log` or `events.log` fails) and one client process started by the runner.
+- no crash: no `CRASH:` line, nothing in the run's `user/crashes`, no crash report in `client-stderr.txt`, and the client
+  still there when `route_run.py` ends it (`e2e.py` looks only up to its last step; an end with a signal or a code other than 0
+  also fails `route_run.py`'s run). A missing one of these files or the folder fails. On macOS and Linux the client
+  never writes a `CRASH:` line, only the report. The `system` line of the output says where the run came from, by its own
+  log; "not known" for a run off Windows from before `route_run.py` wrote it. **Not proved with a real crash of the
+  client**: the signs are planted, their names and texts are read from EnB-Next's code;
+- one client process started by the runner.
 
 `--prove` damages copies of the run's own logs: each expected line out, requests changed, added or repeated, boxes, views.
 Every copy must fail; it does not run on a run that fails. `note` lines are the known differences and the steps that
