@@ -1,0 +1,46 @@
+name: the chat panel's Options tab: Interface, Graphics, Sound and Chat Font picked from its drop-down, each shown and cancelled (EnB-Next's pages: the graphics page moved, owner 2026-12-24)
+# A copy of options_combo.scn for EnB-Next's approved options pages (owner, 2026-12-23 and 2026-12-24; EnB-Next's
+# docs/migration/ledger.md, "One Sound page" and "Graphics pages change places"). Only the Graphics page's load event
+# (its page loads fc_option_font.ini) and the Cancel of the Graphics, Sound and Fonts pages differ; the steps, waits
+# and checks are the same. Graphics and Fonts load the same file now, so each Cancel names its window
+# (OptionSettingsInterface, OptionFontInterface): it has no fixed point to fall back on, and the wrong page fails.
+# Not told apart here: Graphics from Card & Filter (the same window, file and Cancel); _option_pages_next does. Runs only when named: not in the default set.
+# ui_chat_panel.cpp's 0x569A00 opens the item's window over the panel (+0xF8): OptionSliderInterface in mode 1, whose
+# Cancel only closes it (no return to the main page, 'opt01a'); 'Chat Font' is 0x56C7E0's font window
+# (ui_option_font.cpp). Control is _wip_option_control's; Credits (the pop-up browser) is browser_credits'.
+timeout: 400
+include _login
+expect-no proxy '^load: .*fa_opt01a\.ini = '
+click gadget chat.tab.options
+alive 0.5
+click gadget options.interface
+expect-event proxy '^load: .*fa_opt04a-interface\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+shot combo_interface
+click gadget optslider.cancel
+expect-event proxy '^load: .*fa_opt04a-interface\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget chat.tab.options
+alive 0.5
+click gadget options.graphics
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget @OptionSettingsInterface/OPT04A.CANCEL
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget chat.tab.options
+alive 0.5
+click gadget options.sound
+expect-event proxy '^load: .*fa_opt04a-sound\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget @OptionSettingsInterface/OPT04A.CANCEL
+expect-event proxy '^load: .*fa_opt04a-sound\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget chat.tab.options
+alive 0.5
+click gadget options.chatfont
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
+click gadget @OptionFontInterface/OPT04A.CANCEL
+expect-event proxy '^load: .*fc_option_font\.ini = ok ' within 10
+wait-quiet proxy 1.0 within 15
