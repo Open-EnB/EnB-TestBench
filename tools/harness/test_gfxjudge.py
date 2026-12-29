@@ -46,6 +46,10 @@ CELLS = {
 }
 
 
+D3D8 = {'driver': 'd.dll', 'device': 'card', 'driver_version': '1', 'runtime': {'system': True, 'hooked_by': ''}}
+SDL = {'driver': 'direct3d12', 'device': 'card', 'driver_version': '1'}
+
+
 def cell_file(cells=None, more=()):
     lines = ['enb-gfxcells 1']
     lines += [f'value {a} {n} {text}' for a, texts in VALUES.items() for n, text in enumerate(texts, 1)]
@@ -84,6 +88,10 @@ class Folder(unittest.TestCase):
         change = unittest.mock.patch.object(gfxjudge, 'ACCEPTED', self.limits)
         change.start()
         self.addCleanup(change.stop)
+        # The pictures made here are no drawings of the cells.
+        change = unittest.mock.patch.object(gfxjudge, 'OUTSIDE', dict.fromkeys(CELLS, 4096))
+        change.start()
+        self.addCleanup(change.stop)
 
     def accept(self):
         """The limits of the cell file as it is become the accepted ones."""
@@ -102,16 +110,18 @@ class Folder(unittest.TestCase):
             f.write(raw)
         return {'file': name, 'sha256': hashlib.sha256(raw).hexdigest()}
 
-    def judge(self, changed=None, left_out=(), **index):
-        """Runs `judge` with SDL_GPU's picture of the cells in `changed` replaced."""
+    def judge(self, changed=None, left_out=(), edit=None, **index):
+        """Runs `judge` with SDL_GPU's picture of the cells in `changed` replaced. edit: changes the index's entries"""
         entries = []
         for name in CELLS:
             if name not in left_out:
                 sdl = (changed or {}).get(name, scene())
                 entries.append({'id': name, 'd3d8': self.put(self.pictures, name + '.d3d8.bmp', scene()),
                                 'sdl': self.put(self.pictures, name + '.sdl.bmp', sdl, bits=24, top_down=False)})
-        head = {'format': 'enb-gfxjudge 1', 'cells_sha256': self.sha256, 'modified': False,
-                'd3d8': {'runtime': {'system': True, 'hooked_by': ''}}, 'cells': entries}
+        head = {'format': 'enb-gfxjudge 1', 'cells_sha256': self.sha256, 'modified': False, 'revision': 'r1',
+                'd3d8': D3D8, 'sdl': SDL, 'cells': entries}
+        if edit:
+            edit(entries)
         with open(os.path.join(self.pictures, 'index.json'), 'w', encoding='utf-8') as f:
             json.dump({**head, **index}, f)
         return self.run_tool('judge', '--jobs', '1', '--cells', self.cells, self.pictures)
@@ -225,6 +235,9 @@ class PerPixel(Folder):
 
 
 class Judge(Folder):
+    def unknown(self):
+        return {'id': 'x', **{k: self.put(self.pictures, f'x.{k}.bmp', scene()) for k in ('d3d8', 'sdl')}}
+
     def test_equal_pictures_pass(self):
         code, out = self.judge()
         self.assertEqual(code, 0)
@@ -274,6 +287,21 @@ class Judge(Folder):
         self.assertNotIn('FAIL', self.judge({'masked': moved(1, 3)})[1])
         self.assertIn('FAIL masked', self.judge({'masked': moved(1, 1, channel=1)})[1])
 
+    def test_every_colour_counts(self):
+        for channel in range(3):
+            with self.subTest(channel):
+                self.assertIn('FAIL copy', self.judge({'copy': moved(1, 1, channel=channel)})[1])
+
+    def test_a_direct3d_8_picture_of_something_else_fails(self):
+        with unittest.mock.patch.object(gfxjudge, 'OUTSIDE', {}):
+            code, out = self.judge()
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL lit: Direct3D 8\'s picture is not the calculated drawing in ', out)
+        self.assertNotIn('FAIL copy', out)              # not calculated
+
+    def test_the_verdict_names_what_was_judged(self):
+        self.assertIn('pictures of EnB-Next r1, card, driver 1\n', self.judge()[1])
+
     def test_planted_by_hand(self):
         size = gfxjudge.SIZE * 3
         right = scene()
@@ -293,14 +321,46 @@ class Judge(Folder):
         self.write_cells(cell_file(more=['expect copy 0 0 1 1 FF00FF~1 the corner']))
         self.assertIn('FAIL copy: Direct3D 8: 1 pixels are not the computed answer', self.judge()[1])
 
+    def test_a_computed_answer_binds_sdl_gpu(self):
+        # Within the cell's limit of 3, so only the answer can refuse it.
+        self.write_cells(cell_file(more=[f'expect lit 0 0 1 1 {bytes(scene()[:3]).hex()} the corner']))
+        self.assertIn('FAIL lit: SDL_GPU: 1 pixels are not the computed answer', self.judge({'lit': moved(1, 1)})[1])
+
     def test_what_cannot_be_judged(self):
         for why, how in (('missing', dict(left_out=['lit'])), ('another cell file', dict(cells_sha256='0')),
                          ('uncommitted', dict(modified=True)), ('not "enb-gfxjudge 1"', dict(format='x')),
-                         ('not the system', dict(d3d8={'runtime': {'system': True, 'hooked_by': 'x.dll'}}))):
+                         ('not the system', dict(d3d8={**D3D8, 'runtime': {'system': True, 'hooked_by': 'x.dll'}})),
+                         ('not the system', dict(d3d8={**D3D8, 'runtime': {'system': False, 'hooked_by': ''}})),
+                         ('same card and driver', dict(d3d8={**D3D8, 'device': 'other'})),
+                         ('same card and driver', dict(d3d8={**D3D8, 'driver_version': '2'})),
+                         ('not from Direct3D 12', dict(sdl={**SDL, 'driver': 'vulkan'})),
+                         ('not from Direct3D 12', dict(sdl=D3D8)),
+                         ('not drawn by a card', dict(sdl={**SDL, 'device': 'Microsoft Basic Render Driver'})),
+                         ('revision, card or driver', dict(revision='')),
+                         ('copy twice', dict(edit=lambda e: e.append(e[0]))),
+                         ('0 cells missing, 1 unknown', dict(edit=lambda e: e.append(self.unknown()))),
+                         ('not the name of its picture', dict(edit=lambda e: e[1].update(d3d8=e[0]['d3d8']))),
+                         ('not the name of its picture', dict(edit=lambda e: e[1].update(sdl=e[1]['d3d8']))),
+                         ('incomplete', dict(edit=lambda e: e[1].pop('sdl'))),
+                         ('incomplete', dict(cells=None))):
             with self.subTest(why):
                 code, out = self.judge(**how)
                 self.assertEqual(code, 2)
                 self.assertIn(why, out)
+
+    def test_no_cell_file(self):
+        self.assertEqual(self.run_tool('limits', '--cells', self.cells + '.no')[0], 2)
+
+    def test_a_picture_outside_the_folder(self):
+        with self.assertRaisesRegex(gfxjudge.Unjudgeable, 'not a plain file name'):
+            gfxjudge.read_bmp(self.root, os.path.join('pictures', 'copy.sdl.bmp'), '')
+
+    def test_the_form_of_the_accepted_limits(self):
+        with open(self.limits, encoding='utf-8') as f:
+            text = f.read()
+        with open(self.limits, 'w', encoding='utf-8') as f:
+            f.write(text.replace('enb-gfxlimits 1', 'enb-gfxlimits 2'))
+        self.assertIn('not "enb-gfxlimits 1"', self.judge()[1])
 
     def test_a_changed_picture_file(self):
         self.judge()
@@ -311,31 +371,108 @@ class Judge(Folder):
 
 
 class Planted(Folder):
-    def render(self, fault, pictures):
-        folder = os.path.join(self.root, fault)
-        entries = [{'id': n, **self.put(folder, n + '.bmp', p)} for n, p in pictures.items()]
+    def setUp(self):
+        super().setUp()
+        change = unittest.mock.patch.object(gfxjudge, 'KINDS', {'cull', 'fog'})
+        change.start()
+        self.addCleanup(change.stop)
+
+    def render(self, kind, pictures, at='', edit=None, **head):
+        """A folder with the mistake in the cells of `pictures`; the others are as they should be."""
+        folder = os.path.join(self.root, kind + at)
+        entries = [{'id': n, **self.put(folder, n + '.bmp', pictures.get(n, scene()))} for n in CELLS]
+        if edit:
+            edit(entries)
         with open(os.path.join(folder, 'manifest.json'), 'w', encoding='utf-8') as f:
-            json.dump({'format': 'enb-gfxscene 1', 'cells_sha256': self.sha256, 'backend': 'sdl', 'fault': fault,
-                       'cells': entries}, f)
+            json.dump({'format': 'enb-gfxscene 1', 'cells_sha256': self.sha256, 'backend': 'sdl', 'fault': kind,
+                       'modified': False, 'revision': 'r1', **SDL, 'cells': entries, **head}, f)
         return folder
+
+    def all(self):
+        return self.render('cull', {n: moved(100, 40) for n in CELLS})
 
     def planted(self, *folders):
         self.judge()
         return self.run_tool('planted', '--jobs', '1', '--cells', self.cells, self.pictures, *folders)
 
     def test_all_refused(self):
-        code, out = self.planted(self.render('blend.src', {n: moved(100, 40) for n in CELLS}))
+        code, out = self.planted(self.all(), self.render('fog', {'copy': moved(100, 1), 'blended': moved(100, 5)}))
         self.assertEqual(code, 0)
-        self.assertIn('8 refused, 8 of them with', out.replace('refused in 8,', '8 refused,'))
+        self.assertIn('gfxjudge planted: PASS 10 visible mistakes, 10 refused', out)
+        self.assertIn('refused in 8, 8 of them with', out)
+        self.assertIn('refused in 2, 1 of them with', out)          # 5 is not beyond twice the limit of 4
+
+    def test_the_full_set_of_mistakes(self):
+        code, out = self.planted(self.all())
+        self.assertEqual(code, 1)
+        self.assertIn('kinds of mistake that are missing: fog\n', out)
+        self.assertIn('NO GATE VERDICT, the mistakes are not the full set;', out)
+        code, out = self.planted(self.all(), self.render('fog', {}), self.render('new', {}))
+        self.assertEqual(code, 1)
+        self.assertIn('kinds of mistake that are not known: new\n', out)
+
+    def test_what_cannot_be_judged(self):
+        for why, how in (('with a planted mistake', dict(backend='d3d8')), ('with a planted mistake', dict(fault='')),
+                         ('with a planted mistake', dict(cells_sha256='0')), ('uncommitted', dict(modified=True)),
+                         ('not from the revision', dict(revision='r2')), ('not from the revision', dict(device='b')),
+                         ('not from Direct3D 12', dict(driver='vulkan')),
+                         ('1 cells missing', dict(edit=lambda e: e.pop())),
+                         ('copy twice', dict(edit=lambda e: e.append(e[0]))),
+                         ('not the name', dict(edit=lambda e: e[1].update(file=e[0]['file'], sha256=e[0]['sha256'])))):
+            with self.subTest(why, how=how):
+                code, out = self.planted(self.all(), self.render('fog', {}, **how))
+                self.assertEqual(code, 2)
+                self.assertIn(why, out)
+
+    def test_the_same_mistake_twice(self):
+        code, out = self.planted(self.all(), self.render('fog', {}), self.render('fog', {}, at='2'))
+        self.assertEqual(code, 2)
+        self.assertIn('the same mistake twice: fog', out)
+
+    def test_only_under_the_accepted_limits(self):
+        folders = self.all(), self.render('fog', {})
+        with unittest.mock.patch.object(gfxjudge, 'ROUNDING', 0.):
+            self.assertEqual(self.planted(*folders)[0], 2)
+        with open(self.limits, 'w', encoding='utf-8') as f:
+            f.write('enb-gfxlimits 1 0\n')
+        code, out = self.planted(*folders)
+        self.assertEqual(code, 1)
+        self.assertIn('NO GATE VERDICT, no limits are accepted for this cell file;', out)
+
+    def test_a_direct3d_8_picture_of_something_else(self):
+        with unittest.mock.patch.object(gfxjudge, 'OUTSIDE', {}):
+            self.assertEqual(self.planted(self.all(), self.render('fog', {}))[0], 2)
 
     def test_a_mistake_within_the_limit_is_named(self):
-        code, out = self.planted(self.render('cull', {n: moved(100, 40) for n in CELLS}),
+        code, out = self.planted(self.all(),
                                  self.render('fog', {'lit': moved(100, 1)}))
         self.assertEqual(code, 1)
         self.assertIn('NOT REFUSED fog in lit: limit 1 to 3, the mistake changes 100 pixels by at most 1', out)
 
+    def test_the_five_the_owner_saw(self):
+        self.assertEqual(gfxjudge.SEEN, {
+            ('s1samp.min', 'log582'): (374, 5), ('s1samp.min', 'log660'): (545, 3), ('misc.spec', 'log341'): (84, 2),
+            ('misc.spec', 'scaled_normals'): (29, 1), ('s1samp.mag', 'log341'): (5, 1)})
+
+    def test_an_accepted_miss_is_one_pair_and_no_larger(self):
+        for seen, good in (({('fog', 'lit'): (100, 1)}, True), ({('fog', 'lit'): (99, 1)}, False),
+                           ({('fog', 'lit'): (100, 0)}, False), ({('fog', 'blended'): (100, 1)}, False),
+                           ({('cull', 'lit'): (100, 1)}, False)):
+            with self.subTest(seen), unittest.mock.patch.object(gfxjudge, 'SEEN', seen):
+                code, out = self.planted(self.all(), self.render('fog', {'lit': moved(100, 1)}))
+                self.assertEqual(code, 0 if good else 1)
+                self.assertIn(f'1 not ({int(good)} of them accepted)', out)
+                self.assertEqual('by at most 1 (accepted by the owner, 2026-12-29)' in out, good)
+
+    def test_an_accepted_miss_excuses_no_other(self):
+        with unittest.mock.patch.object(gfxjudge, 'SEEN', {('fog', 'lit'): (100, 1)}):
+            code, out = self.planted(self.all(), self.render('fog', {'lit': moved(100, 1), 'blended': moved(9, 1)}))
+        self.assertEqual(code, 1)
+        self.assertIn('2 not (1 of them accepted)', out)
+
     def test_a_cell_no_mistake_reaches_is_named(self):
-        code, out = self.planted(self.render('cull', {n: moved(100, 40) if n != 'copy' else scene() for n in CELLS}))
+        code, out = self.planted(self.render('cull', {n: moved(100, 40) for n in CELLS if n != 'copy'}),
+                                 self.render('fog', {}))
         self.assertEqual(code, 1)
         self.assertIn('no mistake is refused in 1 cells: copy', out)
 

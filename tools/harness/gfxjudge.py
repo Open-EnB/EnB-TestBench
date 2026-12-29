@@ -16,9 +16,12 @@ used. RENDER is a folder of `enb_gfx_judge render --backend sdl --fault NAME --o
 A pixel passes when red, green and blue each differ by no more than its limit. Every pixel counts: no average,
 no share of allowed misses, no pixel left out.
 
+`planted` needs every kind of mistake in KINDS once, drawn in every cell from the source and on the card of PICTURES.
+
 The cells in SKIPPED are not judged. Each is printed with its reason; none counts as passed.
 
-Exit code: 0 every judged cell passes under the accepted limits (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
+Exit code: 0 every judged cell passes under the accepted limits (planted: every visible mistake but the five
+in SEEN is refused), 1 not, 2 the input can't be judged.
 """
 import argparse
 import collections
@@ -51,6 +54,27 @@ SKIPPED = {
     'fog_step': 'fog that starts and ends at the same distance is corrected in the scene configurations '
                 '(owner, 2026-12-29)',
 }
+# Pixels of Direct3D 8's picture that lie outside the calculated range, on 2026-12-29. More of them, in any cell, mean
+# that the picture is not the cell's drawing.
+OUTSIDE = {'log187': 2, 'log377': 2, 'log405': 2}
+# The mistakes of EnB-Next's tests/gfx/cells.cpp (faults_of) that the cell file with the accepted limits has.
+KINDS = frozenset('''
+    atest atest.func atest.ref blend blend.dst blend.src bump.matrix bump.offset bump.scale cull depth depth.bias
+    depth.func depth.write fog fog.range fogdist layout.diffuse layout.nrm layout.specular layout.uv0 layout.uv1
+    layout.uv2 light light.amb light.dif light.emi lights misc.fill misc.mask misc.spec prim
+    s0.alpha.arg1 s0.alpha.arg2 s0.alpha.op s0.color.arg1 s0.color.arg2 s0.color.op s0coord.divide s0coord.matrix
+    s0coord.source s0samp.mag s0samp.min s0samp.mip s0samp.u s0samp.v s0tex.bound s0tex.format s0tex.levels
+    s1 s1.alpha.arg1 s1.alpha.arg2 s1.alpha.op s1.color.arg1 s1.color.arg2 s1.color.op s1coord.matrix s1coord.source
+    s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels world'''.split())
+# The only planted mistakes that may pass: these pairs of mistake and cell, no more than the pixels and the largest step
+# that the owner saw (owner, 2026-12-29). The next cell file or other limits end them, as they end the accepted limits.
+SEEN = {
+    ('s1samp.min', 'log582'): (374, 5),
+    ('s1samp.min', 'log660'): (545, 3),
+    ('misc.spec', 'log341'): (84, 2),
+    ('misc.spec', 'scaled_normals'): (29, 1),
+    ('s1samp.mag', 'log341'): (5, 1),
+}
 SIZE = 64
 VISIBLE_PIXELS = 16             # a mistake is caught well when this many pixels are beyond twice the limit
 ROUNDING = 1.2                  # Direct3D 12 allows each side 0.6 of a step when it rounds to 8 bits
@@ -73,8 +97,11 @@ class Unjudgeable(Exception):
 
 def read_cells(path):
     """({id: {axis: text}}, {id: [(x, y, w, h, (r, g, b), steps)]}, sha256)"""
-    with open(path, 'rb') as f:
-        raw = f.read()
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except OSError as error:
+        raise Unjudgeable(f'{path}: {error.strerror}') from error
     lines = raw.decode('utf-8').split('\n')
     if lines[0].strip() != CELLS_FORMAT:
         raise Unjudgeable(f'{path}: not "{CELLS_FORMAT}"')
@@ -268,30 +295,60 @@ def _index(folder, name, wanted):
             index = json.load(f)
     except (OSError, ValueError) as error:
         raise Unjudgeable(f'{folder}: {name}: {error}') from error
-    if index.get('format') != wanted:
+    if not isinstance(index, dict) or index.get('format') != wanted:
         raise Unjudgeable(f'{folder}: {name} is not "{wanted}"')
     return index
 
 
+def _files(folder, entries, cells, kinds):
+    """{id: the entry's pictures}, every cell once and each picture under its own name"""
+    out = {}
+    try:
+        for entry in entries:
+            name = entry['id']
+            if name in out:
+                raise Unjudgeable(f'{folder}: {name} twice')
+            files = [entry[k] if k else entry for k in kinds]
+            for kind, file in zip(kinds, files):
+                if file['file'] != (f'{name}.{kind}.bmp' if kind else f'{name}.bmp'):
+                    raise Unjudgeable(f'{folder}: {name}: {file["file"]} is not the name of its picture')
+            out[name] = tuple(read_bmp(folder, file['file'], file['sha256']) for file in files)
+    except (KeyError, TypeError) as error:
+        raise Unjudgeable(f'{folder}: an entry of its index is incomplete ({error!r})') from error
+    if set(out) != set(cells):
+        raise Unjudgeable(f'{folder}: {len(set(cells) - set(out))} cells missing, '
+                          f'{len(set(out) - set(cells))} unknown')
+    return out
+
+
+def _made(folder, revision, side):
+    """(revision, card, driver version) of SDL_GPU's pictures: Direct3D 12, on a card"""
+    made = revision, side.get('device'), side.get('driver_version')
+    if not all(made):
+        raise Unjudgeable(f'{folder}: revision, card or driver version is not in its index')
+    if side.get('driver') != 'direct3d12':
+        raise Unjudgeable(f'{folder}: SDL_GPU\'s pictures are not from Direct3D 12')
+    if 'Microsoft Basic Render' in made[1]:
+        raise Unjudgeable(f'{folder}: not drawn by a card')
+    return made
+
+
 def read_pictures(folder, cells, sha256):
-    """{id: (d3d8, sdl)} of a judge's folder, complete, of this cell file, hardware against hardware."""
+    """({id: (d3d8, sdl)}, (revision, card, driver version)) of a judge's folder: complete, of this cell file, both
+    from the same card."""
     index = _index(folder, 'index.json', PICTURES_FORMAT)
     if index.get('cells_sha256') != sha256:
         raise Unjudgeable(f'{folder}: made with another cell file')
     if index.get('modified') is not False:
         raise Unjudgeable(f'{folder}: made from uncommitted source')
-    runtime = (index.get('d3d8') or {}).get('runtime') or {}
+    d3d8, sdl = index.get('d3d8') or {}, index.get('sdl') or {}
+    runtime = d3d8.get('runtime') or {}
     if runtime.get('system') is not True or runtime.get('hooked_by'):
         raise Unjudgeable(f'{folder}: its Direct3D 8 is not the system\'s own')
-    out = {}
-    for entry in index['cells']:
-        if entry['id'] in out:
-            raise Unjudgeable(f'{folder}: {entry["id"]} twice')
-        out[entry['id']] = tuple(read_bmp(folder, entry[k]['file'], entry[k]['sha256']) for k in ('d3d8', 'sdl'))
-    if set(out) != set(cells):
-        raise Unjudgeable(f'{folder}: {len(set(cells) - set(out))} cells missing, '
-                          f'{len(set(out) - set(cells))} unknown')
-    return out
+    made = _made(folder, index.get('revision'), sdl)
+    if (d3d8.get('device'), d3d8.get('driver_version')) != made[1:]:
+        raise Unjudgeable(f'{folder}: its two pictures are not from the same card and driver')
+    return _files(folder, index.get('cells'), cells, ('d3d8', 'sdl')), made
 
 
 def pixels(picture):
@@ -393,6 +450,11 @@ def _span(limit):
     return str(high) if low == high else f'{low} to {high}'
 
 
+def strayed(limits):
+    """{cell: pixels of Direct3D 8's picture outside the calculated range, where there are more than on record}"""
+    return {n: out for n, (_, reason, out) in limits.items() if not reason and out > OUTSIDE.get(n, 0)}
+
+
 def judge_cell(cell, expected, pair, limit=None):
     """(verdict, text): PASS or FAIL. limit: limits_of()'s, if it is known already"""
     if limit is None:
@@ -435,15 +497,20 @@ def command_limits(args):
 
 def command_judge(args):
     cells, expected, sha256 = read_cells(args.cells)
-    pictures = read_pictures(args.pictures, cells, sha256)
+    pictures, made = read_pictures(args.pictures, cells, sha256)
     cells, skipped = judged(cells)
     without = accepted(cells, sha256, args.jobs)
     limits = all_limits(cells, pictures, args.jobs)
+    stray = strayed(limits)
     count = collections.Counter()
+    print('pictures of EnB-Next %s, %s, driver %s' % made)
     for name in skipped:
         print(f'SKIPPED {name}: {SKIPPED[name]}')
     for name, cell in cells.items():
         verdict, text = judge_cell(cell, expected.get(name, ()), pictures[name], limits[name][0])
+        if name in stray:
+            text = f'Direct3D 8\'s picture is not the calculated drawing in {stray[name]} pixels; {text}'
+            verdict = 'FAIL'
         count[verdict] += 1
         if verdict != 'PASS' or args.all:
             print(f'{verdict} {name}: {text}')
@@ -466,18 +533,18 @@ def command_judge(args):
 
 def planted_in(work):
     """One RENDER folder: (fault, visible, well refused, [refused cells], [(cell, limit, pixels, step) not refused])"""
-    folder, cells, expected, sha256, pictures, limits = work
+    folder, cells, expected, sha256, pictures, limits, made = work
     index = _index(folder, 'manifest.json', RENDER_FORMAT)
     if index.get('cells_sha256') != sha256 or index.get('backend') != 'sdl' or not index.get('fault'):
         raise Unjudgeable(f'{folder}: not SDL_GPU\'s pictures of these cells with a planted mistake')
+    if index.get('modified') is not False:
+        raise Unjudgeable(f'{folder}: made from uncommitted source')
+    if _made(folder, index.get('revision'), index) != made:
+        raise Unjudgeable(f'{folder}: not from the revision, card and driver of the pictures')
     visible, well, refused, passed = 0, 0, [], []
-    for entry in index['cells']:
-        name = entry['id']
-        if name not in pictures:
-            raise Unjudgeable(f'{folder}: unknown cell {name}')
+    for name, (wrong,) in _files(folder, index.get('cells'), pictures, ('',)).items():
         if name not in cells:
             continue                            # skipped
-        wrong = read_bmp(folder, entry['file'], entry['sha256'])
         right, clean = pictures[name]
         if wrong == clean:
             continue                            # does not apply to the cell, or changes nothing in it
@@ -495,15 +562,28 @@ def planted_in(work):
 def command_planted(args):
     """A mistake is visible in a cell when SDL_GPU's picture with it differs from the one without it at all."""
     cells, expected, sha256 = read_cells(args.cells)
-    pictures = read_pictures(args.pictures, cells, sha256)
+    pictures, made = read_pictures(args.pictures, cells, sha256)
     cells, skipped = judged(cells)
+    without = accepted(cells, sha256, args.jobs)
     limits = all_limits(cells, pictures, args.jobs)
-    work = [(folder, cells, expected, sha256, pictures, limits) for folder in args.renders]
+    stray = strayed(limits)
+    if stray:
+        raise Unjudgeable(f'Direct3D 8\'s picture is not the calculated drawing in {", ".join(stray)}')
+    print('pictures of EnB-Next %s, %s, driver %s' % made)
+    work = [(folder, cells, expected, sha256, pictures, limits, made) for folder in args.renders]
     if args.jobs > 1:
         with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
             results = list(pool.map(planted_in, work))
     else:
         results = [planted_in(w) for w in work]
+    kinds = collections.Counter(r[0] for r in results)
+    twice = sorted(k for k, n in kinds.items() if n > 1)
+    if twice:
+        raise Unjudgeable(f'the same mistake twice: {", ".join(twice)}')
+    for what, names in (('missing', KINDS - set(kinds)), ('not known', set(kinds) - KINDS)):
+        if names:
+            print(f'kinds of mistake that are {what}: {", ".join(sorted(names))}')
+            without = without or 'the mistakes are not the full set'
     never, seen, caught, passed = set(cells), 0, 0, []
     for fault, visible, well, refused, missed in results:
         never -= set(refused)
@@ -512,14 +592,20 @@ def command_planted(args):
         passed += [(fault, *m) for m in missed]
         print(f'{fault}: visible in {visible} cells, refused in {len(refused)}, '
               f'{well} of them with {VISIBLE_PIXELS} pixels beyond twice the limit')
-    for row in passed:
-        print('NOT REFUSED %s in %s: limit %s, the mistake changes %d pixels by at most %d' % row)
+    open_ = 0
+    for fault, name, limit, pixels_, step in passed:
+        seen_pixels, seen_step = SEEN.get((fault, name), (0, 0))
+        known = pixels_ <= seen_pixels and step <= seen_step
+        open_ += not known
+        print(f'NOT REFUSED {fault} in {name}: limit {limit}, the mistake changes {pixels_} pixels by at most {step}'
+              + (' (accepted by the owner, 2026-12-29)' if known else ''))
     if never:
         print(f'no mistake is refused in {len(never)} cells: {", ".join(sorted(never))}')
-    good = seen > 0 and not passed and not never
-    print(f'gfxjudge planted: {"PASS" if good else "FAIL"} {seen} visible mistakes, {caught} refused, '
-          f'{len(passed)} not, {len(never)} cells without a refusal; {len(skipped)} cells skipped')
-    return 0 if good else 1
+    good = seen > 0 and not open_ and not never
+    word = f'NO GATE VERDICT, {without};' if without else 'PASS' if good else 'FAIL'
+    print(f'gfxjudge planted: {word} {seen} visible mistakes, {caught} refused, '
+          f'{len(passed)} not ({len(passed) - open_} of them accepted), {len(never)} cells without a refusal; {len(skipped)} cells skipped')
+    return 0 if good and not without else 1
 
 
 def main(argv=None):
