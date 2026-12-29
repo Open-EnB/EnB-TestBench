@@ -4500,7 +4500,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 values_note = ('audio values: NOTHING COMPARED ('
                                + ("both runs' summaries are" if len(old) == 2 else f'{old[0]} summaries are')
                                + ' schema 1)')
-            elif vdiff:                         # said beside an item difference too: neither hides the other
+            elif vdiff and adiff:               # one entry of DIFFS as before: verify picks its stored run by their count
+                diffs[-1] += f'; audio values: {vdiff}'
+            elif vdiff:
                 diffs.append(f'audio values: {vdiff}')
             elif not vdiff:
                 values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
@@ -4530,7 +4532,11 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     fdiffs, fnotes = file_layers(a, b)
     diffs.extend(fdiffs)
     notes.extend(fnotes)
-    if diffs:
+    if diffs:                                   # what was not compared is said on a DIFF too
+        notes = [f'{layer}: NOT DECLARED' for layer, dec in (('network', dec_net), ('pixels', dec_pix),
+                                                             ('draw', dec_draw), ('audio', dec_audio)) if not dec] + notes
+        if values_note and values_note.startswith(VALUES_NOTHING):
+            notes.append(values_note)
         return False, diffs, ', '.join(notes)
     net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
     pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
@@ -4622,6 +4628,17 @@ def file_layers(a, b):
     return loadevents.files_text(res)
 
 
+def masked_against(shown, outcomes):
+    """verify --exact: the masked-pixel notes of the stored runs whose compare is not the one SHOWN (a summary), each
+    with its run; one SHOWN already says is not repeated."""
+    out = ''
+    for o in outcomes:
+        for part in o[3].split(', '):
+            if part.startswith(MASKED_PIXELS) and part not in shown + out:
+                out += f', against {o[0].get("run", "another stored run")}: {part}'
+    return out
+
+
 def same_line(most, outcomes):
     """verify --exact --run's SAME line: MOST's summary, with the skin rule's note of any other stored run's compare
     when MOST's has none (the rule used against another stored run is said all the same), and every NOT COMPARED
@@ -4629,7 +4646,7 @@ def same_line(most, outcomes):
     the run). When MOST compared the audio values, another stored run's 'audio values: NOTHING COMPARED' (an older
     schema-1 run kept beside re-captured ones) is said as a note that does not qualify the SAME.
     outcomes: (entry, same, diffs, summary, declared)."""
-    line = most[3]
+    line = most[3] + masked_against(most[3], outcomes)
     skin = next((part for o in outcomes for part in o[3].split(', ') if part.startswith(SKIN_NOTE)), None)
     if skin and SKIN_NOTE not in line:
         line += ', ' + skin                     # the skin rule's own clause, never what follows it
@@ -5034,8 +5051,9 @@ def verify_exact_run(args):
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
-            masked = f' ({best[3]})' if best[3] else ''
-            pixels_masked += [name] if MASKED_PIXELS in best[3] else []
+            notes = (best[3] + masked_against(best[3], outcomes)).removeprefix(', ')
+            masked = f' ({notes})' if notes else ''
+            pixels_masked += [name] if MASKED_PIXELS in notes else []
             if any('NOT COMPARABLE' in d for d in best[2]):
                 noncomp += 1
                 print(f'{name}: NOT COMPARABLE {prefix}{"; ".join(best[2])}{masked}{tag}')
@@ -5436,7 +5454,7 @@ def check_recapture_cmd(args):
             bad += 1
             continue
         for name in names:
-            problems, words, compared = list(unit_problems), set(), 0
+            problems, words, said, compared = list(unit_problems), set(), set(), 0
             for rn, a in new:
                 sa = a['scenarios'].get(name)
                 if sa is None:
@@ -5469,6 +5487,7 @@ def check_recapture_cmd(args):
                                         ': a re-capture is the same image')
                     if same:
                         words.add(same_word({}, summary))
+                        said.update(x for x in summary.split(', ') if x.startswith(MASKED_PIXELS))
                     else:
                         problems.append(f'{rn} vs {ro}: ' + '; '.join(diffs))
             lines += 1
@@ -5478,7 +5497,8 @@ def check_recapture_cmd(args):
                                                               else ''))
             else:
                 exact += 1
-                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)')
+                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)'
+                      + ''.join(f', {x}' for x in sorted(said)))
     print(f'baseline check-recapture: {exact} of {lines} scenarios exact against the stored runs with every '
           'schema-1 audio field equal' + (f'; {bad} DIFF' if bad else '') + ('; NOTHING COMPARED' if not lines else ''))
     return 1 if bad or not lines else 0
