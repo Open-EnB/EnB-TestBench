@@ -1,0 +1,143 @@
+# Gate G6's judge
+
+`gfxjudge.py` judges the renderer's test scene (test plan G6, RD-07): for each of its cells, the picture that Direct3D 8
+draws against the one that SDL_GPU draws, on the same card.
+
+**The picture verdict passes: 775 of 775 judged cells. Gate G6 as a whole is not met:** the coverage and conditions (4)
+and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
+2026-12-29).
+
+The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
+after the results were seen, on one card, and that 5 planted mistakes get through. `gfxlimits.txt` holds them, for one
+cell file: per cell the limit and the sum of its calculated limits per pixel. Every run calculates them again. Limits
+that come out different are not judged (exit code 2), and another cell file gets `NO GATE VERDICT`. A change to
+`gfxlimits.txt` needs the owner's approval and an integrity review.
+
+## What it compares
+
+- Red, green and blue of every pixel. Each must keep the cell's limit. No average, no share of allowed misses, no pixel
+  left out, no mark for pixels at an edge: a cell whose edge differs is refused and has to be explained.
+- Cells with a computed answer: both pictures must show it.
+- The verdicts that EnB-Next writes into its index are not read.
+- Pictures from uncommitted source, from another cell file, from a replaced Direct3D 8, or with a wrong SHA-256 are not
+  judged (exit code 2). Nor is a draw state for which there is no rule. Both pictures must come from one card and
+  driver, SDL_GPU's from Direct3D 12, and lie under their cell's own name. The output names revision, card and driver.
+- Three cells are skipped by the owner's decision of 2026-12-29. They are listed in `SKIPPED` in `gfxjudge.py`, and every
+  run prints them with the reason. A skipped cell has not passed and is not an accepted difference.
+  - `cube_map`: not used by the game or its art.
+  - `light_spot`: not used by the client's code or the 2004 art. The code creates only point and directional lights, and
+    none of the art's 6,371 `.w3d` files holds a light (EnB-Next's check).
+  - `fog_step`: fog that starts and ends at the same distance is to be corrected in the scene configurations. EnB-Server
+    refuses a planet with equal distances. Of our scenes only the old recording of sector 2409 still has them
+    (`surface_2409`, `sp_land_pld_all`).
+
+## Colour
+
+**Limit = E + 1.2, rounded down.** E is the most the two renderers may differ before they round, in steps of 1/255. The
+1.2 is what Direct3D 12 allows for the rounding, 0.6 on each side. E comes from the cell's draw state alone, never from
+a picture.
+
+| Part of the state | Adds to E | Reason |
+|---|---|---|
+| Uncompressed or compressed texel, constant colour | 0 | the same numbers, decoded by the same card |
+| Texture with 5 bits a colour | 0.7 | two usual ways to widen it to 8 bits |
+| Vertex colour | 0.1 | corners lie on a grid of 1/256 pixel; no colour of the scene changes by more than 25 steps a pixel |
+| Lighting | 0.5 | the vertex colour may be held in 8 bits (assumed) |
+| Specular | 1 | the same, and its power function (assumed) |
+| Linear or anisotropic filter | 2 | the place between two texels has 8 bits, in two directions |
+| Linear between mip levels | 1 | the same |
+| Fog | 0.5 | the fog amount may have 8 bits (assumed) |
+
+The later steps carry E on: a product or a sum adds the errors of its arguments, a doubling doubles them, a blend adds
+the error of its factors.
+
+**Limit 0** where E is 0, where the blend leaves the background or gives black, and for a colour channel that is masked
+off.
+
+**Cap:** 1 step, +1 each for blending, vertex colour, lighting, specular, fog and mip levels, +2 for a filter, doubled
+by a doubling step.
+
+## A smaller limit per pixel
+
+One number for a cell has to hold for its worst pixel. `gfxpixel.py` calculates 694 of the 778 cells from the scene's
+geometry, textures, lights and states: for every pixel the lowest and the highest value each colour can have. The errors
+above then count only as far as they can matter there:
+
+- a filter's error is a share of the range of the texels it can reach, not of the whole scale;
+- a product weighs each factor's error with the other factor's highest value, a blend with its real factors;
+- a colour that is held at black or white by more than its error has none left.
+
+The pixel's limit is its E + 1.2, rounded down, and never more than the cell's. A pixel takes the largest E of itself and
+its neighbours, because an edge may lie on either side of it.
+
+**Pictures and limits:** no picture goes into a range or an E. Direct3D 8's picture is used for one check: it has to lie
+inside the calculated range (2 steps of room). The plain background counts as inside, and so does either of the two
+mixed a quarter with the pink of the probe drawn last. A pixel outside keeps the cell's limit, and a cell with
+more of them than on 2026-12-29 (`OUTSIDE`: two each in `log187`, `log377` and `log405`, else none) fails: its picture is not the cell's
+drawing. SDL_GPU's picture has no influence.
+
+**Not calculated,** so the cell's limit holds in every pixel: 84 cells, among them those with an exact answer, the
+receding plane, cube and bump maps, specular light, the spot light and the dot product. `judge` lists them by reason.
+
+## Is a limit too wide?
+
+`planted` answers it with the mistakes that `enb_gfx_scene render --fault` draws, one part of the state changed to the
+nearest wrong value. Every mistake that changes SDL_GPU's picture at all must be refused, except the five named below, and every cell must refuse at
+least one. It needs the full set: each of the 67 kinds (`KINDS`) once, drawn in every cell, from the same source, card
+and driver as the pictures, and under the accepted limits. Otherwise there is no verdict. The output also says how many
+are refused clearly, by 16 pixels beyond twice the limit.
+
+## State on 2026-12-29
+
+Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
+
+- 775 cells are judged and all pass. Of these, 768 are equal and 7 differ by one step in one pixel.
+  The owner looked at these 7 (`log003`, `log046`, `log073`, `log386`, `log411`, `log566`, `log577`) and passed them
+  (2026-12-29).
+- The three skipped cells did not pass before the owner's decision, and no limit was widened for them (rows B3, B2 and A5
+  of EnB-Next's `phase-6-acceptance.md`):
+  - `cube_map` failed: 59 pixels, up to 85 steps. Checked with a calculation of our own: all 59 lie within half a texel of
+    an edge between two sides of the cube, where a linear filter reaches across; 79 of the patch's pixels lie there.
+  - `light_spot` failed: 210 pixels over the limit, up to 30 steps. Checked: one corner of the patch lies inside the inner
+    cone, the card lets the falloff run on there (1.28 times the light by the formula), and Direct3D 8 is the brighter
+    one in every differing value.
+  - `fog_step` was open: its fog starts and ends at the same distance.
+- The calculation fits: in 691 of its 694 cells no pixel of Direct3D 8's picture lies outside the range, in the other
+  three (`log187`, `log377`, `log405`) two pixels each do.
+- The limits per pixel are on average about half of the cell's limit.
+- Planted mistakes: 67 kinds, 23,326 visible in the judged cells, 23,321 refused, 5 not. Every judged cell refuses at least
+  one. With one limit per cell 46 were not refused. One kind, `fogdist`, showed only in `fog_step`, so no judged cell
+  shows it now.
+
+**What is missing, or was accepted as it is:**
+
+1. **The 5**, accepted. The errors the rules allow are as large there; no rule was changed to get rid of them.
+
+   | Mistake | Cell | Pixels | Largest step | The owner saw a difference |
+   |---|---|---|---|---|
+   | `s1samp.min`: the second texture reduced by single points | `log582` | 374 | 5 | yes, subtle |
+   | the same | `log660` | 545 | 3 | yes, subtle |
+   | `misc.spec`: a highlight colour that should be off | `log341` | 84 | 2 | no |
+   | the same | `scaled_normals` | 29 | 1 | no |
+   | `s1samp.mag`: the second texture enlarged in blocks | `log341` | 5 | 1 | no |
+
+   The owner looked at the pictures, enlarged 8 times, on 2026-12-29: "I cannot see any difference in rows 3-5. I do see
+   the difference in row 1 and 2, but it's subtle. If that was hidden in a small 64x64 area on screen I likely would not
+   notice". Asked whether the test plan may name exactly these 5 as known exceptions: "Yes". `SEEN` holds the pairs
+   with these numbers. Any other mistake that passes, or one of these with more pixels or a larger step, fails. They
+   hold for the present cell file and limits only.
+2. **Five cells show one single colour** in Direct3D 8's picture: `alpha_x8r8g8b8`, `alpha_r5g6b5`, `alpha_x1r5g5b5`,
+   `alpha_l8` and `unwritten_keyed`. Mistakes are still refused in them, but fewer kinds can show.
+3. **The spread between several known-good cards** that G6 asks for. There is one card.
+4. **The results were known** when this was written, also when the limits per pixel were. No number was fitted to them,
+   and where two sets existed the smaller number was taken. Direct3D 8's pictures did help to find faults in the
+   calculation (which triangle's slope counts, who owns a pixel on an edge, how a compressed block is rounded). G6 asks
+   for limits set before any result is seen. The owner accepted these limits knowing that.
+5. **`gfxlimits.txt` holds a sum per cell.** Limits that move between the pixels of a cell and keep the sum would not be
+   noticed. A checksum of all limits is better; it goes in with the next change of that file, which needs the owner.
+6. **`log309` is a little too wide.** The error for a 5-bit colour also goes to the texture's alpha, which has none in
+   three formats. Its sum would be 15875 instead of 17261. The owner accepted the present number.
+
+    python tools/harness/gfxjudge.py limits --cells cells.txt [--store]
+    python tools/harness/gfxjudge.py judge --cells cells.txt PICTURES
+    python tools/harness/gfxjudge.py planted --cells cells.txt PICTURES RENDER...
