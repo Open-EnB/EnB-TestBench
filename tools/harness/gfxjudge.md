@@ -72,8 +72,8 @@ its neighbours, because an edge may lie on either side of it.
 
 **Pictures and limits:** no picture goes into a range or an E. Direct3D 8's picture is used for one check: it has to lie
 inside the calculated range (2 steps of room). The plain background counts as inside, and so does either of the two
-mixed a quarter with the background's pink. A pixel outside keeps the cell's limit, and a cell with more of them than on
-2026-12-29 (`OUTSIDE`: two each in `log187`, `log377` and `log405`, else none) fails: its picture is not the cell's
+mixed a quarter with the pink of the probe drawn last. A pixel outside keeps the cell's limit, and a cell with
+more of them than on 2026-12-29 (`OUTSIDE`: two each in `log187`, `log377` and `log405`, else none) fails: its picture is not the cell's
 drawing. SDL_GPU's picture has no influence.
 
 **Not calculated,** so the cell's limit holds in every pixel: 84 cells, among them those with an exact answer, the
