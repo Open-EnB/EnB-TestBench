@@ -55,9 +55,14 @@ least one. The output also says how many are refused clearly, by 16 pixels beyon
 Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
 
 - 775 pass. Of these, 768 are equal and 7 differ by one step in one pixel.
-- `cube_map` fails: 59 pixels, up to 85 steps. `light_spot` fails: 210 pixels over the limit, up to 30 steps. Neither is
-  explained yet.
-- `fog_step` is open.
+- Three cells do not pass. EnB-Next explains each; the owner's decision on them is open (rows B3, B2 and A5 of its
+  `phase-6-acceptance.md`). They stay refused or open until then, and no limit is widened for them.
+  - `cube_map` fails: 59 pixels, up to 85 steps. Checked with a calculation of our own: all 59 lie within half a texel of
+    an edge between two sides of the cube, where a linear filter reaches across; 79 of the patch's pixels lie there.
+  - `light_spot` fails: 210 pixels over the limit, up to 30 steps. Checked: one corner of the patch lies inside the inner
+    cone, the card lets the falloff run on there (1.28 times the light by the formula), and Direct3D 8 is the brighter
+    one in every differing value.
+  - `fog_step` is open: its fog starts and ends at the same distance.
 - Planted mistakes: 67 kinds, 23,403 visible, 23,357 refused, 46 not. Every cell refuses at least one.
 
 **What is missing:**
