@@ -3,6 +3,7 @@ python -m unittest discover -s tools -p "test_*.py" (or run this file). Also the
 (d3d8shot D3D8SHOT_DRAWLOG, test-plan C3) on synthetic logs."""
 import argparse
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -4048,6 +4049,38 @@ class ContractDeclaration(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('draw: NOTHING COMPARED', out)
         self.assertNotIn('scn: SAME', out)
+
+    def test_native_draw_logs_are_compared_exactly(self):
+        from test_capture_native import sem_log
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'draw', 'pixels']}
+
+        def run(name, text, gz=False, extra=None, **kw):
+            d = self._make_native_run(name, contract=contract, **kw)
+            for leaf, t in (('sem_one_00010.json', text), (extra, text)):
+                if leaf and t:
+                    with (gzip.open(os.path.join(d, leaf + '.gz'), 'wt', encoding='utf-8') if gz
+                          else open(os.path.join(d, leaf), 'w', encoding='utf-8')) as f:
+                        f.write(t)
+            return d
+        a = run('sem_a', sem_log())
+        for b in (run('sem_b', sem_log()), run('sem_gz', sem_log(), gz=True)):       # a stored run's is gzipped
+            rc, out = self._compare(a, b)
+            self.assertEqual(rc, 0, out)
+            self.assertIn('1 draw logs equal', out)
+        for n, (text, said) in enumerate(((sem_log(w=641), 'viewport'), (None, 'missing in second run'),
+                                          ('{', 'not readable'), (sem_log(state=False), 'draw log one'))):
+            rc, out = self._compare(a, run(f'sem_bad{n}', text))
+            self.assertEqual(rc, 2 if text == '{' else 1, out)
+            self.assertIn(said, out)
+            self.assertNotIn('draw logs equal', out)
+        # a log no shot of the scenario names is said, and never SAME
+        rc, out = self._compare(a, run('sem_more', sem_log(), extra='sem_two_00011.json'))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOT COMPARED: 1 of 2 semantic draw log(s)', out)
+        # the shim's device logs are another format
+        rc, out = self._compare(a, run('sem_dev', None, with_draw=True))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('draw: NOT COMPARED', out)
 
     def test_state_diff_and_not_comparable(self):
         contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'state', 'pixels']}
