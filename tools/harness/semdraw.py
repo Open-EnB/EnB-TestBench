@@ -17,8 +17,11 @@ verdict, and the exit code says it too:
                         a SAME (C-DCL-4). A discrete comparison never compares floats, and no log derived from the
                         device form holds a mesh or an asset name, so neither can read SAME.
 
-The last line also says what passed by a rule. --shim-native, with --exact, is for a shim-derived log against a native
-one: a mesh or asset name that only one of them holds is then not compared instead of a difference.
+The last line also says what passed by a rule, how many names were null on both sides, and whether the logs hold the
+all-state keys (ALL_STATE). The two exceptions of --exact (the texture matrices' unread columns, the skin block's
+order) apply only where a log is derived by the shim; between two native logs there is none.
+--shim-native, with --exact, is for a shim-derived log against a native one: a mesh or asset name that only one of
+them holds is then not compared instead of a difference.
 """
 import argparse
 import collections
@@ -37,7 +40,10 @@ FORMAT = 'enb-semdraw 1'
 DEVICE_FORMAT = 'd3d8shot-drawlog 2'
 LAYERS = ('3d', '2d')
 TOPOLOGIES = ('point_list', 'line_list', 'line_strip', 'tri_list', 'tri_strip', 'tri_fan')    # D3DPRIMITIVETYPE 1-6
-BLOCK_FORMATS = tuple(0x00545844 | (n << 24) for n in b'12345')                             # DXT1..DXT5
+BLOCK_FORMS = {0x00545844 | (ord(n) << 24): form                                             # DXT1..DXT5
+               for n, form in (('1', 'bc1'), ('2', 'bc2'), ('3', 'bc2'), ('4', 'bc3'), ('5', 'bc3'))}
+FORMS = ('bc1', 'bc2', 'bc3', 'v8u8', 'rgba8')
+CUBE = 5                                                                                    # D3DRTYPE_CUBETEXTURE
 TCI_SOURCES = {1: 'camera_normal', 2: 'camera_pos', 3: 'camera_reflect'}
 
 # mat (section 13.3): key -> the device log's render state. Every state of the device log is in one of these, so that
@@ -60,6 +66,13 @@ MAT_STAGE = {'color_op': 'COLOROP', 'color_arg1': 'COLORARG1', 'color_arg2': 'CO
              'alpha_arg1': 'ALPHAARG1', 'alpha_arg2': 'ALPHAARG2', 'texcoord_index': 'TEXCOORDINDEX',
              'address_u': 'ADDRESSU', 'address_v': 'ADDRESSV', 'mag_filter': 'MAGFILTER', 'min_filter': 'MINFILTER',
              'mip_filter': 'MIPFILTER'}
+# the keys a native writer adds to every draw of a log, all or none (EnB-Next: ENB_SEMDRAW=2; proposed, gate G6 needs
+# them; the contract is to define them field by field, O-PIX-4). The proxy has none of them
+ALL_STATE = ('program', 'lights', 'material', 'bump', 'viewport', 'target')
+_LIGHT = {'diffuse': 4, 'specular': 4, 'ambient': 4, 'position': 3, 'direction': 3, 'range': 0, 'falloff': 0,
+          'attenuation': 3, 'theta': 0, 'phi': 0}               # name -> how many floats (0: one, not a list)
+_SURFACE = {'diffuse': 4, 'ambient': 4, 'specular': 4, 'emissive': 4, 'power': 0}
+_BUMP = {'m': 4, 'lscale': 0, 'loffset': 0}
 STAGE_STATES = set(MAT_STAGE.values()) | {'TEXTURETRANSFORMFLAGS'}       # the last one is texm's count / projected
 
 
@@ -135,12 +148,14 @@ def texture_of(t):
     out = {'w': t['w'], 'h': t['h'], 'form': None, 'hash': None, 'src': None}
     if t['type'] != 3:          # a volume or cube texture: the proxy reads no size and no level of it
         out['w'] = out['h'] = None
+        if t['type'] == CUBE:
+            out['kind'] = 'cube'
         return out
-    if t['format'] in BLOCK_FORMATS:
-        out['form'], out['hash'] = 'bc', t['hash']
+    if t['format'] in BLOCK_FORMS:
+        out['form'], out['hash'] = BLOCK_FORMS[t['format']], t['hash']
     elif t['format'] in _BPP:
         out['form'], out['hash'] = 'rgba8', t.get('rgba8')
-    # else a palette or unknown format: no form and no hash, the proxy cannot say what its texels are
+    # else a palette, V8U8 or unknown format: no form and no hash, the proxy cannot say what its texels are
     out['raw'] = {'format': t['format'], 'hash': t['hash']}
     return out
 
@@ -287,9 +302,16 @@ def _keys(x, required, optional, what):
           f'{what}: keys {sorted(have)}, wanted {sorted(required)}')
 
 
-def _floats(x, what):
-    _need(isinstance(x, list) and len(x) == 16 and all(isinstance(h, str) and _HEX8.match(h) for h in x),
-          f'{what}: not 16 floats as 8 hex digits')
+def _floats(x, what, n=16):
+    _need(isinstance(x, list) and len(x) == n and all(isinstance(h, str) and _HEX8.match(h) for h in x),
+          f'{what}: not {n} floats as 8 hex digits')
+
+
+def _float_fields(x, names, what, more=()):
+    """X holds the float fields NAMES ({name: how many, 0 for one outside a list}) and the keys MORE."""
+    _keys(x, (*names, *more), (), what)
+    for k, n in names.items():
+        _floats(x[k] if n else [x[k]], f'{what}.{k}', n or 1)
 
 
 def _hash(x, what):
@@ -318,10 +340,11 @@ def validate(log):
     _need(isinstance(log['textures'], list), 'textures: not a list')
     for n, t in enumerate(log['textures']):
         what = f'textures[{n}]'
-        _keys(t, ('id', 'w', 'h', 'form', 'hash', 'src'), ('raw',), what)
+        _keys(t, ('id', 'w', 'h', 'form', 'hash', 'src'), ('raw', 'kind'), what)
+        _need(t.get('kind', 'cube') == 'cube', f'{what}: kind {t.get("kind")!r}')
         _need(t['id'] == n, f'{what}: id {t["id"]!r} is not its place')
         _need(all(t[k] is None or _int(t[k]) for k in ('w', 'h')), f'{what}: w / h')
-        _need(t['form'] in ('bc', 'rgba8', None), f'{what}: form {t["form"]!r}')
+        _need(t['form'] in (*FORMS, None), f'{what}: form {t["form"]!r}')
         _need(t['form'] is not None or t['hash'] is None, f'{what}: a hash without its form')
         _hash(t['hash'], what)
         _name(t['src'], f'{what}.src')
@@ -329,12 +352,12 @@ def validate(log):
             _keys(t['raw'], ('format', 'hash'), (), f'{what}.raw')
             _need(_int(t['raw']['format']), f'{what}.raw.format')
             _hash(t['raw']['hash'], f'{what}.raw')
-            of_form = {'bc': BLOCK_FORMATS, 'rgba8': _BPP}.get(t['form'])
-            _need(of_form is None or t['raw']['format'] in of_form,
+            fmt = t['raw']['format']
+            _need(t['form'] in (None, 'rgba8' if fmt in _BPP else BLOCK_FORMS.get(fmt, 'none')),
                   f'{what}: form {t["form"]} of device format {t["raw"]["format"]}')
     _keys(log['layers'], LAYERS, (), 'layers')
     _keys(log['counts'], ('draws',) + LAYERS, (), 'counts')
-    seen = []
+    seen, held = [], set()
     for layer in LAYERS:
         draws = log['layers'][layer]
         _need(isinstance(draws, list) and log['counts'][layer] == len(draws), f'counts.{layer} is not the layer\'s length')
@@ -342,7 +365,7 @@ def validate(log):
         for n, dr in enumerate(draws):
             what = f'{layer}[{n}]'
             _keys(dr, ('i', 'layer', 'topo', 'prims', 'verts', 'layout', 'mesh', 'world', 'view', 'proj', 'tex', 'texm',
-                       'mat'), ('sort', 'skin'), what)
+                       'mat'), ('skin', *ALL_STATE), what)
             _need(_int(dr['i']) and dr['i'] > last, f'{what}: i is not increasing: not submission order')
             last = dr['i']
             seen.append(last)
@@ -350,7 +373,8 @@ def validate(log):
             _need(dr['topo'] in TOPOLOGIES, f'{what}: topo {dr["topo"]!r}')
             _need(_int(dr['prims']) and _int(dr['verts']), f'{what}: prims / verts')
             _need(dr['layout'] is None or (isinstance(dr['layout'], list) and dr['layout']
-                  and all(isinstance(a, str) and _ATTR.match(a) for a in dr['layout'])), f'{what}: layout')
+                  and all(isinstance(a, str) and _ATTR.match(a) for a in dr['layout'])
+                  and _canonical(dr['layout'])), f'{what}: layout')
             _keys(dr['mesh'], ('name', 'hash'), (), f'{what}.mesh')
             _name(dr['mesh']['name'], f'{what}.mesh.name')
             _hash(dr['mesh']['hash'], f'{what}.mesh.hash')
@@ -369,9 +393,48 @@ def validate(log):
                 stage = e['s']
                 _floats(e['m'], f'{what}.texm[{stage}].m')
             _validate_mat(dr['mat'], f'{what}.mat')
-            _need(dr.get('sort', 'depth') == 'depth' and dr.get('skin', True) is True, f'{what}: sort / skin')
+            _need(dr.get('skin', True) is True, f'{what}: skin')
+            held.add(tuple(k for k in ALL_STATE if k in dr))
+            if all(k in dr for k in ALL_STATE):
+                _validate_state(dr, what)
+    _need(held <= {()} or held == {ALL_STATE}, f'the keys {", ".join(ALL_STATE)}: not all of them in every draw, or none')
+    _need(held <= {()} or not shim_derived(log), 'a native client\'s keys beside the shim\'s raw or skin')
     _need(sorted(seen) == list(range(len(seen))) and log['counts']['draws'] == len(seen),
           'i is not 0..draws-1 over the two layers, or counts.draws is not their number')
+
+
+def _canonical(layout):
+    """One position, then nrm3, col0, col1 as present, then uv0, uv1, ... without a gap."""
+    rest = layout[1:]
+    uv = [a for a in rest if a.startswith('uv')]
+    return (layout[0].startswith('pos') and [a[2] for a in uv] == [str(n) for n in range(len(uv))]
+            and rest == [a for a in ('nrm3', 'col0', 'col1') if a in rest] + uv)
+
+
+def _validate_state(dr, what):
+    """The ALL_STATE keys of a draw."""
+    _need(isinstance(dr['program'], str) and dr['program'], f'{what}.program')
+    _need(isinstance(dr['lights'], list), f'{what}.lights: not a list')
+    last = -1
+    for l in dr['lights']:
+        _float_fields(l, _LIGHT, f'{what}.lights', ('n', 'type'))
+        _need(_int(l['n']) and l['n'] > last and l['type'] in (1, 2, 3) and _int(l['type']), f'{what}.lights: n / type')
+        last = l['n']
+    _float_fields(dr['material'], _SURFACE, f'{what}.material')
+    _need(isinstance(dr['bump'], list) and len(dr['bump']) == 2, f'{what}.bump: not two stages')
+    for b in dr['bump']:
+        _float_fields(b, _BUMP, f'{what}.bump')
+    _float_fields(dr['viewport'], {'min_z': 0, 'max_z': 0}, f'{what}.viewport', ('x', 'y', 'w', 'h'))
+    _need(all(_int(dr['viewport'][k]) for k in 'xywh'), f'{what}.viewport')
+    if dr['target'] != 'frame':
+        _keys(dr['target'], ('w', 'h', 'form'), (), f'{what}.target')
+        _need(_int(dr['target']['w']) and _int(dr['target']['h']) and dr['target']['form'] in FORMS, f'{what}.target')
+
+
+def shim_derived(log):
+    """Whether the log shows that the shim's device log is its source: `raw` and `skin` are the shim's alone."""
+    return (any('raw' in t for t in log['textures'])
+            or any('skin' in dr for k in LAYERS for dr in log['layers'][k]))
 
 
 def _validate_mat(m, what):
@@ -405,9 +468,9 @@ def load(path):
 
 # What each mode is expected not to compare (PARTIAL). Anything else not compared is a required field that was null
 # (INCOMPLETE). semdraw.md, "Verdicts", says the same.
-INTERLEAVE = 'layer interleaving'
+INTERLEAVE = 'layer interleaving'       # compared since contract 1.9 (O-DRW-4); --exact has it in `i`
 _NAMES = ('mesh.name', 'mesh.hash', 'tex0.src', 'tex1.src')     # no log derived from the device form holds them
-EXPECTED = {'exact': _NAMES, 'discrete': _NAMES + ('floats', INTERLEAVE)}
+EXPECTED = {'exact': _NAMES, 'discrete': _NAMES + ('floats',)}
 EXIT = {'SAME': 0, 'DIFF': 1, 'NOT COMPARABLE': 2, 'INCOMPLETE': 2, 'PARTIAL': 3}
 
 
@@ -421,9 +484,14 @@ class Result:
         self.relaxed = collections.Counter()    # what a rule let pass: relaxations() words it
         self.mask = drawmask.new_report()       # the texture matrices' unread columns (#38)
         self.draws = 0                          # draws paired
+        self.shim = False                       # one of the two logs is derived by the shim (compare_logs)
+        self.nulls = collections.Counter()      # names null on both sides -> how many
+        self.states = collections.Counter()     # logs with the ALL_STATE keys on both sides / one / neither
 
     def new(self):
-        return Result(self.exact, self.native)
+        out = Result(self.exact, self.native)
+        out.shim = self.shim
+        return out
 
     def diff(self, field, text, n=1):
         self.diffs[field] += n
@@ -436,6 +504,8 @@ class Result:
                 self.logs[field].append(name)
         self.not_compared += other.not_compared
         self.relaxed += other.relaxed
+        self.nulls += other.nulls
+        self.states += other.states
         drawmask.add(self.mask, other.mask)
         self.draws += other.draws
 
@@ -460,23 +530,25 @@ class Result:
             out.append(drawmask.report_text(self.mask))
         if r['skin']:
             out.append(f'{baseline.SKIN_NOTE}: {r["skin"]} skin draws in another order in {r["skin logs"]} logs')
-        if r['depth']:
-            out.append(f'depth-sorted: {r["depth"]} draws compared as a multiset, {r["depth moved"]} in another order')
         if r['raw fallback']:
             out.append(f'raw-hash fallback (no rgba8 hash): {r["raw fallback"]} texture uses')
         if r['block format']:
-            out.append(f'block formats differ (both bc, section 13.3): {r["block format"]} texture uses')
+            out.append(f'device block formats of one form differ (section 13.3): {r["block format"]} texture uses')
         return out
 
 
-def _optional(res, field, a, b, where):
-    """A value that may be null. --exact: null against a value is a difference (but for a name a native writer has and
-    the shim has not, under --shim-native). Null on both sides, or on one in --discrete, is not compared."""
+def _optional(res, field, a, b, where, content=(None, None)):
+    """A value that may be null. CONTENT: for a name, the two hashes of what it names: between two native logs a name
+    null on both sides is equal when they are known and equal (O-DRW-5). --exact: null against a value is a difference
+    (but for a name a native writer has and the shim has not, under --shim-native). Any other null on both sides, or
+    on one in --discrete, is not compared."""
     if a is None or b is None:
         if res.exact and (a is None) != (b is None) and not (res.native and field in _NAMES):
             res.diff(field, f'{where}: {a} vs {b}')
-        else:
+        elif a is not None or b is not None or res.shim or content[0] is None or content[0] != content[1]:
             res.not_compared[field] += 1
+        if a is None and b is None and field.endswith(('.name', '.src')):
+            res.nulls[field] += 1
     elif a != b:
         res.diff(field, f'{where}: {a} vs {b}')
 
@@ -488,9 +560,11 @@ def _compare_texture(res, a, b, where, stage):
             res.diff(f, f'{where}: {"no texture" if a is None else "a texture"} vs '
                         f'{"no texture" if b is None else "a texture"}')
         return
+    if a.get('kind') != b.get('kind'):
+        res.diff(f'{f}.kind', f'{where}: {a.get("kind", "2D")} vs {b.get("kind", "2D")}')
     for k in ('w', 'h', 'form'):
         _optional(res, f'{f}.{k}', a[k], b[k], where)
-    _optional(res, f'{f}.src', a['src'], b['src'], where)
+    _optional(res, f'{f}.src', a['src'], b['src'], where, (a['hash'], b['hash']))
     ra, rb = a.get('raw'), b.get('raw')
     if res.exact:               # one client: the device's own format and bytes too
         if ra and rb:
@@ -499,7 +573,7 @@ def _compare_texture(res, a, b, where, stage):
             _optional(res, f'{f}.raw.hash', ra['hash'], rb['hash'], where)
         elif (ra or rb) and not res.native:
             res.diff(f'{f}.raw', f'{where}: in one log only')
-    elif a['form'] == b['form'] == 'bc' and ra and rb and ra['format'] != rb['format']:
+    elif a['form'] == b['form'] and ra and rb and ra['format'] != rb['format']:
         res.relaxed['block format'] += 1
     if a['hash'] is not None and b['hash'] is not None:
         if a['form'] == b['form'] and a['hash'] != b['hash']:       # two forms: already a form difference
@@ -527,6 +601,36 @@ def _compare_mat(res, a, b, where, path='mat'):
         res.diff(path, f'{where}: {a} vs {b}')
 
 
+def _leaves(x, path):
+    """{path: value} of the numbers and texts in a draw's ALL_STATE value; a light by its number."""
+    if isinstance(x, dict):
+        pairs = [(f'{path}.{k}', v) for k, v in x.items()]
+    elif isinstance(x, list):
+        pairs = [(f'{path}[{v["n"] if isinstance(v, dict) and "n" in v else n}]', v) for n, v in enumerate(x)]
+    else:
+        return {path: x}
+    return {k: v for p, y in pairs for k, v in _leaves(y, p).items()}
+
+
+def _compare_state(res, a, b, where):
+    """The ALL_STATE keys. In one log only: a required field that is null, never equal."""
+    if ('program' in a) != ('program' in b):
+        res.not_compared['all-state keys'] += 1
+    if 'program' not in a or 'program' not in b:
+        return
+    for key in ALL_STATE:
+        la, lb = _leaves(a[key], key), _leaves(b[key], key)
+        told = False                            # one difference a key and draw, as for a matrix
+        for p in sorted(set(la) | set(lb)):
+            x, y = la.get(p), lb.get(p)
+            if key not in ('program', 'target') and x is not None and y is not None and isinstance(x, str) \
+                    and not res.exact:
+                res.not_compared['floats'] += 1
+            elif x != y and not told:
+                res.diff(key, f'{where}: {p}: {x} vs {y}')
+                told = True
+
+
 def _compare_floats(res, field, a, b, where, unread=frozenset()):
     if not res.exact:
         res.not_compared['floats'] += 16
@@ -540,12 +644,13 @@ def _compare_floats(res, field, a, b, where, unread=frozenset()):
 
 def compare_draw(res, a, ta, b, tb, where):
     """Draw A (its textures TA) against draw B, into RES."""
-    for k in ('topo', 'prims', 'verts') + (('i', 'sort') if res.exact else ()):
+    for k in ('topo', 'prims', 'verts') + (('i',) if res.exact else ()):
         if a.get(k) != b.get(k):
             res.diff(k, f'{where}: {a.get(k)} vs {b.get(k)}')
     _optional(res, 'layout', a['layout'], b['layout'], where)
     for k in ('name', 'hash'):
-        _optional(res, f'mesh.{k}', a['mesh'][k], b['mesh'][k], where)
+        _optional(res, f'mesh.{k}', a['mesh'][k], b['mesh'][k], where,
+                  (a['mesh']['hash'], b['mesh']['hash']) if k == 'name' else (None, None))
     for k in ('world', 'view', 'proj'):
         _compare_floats(res, k, a[k], b[k], where)
     for s in range(2):
@@ -561,9 +666,10 @@ def compare_draw(res, a, ta, b, tb, where):
             if x[k] != y[k]:
                 res.diff(f'texm{s}.{k}', f'{where}: {x[k]} vs {y[k]}')
         same = (x['count'], x['projected']) == (y['count'], y['projected'])
-        unread = drawmask.texm_unread(x['count']) if same and not x['projected'] else frozenset()
+        unread = drawmask.texm_unread(x['count']) if res.shim and same and not x['projected'] else frozenset()
         _compare_floats(res, f'texm{s}.m', x['m'], y['m'], where, unread)
     _compare_mat(res, a['mat'], b['mat'], where)
+    _compare_state(res, a, b, where)
 
 
 def _identity(dr, textures):
@@ -573,7 +679,8 @@ def _identity(dr, textures):
     tex = []
     for i in dr['tex']:
         t = None if i is None else textures[i]
-        tex.append(None if t is None else [t['w'], t['h'], t['form'], t['hash'] or (t.get('raw') or {}).get('hash')])
+        tex.append(None if t is None else [t.get('kind'), t['w'], t['h'], t['form'],
+                                           t['hash'] or (t.get('raw') or {}).get('hash')])
     return json.dumps([dr['topo'], dr['prims'], dr['verts'], dr['layout'], tex, mat,
                        [[e['s'], e['count'], e['projected'], e['src']] for e in dr['texm']]], sort_keys=True)
 
@@ -639,19 +746,6 @@ def _skin_reorder(res, a, ta, b, tb):
     return out
 
 
-def _sorted_runs(a, b):
-    """[(start, end)] of the places a draw of either log is marked sort: depth (O-DRW-4)."""
-    n, runs, i = min(len(a), len(b)), [], 0
-    while i < n:
-        j = i
-        while j < n and ('sort' in a[j] or 'sort' in b[j]):
-            j += 1
-        if j > i:
-            runs.append((i, j))
-        i = j + 1
-    return runs
-
-
 def _match(res, a, ta, b, tb, places):
     """A largest one-to-one matching of A's and B's draws at PLACES that do not differ: {place of A: (place of B, the
     pair's Result)}. A draw's full matches are tried before those that leave a null uncompared, its own place first."""
@@ -697,27 +791,20 @@ def _compare_layer(res, layer, a, b, ta, tb):
         res.diff(f'{layer} draws', f'{len(a)} vs {len(b)} (as a multiset of discrete fields, a diagnostic: '
                                    f'{sum((ca - cb).values())} only in the first, {sum((cb - ca).values())} only in '
                                    'the second)')
-    paired = set()
-    for start, end in ([] if res.exact else _sorted_runs(a, b)):
-        matched = _match(res, a, ta, b, tb, range(start, end))
-        for n in range(start, end):
-            if n in matched:
-                res.add(matched[n][1])
-                res.relaxed['depth moved'] += matched[n][0] != n
-            else:
-                res.diff(f'{layer} depth-sorted run', f'{layer}[{n}]: no draw of the run {start}-{end - 1} matches it')
-            paired.add(n)
-        res.draws += end - start
-        res.relaxed['depth'] += end - start
     for n in range(min(len(a), len(b))):
-        if n not in paired:
-            compare_draw(res, a[n], ta, b[n], tb, f'{layer}[{n}]')
-            res.draws += 1
+        compare_draw(res, a[n], ta, b[n], tb, f'{layer}[{n}]')
+        res.draws += 1
 
 
 def compare_logs(a, b, exact, native=False):
     """Two validated sem logs -> Result."""
     res = Result(exact, native)
+    res.shim = shim_derived(a) or shim_derived(b)
+    if native and not res.shim and all(any(dr['mesh']['hash'] for k in LAYERS for dr in log['layers'][k])
+                                       for log in (a, b)):
+        raise Bad('--shim-native of two native logs: nothing is relaxed between those (O-DRW-1)')
+    states = [any('program' in dr for k in LAYERS for dr in log['layers'][k]) for log in (a, b)]
+    res.states['in both' if all(states) else 'in one log only' if any(states) else 'in neither'] += 1
     for k in ('shot', 'frame'):
         if a[k] != b[k]:
             res.diff(k, f'{a[k]} vs {b[k]}')
@@ -726,8 +813,10 @@ def compare_logs(a, b, exact, native=False):
     if not exact:
         def mix(log):
             return [k for _, k in sorted((dr['i'], k) for k in LAYERS for dr in log['layers'][k])]
-        if mix(a) != mix(b) and all(a['counts'][k] == b['counts'][k] for k in LAYERS):
-            res.not_compared[INTERLEAVE] += 1
+        ma, mb = mix(a), mix(b)
+        if ma != mb and all(a['counts'][k] == b['counts'][k] for k in LAYERS):     # else a count differs already
+            n = next(n for n, (x, y) in enumerate(zip(ma, mb)) if x != y)
+            res.diff(INTERLEAVE, f'draw {n}: {ma[n]} vs {mb[n]}')
     res.mask['logs'] = 1 if res.mask['records'] else 0
     res.relaxed['skin logs'] = 1 if res.relaxed['skin'] else 0
     return res
@@ -797,6 +886,8 @@ def report(res, done, mode, out=print):
             f'NOT COMPARED: {skipped or "nothing"}')
     if res.required():
         line += f'; REQUIRED BUT NULL: {", ".join(res.required())}'
+    line += f'; names null on both sides: {sum(res.nulls.values())}'
+    line += f'; all-state keys {", ".join(f"{k} ({n})" for k, n in sorted(res.states.items()))}'
     out(line + f'; relaxed: {"; ".join(res.relaxations()) or "nothing"}')
 
 
