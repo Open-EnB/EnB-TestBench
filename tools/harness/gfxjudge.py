@@ -15,7 +15,9 @@ used. RENDER is a folder of `enb_gfx_judge render --backend sdl --fault NAME --o
 A pixel passes when red, green and blue each differ by no more than its limit. Every pixel counts: no average,
 no share of allowed misses, no pixel left out.
 
-Exit code: 0 every cell passes (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
+The cells in SKIPPED are not judged. Each is printed with its reason; none counts as passed.
+
+Exit code: 0 every judged cell passes (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
 """
 import argparse
 import collections
@@ -37,6 +39,14 @@ PICTURES_FORMAT = 'enb-gfxjudge 1'
 RENDER_FORMAT = 'enb-gfxscene 1'
 AXES = ('prim', 'layout', 'blend', 'atest', 'depth', 'cull', 'fog', 'light', 'misc', 's0', 's0tex', 's0coord',
         's0samp', 's1', 's1tex', 's1coord', 's1samp', 'fogdist', 'lights', 'world', 'bump', 'setup')
+# Not judged, by the owner's decision of 2026-12-29: "The other types that are never used in the current client or art
+# can be skipped", and equal fog distances are "to be corrected in our scene configurations, no exceptions built for it".
+SKIPPED = {
+    'cube_map': 'not used by the game or its art (owner, 2026-12-29)',
+    'light_spot': 'not used by the client\'s code; its art is still being checked (owner, 2026-12-29)',
+    'fog_step': 'fog that starts and ends at the same distance is corrected in the scene configurations '
+                '(owner, 2026-12-29)',
+}
 SIZE = 64
 VISIBLE_PIXELS = 16             # a mistake is caught well when this many pixels are beyond twice the limit
 ROUNDING = 1.2                  # Direct3D 12 allows each side 0.6 of a step when it rounds to 8 bits
@@ -143,7 +153,7 @@ _FACTOR = {'ZERO': 0.0, 'ONE': 0.0, 'SRCCOLOR': 'colour', 'INVSRCCOLOR': 'colour
 
 
 def limit_of(cell):
-    """(limit for (red, green, blue), the parts, OPEN reason or None). From the state alone: no picture is read."""
+    """(limit for (red, green, blue), the parts). From the state alone: no picture is read."""
     parts, cap, doubled = [], 1, 1
     lit = cell['light'] not in ('', 'off')
     vertex = 'diffuse' in cell['layout']
@@ -213,12 +223,7 @@ def limit_of(cell):
     for word in cell['misc'].split():
         if word.startswith('mask='):
             mask = int(word[5:])
-    opened = None
-    if cell['fogdist']:
-        start, _, end = cell['fogdist'].partition('..')
-        if float(start) == float(end):
-            opened = 'fog starts and ends at the same distance: what is right there is the owner\'s open decision'
-    return tuple(limit if mask & bit else 0 for bit in (1, 2, 4)), parts, opened
+    return tuple(limit if mask & bit else 0 for bit in (1, 2, 4)), parts
 
 
 # --- pictures -------------------------------------------------------------------------------------------------------
@@ -345,8 +350,7 @@ def _span(limit):
 
 
 def judge_cell(cell, expected, pair, limit=None):
-    """(verdict, text): PASS, FAIL or OPEN. limit: limits_of()'s, if it is known already"""
-    opened = limit_of(cell)[2]
+    """(verdict, text): PASS or FAIL. limit: limits_of()'s, if it is known already"""
     if limit is None:
         limit = limits_of(cell, pair[0])[0]
     over, _, differ, most = compare(*pair, limit)
@@ -355,9 +359,12 @@ def judge_cell(cell, expected, pair, limit=None):
         if wrong:
             return 'FAIL', f'{name}: {wrong} pixels are not the computed answer'
     seen = f'limit {_span(limit)}: {over} pixels over it, {differ} differ, by at most {most}'
-    if opened:
-        return 'OPEN', f'{opened}; {seen}'
     return ('FAIL' if over else 'PASS'), seen
+
+
+def judged(cells):
+    """(the cells that are judged, the names of the skipped ones)"""
+    return {n: c for n, c in cells.items() if n not in SKIPPED}, [n for n in cells if n in SKIPPED]
 
 
 # --- commands -------------------------------------------------------------------------------------------------------
@@ -367,9 +374,12 @@ def command_limits(args):
     print(f'# {STATUS} limits, cells {sha256}')
     count = collections.Counter()
     for name, cell in cells.items():
-        limit, parts, opened = limit_of(cell)
+        if name in SKIPPED:
+            print(f'{name}\tSKIPPED\t{SKIPPED[name]}')
+            continue
+        limit, parts = limit_of(cell)
         count[max(limit)] += 1
-        print(f'{name}\t{",".join(map(str, limit))}\t{"; ".join(parts)}{"; OPEN" if opened else ""}')
+        print(f'{name}\t{",".join(map(str, limit))}\t{"; ".join(parts)}')
     print('# cells per limit: ' + ', '.join(f'{k}: {v}' for k, v in sorted(count.items())))
     return 0
 
@@ -377,14 +387,17 @@ def command_limits(args):
 def command_judge(args):
     cells, expected, sha256 = read_cells(args.cells)
     pictures = read_pictures(args.pictures, cells, sha256)
+    cells, skipped = judged(cells)
     limits = all_limits(cells, pictures, args.jobs)
     count = collections.Counter()
+    for name in skipped:
+        print(f'SKIPPED {name}: {SKIPPED[name]}')
     for name, cell in cells.items():
         verdict, text = judge_cell(cell, expected.get(name, ()), pictures[name], limits[name][0])
         count[verdict] += 1
         if verdict != 'PASS' or args.all:
             print(f'{verdict} {name}: {text}')
-    flat = [n for n, (a, _) in pictures.items() if a == a[:3] * (SIZE * SIZE)]
+    flat = [n for n, (a, _) in pictures.items() if n in cells and a == a[:3] * (SIZE * SIZE)]
     if flat:
         print(f'one single colour in Direct3D 8\'s picture, so they show little: {", ".join(flat)}')
     kept = collections.Counter(reason for _, reason, _ in limits.values() if reason)
@@ -394,10 +407,11 @@ def command_judge(args):
     if unlike:
         print('pixels outside the calculated range, which keep the cell\'s limit: '
               + ', '.join(f'{n} {c}' for n, c in unlike.items()))
-    good = count['PASS'] == len(cells)
+    good = 0 < count['PASS'] == len(cells)
     word = ('PASS' if good else 'FAIL') if STATUS == 'ACCEPTED' else \
         f'NO GATE VERDICT, the limits are {STATUS.lower()}; under them'
-    print(f'gfxjudge: {word} {count["PASS"]} of {len(cells)} cells pass, {count["FAIL"]} fail, {count["OPEN"]} open')
+    print(f'gfxjudge: {word} {count["PASS"]} of {len(cells)} judged cells pass, {count["FAIL"]} fail; '
+          f'{len(skipped)} skipped')
     return 0 if good else 1
 
 
@@ -410,8 +424,10 @@ def planted_in(work):
     visible, well, refused, passed = 0, 0, [], []
     for entry in index['cells']:
         name = entry['id']
-        if name not in cells:
+        if name not in pictures:
             raise Unjudgeable(f'{folder}: unknown cell {name}')
+        if name not in cells:
+            continue                            # skipped
         wrong = read_bmp(folder, entry['file'], entry['sha256'])
         right, clean = pictures[name]
         if wrong == clean:
@@ -431,6 +447,7 @@ def command_planted(args):
     """A mistake is visible in a cell when SDL_GPU's picture with it differs from the one without it at all."""
     cells, expected, sha256 = read_cells(args.cells)
     pictures = read_pictures(args.pictures, cells, sha256)
+    cells, skipped = judged(cells)
     limits = all_limits(cells, pictures, args.jobs)
     work = [(folder, cells, expected, sha256, pictures, limits) for folder in args.renders]
     if args.jobs > 1:
@@ -452,7 +469,7 @@ def command_planted(args):
         print(f'no mistake is refused in {len(never)} cells: {", ".join(sorted(never))}')
     good = seen > 0 and not passed and not never
     print(f'gfxjudge planted: {"PASS" if good else "FAIL"} {seen} visible mistakes, {caught} refused, '
-          f'{len(passed)} not, {len(never)} cells without a refusal')
+          f'{len(passed)} not, {len(never)} cells without a refusal; {len(skipped)} cells skipped')
     return 0 if good else 1
 
 

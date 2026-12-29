@@ -14,6 +14,13 @@ finds. On acceptance `STATUS` in `gfxjudge.py` changes, in the same change as th
 - The verdicts that EnB-Next writes into its index are not read.
 - Pictures from uncommitted source, from another cell file, from a replaced Direct3D 8, or with a wrong SHA-256 are not
   judged (exit code 2). Nor is a draw state for which there is no rule.
+- Three cells are skipped by the owner's decision of 2026-12-29. They are listed in `SKIPPED` in `gfxjudge.py`, and every
+  run prints them with the reason. A skipped cell has not passed and is not an accepted difference.
+  - `cube_map`: not used by the game or its art.
+  - `light_spot`: not used by the client's code; its art is still being checked.
+  - `fog_step`: fog that starts and ends at the same distance is to be corrected in the scene configurations. EnB-Server
+    refuses a planet with equal distances. Of our scenes only the old recording of sector 2409 still has them
+    (`surface_2409`, `sp_land_pld_all`).
 
 ## Colour
 
@@ -40,9 +47,6 @@ off.
 
 **Cap:** 1 step, +1 each for blending, vertex colour, lighting, specular, fog and mip levels, +2 for a filter, doubled
 by a doubling step.
-
-**Open:** a cell whose fog starts and ends at the same distance neither passes nor fails. What is right there is the
-owner's open decision.
 
 ## A smaller limit per pixel
 
@@ -74,20 +78,21 @@ least one. The output also says how many are refused clearly, by 16 pixels beyon
 
 Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
 
-- 775 pass. Of these, 768 are equal and 7 differ by one step in one pixel.
-- Three cells do not pass. EnB-Next explains each; the owner's decision on them is open (rows B3, B2 and A5 of its
-  `phase-6-acceptance.md`). They stay refused or open until then, and no limit is widened for them.
-  - `cube_map` fails: 59 pixels, up to 85 steps. Checked with a calculation of our own: all 59 lie within half a texel of
+- 775 cells are judged and all pass. Of these, 768 are equal and 7 differ by one step in one pixel.
+- The three skipped cells did not pass before the owner's decision, and no limit was widened for them (rows B3, B2 and A5
+  of EnB-Next's `phase-6-acceptance.md`):
+  - `cube_map` failed: 59 pixels, up to 85 steps. Checked with a calculation of our own: all 59 lie within half a texel of
     an edge between two sides of the cube, where a linear filter reaches across; 79 of the patch's pixels lie there.
-  - `light_spot` fails: 210 pixels over the limit, up to 30 steps. Checked: one corner of the patch lies inside the inner
+  - `light_spot` failed: 210 pixels over the limit, up to 30 steps. Checked: one corner of the patch lies inside the inner
     cone, the card lets the falloff run on there (1.28 times the light by the formula), and Direct3D 8 is the brighter
     one in every differing value.
-  - `fog_step` is open: its fog starts and ends at the same distance.
+  - `fog_step` was open: its fog starts and ends at the same distance.
 - The calculation fits: in 691 of its 694 cells no pixel of Direct3D 8's picture lies outside the range, in the other
   three (`log187`, `log377`, `log405`) two pixels each do.
 - The limits per pixel are on average about half of the cell's limit.
-- Planted mistakes: 67 kinds, 23,403 visible, 23,398 refused, 5 not. Every cell refuses at least one. With one limit per
-  cell 46 were not refused.
+- Planted mistakes: 67 kinds, 23,326 visible in the judged cells, 23,321 refused, 5 not. Every judged cell refuses at least
+  one. With one limit per cell 46 were not refused. One kind, `fogdist`, showed only in `fog_step`, so no judged cell
+  shows it now.
 
 **What is missing:**
 

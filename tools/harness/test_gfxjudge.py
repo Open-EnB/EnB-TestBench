@@ -41,6 +41,7 @@ CELLS = {
     'narrow': dict(COPY, s0tex=2),
     'masked': dict(COPY, misc=2, s0samp=2),
     'step': dict(COPY, layout=2, fog=2, fogdist=1),
+    'light_spot': COPY,
 }
 
 
@@ -131,9 +132,11 @@ class Limits(Folder):
     def test_masked_channel_is_exact(self):
         self.assertEqual(self.limit('masked')[0], (3, 0, 3))
 
-    def test_fog_without_a_length_is_open(self):
-        self.assertIn('owner', self.limit('step')[2])
-        self.assertIsNone(self.limit('lit')[2])
+    def test_fog_without_a_length_has_no_rule_of_its_own(self):
+        self.assertEqual(self.limit('step')[0], (1,) * 3)
+
+    def test_a_skipped_cell_gets_no_limit(self):
+        self.assertIn('light_spot\tSKIPPED\t', self.run_tool('limits', '--cells', self.cells)[1])
 
     def test_a_state_without_a_rule_is_refused(self):
         cells, _, _ = gfxjudge.read_cells(self.cells)
@@ -211,10 +214,24 @@ class PerPixel(Folder):
 
 
 class Judge(Folder):
-    def test_equal_pictures_leave_only_the_open_cell(self):
+    def test_equal_pictures_pass(self):
         code, out = self.judge()
-        self.assertEqual(code, 1)
-        self.assertIn('7 of 8 cells pass, 0 fail, 1 open', out)
+        self.assertEqual(code, 0)
+        self.assertIn('8 of 8 judged cells pass, 0 fail; 1 skipped', out)
+
+    def test_the_skipped_cells(self):
+        self.assertEqual(sorted(gfxjudge.SKIPPED), ['cube_map', 'fog_step', 'light_spot'])
+        self.assertTrue(all('owner, 2026-12-29' in why for why in gfxjudge.SKIPPED.values()))
+
+    def test_a_skipped_cell_is_named_and_neither_passes_nor_fails(self):
+        code, out = self.judge({'light_spot': moved(100, 40)})
+        self.assertEqual(code, 0)
+        self.assertIn('SKIPPED light_spot: ', out)
+        self.assertIn('8 of 8 judged cells pass, 0 fail; 1 skipped', out)
+
+    def test_nothing_judged_is_no_pass(self):
+        self.write_cells(cell_file({'light_spot': COPY}))
+        self.assertEqual(self.judge(left_out=[n for n in CELLS if n != 'light_spot'])[0], 1)
 
     def test_proposed_limits_give_no_gate_verdict(self):
         self.assertEqual(gfxjudge.STATUS, 'PROPOSED')
