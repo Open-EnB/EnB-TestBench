@@ -51,8 +51,7 @@ private:
     [[nodiscard]] std::size_t count_messages() const;
 };
 
-// The TimeStamp of an ADVANCED_POSITIONAL_UPDATE's payload (flags u16, GameID i32, TimeStamp u32, ...): false when the
-// payload is too short to hold it. [Replay] RebaseAdvTime=1 writes the game clock there (docs/test-server.md).
+// The TimeStamp an ADVANCED_POSITIONAL_UPDATE's payload holds, if it is long enough.
 inline std::optional<std::uint32_t> adv_time_stamp(const std::vector<std::uint8_t> &payload) {
     if (payload.size() < 10) {
         return std::nullopt;
@@ -60,6 +59,8 @@ inline std::optional<std::uint32_t> adv_time_stamp(const std::vector<std::uint8_
     return payload[6] | payload[7] << 8 | payload[8] << 16 | static_cast<std::uint32_t>(payload[9]) << 24;
 }
 
+// The TimeStamp of an ADVANCED_POSITIONAL_UPDATE's payload (flags u16, GameID i32, TimeStamp u32, ...): false when the
+// payload is too short to hold it. [Replay] RebaseAdvTime=1 writes the game clock there (docs/test-server.md).
 inline bool set_adv_time_stamp(std::vector<std::uint8_t> &payload, std::uint32_t time_stamp) {
     if (payload.size() < 10) {
         return false;
