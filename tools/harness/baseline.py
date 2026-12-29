@@ -23,7 +23,7 @@ Layout of the store:  runs/<client>/<env>/<scenario or set>/<YYYYMMDD-HHMMSS>/  
     (the draw logs), packets.json ({scenario: [packets the client sent]}, e2e.sent_packets)
 runs/<client>/<env>/<scenario or set>/exact.json: every stored run of the folder against every other, exactly.
 <client> is <kind>-<first 8 hex of the exe's SHA-256>, kind 'retail' or, with --exe, the build's window tag
-(clientrun.window_tag: client-exact, next-transitional, next-portable); <env> is <machine label>-<W>x<H> (the shots'
+(clientrun.window_tag: client-exact, next-transitional, next-transitional-x64, next-portable); <env> is <machine label>-<W>x<H> (the shots'
 size).
 .staging/ (git-ignored) holds the session folders while capturing; a run that was not stored stays there.
 
@@ -2914,7 +2914,7 @@ def audio_values_diff(a, b, compare_floats=True):
 
 
 def floats_across_clients(build_a, build_b):
-    """The kind a declaring build (next-transitional, next-portable) is compared against (retail, client-exact),
+    """The kind a declaring build (deviations.DECLARING) is compared against (retail, client-exact),
     or None: the 3D floats are then not compared (contract O-AUD-2, O-0.7). Client-exact against retail, a client
     against itself and unknown kinds compare them."""
     ka, kb = getattr(build_a, 'kind', None), getattr(build_b, 'kind', None)
@@ -4729,10 +4729,17 @@ def load_content():
     return _CONTENT[0]
 
 
+def one_client(ka, kb):
+    """Whether two build kinds are one client for SRC (contract O-EVT-2): the same kind, or the 32-bit and the 64-bit
+    build of EnB-Next's transitional client, which look their files up with the same code."""
+    ka, kb = ('next-transitional' if k == 'next-transitional-x64' else k for k in (ka, kb))
+    return ka is not None and ka == kb
+
+
 def file_layers(a, b):
     """(differences, notes) of the file layers of one scenario of two runs (contract 1.2 section 13.5): the load
     events per frame (loadevents.compare_files: derived from the probe lines for a binding (a) run, the client's own
-    for binding (b)); SRC too when both runs are one client (the same build kind, O-EVT-2), else the cross-client key
+    for binding (b)); SRC too when both runs are one client (one_client, O-EVT-2), else the cross-client key
     (O-EVT-1). For two binding (a) runs the probe lines per frame too, and reported apart; for a binding (b) run
     the probe layer is NOT COMPARED (O-EVT-3). The anomalies of the derivation or the logged lines (a `!` class) make
     the layer differ, but `!abs` occurrences, each reported (O-EVT-1). A stamps file in one run only, or a Git LFS
@@ -4744,7 +4751,7 @@ def file_layers(a, b):
         state, text = problem
         return [f'file layers: NOTHING COMPARED ({text})' if state == 'nothing' else f'file layers: {text}'], []
     ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
-    src = ka is not None and ka == kb
+    src = one_client(ka, kb)
     exempt = a.get('split_frame') is not None or b.get('split_frame') is not None     # --split-at: network.ini, auth.ini
     res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src, exempt)
     return loadevents.files_text(res)
@@ -5131,8 +5138,8 @@ def verify_exact_run(args):
                 if this is None:
                     outcomes.append((en, None, [info], '', declared, ''))
                     continue
-                lines = split_pre_text(sp, info, this, other, getattr(this['build'], 'kind', None) is not None
-                                       and getattr(this['build'], 'kind', None) == getattr(other['build'], 'kind', None))
+                lines = split_pre_text(sp, info, this, other, one_client(getattr(this['build'], 'kind', None),
+                                                                                getattr(other['build'], 'kind', None)))
                 if (info[0][0], info[1][0], en['run']) not in listed:
                     listed.add((info[0][0], info[1][0], en['run']))
                     path = write_split_pre(info[0][0], en['run'], info, lines, stores)
@@ -5695,7 +5702,7 @@ def main(argv=None):
     ap.add_argument('--instance', default='bl', help='capture: the clientrun.py instance (default bl)')
     ap.add_argument('--run', help='verify: an e2e run (folder, folders joined by ",", e2e manifest) or a stored manifest')
     ap.add_argument('--client', help='verify --run: the stored client, <kind>-<sha8> (retail-, client-exact-, '
-                    'next-transitional-, next-portable-); default: retail')
+                    'next-transitional-, next-transitional-x64-, next-portable-); default: retail')
     ap.add_argument('--env', help='verify --run: the stored env (<label>-<W>x<H>)')
     ap.add_argument('--audio-only', action='store_true',
                     help='verify --run: the audio verdict alone (test-plan AU-01: streams and 3D sounds in order, '

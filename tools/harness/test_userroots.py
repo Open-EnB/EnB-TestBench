@@ -52,8 +52,9 @@ class RootsFixture(unittest.TestCase):
 
 class RootsTest(RootsFixture):
     def test_the_kind_list(self):
-        self.assertEqual(KINDS, ('next-transitional',))
-        self.assertTrue(userroots.honours('next-transitional', False, KINDS))
+        self.assertEqual(KINDS, ('next-transitional', 'next-transitional-x64'))
+        for kind in KINDS:
+            self.assertTrue(userroots.honours(kind, False, KINDS), kind)
         for kind in ('client-exact', 'retail-net7', 'retail-ea', 'next-portable', None):
             self.assertFalse(userroots.honours(kind, False, KINDS), kind)
         self.assertFalse(userroots.honours('next-transitional', True, KINDS))     # a retail run never
@@ -235,12 +236,13 @@ class RootsEdgeTest(RootsFixture):
 
 class NetProfileTest(unittest.TestCase):
     """ENB_NET_PROFILE=test by client kind (C-NET-9, section 3, contract 1.7): a per-kind table."""
-    def test_table_is_the_transitional_kind_only(self):
-        self.assertEqual(clientrun.NET_PROFILE_KINDS, ('next-transitional',))
-        env = {}
-        notes = userroots.net_profile(env, 'next-transitional', False, clientrun.NET_PROFILE_KINDS)
-        self.assertEqual(env, {'ENB_NET_PROFILE': 'test'})
-        self.assertEqual(len(notes), 1)
+    def test_table_is_the_transitional_kinds_only(self):
+        self.assertEqual(clientrun.NET_PROFILE_KINDS, ('next-transitional', 'next-transitional-x64'))
+        for kind in clientrun.NET_PROFILE_KINDS:
+            env = {}
+            notes = userroots.net_profile(env, kind, False, clientrun.NET_PROFILE_KINDS)
+            self.assertEqual(env, {'ENB_NET_PROFILE': 'test'}, kind)
+            self.assertEqual(len(notes), 1, kind)
 
     def test_real_table_never_sets_retail_client_exact_portable_or_unknown(self):
         for kind, retail in (('retail-net7', True), ('retail-ea', True), ('client-exact', True),

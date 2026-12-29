@@ -14,11 +14,12 @@ import deviations  # noqa: E402
 import loadevents  # noqa: E402
 
 EXE = {'next-transitional': r'C:\n\build\x\enb_transitional_client.exe',
+       'next-transitional-x64': r'C:\n\build\x\enb_client_x64.exe',
        'next-portable': r'C:\EnB-Next\build\portable\enb.exe',
        'client-exact': r'C:\EnB\build\programs\client-exact\client-exact.exe',
        'retail': r'C:\EA\release\client.exe'}
 TAG = {'next-transitional': 'next-transitional', 'next-portable': 'next-portable', 'client-exact': 'client-exact',
-       'retail': 'retail-net7'}
+       'retail': 'retail-net7', 'next-transitional-x64': 'next-transitional-x64'}
 REF = "EnB-Next 6568256db, docs/migration/ledger.md row 'LOGIN name bytes'"
 ONE = 'SAME (1 declared deviation(s))'
 
@@ -191,6 +192,19 @@ class Contract(Runs):
         a = self.run_dir('next-portable', NEXT, self.contract(self.ENTRY))
         out = self.assert_same_declared(a, self.run_dir('retail', RETAIL))
         self.assertIn('[contract.json: the portable ledger, row 3]', out)
+
+    def test_the_64_bit_transitional_client_declares_for_itself(self):
+        x64, retail = 'next-transitional-x64', self.run_dir('retail', RETAIL)
+        self.assert_same_declared(self.run_dir(x64, NEXT, self.contract(self.ENTRY)), retail)
+        # `build` may name either client: only the tag and `client` are read
+        old = dict(self.contract(self.ENTRY), client=x64, build='next-transitional')
+        build = deviations.run_build([self.run_dir(x64, NEXT, old)])
+        self.assertEqual((build.kind, len(build.entries), build.problems), (x64, 1, ()))
+        # the 32-bit client's row of the table is not its own
+        self.assert_diff_undeclared(self.run_dir(x64, NEXT), retail)
+        # and nothing is declared between the two
+        self.assert_diff_undeclared(self.run_dir(x64, NEXT, self.contract(self.ENTRY)),
+                                    self.run_dir('next-transitional', RETAIL))
 
     def test_against_is_honoured(self):
         a = self.run_dir('next-portable', NEXT, self.contract(self.ENTRY))

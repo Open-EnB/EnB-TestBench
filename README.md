@@ -89,7 +89,7 @@ Draw-log floats (matrices, fog start and end) are compared as their IEEE-754 bit
 failed or let real time in (barrier or worker timeouts, a lost device, late steps; each is listed in the manifest's
 `reruns`), and stores a unit's runs in the store (`machine.py` `baselines`) only when every pair is exact. `--exe PATH`
 captures another build the same way, in ours-mode, as `runs/<kind>-<sha8>/<env>/<unit>/<run>/` (`next-transitional`,
-`next-portable`, `client-exact`): the manifest names the exe's file, SHA-256, `.map` SHA-256 and the `REVISION.txt`
+`next-transitional-x64`, `next-portable`, `client-exact`): the manifest names the exe's file, SHA-256, `.map` SHA-256 and the `REVISION.txt`
 beside it. The runs are compared with each other, so no declared deviation applies.
 
 ```powershell

@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import loadevents as le  # noqa: E402
+import loadevents_proof  # noqa: E402
 
 
 def probes(name, frame=5, kind=None, found=None, n=None):
@@ -487,6 +488,15 @@ class TestLive(unittest.TestCase):
         self.assertIn("ANOMALIES {'!missing-partial': 1}", text)
         self.assertIn("reported {'!abs': 1}", text)
         self.assertNotIn("'!abs': 1} (lookups", text)
+
+
+class ProofTest(unittest.TestCase):
+    def test_a_64_bit_run_is_no_32_bit_transitional_run(self):
+        for kind, want in (('next-transitional-6de744a8', True), ('next-transitional-x64-6de744a8', False),
+                           ('client-exact-6de744a8', False)):
+            for sep in '/\\':
+                path = sep.join(('runs', kind, 'pc-1024x768', 'default', 'r1'))
+                self.assertEqual(bool(loadevents_proof.TRANSITIONAL_RUN.search(path)), want, path)
 
 
 if __name__ == '__main__':

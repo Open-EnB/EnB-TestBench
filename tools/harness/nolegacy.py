@@ -22,7 +22,7 @@ Only detclock's module tracker shows that a DLL was NOT loaded: a `--det` run's 
 line. Without it a DLL has no conclusive load evidence and the result is NOT COMPARABLE (exit 2), whatever the
 proxies' logs and the instance say, unless something was found (FAIL).
 
-Applies to the kind next-transitional only (--kind, else the `window_tag` of the run's result-NAME.json, else e2e.log's
+Applies to the kinds next-transitional and next-transitional-x64 only (--kind, else the `window_tag` of the run's result-NAME.json, else e2e.log's
 `window tag`): for retail, client-exact and any other kind it prints `RES NA` and exits 2 (not a pass). `--allow NAME` removes one DLL from the check (for the transitional client at its
 step A2, which still loads authlogin.dll: `--allow authlogin.dll`); it is printed on the RES line.
 
@@ -41,7 +41,7 @@ sys.path.insert(0, HERE)
 import resline  # noqa: E402
 
 LEGACY = ('BrowserEngine.dll', 'authlogin.dll')
-APPLIES_TO = ('next-transitional',)
+APPLIES_TO = ('next-transitional', 'next-transitional-x64')
 LOGS = ('detclock.log', 'd3d8shot.log', 'detnet.log')
 DEPTH = 2
 
@@ -206,7 +206,7 @@ def line_for(verdict, clean, checked, fails, run, notes):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
-    c = sub.add_parser('check', help='fail if the run loaded or holds BrowserEngine.dll or authlogin.dll (next-transitional)')
+    c = sub.add_parser('check', help='fail if the run loaded or holds BrowserEngine.dll or authlogin.dll (next-transitional, next-transitional-x64)')
     c.add_argument('run')
     c.add_argument('--instance', help="the instance's release folder, or its base")
     c.add_argument('--kind', help='the client kind (default: from the run)')
