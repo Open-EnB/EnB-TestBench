@@ -1,0 +1,434 @@
+"""Gate G6's judge of the renderer's test scene (test-plan G6, RD-07): every cell's Direct3D 8 picture against its
+SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone. DRAFT: the limits are proposed,
+the owner has not accepted them (gfxjudge.md), so no run of this file is a gate verdict.
+
+    python tools/harness/gfxjudge.py limits --cells CELLS                 the limit of every cell and what it is made of
+    python tools/harness/gfxjudge.py judge --cells CELLS PICTURES         the verdict per cell and for the scene
+    python tools/harness/gfxjudge.py planted --cells CELLS PICTURES RENDER...
+                                                                         every planted mistake has to be refused
+
+CELLS is EnB-Next's tests/gfx/cells.txt ("enb-gfxcells 1"). PICTURES is the folder `enb_gfx_judge judge --out` writes
+("enb-gfxjudge 1": index.json and ID.d3d8.bmp, ID.sdl.bmp); the verdicts in its index are EnB-Next's own and are not
+used. RENDER is a folder of `enb_gfx_judge render --backend sdl --fault NAME --out` ("enb-gfxscene 1").
+
+A pixel passes when red, green and blue each differ by no more than the cell's limit. Every pixel counts: no average,
+no share of allowed misses, no pixel left out.
+
+Exit code: 0 every cell passes (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
+"""
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import math
+import os
+import struct
+import sys
+
+STATUS = 'PROPOSED'             # 'ACCEPTED' only with the owner's acceptance of gfxjudge.md's rules
+CELLS_FORMAT = 'enb-gfxcells 1'
+PICTURES_FORMAT = 'enb-gfxjudge 1'
+RENDER_FORMAT = 'enb-gfxscene 1'
+AXES = ('prim', 'layout', 'blend', 'atest', 'depth', 'cull', 'fog', 'light', 'misc', 's0', 's0tex', 's0coord',
+        's0samp', 's1', 's1tex', 's1coord', 's1samp', 'fogdist', 'lights', 'world', 'bump', 'setup')
+SIZE = 64
+VISIBLE_PIXELS = 16             # a mistake is caught well when this many pixels are beyond twice the limit
+ROUNDING = 1.2                  # Direct3D 12 allows each side 0.6 of a step when it rounds to 8 bits
+
+# What a part of the state adds to E, in steps of 1/255 (gfxjudge.md, "Colour").
+FORMAT_565 = 0.7
+VERTEX = 0.1                    # the colour's slope / 256: over the patch no colour changes by more than 25 a pixel
+LIGHTING = 0.5
+SPECULAR = 1.0
+FILTER = 2.0
+MIPS = 1.0
+FOG = 0.5
+
+
+class Unjudgeable(Exception):
+    pass
+
+
+# --- the cell file --------------------------------------------------------------------------------------------------
+
+def read_cells(path):
+    """({id: {axis: text}}, {id: [(x, y, w, h, (r, g, b), steps)]}, sha256)"""
+    with open(path, 'rb') as f:
+        raw = f.read()
+    lines = raw.decode('utf-8').split('\n')
+    if lines[0].strip() != CELLS_FORMAT:
+        raise Unjudgeable(f'{path}: not "{CELLS_FORMAT}"')
+    value, cells, expected = {}, {}, collections.defaultdict(list)
+    for number, line in enumerate(lines[1:], 2):
+        words = line.split()
+        if not words:
+            continue
+        try:
+            if words[0] == 'value':
+                if words[1] not in AXES:
+                    raise ValueError('unknown axis')
+                value[words[1], int(words[2])] = line.split(None, 3)[3]
+            elif words[0] == 'cell':
+                numbers = [int(w) for w in words[3:]]
+                if len(numbers) != len(AXES) or words[1] in cells:
+                    raise ValueError('a cell needs one number per axis, and its own name')
+                cells[words[1]] = {a: value[a, n] if n else '' for a, n in zip(AXES, numbers)}
+            elif words[0] == 'expect':
+                x, y, w, h = (int(v) for v in words[2:6])
+                colour, _, steps = words[6].partition('~')
+                if words[1] not in cells or min(x, y) < 0 or min(w, h) < 1 or max(x + w, y + h) > SIZE:
+                    raise ValueError('no such cell, or outside the picture')
+                expected[words[1]].append((x, y, w, h, tuple(bytes.fromhex(colour)), int(steps or 0)))
+            elif words[0] not in ('reason', 'blind'):
+                raise ValueError('unknown line')
+        except (ValueError, KeyError, IndexError) as error:
+            raise Unjudgeable(f'{path}:{number}: {error}') from error
+    return cells, dict(expected), hashlib.sha256(raw).hexdigest()
+
+
+# --- the limit ------------------------------------------------------------------------------------------------------
+
+def _operation(text):
+    """'MODULATE2X(TEXTURE,CURRENT)' -> ('MODULATE2X', ['TEXTURE', 'CURRENT'])"""
+    name, _, rest = text.strip().partition('(')
+    return name, [a for a in rest.rstrip(')').split(',') if a]
+
+
+def _texture_error(cell, stage, parts):
+    texture, sampler = cell[f's{stage}tex'], cell[f's{stage}samp']
+    if not texture or texture == 'NO TEXTURE':
+        return 0.0
+    error = 0.0
+    if texture.split()[0] in ('R5G6B5', 'A1R5G5B5', 'X1R5G5B5'):
+        error += FORMAT_565
+        parts.append(f's{stage} 5-bit format {FORMAT_565}')
+    if 'LINEAR' in sampler.split(' mip=')[0] or 'ANISO' in sampler:
+        error += FILTER
+        parts.append(f's{stage} filter {FILTER:g}')
+    if ' mips' in texture and 'mip=LINEAR' in sampler:
+        error += MIPS
+        parts.append(f's{stage} mip levels {MIPS:g}')
+    return error
+
+
+def _combine(name, a, b, texture, current):
+    """The error of a combiner step. a and b: its arguments' errors; texture and current: (colour, alpha) errors."""
+    if name == 'SELECTARG1':
+        return a
+    if name == 'SELECTARG2':
+        return b
+    if name in ('MODULATE', 'ADD', 'ADDSMOOTH', 'ADDSIGNED', 'SUBTRACT'):
+        return a + b
+    if name in ('MODULATE2X', 'ADDSIGNED2X'):
+        return 2 * (a + b)
+    if name == 'BLENDCURRENTALPHA':
+        return max(a, b) + current[1]
+    if name == 'BLENDTEXTUREALPHA':
+        return max(a, b) + texture[1]
+    if name == 'MODULATEALPHA_ADDCOLOR':        # a + alpha of a * b
+        return a + b + current[1]
+    if name == 'DOTPRODUCT3':                   # 4 * the sum of three products of halves
+        return 6 * (a + b)
+    raise Unjudgeable(f'no rule for the combiner step {name}')
+
+
+_FACTOR = {'ZERO': 0.0, 'ONE': 0.0, 'SRCCOLOR': 'colour', 'INVSRCCOLOR': 'colour', 'SRCALPHA': 'alpha',
+           'INVSRCALPHA': 'alpha'}
+
+
+def limit_of(cell):
+    """(limit for (red, green, blue), the parts, OPEN reason or None). From the state alone: no picture is read."""
+    parts, cap, doubled = [], 1, 1
+    lit = cell['light'] not in ('', 'off')
+    vertex = 'diffuse' in cell['layout']
+    diffuse = (LIGHTING if lit else 0.0) + (VERTEX if vertex else 0.0)
+    if lit:
+        cap += 1
+        parts.append(f'lighting {LIGHTING:g}')
+    if vertex:
+        cap += 1
+        parts.append(f'vertex colour {VERTEX:g}')
+    specular = SPECULAR if 'spec=1' in cell['misc'] or 'SPECULAR' in cell['s0'] + cell['s1'] else 0.0
+    if specular:
+        cap += 1
+        parts.append(f'specular {SPECULAR:g}')
+    current = (diffuse, diffuse)
+    filtered = mips = False
+    for stage in (0, 1):
+        text = cell[f's{stage}']
+        if not text or text == 'DISABLE':
+            break
+        halves = dict(h.strip().split(' ', 1) for h in text.split(';'))
+        used = 'TEXTURE' in text or 'BUMPENVMAP' in text
+        error = _texture_error(cell, stage, parts) if used else 0.0
+        filtered |= any('filter' in p for p in parts)
+        mips |= any('mip levels' in p for p in parts)
+        texture, was = (error, error), current
+        result = []
+        for index, half in enumerate(('color', 'alpha')):
+            name, arguments = _operation(halves[half])
+            if name.startswith('BUMPENVMAP'):   # moves the next stage's coordinates; its own colour is CURRENT
+                result.append(was[index])
+                continue
+            known = {'TEXTURE': texture[index], 'CURRENT': was[index], 'DIFFUSE': diffuse, 'TFACTOR': 0.0,
+                     'SPECULAR': specular}
+            a, b = (known[x] for x in arguments) if len(arguments) == 2 else (known[arguments[0]],) * 2
+            result.append(_combine(name, a, b, texture, was))
+            if half == 'color' and name in ('MODULATE2X', 'ADDSIGNED2X'):
+                doubled = 2
+                parts.append(f's{stage} doubles')
+        current = tuple(result)
+    error = current[0] + (specular if 'spec=1' in cell['misc'] else 0.0)
+    if filtered:
+        cap += 2
+    if mips:
+        cap += 1
+    if cell['fog'] not in ('', 'off'):
+        cap += 1
+        error += FOG
+        parts.append(f'fog {FOG:g}')
+    source_counts = True
+    if cell['blend'] not in ('', 'off'):
+        source, target = cell['blend'].split(',')[:2]
+        for factor in (source, target):
+            if factor not in _FACTOR:
+                raise Unjudgeable(f'no rule for the blend factor {factor}')
+        of = {'colour': error, 'alpha': current[1], 0.0: 0.0}
+        # source * factor + target * factor; the picture behind is a vertex colour of its own
+        behind = 0.0 if target == 'ZERO' else VERTEX
+        blended = (0.0 if source == 'ZERO' else error + of[_FACTOR[source]]) + behind + of[_FACTOR[target]]
+        source_counts = not (source == 'ZERO' and target in ('ZERO', 'ONE'))
+        parts.append(f'blend {source},{target}')
+        error, cap = blended, cap + 1
+    exact = not source_counts or error == 0
+    limit = 0 if exact else min(math.floor(error + ROUNDING), cap * doubled)
+    parts.append(f'E {error:.1f}, cap {cap * doubled}')
+    mask = 15
+    for word in cell['misc'].split():
+        if word.startswith('mask='):
+            mask = int(word[5:])
+    opened = None
+    if cell['fogdist']:
+        start, _, end = cell['fogdist'].partition('..')
+        if float(start) == float(end):
+            opened = 'fog starts and ends at the same distance: what is right there is the owner\'s open decision'
+    return tuple(limit if mask & bit else 0 for bit in (1, 2, 4)), parts, opened
+
+
+# --- pictures -------------------------------------------------------------------------------------------------------
+
+def read_bmp(folder, name, sha256):
+    """The picture as bytes, red, green, blue, top row first."""
+    if os.path.basename(name) != name:
+        raise Unjudgeable(f'{name}: not a plain file name')
+    try:
+        with open(os.path.join(folder, name), 'rb') as f:
+            raw = f.read()
+    except OSError as error:
+        raise Unjudgeable(f'{name}: {error.strerror}') from error
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise Unjudgeable(f'{name}: not the file of its index (SHA-256)')
+    try:
+        offset, = struct.unpack_from('<I', raw, 10)
+        width, height, _, bits, packed = struct.unpack_from('<iiHHI', raw, 18)
+    except struct.error as error:
+        raise Unjudgeable(f'{name}: cut off') from error
+    if raw[:2] != b'BM' or width != SIZE or abs(height) != SIZE or bits not in (24, 32) or packed not in (0, 3):
+        raise Unjudgeable(f'{name}: not a {SIZE} x {SIZE} bitmap of 24 or 32 bits')
+    step, line = bits // 8, (SIZE * bits // 8 + 3) // 4 * 4
+    if len(raw) < offset + line * SIZE:
+        raise Unjudgeable(f'{name}: cut off')
+    out = bytearray(SIZE * SIZE * 3)
+    for y in range(SIZE):
+        at = offset + line * (SIZE - 1 - y if height > 0 else y)
+        row = raw[at:at + SIZE * step]
+        for channel in range(3):
+            out[y * SIZE * 3 + channel:(y + 1) * SIZE * 3:3] = row[2 - channel::step]
+    return bytes(out)
+
+
+def _index(folder, name, wanted):
+    try:
+        with open(os.path.join(folder, name), encoding='utf-8') as f:
+            index = json.load(f)
+    except (OSError, ValueError) as error:
+        raise Unjudgeable(f'{folder}: {name}: {error}') from error
+    if index.get('format') != wanted:
+        raise Unjudgeable(f'{folder}: {name} is not "{wanted}"')
+    return index
+
+
+def read_pictures(folder, cells, sha256):
+    """{id: (d3d8, sdl)} of a judge's folder, complete, of this cell file, hardware against hardware."""
+    index = _index(folder, 'index.json', PICTURES_FORMAT)
+    if index.get('cells_sha256') != sha256:
+        raise Unjudgeable(f'{folder}: made with another cell file')
+    if index.get('modified') is not False:
+        raise Unjudgeable(f'{folder}: made from uncommitted source')
+    runtime = (index.get('d3d8') or {}).get('runtime') or {}
+    if runtime.get('system') is not True or runtime.get('hooked_by'):
+        raise Unjudgeable(f'{folder}: its Direct3D 8 is not the system\'s own')
+    out = {}
+    for entry in index['cells']:
+        if entry['id'] in out:
+            raise Unjudgeable(f'{folder}: {entry["id"]} twice')
+        out[entry['id']] = tuple(read_bmp(folder, entry[k]['file'], entry[k]['sha256']) for k in ('d3d8', 'sdl'))
+    if set(out) != set(cells):
+        raise Unjudgeable(f'{folder}: {len(set(cells) - set(out))} cells missing, '
+                          f'{len(set(out) - set(cells))} unknown')
+    return out
+
+
+def compare(a, b, limit):
+    """(pixels beyond the limit, pixels beyond twice the limit, pixels that differ, largest step)"""
+    if a == b:
+        return 0, 0, 0, 0
+    over = twice = differ = most = 0
+    for i in range(0, len(a), 3):
+        if a[i:i + 3] == b[i:i + 3]:
+            continue
+        differ += 1
+        steps = [abs(a[i + c] - b[i + c]) for c in range(3)]
+        most = max(most, *steps)
+        over += any(s > m for s, m in zip(steps, limit))
+        twice += any(s > 2 * m for s, m in zip(steps, limit))
+    return over, twice, differ, most
+
+
+def answer_missed(picture, expected):
+    """Pixels of a cell with a computed answer that are not the answer."""
+    wrong = 0
+    for x, y, w, h, colour, steps in expected:
+        for row in range(y, y + h):
+            for column in range(x, x + w):
+                at = (row * SIZE + column) * 3
+                wrong += any(abs(picture[at + c] - colour[c]) > steps for c in range(3))
+    return wrong
+
+
+def judge_cell(cell, expected, pair):
+    """(verdict, text): PASS, FAIL or OPEN."""
+    limit, _, opened = limit_of(cell)
+    over, _, differ, most = compare(*pair, limit)
+    for name, picture in zip(('Direct3D 8', 'SDL_GPU'), pair):
+        wrong = answer_missed(picture, expected)
+        if wrong:
+            return 'FAIL', f'{name}: {wrong} pixels are not the computed answer'
+    seen = f'limit {max(limit)}: {over} pixels over it, {differ} differ, by at most {most}'
+    if opened:
+        return 'OPEN', f'{opened}; {seen}'
+    return ('FAIL' if over else 'PASS'), seen
+
+
+# --- commands -------------------------------------------------------------------------------------------------------
+
+def command_limits(args):
+    cells, _, sha256 = read_cells(args.cells)
+    print(f'# {STATUS} limits, cells {sha256}')
+    count = collections.Counter()
+    for name, cell in cells.items():
+        limit, parts, opened = limit_of(cell)
+        count[max(limit)] += 1
+        print(f'{name}\t{",".join(map(str, limit))}\t{"; ".join(parts)}{"; OPEN" if opened else ""}')
+    print('# cells per limit: ' + ', '.join(f'{k}: {v}' for k, v in sorted(count.items())))
+    return 0
+
+
+def command_judge(args):
+    cells, expected, sha256 = read_cells(args.cells)
+    pictures = read_pictures(args.pictures, cells, sha256)
+    count = collections.Counter()
+    for name, cell in cells.items():
+        verdict, text = judge_cell(cell, expected.get(name, ()), pictures[name])
+        count[verdict] += 1
+        if verdict != 'PASS' or args.all:
+            print(f'{verdict} {name}: {text}')
+    flat = [n for n, (a, _) in pictures.items() if a == a[:3] * (SIZE * SIZE)]
+    if flat:
+        print(f'one single colour in Direct3D 8\'s picture, so they show little: {", ".join(flat)}')
+    good = count['PASS'] == len(cells)
+    word = ('PASS' if good else 'FAIL') if STATUS == 'ACCEPTED' else \
+        f'NO GATE VERDICT, the limits are {STATUS.lower()}; under them'
+    print(f'gfxjudge: {word} {count["PASS"]} of {len(cells)} cells pass, {count["FAIL"]} fail, {count["OPEN"]} open')
+    return 0 if good else 1
+
+
+def planted_in(work):
+    """One RENDER folder: (fault, visible, well refused, [refused cells], [(cell, limit, pixels, step) not refused])"""
+    folder, cells, expected, sha256, pictures = work
+    index = _index(folder, 'manifest.json', RENDER_FORMAT)
+    if index.get('cells_sha256') != sha256 or index.get('backend') != 'sdl' or not index.get('fault'):
+        raise Unjudgeable(f'{folder}: not SDL_GPU\'s pictures of these cells with a planted mistake')
+    visible, well, refused, passed = 0, 0, [], []
+    for entry in index['cells']:
+        name = entry['id']
+        if name not in cells:
+            raise Unjudgeable(f'{folder}: unknown cell {name}')
+        wrong = read_bmp(folder, entry['file'], entry['sha256'])
+        right, clean = pictures[name]
+        if wrong == clean:
+            continue                            # does not apply to the cell, or changes nothing in it
+        visible += 1
+        limit = limit_of(cells[name])[0]
+        over, twice, _, _ = compare(right, wrong, limit)
+        if over or answer_missed(wrong, expected.get(name, ())):
+            refused.append(name)
+            well += twice >= VISIBLE_PIXELS
+        else:
+            passed.append((name, max(limit), *compare(clean, wrong, limit)[2:]))
+    return index['fault'], visible, well, refused, passed
+
+
+def command_planted(args):
+    """A mistake is visible in a cell when SDL_GPU's picture with it differs from the one without it at all."""
+    cells, expected, sha256 = read_cells(args.cells)
+    pictures = read_pictures(args.pictures, cells, sha256)
+    work = [(folder, cells, expected, sha256, pictures) for folder in args.renders]
+    if args.jobs > 1:
+        with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
+            results = list(pool.map(planted_in, work))
+    else:
+        results = [planted_in(w) for w in work]
+    never, seen, caught, passed = set(cells), 0, 0, []
+    for fault, visible, well, refused, missed in results:
+        never -= set(refused)
+        seen += visible
+        caught += len(refused)
+        passed += [(fault, *m) for m in missed]
+        print(f'{fault}: visible in {visible} cells, refused in {len(refused)}, '
+              f'{well} of them with {VISIBLE_PIXELS} pixels beyond twice the limit')
+    for row in passed:
+        print('NOT REFUSED %s in %s: limit %d, the mistake changes %d pixels by at most %d' % row)
+    if never:
+        print(f'no mistake is refused in {len(never)} cells: {", ".join(sorted(never))}')
+    good = seen > 0 and not passed and not never
+    print(f'gfxjudge planted: {"PASS" if good else "FAIL"} {seen} visible mistakes, {caught} refused, '
+          f'{len(passed)} not, {len(never)} cells without a refusal')
+    return 0 if good else 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    for name, function in (('limits', command_limits), ('judge', command_judge), ('planted', command_planted)):
+        sub = commands.add_parser(name)
+        sub.set_defaults(function=function)
+        sub.add_argument('--cells', required=True)
+        if name != 'limits':
+            sub.add_argument('pictures')
+        if name == 'judge':
+            sub.add_argument('--all', action='store_true', help='print the cells that pass, too')
+        if name == 'planted':
+            sub.add_argument('renders', nargs='+')
+            sub.add_argument('--jobs', type=int, default=4)
+    args = parser.parse_args(argv)
+    try:
+        return args.function(args)
+    except Unjudgeable as error:
+        print(f'gfxjudge: CAN\'T JUDGE: {error}')
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
