@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -2024,6 +2025,117 @@ class ExactMode(unittest.TestCase):
                          {'differ': 0, 'box': None})
         self.assertEqual(baseline._shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=[(8, 16, 16, 24)]),
                          (0, None))
+
+    def test_masked_pixels_are_said(self):
+        """A difference under shot_mask.txt's rectangles is not judged, but never silent: on the SAME line, on the DIFF
+        line, in the total, on verify's RES line; with numpy and without."""
+        rule = [('one', (8, 16, 16, 24)), ('one', (30, 30, 40, 40)), ('other', (0, 0, 64, 64))]
+        a = self._run_dir(self.tmp.name, 'a')
+        b = self._run_dir(self.tmp.name, 'b', pixel=(10, 20))
+        c = self._run_dir(self.tmp.name, 'c', pixel=(10, 20), world_x=1e-6)
+        d = self._run_dir(self.tmp.name, 'd', box=(14, 20, 18, 22))         # 4 pixels in the mask, 4 beside it
+        note = 'masked pixels differ (shot_mask.txt; not judged): shot one 1 px in 8,16-16,24'
+        total = 'baseline compare-runs: masked pixels differ, not judged, in 1 scenario(s): scn'
+        for np in {baseline._np, None}:
+            with mock.patch.object(baseline, '_np', np), mock.patch.object(e2e, 'load_shot_mask', return_value=rule):
+                rc, out = self._run_cli('compare-runs', a, b)
+                self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r'(?m)^scn: SAME .*' + re.escape(note))
+                self.assertIn(total, out)
+                rc, out = self._run_cli('compare-runs', a, c)
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, r'(?m)^scn: DIFF draw log .*' + re.escape(note))
+                self.assertIn(total, out)
+                rc, out = self._run_cli('compare-runs', a, d)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('shot one: 4 pixel(s) differ, box 16,20-18,22', out)
+                self.assertIn('shot one 4 px in 8,16-16,24', out)
+                rc, out = self._run_cli('compare-runs', a, a)
+                self.assertEqual(rc, 0, out)
+                self.assertNotIn('masked pixels', out)
+
+    def test_masked_pixels_on_verify(self):
+        rule = [('one', (8, 16, 16, 24))]
+        store = os.path.join(self.tmp.name, 'store')
+        self._run_dir(os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn'), '20261211-000001', stored=True)
+        for name, kw, rc_want in (('same', {}, 0), ('diff', {'world_x': 1e-6}, 1)):
+            mine = self._run_dir(self.tmp.name, name, pixel=(10, 20), **kw)
+            with mock.patch.object(e2e, 'load_shot_mask', return_value=rule):
+                rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine,
+                                        '--client', 'retail-00000000')
+            self.assertEqual(rc, rc_want, out)
+            self.assertIn('shot one 1 px in 8,16-16,24', out)
+            self.assertIn('baseline verify --exact --run: masked pixels differ, not judged, in 1 scenario(s): scn', out)
+            self.assertRegex(out, r'(?m)^RES .* masked-pixels=1$')
+
+    def test_masked_pixels_against_another_stored_run(self):
+        """Two stored runs, one equal and one different under the mask: said with its run, SAME and DIFF."""
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', pixel=(10, 20), stored=True)
+        for name, kw, rc_want in (('same', {}, 0), ('diff', {'world_x': 1e-6}, 1)):
+            mine = self._run_dir(self.tmp.name, name, **kw)
+            with mock.patch.object(e2e, 'load_shot_mask', return_value=[('one', (8, 16, 16, 24))]):
+                rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine,
+                                        '--client', 'retail-00000000')
+            self.assertEqual(rc, rc_want, out)
+            self.assertIn('against 20261211-000002: masked pixels differ (shot_mask.txt; not judged): shot one 1 px', out)
+            self.assertRegex(out, r'(?m)^RES .* masked-pixels=1$')
+
+    def test_the_audio_entry_does_not_move_the_reported_run(self):
+        """verify reports the stored run with the fewest differences: an item and a value difference count as one, so
+        naming both cannot turn a DIFF (exit 1) into another run's NOT COMPARABLE (exit 2)."""
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', stored=True)
+        mine = self._run_dir(self.tmp.name, 'mine')
+        real, calls = baseline.exact_compare_scenario, []
+
+        def compare(*a, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                return False, ['state: NOT COMPARABLE (x)'], ''
+            with mock.patch.object(baseline, 'audio_exact_diff', return_value='item 3: x vs y'), \
+                    mock.patch.object(baseline, 'audio_values_diff', return_value='frame 9 volume 1 vs 2'):
+                return real(*a, **kw)
+        with mock.patch.object(baseline, 'exact_compare_scenario', compare):
+            rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine, '--client', 'retail-00000000')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('audio: item 3: x vs y; audio values: frame 9 volume 1 vs 2', out)
+
+    def test_a_diff_says_what_was_not_compared(self):
+        a = baseline._load_run_exact(self._run_dir(self.tmp.name, 'a'))['scenarios']['scn']
+        b = baseline._load_run_exact(self._run_dir(self.tmp.name, 'b', pixel=(10, 20)))['scenarios']['scn']
+        old = {k: dict(v, schema=1) for k, v in b['audio_by_cut'].items() if v}
+        self.assertTrue(old)
+        same, _, notes = baseline.exact_compare_scenario(a, dict(b, audio_by_cut=old), mask=[])
+        self.assertFalse(same)
+        self.assertIn('audio values: NOTHING COMPARED', notes)
+        con = {'profiles': ['pixels']}
+        same, _, notes = baseline.exact_compare_scenario(dict(a, contract=con), dict(b, contract=con), mask=[])
+        self.assertFalse(same)
+        self.assertEqual(baseline.not_declared_layers(notes), ['network', 'draw', 'audio', 'state'])
+
+    def test_every_differing_layer_and_file_is_named(self):
+        """No difference hides another: every shot and draw log by name, audio values beside a differing item."""
+        a = self._run_dir(self.tmp.name, 'a')
+        b = self._run_dir(self.tmp.name, 'b', pixel=(10, 20), world_x=1e-6)
+        la, lb = baseline._load_run_exact(a), baseline._load_run_exact(b)
+        sa, sb = la['scenarios']['scn'], lb['scenarios']['scn']
+        for s in (sa, sb):
+            for layer in ('shots', 'drawlogs'):
+                s[layer].update({k: s[layer]['one'] for k in ('two', 'three')})
+        same, diffs, _ = baseline.exact_compare_scenario(sa, sb, mask=[])
+        self.assertFalse(same)
+        self.assertTrue(diffs[0].endswith(' (+2 more shots: three, two)'), diffs)
+        self.assertTrue(diffs[1].endswith(' (+2 more draw logs: three, two)'), diffs)
+        with mock.patch.object(baseline, 'audio_exact_diff', return_value='item 3: x vs y'), \
+                mock.patch.object(baseline, 'audio_values_diff', return_value='frame 9 volume 1 vs 2'):
+            same, diffs, _ = baseline.exact_compare_scenario(sa, sa, mask=[])
+        self.assertFalse(same)
+        self.assertEqual(diffs, ['audio: item 3: x vs y; audio values: frame 9 volume 1 vs 2'])   # one entry
 
     def test_diff_matrix_value_no_slack_no_multiset(self):
         a = self._run_dir(self.tmp.name, 'a')

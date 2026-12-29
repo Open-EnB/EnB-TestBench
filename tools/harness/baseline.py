@@ -1622,9 +1622,18 @@ def _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=()):
     return differ, box
 
 
-def shot_exact_diff(path_a, path_b, ignore=()):
+def _masked_diff_py(wa, ha, na, ra, nb, rb, rect):
+    """Pure-Python count of the differing pixels inside RECT (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = max(0, rect[0]), max(0, rect[1]), min(wa, rect[2]), min(ha, rect[3])
+    return sum(ra[y][x * na:x * na + 3] != rb[y][x * nb:x * nb + 3] for y in range(y0, y1)
+               if na != nb or ra[y] != rb[y] for x in range(x0, x1))
+
+
+def shot_exact_diff(path_a, path_b, ignore=(), masked=None):
     """Two back-buffer shots -> {'differ': differing unmasked pixels, 'box': (x0, y0, x1, y1) or None};
-    {'size': ...} when sizes differ. Pixels inside any rectangle (x0, y0, x1, y1) of ignore are masked out."""
+    {'size': ...} when sizes differ. Pixels inside any rectangle (x0, y0, x1, y1) of ignore are masked out: never in
+    'differ', but each rectangle that hides a difference is appended to MASKED (a list, when given) as
+    (rectangle, differing pixels in it), so the caller can say it."""
     import e2e
     wa, ha, na, ra = e2e.read_shot(path_a)
     wb, hb, nb, rb = e2e.read_shot(path_b)
@@ -1634,6 +1643,10 @@ def shot_exact_diff(path_a, path_b, ignore=()):
         a = _np.frombuffer(b''.join(ra), dtype=_np.uint8).reshape(ha, wa, na)[:, :, :3]
         b = _np.frombuffer(b''.join(rb), dtype=_np.uint8).reshape(hb, wb, nb)[:, :, :3]
         diff = _np.any(a != b, axis=2)
+        if masked is not None:
+            hidden = [(r, int(_np.count_nonzero(diff[max(0, r[1]):min(ha, r[3]), max(0, r[0]):min(wa, r[2])])))
+                      for r in ignore]
+            masked.extend(x for x in hidden if x[1])
         for x0, y0, x1, y1 in ignore:
             diff[max(0, y0):min(ha, y1), max(0, x0):min(wa, x1)] = False
         differ = int(_np.count_nonzero(diff))
@@ -1643,6 +1656,8 @@ def shot_exact_diff(path_a, path_b, ignore=()):
         else:
             box = None
         return {'differ': differ, 'box': box}
+    if masked is not None:
+        masked.extend(x for x in ((r, _masked_diff_py(wa, ha, na, ra, nb, rb, r)) for r in ignore) if x[1])
     differ, box = _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore)
     return {'differ': differ, 'box': box}
 
@@ -4310,6 +4325,15 @@ def compare_state_logs(path_a, path_b, e2e_a=None, e2e_b=None):
     return 'SAME', note
 
 
+MASKED_PIXELS = 'masked pixels differ'
+
+
+def others_text(found, what):
+    """The differences after the first ('WHAT KEY: text' each), by name: ' (+2 more shots: a, b)', '' for one."""
+    names = [x[len(what) + 1:].split(': ', 1)[0] for x in found[1:]]
+    return f' (+{len(names)} more {what}{"s" if len(names) > 1 else ""}: {", ".join(names)})' if names else ''
+
+
 def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None,
                            sides=("the first run's", "the second run's")):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
@@ -4326,6 +4350,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5). With no
     contract.json on either side, two state.jsonl are compared the same way; without both the summary says
     'state: NOT COMPARED (...)': the layer is never left out silently.
+    Every shot and draw log that differs is named, the first in full. Differing pixels under shot_mask.txt's rectangles
+    are not judged, but the summary says them (MASKED_PIXELS), of a SAME scenario too.
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     for side, run in (('first', a), ('second', b)):
@@ -4391,7 +4417,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             pdiff = packet_exact_diff(pa, pb)
             if pdiff:
                 diffs.append(pdiff)
-    shot_diffs = []
+    shot_diffs, hidden = [], []
     if dec_pix:
         if has_contract and not a['shots'] and not b['shots']:
             if not (a.get('run_has_shots', False) and b.get('run_has_shots', False)):
@@ -4406,7 +4432,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
                 else:
                     regions, _ = e2e.mask_for(key.split('#')[0], mask)
-                    r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions)
+                    r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions,
+                                        masked=(under := []))
+                    hidden.extend(f'shot {key} {n} px in {x0},{y0}-{x1},{y1}' for (x0, y0, x1, y1), n in under)
                     if r['differ']:
                         if 'size' in r:
                             shot_diffs.append(f'shot {key}: size {r["size"]}')
@@ -4420,7 +4448,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             elif key not in b['shots']:
                 shot_diffs.append(f'shot {key}: missing in second run')
     if shot_diffs:
-        diffs.append(shot_diffs[0] + (f' (+{len(shot_diffs) - 1} more shots)' if len(shot_diffs) > 1 else ''))
+        diffs.append(shot_diffs[0] + others_text(shot_diffs, 'shot'))
+    if hidden:
+        notes.append(f'{MASKED_PIXELS} (shot_mask.txt; not judged): ' + ' / '.join(hidden))
     dl_diffs, skin_notes, dreport = [], [], drawmask.new_report()
     if dec_draw:
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
@@ -4442,7 +4472,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     if skin:
                         skin_notes.append(f'{key}: {skin[0]}')
             if dl_diffs:
-                diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
+                diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
             if draw_masked is not None:
                 drawmask.add(draw_masked, dreport)
             if drawmask.report_text(dreport):
@@ -4470,7 +4500,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 values_note = ('audio values: NOTHING COMPARED ('
                                + ("both runs' summaries are" if len(old) == 2 else f'{old[0]} summaries are')
                                + ' schema 1)')
-            elif vdiff and not adiff:
+            elif vdiff and adiff:               # one entry of DIFFS as before: verify picks its stored run by their count
+                diffs[-1] += f'; audio values: {vdiff}'
+            elif vdiff:
                 diffs.append(f'audio values: {vdiff}')
             elif not vdiff:
                 values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
@@ -4500,7 +4532,11 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     fdiffs, fnotes = file_layers(a, b)
     diffs.extend(fdiffs)
     notes.extend(fnotes)
-    if diffs:
+    if diffs:                                   # what was not compared is said on a DIFF too
+        notes = [f'{layer}: NOT DECLARED' for layer, dec in (('network', dec_net), ('pixels', dec_pix),
+                                                             ('draw', dec_draw), ('audio', dec_audio)) if not dec] + notes
+        if values_note and values_note.startswith(VALUES_NOTHING):
+            notes.append(values_note)
         return False, diffs, ', '.join(notes)
     net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
     pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
@@ -4592,6 +4628,17 @@ def file_layers(a, b):
     return loadevents.files_text(res)
 
 
+def masked_against(shown, outcomes):
+    """verify --exact: the masked-pixel notes of the stored runs whose compare is not the one SHOWN (a summary), each
+    with its run; one SHOWN already says is not repeated."""
+    out = ''
+    for o in outcomes:
+        for part in o[3].split(', '):
+            if part.startswith(MASKED_PIXELS) and part not in shown + out:
+                out += f', against {o[0].get("run", "another stored run")}: {part}'
+    return out
+
+
 def same_line(most, outcomes):
     """verify --exact --run's SAME line: MOST's summary, with the skin rule's note of any other stored run's compare
     when MOST's has none (the rule used against another stored run is said all the same), and every NOT COMPARED
@@ -4599,7 +4646,7 @@ def same_line(most, outcomes):
     the run). When MOST compared the audio values, another stored run's 'audio values: NOTHING COMPARED' (an older
     schema-1 run kept beside re-captured ones) is said as a note that does not qualify the SAME.
     outcomes: (entry, same, diffs, summary, declared)."""
-    line = most[3]
+    line = most[3] + masked_against(most[3], outcomes)
     skin = next((part for o in outcomes for part in o[3].split(', ') if part.startswith(SKIN_NOTE)), None)
     if skin and SKIN_NOTE not in line:
         line += ', ' + skin                     # the skin rule's own clause, never what follows it
@@ -4867,7 +4914,7 @@ def verify_exact_run(args):
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     split = getattr(args, 'split_at', None)
-    sp, split_pre, noncomp, listed = (SplitRuns() if split else None), 0, 0, set()
+    sp, split_pre, noncomp, listed, pixels_masked = (SplitRuns() if split else None), 0, 0, set(), []
     stores = [store]
     try:
         stores.append(os.path.abspath(machine.get('baselines')))
@@ -4994,6 +5041,7 @@ def verify_exact_run(args):
             most = max(valued, key=lambda o: sum(n for n, _ in o[4].values()))
             line = same_line(most, outcomes)
             print(f'{name}: {same_word(most[4], line)} {line}{tag}')
+            pixels_masked += [name] if MASKED_PIXELS in line else []
             has_nd = bool(not_declared_layers(line))
             with_declared += bool(most[4])
             values_nothing += VALUES_NOTHING in line and not most[4]
@@ -5003,7 +5051,9 @@ def verify_exact_run(args):
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
-            masked = f' ({best[3]})' if best[3] else ''
+            notes = (best[3] + masked_against(best[3], outcomes)).removeprefix(', ')
+            masked = f' ({notes})' if notes else ''
+            pixels_masked += [name] if MASKED_PIXELS in notes else []
             if any('NOT COMPARABLE' in d for d in best[2]):
                 noncomp += 1
                 print(f'{name}: NOT COMPARABLE {prefix}{"; ".join(best[2])}{masked}{tag}')
@@ -5013,6 +5063,9 @@ def verify_exact_run(args):
                 failed.append(name)
             bad += 1
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
+    if pixels_masked:
+        print(f'baseline verify --exact --run: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
+              f'{", ".join(pixels_masked)}')
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
     print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing - with_not_declared} of {len(names)} '
@@ -5031,6 +5084,7 @@ def verify_exact_run(args):
     import resline
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
                            ([f'missed={missed}'] if missed else [])
+                           + ([f'masked-pixels={len(pixels_masked)}'] if pixels_masked else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
                            + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
@@ -5070,7 +5124,7 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad, noncomp, masked, draw_masked = 0, 0, {}, {}
+    bad, noncomp, masked, draw_masked, pixels_masked = 0, 0, {}, {}, []
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
     dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
@@ -5095,6 +5149,7 @@ def compare_runs_cmd(args):
                                                       mask=mask, audio_cut=cut, masked=masked, deviated=declared,
                                                       draw_masked=draw_masked)
         deviations.add(total_declared, declared)
+        pixels_masked += [name] if MASKED_PIXELS in summary else []
         if same:
             print(f'{name}: {same_word(declared, summary)} {summary}')
             has_nd = bool(not_declared_layers(summary))
@@ -5111,6 +5166,9 @@ def compare_runs_cmd(args):
             bad += 1
     if masked:
         print(f'baseline compare-runs: client garbage, all scenarios: {pktmask.report_text(masked)}')
+    if pixels_masked:
+        print(f'baseline compare-runs: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
+              f'{", ".join(pixels_masked)}')
     if drawmask.report_text(draw_masked):
         print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
@@ -5396,7 +5454,7 @@ def check_recapture_cmd(args):
             bad += 1
             continue
         for name in names:
-            problems, words, compared = list(unit_problems), set(), 0
+            problems, words, said, compared = list(unit_problems), set(), set(), 0
             for rn, a in new:
                 sa = a['scenarios'].get(name)
                 if sa is None:
@@ -5429,6 +5487,7 @@ def check_recapture_cmd(args):
                                         ': a re-capture is the same image')
                     if same:
                         words.add(same_word({}, summary))
+                        said.update(x for x in summary.split(', ') if x.startswith(MASKED_PIXELS))
                     else:
                         problems.append(f'{rn} vs {ro}: ' + '; '.join(diffs))
             lines += 1
@@ -5438,7 +5497,8 @@ def check_recapture_cmd(args):
                                                               else ''))
             else:
                 exact += 1
-                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)')
+                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)'
+                      + ''.join(f', {x}' for x in sorted(said)))
     print(f'baseline check-recapture: {exact} of {lines} scenarios exact against the stored runs with every '
           'schema-1 audio field equal' + (f'; {bad} DIFF' if bad else '') + ('; NOTHING COMPARED' if not lines else ''))
     return 1 if bad or not lines else 0
