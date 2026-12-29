@@ -1304,7 +1304,12 @@ and retail or client-exact as between two runs, never between a build and itself
 ones its `contract.json` declares (contract C-DCL-1), and an undeclared layer is never compared, so a run is usable only
 when it declares every layer (`baseline.STORED_LAYERS`) but those named with `--undeclared`, a named one is really left
 out, and a declared state or audio log is there. (EnB-Next's client declares `audio` only with `ENB_DECLARE_AUDIO=1` in
-the environment; without it the run is refused, not stored with a layer less.) The capture sets `ENB_STATE_LOG=1-1000000`
+the environment; without it the run is refused, not stored with a layer less.) Unless `draw` is named with
+`--undeclared`, the capture sets `ENB_SEMDRAW=2`, and every shot and fixed frame must have its semantic draw log
+(`sem_NAME_FFFFF.json`, contract C-DRW-2): of that shot and frame, whole, with at least one draw, the all-state keys and
+the record beside them (`unlogged`, `ops`, `errors`). A run with a gap is refused, and so is one with a scenario that
+takes no shot (fixed frames count only for a session of one scenario). The logs are stored gzipped (`.json.gz`) and compared by `semdraw.py`'s exact
+rule; only its SAME passes (its INCOMPLETE and PARTIAL read NOT COMPARABLE here), and against device draw logs the layer reads `draw: NOT COMPARED`. The capture sets `ENB_STATE_LOG=1-1000000`
 itself: without it only the shots' frames get a line, and a run whose state log lacks a frame from 1 to the last
 scenario's `frame_end` is refused. So is one without the files its health is read from (`detclock.json` with the barrier
 counts, `detclock_frames.txt`, `detnet.log`, `d3d8shot.log`, `testserver.log`), or with one of them empty, and runs whose binding or layers are not those of the runs
@@ -1317,14 +1322,14 @@ clock.
 A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `<kind>-<8 hex of the
 exe's SHA-256>`, kind `retail`, `client-exact`, `next-transitional` or `next-portable`; `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
 d3d8shot_stamps.log (each proxy line with its frame), detclock.json, detclock.log, detclock_frames.txt, detnet.log,
-camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
+camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), sem_*.json.gz (one that declares `draw`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
 `manifest.json`:
 
 | Key | What |
 |---|---|
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
-| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
+| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is `enb-semdraw 1` when it declares `draw`, else null |
 | `renderer` | `--binding native` only, for information, compared by nothing: `driver` (`direct3d12`, `vulkan`), `card` and `version` as the client names them in its `ENB_DIAG_LOG` (`SDL_GPU: ...`; capture sets the key and does not store the log); `unknown` when it does not, or when its lines differ |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |

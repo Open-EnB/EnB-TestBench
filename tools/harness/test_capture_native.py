@@ -23,6 +23,27 @@ NO_DRAW = [p for p in ALL if p != 'draw']
 E2E_LOG = '10:00:00   result: {"name": "_det_idle", "frame_start": 1, "frame_end": 3}\n'
 
 
+def sem_log(state=True, draws=True, shot='frame', frame=2, record=True, **viewport):
+    """A native client's semantic draw log as text (test_semdraw's), its first draw's viewport changed by VIEWPORT."""
+    import test_semdraw
+    case = test_semdraw.Native()
+    case.setUp()
+    try:
+        log = case.native(state=state)
+    finally:
+        case.doCleanups()
+    log.update(shot=shot, frame=frame)
+    if record and state:
+        log.update(unlogged=dict(sky=0, sky_bloom=0, movie=0), errors=[], ops=[])
+    if not draws:
+        log['layers'] = {k: [] for k in log['layers']}
+        log['counts'] = dict.fromkeys(log['counts'], 0)
+        log['textures'] = []
+    for d in (log['layers']['3d'] + log['layers']['2d'])[:1] if viewport else []:
+        d['viewport'].update(viewport)
+    return json.dumps(log)
+
+
 def state_lines(frames):
     return ''.join(json.dumps(obj(f, f * 16)) + '\n' for f in frames)
 
@@ -72,6 +93,37 @@ class NativeLayers(unittest.TestCase):
         self.assertIn("'shim'", baseline.native_layers(self.dir)[1])
         self.write('contract.json', '{')
         self.assertIsNone(baseline.native_layers(self.dir)[0])
+
+    def test_every_shot_needs_a_whole_draw_log(self):
+        # a client that declares draws: a gap in its draw logs is refused, never stored
+        self.logs()
+        self.contract(ALL)
+        why = lambda: baseline.native_layers(self.dir)[1]                    # noqa: E731
+        self.write('result-_det_idle.json', '{"name": "_det_idle"}')
+        self.assertIn('no shot in _det_idle', why())
+        self.write('shot_frame_00002.png', 'x')
+        self.assertIn('no draw log of shot_frame_00002.png', why())
+        self.write('sem_frame_00002.json', sem_log())
+        self.assertIsNone(why())
+        for text, said in ((sem_log(state=False), 'all-state'), ('{', 'not readable'),
+                           (sem_log(draws=False), 'no draw)'), (sem_log(record=False), 'the record'),
+                           (sem_log(frame=3), 'is of shot frame, frame 3'), (sem_log(shot='one'), 'is of shot one')):
+            self.write('sem_frame_00002.json', text)
+            self.assertIn(said, why())
+        self.write('sem_frame_00002.json', sem_log())
+        self.write('shot_frame_00003.png', 'x')                              # one of two
+        self.assertIn('no draw log of shot_frame_00003.png', why())
+        self.write('sem_frame_00003.json', sem_log(frame=3))
+        self.assertIsNone(why())
+        self.write('sem_frame_00003.json.gz', 'x')                           # which one is it?
+        self.assertIsNone(why())                                             # the client writes none: not its gap
+        self.write('result-other.json', '{"name": "other"}')                 # fixed frames excuse no scenario of a set
+        self.assertIn('no shot in _det_idle, other', why())
+        os.remove(os.path.join(self.dir, 'result-other.json'))
+        self.write('shot_nobodys_00003.png', 'x')
+        self.assertIn('no draw log of shot_nobodys_00003.png', why())
+        self.contract(NO_DRAW)                                               # not declared: not looked at
+        self.assertIsNone(baseline.native_layers(self.dir, ['draw'])[1])
 
     def test_a_declared_log_must_be_there(self):
         self.contract(ALL)
@@ -195,6 +247,7 @@ class Capture(unittest.TestCase):
     """capture() with the client's runs replaced by session folders: what is started, asked for and stored
     (the comparison is stubbed: such folders hold nothing to compare, which it refuses)."""
     CLIENT = 'next-transitional-22222222'
+    profiles, semlogs = NO_DRAW, None   # what each run's client declares, and the text of its one draw log
     diag = None         # what each run's client writes to its ENB_DIAG_LOG
 
     def setUp(self):
@@ -211,7 +264,11 @@ class Capture(unittest.TestCase):
             self.jobs.append(job)
             self.envs.append(env)
             session = os.path.join(job['out'], 's')
-            native_session(session)
+            native_session(session, self.profiles)
+            if self.semlogs:
+                for name, text in (('shot_frame_00002.png', 'x'), ('sem_frame_00002.json', self.semlogs)):
+                    with open(os.path.join(session, name), 'w', encoding='utf-8') as f:
+                        f.write(text)
             if self.diag is not None:
                 with open(env['ENB_DIAG_LOG'], 'w', encoding='utf-8') as f:
                     f.write(self.diag)
@@ -264,6 +321,22 @@ class Capture(unittest.TestCase):
             self.assertIsNone(man['det']['drawlog_format'])
             self.assertNotIn('switches', man['det'])
             self.assertNotIn('event_log', man)
+
+    def test_draw_logs_are_asked_for_and_stored(self):
+        self.profiles, self.semlogs = ALL, sem_log()
+        rc, text = self.capture('--binding', 'native')
+        self.assertEqual(rc, 0, text)
+        self.assertEqual([e['ENB_SEMDRAW'] for e in self.envs], ['2', '2'])
+        for man in self.manifests():
+            self.assertEqual(man['det']['drawlog_format'], 'enb-semdraw 1')
+            self.assertIn('sem_frame_00002.json.gz', man['files'])
+
+    def test_a_run_without_its_draw_logs_is_not_stored(self):
+        self.profiles = ALL
+        rc, text = self.capture('--binding', 'native')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('draw declared, but no shot in _det_idle', text)
+        self.assertEqual(self.manifests(), [])
 
     def test_the_renderer_is_noted(self):
         line = '       812 SDL_GPU: direct3d12, NVIDIA GeForce RTX 3060 Ti, 32.0.15.9000, depth D24S8, 40 pipelines learned earlier\n'
