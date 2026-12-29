@@ -20,8 +20,9 @@ def line(ms, verb, name, op, payload, conn='Sector connection #1'):
     return f't={ms} #9 {conn}: {verb} {name} 0x{op:04x}, {len(payload)} bytes on channel 1 | {payload.hex()}\n'
 
 
-def update(ms, stamp, ship=SHIP, **kw):
-    return line(ms, 'sent', 'ADVANCED_POSITIONAL_UPDATE', 0x3e, b'\x29\0' + le(ship) + le(stamp) + bytes(36), **kw)
+def update(ms, stamp, ship=SHIP, movement=0, **kw):
+    return line(ms, 'sent', 'ADVANCED_POSITIONAL_UPDATE', 0x3e,
+                b'\x29\0' + le(ship) + le(stamp) + bytes(28) + le(movement) + bytes(4), **kw)
 
 
 def formation(ms, ship=SHIP):
@@ -64,14 +65,41 @@ class Steps(unittest.TestCase):
         self.assertEqual(len(steps(log + [move(1210, 5337)], updates=1)), 1)
 
     def test_far_from_now_fails(self):
-        self.assertEqual(steps([update(1000, 5000), move(1300, 6300)]), [])
-        self.assertEqual(len(steps([update(1000, 5000), move(1300, 6400)])), 1)
+        for step, bad in ((5600, 0), (5700, 1), (5000, 0), (4900, 1)):
+            self.assertEqual(len(steps([update(1000, 5000), move(1300, step)])), bad, step)
+        self.assertEqual(steps([update(1000, 5000), move(1300, 5700)], near=400), [])
+        self.assertEqual(len(steps([update(1000, 5000), move(1310, 5000)])), 1)     # always the update's own time
         self.assertEqual(len(steps([update(1000, 5000), move(1300, 5000 + 0x7fffffa8)])), 1)
 
     def test_the_time_wraps(self):
         self.assertEqual(steps([update(1000, 0xffffffce), move(1300, 0xffffffce + 300)]), [])
         self.assertEqual(steps([update(1000, 20), move(1010, 20 - 100)]), [])
         self.assertEqual(len(steps([update(1000, 0xffffffce), move(1300, 300)])), 1)
+
+    def test_updates_older_than_an_input_are_dropped_by_the_client(self):
+        log = [update(1000, 5037, movement=4), move(1010, 5037)]
+        late = [update(1000 + 50 * i, 5037 + 53 * i, movement=4) for i in range(1, 6)]
+        self.assertEqual(steps(log + late + [move(1260, 5337)]), [])
+        self.assertEqual(len(steps(log + late + [move(1260, 5338)])), 1)
+        # the update that knows the input is taken; then the old ones go
+        heard = [update(1300 + 50 * i, 5355 + 53 * i, movement=5) for i in range(3)]
+        self.assertEqual(steps(log + late + heard + [move(1410, 5461)]), [])
+        self.assertEqual(len(steps(log + late + heard + [move(1410, 5437)])), 1)
+
+    def test_an_update_that_was_not_sent_is_none(self):
+        gone = update(1000, 5037).replace(' on channel 1 |', ' on channel 1 NOT SENT |')
+        self.assertEqual(steps([gone, move(1300, 5337)]), ['0 inputs judged, 1 needed'])
+
+    def test_the_other_log_form_is_not_judged(self):
+        with self.assertRaises(fc.Unreadable):
+            steps(['t=1300 #9 Sector connection #1 <- MOVE (0x0014) 9 bytes | 07000040\n'])
+
+    def test_a_short_position_message_is_not_judged(self):
+        with self.assertRaises(fc.Unreadable):
+            steps([line(1000, 'sent', 'ADVANCED_POSITIONAL_UPDATE', 0x3e, bytes(41))])
+
+    def test_a_long_warp_list(self):
+        self.assertEqual(steps([update(1000, 5037), warp(1300, 5337, navs=257)]), [])
 
     def test_another_ship_or_connection_is_no_course(self):
         faults, summary = fc.check_steps([update(1000, 5037, ship=0x187c5), move(1300, 1)], True, least=1)
@@ -96,7 +124,9 @@ class Steps(unittest.TestCase):
     def test_too_few_or_a_kind_missing_fails(self):
         log = [update(1000, 5037), move(1300, 5337)]
         self.assertEqual(steps(log, least=2), ['1 inputs judged, 2 needed'])
-        self.assertEqual(steps(log, kinds=('move', 'warp')), ['no warp was sent'])
+        self.assertEqual(steps(log, kinds=('move', 'warp')), ['no warp was judged'])
+        free = [warp(900, 5)] + log
+        self.assertEqual(steps(free, kinds=('move', 'warp')), ['no warp was judged'])
         self.assertTrue(fc.check_steps([], True)[0])
         self.assertTrue(fc.check_steps([], False)[0])
 
@@ -116,6 +146,7 @@ class Clock(unittest.TestCase):
 
     def test_answers_only(self):
         rows = (-1284, -1284, 'answer'), (-1284, 0, 'left-out'), (-1280, 4, 'answer')
+        self.assertEqual(len(self.check(((10, 10, 'answer'), (5, -5, 'left-out')), True)), 1)
         self.assertEqual(self.check(rows, True, 2), [])
         self.assertEqual(self.check(rows, False), ['late updates never moved the clock'])
         self.assertEqual(self.check(rows, True, 3), ['2 answers, 3 needed'])
@@ -132,9 +163,14 @@ class Clock(unittest.TestCase):
         self.assertEqual(len(self.check(((10, 10, 'answer'), (30, 5, 'answer')), True)), 1)
         self.assertEqual(len(self.check(((10, 10, 'answer'), (30, 20, 'left-out')), True)), 1)
 
-    def test_a_new_sector_starts_from_nothing(self):
-        self.assertEqual(self.check(((10, 10, 'answer'), (30, 30, 'answer')), True), [])
-        self.assertEqual(len(self.check(((10, 10, 'answer'), (30, 30, 'updates')), False)), 1)
+    def test_the_first_line_starts_from_nothing(self):
+        self.assertEqual(len(self.check(((500, 3, 'answer'),), True)), 1)
+
+    def test_a_handoff_starts_anew(self):
+        rows = (10, 10, 'answer'), (0, -10, 'handoff'), (0, 0, 'left-out'), (30, 30, 'answer')
+        self.assertEqual(self.check(rows, True, 2), [])
+        self.assertEqual(len(self.check(((10, 10, 'answer'), (30, 30, 'answer')), True)), 1)
+        self.assertEqual(len(self.check(((10, 10, 'answer'), (4, -6, 'handoff')), True)), 1)
 
     def test_not_judged(self):
         with self.assertRaises(fc.Unreadable):
@@ -158,12 +194,27 @@ class Main(unittest.TestCase):
             code, out = self.run_main('steps', run, '--token', '--min', '1')
             self.assertEqual(code, 1)
             self.assertIn('names step 5438, +401 ms', out)
-            self.assertTrue(out.splitlines()[-1].startswith('FAIL steps: inputs move=2, judged 2'))
-            self.assertEqual(self.run_main('clock', log, '--keeps')[0], 2)
+            self.assertTrue(out.splitlines()[-1].startswith('FAIL steps: judged of sent move=2/2'))
             self.assertEqual(self.run_main('steps', os.path.join(run, 'none.log'), '--token')[0], 2)
             with open(log, 'w', encoding='utf-8') as f:
-                f.writelines(clock((5, 5, 'answer')))
-            self.assertEqual(self.run_main('clock', log, '--keeps'), (0, 'PASS clock: answer 1, left-out 0, updates 0\n'))
+                f.writelines([update(1000, 5037), update(1100, 5150), move(1300, 5337), move(1310, 5337)])
+            for code, options in ((0, '--token --min 2 --kinds move'), (1, '--token'), (1, '--no-token --min 2'),
+                                  (1, '--token --min 3'), (1, '--token --min 2 --kinds move,warp'),
+                                  (1, '--token --min 2 --updates 1'), (1, '--token --min 2 --near 5')):
+                self.assertEqual(self.run_main('steps', log, *options.split())[0], code, options)
+
+    def test_the_clock_needs_both_runs(self):
+        with tempfile.TemporaryDirectory() as run:
+            paths = {}
+            for name, rows in (('keeps', [(5, 5, 'answer')]), ('shifts', [(5, 5, 'answer'), (-50, -55, 'updates')]),
+                               ('none', [])):
+                paths[name] = os.path.join(run, name)
+                with open(paths[name], 'w', encoding='utf-8') as f:
+                    f.writelines(clock(*rows))
+            for code, a, b in ((0, 'keeps', 'shifts'), (1, 'keeps', 'keeps'), (1, 'shifts', 'shifts'),
+                               (1, 'shifts', 'keeps'), (2, 'none', 'shifts'), (2, 'keeps', 'none')):
+                self.assertEqual(self.run_main('clock', paths[a], paths[b])[0], code, (a, b))
+            self.assertEqual(self.run_main('clock', paths['keeps'], paths['shifts'], '--min', '2')[0], 1)
 
 
 if __name__ == '__main__':
