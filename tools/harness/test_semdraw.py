@@ -817,10 +817,16 @@ class Record(Case):
         a = self.recorded()
         a['textures'].append(dict(a['textures'][0], id=len(a['textures']), hash='7' * 16))
         b = copy.deepcopy(a)
+        a['ops'].append(dict(a['ops'][1], at=a['counts']['draws'], source=len(a['textures']) - 1))
+        b['ops'].append(dict(a['ops'][-1], source=0))
         b['ops'][1]['source'] = len(b['textures']) - 1
         self.assertEqual({'tex(copied).hash'}, set(self.compare(a, b, True).diffs))
-        b['textures'][-1]['hash'] = b['textures'][0]['hash']
+        for x in (a, b):
+            x['textures'][-1]['hash'] = x['textures'][0]['hash']
         self.assertEqual('SAME', self.compare(a, b, True).verdict())
+        b['textures'][-1]['src'] = None                                             # O-DRW-5: a name in one log only
+        for exact in (True, False):
+            self.assertEqual({'tex(copied).src'}, set(self.compare(a, b, exact).diffs))
 
     def test_unlogged_drawing_is_never_the_same(self):
         for key in ('sky', 'sky_bloom', 'movie'):
@@ -838,11 +844,13 @@ class Record(Case):
         b['layers']['3d'][0]['target'] = b['ops'][0]['target'] = None
         semdraw.validate(b)
         for pair in ((a, b), (b, a), (b, b), (b, self.native(True))):
-            with self.assertRaisesRegex(semdraw.Bad, 'unknown target'):
-                self.compare(*pair, True)
+            for exact in (True, False):
+                with self.assertRaisesRegex(semdraw.Bad, 'frame .* unknown target'):
+                    self.compare(*pair, exact)
 
     def test_in_one_log_only(self):
         a, b = self.recorded(), self.native(True)
+        a['textures'][0]['drawn'] = True
         for pair in ((a, b), (b, a)):
             for exact in (True, False):
                 res = self.compare(*pair, exact)
@@ -866,7 +874,8 @@ class Record(Case):
     def test_malformed(self):
         def first(x):
             return x['ops'][0]
-        for change in (lambda x: x.pop('ops'), lambda x: x.pop('errors'), lambda x: x['unlogged'].pop('sky'),
+        for change in (lambda x: x['textures'].append(dict(x['textures'][0], id=len(x['textures']))),
+                       lambda x: x.pop('ops'), lambda x: x.pop('errors'), lambda x: x['unlogged'].pop('sky'),
                        lambda x: x['unlogged'].update(sky=-1), lambda x: x.update(errors=['']),
                        lambda x: first(x).update(op='present'), lambda x: first(x).update(target=None),
                        lambda x: first(x).update(z=1.0), lambda x: first(x).update(color=-1),

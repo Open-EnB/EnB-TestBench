@@ -82,8 +82,9 @@ movie}`, how often each was drawn past the log; `ops`, the clears `{at, op: "cle
 (`color` a whole number, `z` a float, null where not cleared) and copies `{at, op: "copy", source, from, target, to}`
 (`source` `"frame"` or a texture's `id`; `from`, `to` `{level, face, x, y, w, h}`) in order, `at` the `i` of the next
 draw; `errors`, texts, what the writer could not name. Only in a log with an error may a `target` be null. With these
-keys a texture whose last content was not uploaded as a whole has `"drawn": true`: its `hash` is the renderer's own
-output.
+keys a texture has `"drawn": true` when part of its level 0 was last written by the renderer (a clear, a copy, a draw or
+a movie frame) and not uploaded: its `hash` is then the renderer's own output. Every texture in the table is used by a
+draw or a copy.
 
 The values are what the game set, also where the device would ignore them (a stage after a disabled one).
 

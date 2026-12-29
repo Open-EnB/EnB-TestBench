@@ -413,6 +413,8 @@ def validate(log):
         _need(held <= {ALL_STATE}, f'the keys {", ".join(RECORD)} without {", ".join(ALL_STATE)}')
         _need(not shim_derived(log), 'a native client\'s keys beside the shim\'s raw or skin')
         _validate_record(log)
+        used = {i for k in LAYERS for dr in log['layers'][k] for i in dr['tex']} | {op.get('source') for op in log['ops']}
+        _need(all(t['id'] in used for t in log['textures']), 'a texture that no draw and no copy uses')
 
 
 def _validate_record(log):
@@ -530,6 +532,7 @@ class Result:
         self.relaxed = collections.Counter()    # what a rule let pass: relaxations() words it
         self.mask = drawmask.new_report()       # the texture matrices' unread columns (#38)
         self.draws = 0                          # draws paired
+        self.recorded = False                   # both logs hold the RECORD keys (compare_logs)
         self.shim = False                       # one of the two logs is derived by the shim (compare_logs)
         self.nulls = collections.Counter()      # names null on both sides -> how many
         self.states = collections.Counter()     # logs with the ALL_STATE keys on both sides / one / neither
@@ -538,7 +541,7 @@ class Result:
 
     def new(self):
         out = Result(self.exact, self.native)
-        out.shim = self.shim
+        out.shim, out.recorded = self.shim, self.recorded
         return out
 
     def diff(self, field, text, n=1):
@@ -595,7 +598,7 @@ def _optional(res, field, a, b, where, content=(None, None)):
     if a is None or b is None:
         one_sided = (a is None) != (b is None)
         if one_sided and ((res.exact and not (res.native and field in _NAMES))
-                          or (field in _NAMES and not res.shim and not res.native)):
+                          or (field in _NAMES + ('tex(copied).src',) and not res.shim and not res.native)):
             res.diff(field, f'{where}: {a} vs {b}')
         elif a is not None or b is not None or res.shim or content[0] is None or content[0] != content[1]:
             res.not_compared[field] += 1
@@ -614,7 +617,7 @@ def _compare_texture(res, a, b, where, stage):
         return
     if a.get('kind') != b.get('kind'):
         res.diff(f'{f}.kind', f'{where}: {a.get("kind", "2D")} vs {b.get("kind", "2D")}')
-    if a.get('drawn') != b.get('drawn'):
+    if res.recorded and a.get('drawn') != b.get('drawn'):
         res.diff(f'{f}.drawn', f'{where}: drawn into in one log only')
     if a.get('drawn') or b.get('drawn'):        # its hash is the renderer's own output: named, never excepted
         res.drawn['uses'] += 1
@@ -694,11 +697,13 @@ def _compare_record(res, a, b):
     res.records['in both' if all(has) else 'in one log only' if any(has) else 'in neither'] += 1
     for name, log in (('first', a), ('second', b)):
         if log.get('errors'):
-            raise Bad(f'the {name} log names {len(log["errors"])} errors of its writer: {log["errors"][0]}')
+            raise Bad(f'the {name} log ({log["shot"]}, frame {log["frame"]}) names {len(log["errors"])} errors of its '
+                      f'writer: {log["errors"][0]}')
         res.not_compared['unlogged drawing'] += sum(log.get('unlogged', {}).values())
     if not all(has):
         res.not_compared['the record of clears and copies'] += any(has)
         return
+    res.recorded = True
     for k in _UNLOGGED:
         if a['unlogged'][k] != b['unlogged'][k]:
             res.diff(f'unlogged.{k}', f'{a["unlogged"][k]} vs {b["unlogged"][k]}')
