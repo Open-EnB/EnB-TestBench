@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import numpy as np
 
@@ -78,6 +79,16 @@ class Folder(unittest.TestCase):
         self.cells = os.path.join(self.root, 'cells.txt')
         self.pictures = os.path.join(self.root, 'pictures')
         self.write_cells(cell_file())
+        self.limits = os.path.join(self.root, 'limits.txt')
+        self.accept()
+        change = unittest.mock.patch.object(gfxjudge, 'ACCEPTED', self.limits)
+        change.start()
+        self.addCleanup(change.stop)
+
+    def accept(self):
+        """The limits of the cell file as it is become the accepted ones."""
+        with open(self.limits, 'w', encoding='utf-8') as f:
+            f.write(self.run_tool('limits', '--cells', self.cells, '--store', '--jobs', '1')[1])
 
     def write_cells(self, raw):
         with open(self.cells, 'wb') as f:
@@ -103,7 +114,7 @@ class Folder(unittest.TestCase):
                 'd3d8': {'runtime': {'system': True, 'hooked_by': ''}}, 'cells': entries}
         with open(os.path.join(self.pictures, 'index.json'), 'w', encoding='utf-8') as f:
             json.dump({**head, **index}, f)
-        return self.run_tool('judge', '--cells', self.cells, self.pictures)
+        return self.run_tool('judge', '--jobs', '1', '--cells', self.cells, self.pictures)
 
     def run_tool(self, *words):
         out = io.StringIO()
@@ -233,9 +244,25 @@ class Judge(Folder):
         self.write_cells(cell_file({'light_spot': COPY}))
         self.assertEqual(self.judge(left_out=[n for n in CELLS if n != 'light_spot'])[0], 1)
 
-    def test_proposed_limits_give_no_gate_verdict(self):
-        self.assertEqual(gfxjudge.STATUS, 'PROPOSED')
-        self.assertIn('NO GATE VERDICT', self.judge()[1])
+    def test_another_cell_file_gets_no_gate_verdict(self):
+        self.assertIn('gfxjudge: PASS 8 of 8', self.judge()[1])
+        self.write_cells(cell_file(more=[f'expect copy 0 0 1 1 {bytes(scene()[:3]).hex()} the corner']))
+        code, out = self.judge()
+        self.assertEqual(code, 1)
+        self.assertIn('NO GATE VERDICT, no limits are accepted for this cell file; 8 of 8', out)
+
+    def test_limits_that_moved_are_not_judged(self):
+        for name, value in (('ROUNDING', 2.2), ('LIGHTING', 0.4), ('FILTER', 1.0)):
+            with self.subTest(name), unittest.mock.patch.object(gfxjudge, name, value):
+                code, out = self.judge()
+                self.assertEqual(code, 2)
+                self.assertIn('the limits are not the accepted ones', out)
+
+    def test_an_accepted_cell_can_not_go_missing(self):
+        with unittest.mock.patch.dict(gfxjudge.SKIPPED, {'lit': 'planted'}):
+            code, out = self.judge()
+        self.assertEqual(code, 2)
+        self.assertIn('not the accepted ones in 1 cells: lit', out)
 
     def test_one_pixel_one_step_over_fails(self):
         for name, step, good in (('copy', 1, False), ('lit', 1, True), ('lit', 2, False), ('blended', 4, True),
@@ -278,7 +305,7 @@ class Judge(Folder):
     def test_a_changed_picture_file(self):
         self.judge()
         self.put(self.pictures, 'lit.sdl.bmp', moved(1, 1))
-        code, out = self.run_tool('judge', '--cells', self.cells, self.pictures)
+        code, out = self.run_tool('judge', '--jobs', '1', '--cells', self.cells, self.pictures)
         self.assertEqual(code, 2)
         self.assertIn('SHA-256', out)
 

@@ -1,9 +1,10 @@
 """Gate G6's judge of the renderer's test scene (test-plan G6, RD-07): every cell's Direct3D 8 picture against its
 SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone and, where gfxpixel.py can calculate
-the cell, a smaller one per pixel. DRAFT: the limits are proposed,
-the owner has not accepted them (gfxjudge.md), so no run of this file is a gate verdict.
+the cell, a smaller one per pixel. The owner accepted the limits on 2026-12-29 for one cell file; gfxlimits.txt holds them.
+Another cell file gets no gate verdict, and limits that no longer come out as accepted are refused.
 
     python tools/harness/gfxjudge.py limits --cells CELLS                 the limit of every cell and what it is made of
+    python tools/harness/gfxjudge.py limits --cells CELLS --store         the same in gfxlimits.txt's form
     python tools/harness/gfxjudge.py judge --cells CELLS PICTURES         the verdict per cell and for the scene
     python tools/harness/gfxjudge.py planted --cells CELLS PICTURES RENDER...
                                                                          every planted mistake has to be refused
@@ -17,7 +18,7 @@ no share of allowed misses, no pixel left out.
 
 The cells in SKIPPED are not judged. Each is printed with its reason; none counts as passed.
 
-Exit code: 0 every judged cell passes (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
+Exit code: 0 every judged cell passes under the accepted limits (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
 """
 import argparse
 import collections
@@ -33,7 +34,10 @@ import numpy as np
 
 import gfxpixel
 
-STATUS = 'PROPOSED'             # 'ACCEPTED' only with the owner's acceptance of gfxjudge.md's rules
+# The accepted limits: "name R,G,B SUM", SUM over the calculated limits of every pixel and colour ("-": not calculated).
+# A change to this file is a change of the oracle: the owner's approval and an integrity review.
+ACCEPTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gfxlimits.txt')
+ACCEPTED_FORMAT = 'enb-gfxlimits 1'
 CELLS_FORMAT = 'enb-gfxcells 1'
 PICTURES_FORMAT = 'enb-gfxjudge 1'
 RENDER_FORMAT = 'enb-gfxscene 1'
@@ -294,6 +298,48 @@ def pixels(picture):
     return np.frombuffer(picture, np.uint8).reshape(SIZE, SIZE, 3).astype(int)
 
 
+def calculated(cell):
+    """(limits per pixel, what they were calculated from, None) or (None, None, why not). No picture is read."""
+    try:
+        found = gfxpixel.calculate(cell, sys.modules[__name__], _operation)
+    except gfxpixel.NotCovered as reason:
+        return None, None, str(reason)
+    own = np.array(limit_of(cell)[0])
+    return np.minimum(own, np.floor(gfxpixel.errors(found, sys.modules[__name__]) + ROUNDING)).astype(int), found, None
+
+
+def _stored(work):
+    name, cell = work
+    smaller = calculated(cell)[0]
+    return name, f'{",".join(map(str, limit_of(cell)[0]))} {"-" if smaller is None else int(smaller.sum())}'
+
+
+def stored_form(cells, jobs):
+    """{name: a line of gfxlimits.txt without the name}"""
+    if jobs < 2:
+        return dict(map(_stored, cells.items()))
+    with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
+        return dict(pool.map(_stored, cells.items(), chunksize=8))
+
+
+def accepted(cells, sha256, jobs):
+    """None if these judged cells have the accepted limits, else why there is no gate verdict. Limits that differ from
+    the accepted ones for the same cell file can't be judged."""
+    with open(ACCEPTED, encoding='utf-8') as f:
+        lines = f.read().splitlines()
+    head = lines[0].split()
+    if ' '.join(head[:2]) != ACCEPTED_FORMAT:
+        raise Unjudgeable(f'{ACCEPTED}: not "{ACCEPTED_FORMAT}"')
+    if head[2] != sha256:
+        return 'no limits are accepted for this cell file'
+    known = dict(line.split(' ', 1) for line in lines[1:] if line)
+    now = stored_form(cells, jobs)
+    other = sorted(n for n in known.keys() | now.keys() if known.get(n) != now.get(n))
+    if other:
+        raise Unjudgeable(f'the limits are not the accepted ones in {len(other)} cells: {", ".join(other[:10])}')
+    return None
+
+
 def limits_of(cell, d3d8):
     """(limit per pixel and colour, None or why the cell's own limit holds everywhere, pixels that keep it)
 
@@ -301,11 +347,9 @@ def limits_of(cell, d3d8):
     outside the calculated range, the calculation doesn't describe the drawing and the pixel keeps the cell's limit.
     """
     own = np.broadcast_to(np.array(limit_of(cell)[0]), (SIZE, SIZE, 3))
-    try:
-        found = gfxpixel.calculate(cell, sys.modules[__name__], _operation)
-    except gfxpixel.NotCovered as reason:
-        return own, str(reason), SIZE * SIZE
-    smaller = np.minimum(own, np.floor(gfxpixel.errors(found, sys.modules[__name__]) + ROUNDING)).astype(int)
+    smaller, found, reason = calculated(cell)
+    if reason:
+        return own, reason, SIZE * SIZE
     unlike = gfxpixel.outside(found, pixels(d3d8))
     return np.where(unlike[..., None], own, smaller), None, int(unlike.sum())
 
@@ -371,7 +415,12 @@ def judged(cells):
 
 def command_limits(args):
     cells, _, sha256 = read_cells(args.cells)
-    print(f'# {STATUS} limits, cells {sha256}')
+    if args.store:
+        print(f'{ACCEPTED_FORMAT} {sha256}')
+        for name, text in stored_form(judged(cells)[0], args.jobs).items():
+            print(name, text)
+        return 0
+    print(f'# limits, cells {sha256}')
     count = collections.Counter()
     for name, cell in cells.items():
         if name in SKIPPED:
@@ -388,6 +437,7 @@ def command_judge(args):
     cells, expected, sha256 = read_cells(args.cells)
     pictures = read_pictures(args.pictures, cells, sha256)
     cells, skipped = judged(cells)
+    without = accepted(cells, sha256, args.jobs)
     limits = all_limits(cells, pictures, args.jobs)
     count = collections.Counter()
     for name in skipped:
@@ -408,11 +458,10 @@ def command_judge(args):
         print('pixels outside the calculated range, which keep the cell\'s limit: '
               + ', '.join(f'{n} {c}' for n, c in unlike.items()))
     good = 0 < count['PASS'] == len(cells)
-    word = ('PASS' if good else 'FAIL') if STATUS == 'ACCEPTED' else \
-        f'NO GATE VERDICT, the limits are {STATUS.lower()}; under them'
+    word = f'NO GATE VERDICT, {without};' if without else 'PASS' if good else 'FAIL'
     print(f'gfxjudge: {word} {count["PASS"]} of {len(cells)} judged cells pass, {count["FAIL"]} fail; '
           f'{len(skipped)} skipped')
-    return 0 if good else 1
+    return 0 if good and not without else 1
 
 
 def planted_in(work):
@@ -486,8 +535,9 @@ def main(argv=None):
             sub.add_argument('--all', action='store_true', help='print the cells that pass, too')
         if name == 'planted':
             sub.add_argument('renders', nargs='+')
-        if name != 'limits':
-            sub.add_argument('--jobs', type=int, default=4)
+        if name == 'limits':
+            sub.add_argument('--store', action='store_true', help="gfxlimits.txt's form")
+        sub.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args(argv)
     try:
         return args.function(args)

@@ -1,10 +1,17 @@
-# Gate G6's judge (draft)
+# Gate G6's judge
 
 `gfxjudge.py` judges the renderer's test scene (test plan G6, RD-07): for each of its cells, the picture that Direct3D 8
 draws against the one that SDL_GPU draws, on the same card.
 
-**Everything here is proposed.** The owner has not accepted the rules, so the tool prints `NO GATE VERDICT` whatever it
-finds. On acceptance `STATUS` in `gfxjudge.py` changes, in the same change as the test plan, and the limits are stored.
+**The picture verdict passes: 775 of 775 judged cells. Gate G6 as a whole is not met.** Its text fails the gate for a
+planted mistake that is not caught, and 5 are not; the coverage and conditions (4) and (5) of contract O-PIX-4 are open
+too.
+
+The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
+after the results were seen, on one card, and that 5 planted mistakes get through. `gfxlimits.txt` holds them, for one
+cell file: per cell the limit and the sum of its calculated limits per pixel. Every run calculates them again. Limits
+that come out different are not judged (exit code 2), and another cell file gets `NO GATE VERDICT`. A change to
+`gfxlimits.txt` needs the owner's approval and an integrity review.
 
 ## What it compares
 
@@ -81,7 +88,7 @@ Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
 
 - 775 cells are judged and all pass. Of these, 768 are equal and 7 differ by one step in one pixel.
   The owner looked at these 7 (`log003`, `log046`, `log073`, `log386`, `log411`, `log566`, `log577`) and passed them
-  (2026-12-29). That accepts these pictures, not the limits.
+  (2026-12-29).
 - The three skipped cells did not pass before the owner's decision, and no limit was widened for them (rows B3, B2 and A5
   of EnB-Next's `phase-6-acceptance.md`):
   - `cube_map` failed: 59 pixels, up to 85 steps. Checked with a calculation of our own: all 59 lie within half a texel of
@@ -97,7 +104,7 @@ Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
   one. With one limit per cell 46 were not refused. One kind, `fogdist`, showed only in `fog_step`, so no judged cell
   shows it now.
 
-**What is missing:**
+**What is missing, or was accepted as it is:**
 
 1. **The 5.** They change the picture by 1 to 5 steps: `misc.spec` in `log341` and `scaled_normals`, `s1samp.mag` in
    `log341`, `s1samp.min` in `log582` and `log660`. The errors the rules allow are as large there. So `planted` still
@@ -108,8 +115,8 @@ Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
 4. **The results were known** when this was written, also when the limits per pixel were. No number was fitted to them,
    and where two sets existed the smaller number was taken. Direct3D 8's pictures did help to find faults in the
    calculation (which triangle's slope counts, who owns a pixel on an edge, how a compressed block is rounded). G6 asks
-   for limits set before any result is seen. The owner has to accept that too.
+   for limits set before any result is seen. The owner accepted these limits knowing that.
 
-    python tools/harness/gfxjudge.py limits --cells cells.txt
+    python tools/harness/gfxjudge.py limits --cells cells.txt [--store]
     python tools/harness/gfxjudge.py judge --cells cells.txt PICTURES
     python tools/harness/gfxjudge.py planted --cells cells.txt PICTURES RENDER...
