@@ -242,6 +242,7 @@ class RouteSession(e2e.Session):
         self.mark = self.drawn_after = 0
         self.mark_time = 0.0
         self.logged_in, self.gen_before, self.results, self.held, self.shot_frames = False, [], [], set(), {}
+        self.short = []
         self.args, self.cp, self.binding, self.window_tag, self.messages = args, clientrun, 'native', TAG, True
         self.out = os.path.join(os.path.abspath(args.out), time.strftime(e2e.STAMP) + '-' + sc['name'])
         os.makedirs(self.out)           # never another run's folder
