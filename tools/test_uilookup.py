@@ -119,6 +119,10 @@ class LookupTest(unittest.TestCase):
         # no task, or a table that is not the task's: no shift, so no name is guessed
         for source, task_vt in (('none', 0), ('client', 0x1407755D8 + base + 8)):
             self.assertEqual(key(source, task_vt)[1], f'{0x14076D000 + base:08X}')
+        # off by the distance of two tables: without the 64 KB check another class's name would come out
+        self.assertEqual(key('client', 0x1407755D8 + base + 0x1000)[1], f'{0x14076D000 + base:08X}')
+        self.assertEqual(uilookup.load_shift(a, 'client', 0x1407755D8 + base + 0x1000), 0)
+        self.assertEqual(uilookup.load_shift(a, 'client', 0x1407755D8 + base), base)
         self.assertEqual(uilookup.request_line(a, 'z', [0x1F000002000]),
                          'gadgets z 140bde400 140770898 1407755d8 1f000002000 4')
 
