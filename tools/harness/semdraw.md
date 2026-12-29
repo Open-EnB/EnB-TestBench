@@ -18,7 +18,8 @@ python tools/harness/semdraw.py compare --discrete A B        # against retail
 - **Numbers.** Every float is its IEEE-754 binary32 bits as 8 lower-case hex digits (`1.0` is `"3f800000"`, `-0.0` is
   `"80000000"`). Everything else is a whole number. D3D enums and states are D3D8's numeric values.
 - **Exactly these keys.** A missing or extra key makes the log NOT COMPARABLE. Optional keys are named below.
-- **`null` means not captured.** It never counts as equal ("Verdicts"). A client that can name a mesh or an asset
+- **`null` means not captured.** It never counts as equal ("Verdicts"), except a name between two native
+  logs ("Comparison"). A client that can name a mesh or an asset
   writes it; one that cannot writes `null`, never a placeholder. `layout`, a texture's `w`, `h`, `form` and `hash` are
   required: with one of them null a comparison cannot pass.
 - **Order.** `i` is the draw's place in the frame, from 0, over both layers. `layers` holds the `3d` and the `2d`
@@ -31,8 +32,11 @@ Top level: `format`, `shot` (the shot's name), `frame`, `counts` `{draws, 3d, 2d
 
 `textures[]`: `id` (its place in the table), `w`, `h`, `form`, `hash`, `src` (asset name or null).
 
-- `form` `"bc"`: the texture stays block-compressed (DXT1-5). `hash` is FNV-1a 64 of level 0's compressed blocks, row
-  of blocks by row, no pitch padding.
+- `kind` `"cube"` (optional): a cube texture; absent for a 2D one. Its `hash` runs on over level 0 of the six faces, in
+  the order +X, -X, +Y, -Y, +Z, -Z.
+- `form` `"bc1"` (DXT1), `"bc2"` (DXT2, DXT3), `"bc3"` (DXT4, DXT5): the texture stays block-compressed. `hash` is
+  FNV-1a 64 of level 0's compressed blocks, row of blocks by row, no pitch padding.
+- `form` `"v8u8"`: level 0's stored bytes, row by row, no padding. The shim has no hash for it.
 - `form` `"rgba8"` (**harness**: every uncompressed texture, 32-bit ones included): `hash` is FNV-1a 64 of level 0 as
   R, G, B, A bytes, rows top-down, no padding. Narrow channels are widened by bit replication (5 bits
   `v << 3 | v >> 2`; 6 bits `v << 2 | v >> 4`; 4 bits `v * 17`); no alpha reads 255; luminance L reads L, L, L; A8
@@ -40,9 +44,9 @@ Top level: `format`, `shot` (the shot's name), `frame`, `counts` `{draws, 3d, 2d
 - The hash is 16 lower-case hex digits; FNV-1a 64 starts at `cbf29ce484222325`, prime `100000001b3`.
 - `raw` `{format, hash}` (**harness**, optional, the shim's only; a native client omits it): the D3DFORMAT and the
   hash of the device's own bytes. `--exact` compares it, so DXT2 against DXT3 shows; `--discrete` notes a different
-  block format on its last line and does not fail on it (both are `bc`). Where an `rgba8` hash is null on both sides
+  block format of one form on its last line and does not fail on it. Where an `rgba8` hash is null on both sides
   (a log from before the capture), a different `raw` hash of the same format is a DIFF; an equal one passes nothing.
-- A palette, unknown or volume / cube texture has `form` and `hash` null in a shim-derived log.
+- A palette, V8U8, unknown or volume / cube texture has `form` and `hash` null in a shim-derived log.
 
 Each draw:
 
@@ -51,14 +55,20 @@ Each draw:
 | `i`, `layer` | above |
 | `topo` | `point_list`, `line_list`, `line_strip`, `tri_list`, `tri_strip`, `tri_fan` |
 | `prims`, `verts` | primitive count; vertex count (indexed draws: the NumVertices the game passed) |
-| `layout` | `pos3` or `pos4t`, then `nrm3`, `col0`, `col1` as present, then `uvN:dims` for each set |
-| `mesh` | `{name, hash}`: `CONTAINER.MESH` or null; a content hash of 16 hex digits or null (its canonical form is not yet defined, so write null) |
+| `layout` | `pos3` or `pos4t`, then `nrm3`, `col0`, `col1` as present, then `uvN:dims` for each set, in this order. A bump basis is three sets of 3 after the texture coordinates |
+| `mesh` | `{name, hash}`: `CONTAINER.MESH` or null; contract 13.3's mesh hash, which a native writer must write, or null where the data could not be read. The shim has neither |
 | `world`, `view`, `proj` | 16 floats each: D3D row vectors, left-handed, clip z in [0, 1] |
 | `tex` | two entries, stages 0 and 1: an id in `textures`, or null when the stage has none |
 | `texm` | one entry per stage (0-7) that transforms its coordinates, in stage order: `s`, `count` (1-4, nothing else), `projected` (**harness**: D3DTTFF_PROJECTED), `src` (`uv0`..`uv7`, `camera_normal`, `camera_pos`, `camera_reflect`), `m` (16 floats) |
 | `mat` | below |
-| `sort` | optional, `"depth"`: the game ordered this draw by a depth sort on float distances (O-DRW-4) |
-| `skin` | optional, `true`, **harness**, the shim's only: the skin renderer's block (baseline.py's rule #37) |
+| `skin` | optional, `true`, **harness**, the shim's only: the skin renderer's block (baseline.py's rule #37). `raw` and `skin` are how a reader knows a log the shim derived, so a native client must never write them: it would get the shim's exceptions. No proxy writes a mesh hash yet |
+| `program`, `lights`, `material`, `bump`, `viewport`, `target` | optional, a native client's only, below: all six in every draw of the log, or none |
+
+The six all-state keys (**harness**, proposed: EnB-Next's `ENB_SEMDRAW=2`; gate G6 needs them, and the contract is to
+define them): `program` a name (`"fixed"`); `lights` the active ones by rising number, each `{n, type (1 point, 2 spot,
+3 directional), diffuse, specular, ambient (4 floats each), position, direction (3), range, falloff, attenuation (3),
+theta, phi}`; `material` `{diffuse, ambient, specular, emissive (4 each), power}`; `bump` two of `{m (4), lscale,
+loffset}`; `viewport` `{x, y, w, h, min_z, max_z}` (the last two floats); `target` `"frame"` or `{w, h, form}`.
 
 `mat`: `blend` `{src, dst, op}` or `"off"`; `alpha_test` `{func, ref}` or `"off"`; `depth` `{func, write}` or `"off"`
 (Z test off); `cull`; `fog` `{table_mode, vertex_mode, range, color, start, end}` (start, end floats) or `"off"`;
@@ -71,26 +81,31 @@ The values are what the game set, also where the device would ignore them (a sta
 
 ## Comparison
 
-`--exact` (O-DRW-1): every field of every draw in order, floats bit for bit; a null against a value is a DIFF. Two
-reviewed exceptions of the device comparison apply: the texture matrices' columns the device never reads
+`--exact` (O-DRW-1): every field of every draw in order, floats bit for bit; a null against a value is a DIFF.
+Between two native logs there is no exception, and a `mesh.name` or `src` that is null on both sides is equal where the
+mesh's or texture's hash is known and equal (O-DRW-5). Where a log is derived by the shim, two reviewed exceptions of
+the device comparison apply: the texture matrices' columns the device never reads
 (`drawmask.py`), and the skin block's order (rule #37: `skin` draws that are opaque, Z-writing triangle lists of FVF
 0x252 with the identity world under a rotated view, consecutive in the frame, one camera, holding the same draws).
 
 `--exact --shim-native`: a shim-derived log against a native one. A `mesh.name`, `mesh.hash`, `tex` `src` or `raw`
-that only one side holds is not a difference; nothing else is relaxed.
+that only one side holds is not a difference; nothing else is relaxed. Refused for two native logs when both hold a mesh hash.
 
 `--discrete` (O-DRW-4): counts, states, layouts, materials and textures, paired in submission order within a layer.
-Floats are not compared. A run of places where either log marks `sort: depth` is compared as a multiset: a largest
-one-to-one matching of draws that do not differ. The skin block's order
+Floats are not compared. How the two layers interleave is. The skin block's order
 (rule #37) passes when the block holds the same draws, each equal in every field this mode compares, no required field
 null. A block, in both modes, is a run of consecutive skin draws that meet the preconditions above in both logs, at the
 same places, under one view and projection. No other order is relaxed.
 
+The all-state keys, in both modes: compared when both logs hold them (`--discrete` without their floats). In one log
+only they count as a required field that is null: INCOMPLETE. So write a log for a comparison against retail without
+them.
+
 ## Verdicts
 
 The last line: the verdict, what was not compared, and what passed by a rule (`relaxed:` the masked matrix elements and
-how many differed, skin draws and depth-sorted draws in another order, textures compared by their device hash, block
-formats that differ).
+how many differed, skin draws in another order, textures compared by their device hash, block formats that differ). It
+also says how many names were null on both sides, and in how many logs the all-state keys were in both, one or neither.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
@@ -101,8 +116,9 @@ formats that differ).
 | `PARTIAL` | 3 | nothing differs, and only the mode's expected omissions were not compared |
 
 Expected omissions (`semdraw.py:EXPECTED`): `--exact`: `mesh.name`, `mesh.hash`, `tex0.src`, `tex1.src`, each null on
-both sides (or on one under `--shim-native`). `--discrete`: those, floats, and how the `3d` and `2d` draws interleave.
-Anything else not compared (`layout`, a texture's `w`, `h`, `form`, `hash`, a `raw` hash) is INCOMPLETE.
+both sides (or on one under `--shim-native`). `--discrete`: those and floats.
+Anything else not compared (`layout`, a texture's `w`, `h`, `form`, `hash`, a `raw` hash, the all-state keys) is
+INCOMPLETE.
 
 `--discrete` never reads SAME, and neither does a comparison of logs derived from retail (no mesh, no asset name).
 A log derived from a device log written before the `rgba8` capture is INCOMPLETE wherever it draws an uncompressed
@@ -118,7 +134,7 @@ A frame of one draw: a HUD quad, alpha blended, with one 8 x 8 texture that was 
 "textures":[{"id":0,"w":8,"h":8,"form":"rgba8","hash":"9a0e1b5c44d2f7a1","src":null}],
 "layers":{"3d":[],"2d":[
 {"i":0,"layer":"2d","topo":"tri_list","prims":2,"verts":4,"layout":["pos3","col0","uv0:2"],
-"mesh":{"name":null,"hash":null},
+"mesh":{"name":null,"hash":"4c1f0a6be27d9385"},
 "world":["3f800000","00000000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","00000000","3f800000","00000000","c39e0000","00000000","00000000","3f800000"],
 "view":["3f800000","00000000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","00000000","3f800000","00000000","00000000","00000000","c3a00000","3f800000"],
 "proj":["3f800000","00000000","00000000","00000000","00000000","3faaaaab","00000000","00000000","00000000","00000000","bfb6db6e","bf800000","00000000","00000000","c3d64925","00000000"],
@@ -133,4 +149,4 @@ A frame of one draw: a HUD quad, alpha blended, with one 8 x 8 texture that was 
 ]}}
 ```
 
-Compared with itself, `--exact` reads `PARTIAL ... NOT COMPARED: mesh.hash (1), mesh.name (1), tex0.src (1)`.
+Compared with itself, `--exact` reads `SAME ... names null on both sides: 2`.
