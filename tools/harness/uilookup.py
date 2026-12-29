@@ -9,7 +9,9 @@ with gadgets_ID.txt beside its log: every gadget in the manager's order with its
 W3D name, its tooltip name and text, and for the probed ones the box of client pixels where it is the first gadget
 whose Is_Over answers (where a click goes to it) and a point inside. This module finds the three addresses for an
 exe (its map beside it; the retail install's from docs/data/symbols.json), names the tables (the map's or
-symbols.json's ??_7 symbols), gives each gadget its key and reads the answer.
+symbols.json's ??_7 symbols), gives each gadget its key and reads the answer. A 64-bit client is loaded at another
+address than its map's each time (ASLR); the answer's root line has the focused task's table, whose place in the map
+gives the shift.
 
 A gadget's key (what `click gadget @KEY` and gadgets.txt's `@KEY` name): the client's own names, in this order:
   WINDOW/MODEL   the window's class and its model's W3D name when that is a mesh of a container ('PDAInterface/
@@ -38,7 +40,7 @@ import machine  # noqa: E402
 SYMBOLS = machine.enb('docs', 'data', 'symbols.json')
 RETAIL_KERNEL = 0xBDADBC        # KernelClass::Instance: Get_Instance 0x443250 'mov eax, [0xBDADBC]'
 
-KERNEL_SYM = '?Instance@KernelClass@@2PAV1@A'
+KERNEL_SYMS = ('?Instance@KernelClass@@2PAV1@A', '?Instance@KernelClass@@2PEAV1@EA')       # 32-bit, 64-bit
 LOGIN_SYM = '??_7LoginTaskClass@@6B@'
 CLIENT_SYM = '??_7ClientTaskClass@@6B@'
 
@@ -72,7 +74,7 @@ def addresses(exe=None, retail=False):
         return _cache[key]
     vt, kernel, login, client = {}, None, None, None
     if mp:
-        rx = re.compile(r'^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{8})\b')
+        rx = re.compile(r'^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{16}|[0-9a-fA-F]{8})\b')
         with open(mp, encoding='latin1') as f:
             for line in f:
                 m = rx.match(line)
@@ -85,7 +87,7 @@ def addresses(exe=None, retail=False):
                         login = va
                     elif sym == CLIENT_SYM:
                         client = va
-                elif sym == KERNEL_SYM:
+                elif sym in KERNEL_SYMS:
                     kernel = va
     else:
         with open(SYMBOLS, encoding='utf-8') as f:
@@ -119,9 +121,18 @@ def _box(text):
     return v
 
 
+def load_shift(addr, source, task_vt):
+    """How far from its map's addresses the client was loaded: its focused task's table (the answer's root line)
+    less the map's table for that kind of task. 0 without a map or a task, and when the difference is not a whole
+    number of 64 KB, the step Windows loads images at: then it is no load shift, and no name is guessed from it."""
+    mapped = (addr or {}).get(source) if source in ('login', 'client') else None
+    shift = task_vt - mapped if mapped and task_vt else 0
+    return shift if shift % 0x10000 == 0 else 0
+
+
 def parse(path, addr=None):
     """A gadgets_ID.txt -> {'window': (W, H), 'source', 'manager', 'gadgets': [dict]} with each gadget's key."""
-    vt = (addr or {}).get('vtables', {})
+    vt, shift = (addr or {}).get('vtables', {}), 0
     res = {'window': None, 'source': None, 'manager': None, 'gadgets': [], 'path': path, 'ms': None, 'at': None}
     with open(path, encoding='latin1') as f:
         for line in f:
@@ -132,6 +143,7 @@ def parse(path, addr=None):
             elif p[0] == 'root':
                 res['source'] = p[7]
                 res['manager'] = int(p[9], 16)
+                shift = load_shift(addr, p[7], int(p[5], 16))
             elif p[0] == 'at':
                 res['at'] = (int(p[1]), int(p[2]), int(p[3]))
             elif p[0] == 'gadget' and len(p) >= 16:
@@ -144,8 +156,8 @@ def parse(path, addr=None):
                 g['front_n'] = front[0] if front else 0
                 g['point'] = tuple(front[5:7]) if front else None
                 g['hit'] = tuple(hit[1:5]) if hit else None
-                g['class'] = vt.get(g['vt'], f'{g["vt"]:08X}')
-                g['window'] = vt.get(g['iface_vt'], f'{g["iface_vt"]:08X}') if g['iface'] else '-'
+                g['class'] = vt.get(g['vt'] - shift, f'{g["vt"]:08X}')
+                g['window'] = vt.get(g['iface_vt'] - shift, f'{g["iface_vt"]:08X}') if g['iface'] else '-'
                 g['enabled'] = bool(g['bits'] & 0x20)
                 res['gadgets'].append(g)
     seen = {}

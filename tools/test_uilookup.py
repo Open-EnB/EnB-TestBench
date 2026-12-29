@@ -89,6 +89,43 @@ class LookupTest(unittest.TestCase):
         self.assertEqual((a['kernel'], a['login'], a['client']), (0x8A282C, 0x7EC4A0, 0x7EE2CC))
         self.assertEqual(a['vtables'][0x7EC000], 'PDAInterface')
 
+    def test_64_bit_map_and_load_shift(self):
+        """A 64-bit map has 16-digit addresses and its own symbol; the client is loaded elsewhere each time (ASLR)."""
+        d = tempfile.mkdtemp()
+        exe = os.path.join(d, 'enb_client_x64.exe')
+        with open(os.path.join(d, 'enb_client_x64.map'), 'w') as f:
+            f.write(' 0002:00005898       ??_7LoginTaskClass@@6B@    0000000140770898     app:tsk_login.cpp.obj\n'
+                    ' 0002:0000a5d8       ??_7ClientTaskClass@@6B@   00000001407755d8     app:tsk_game.cpp.obj\n'
+                    ' 0003:00047400       ?Instance@KernelClass@@2PEAV1@EA 0000000140bde400     app:kernel.cpp.obj\n'
+                    ' 0002:00001000       ??_7PDAInterface@@6B@      000000014076c000     app:ui_pda.cpp.obj\n'
+                    ' 0002:00002000       ??_7UIMeshBttnClass@@6B@   000000014076d000     app:ui_mesh.cpp.obj\n')
+        a = uilookup.addresses(exe)
+        self.assertEqual((a['kernel'], a['login'], a['client']), (0x140BDE400, 0x140770898, 0x1407755D8))
+        base = 0x7FF6A1230000 - 0x140000000
+
+        def key(source, task_vt, shift=base):
+            p = os.path.join(d, 'gadgets_1.txt')
+            with open(p, 'w') as f:
+                f.write('window\t1280\t1024\tframe\t7\tcursor\t1\t2\tms\t3\n'
+                        f'root\tkernel\t1F000000000\ttask\t1F000001000\t{task_vt:08X}\tsource\t{source}\tmanager\t0\n'
+                        f'gadget\t0\t0\t1F000002000\t{0x14076D000 + shift:08X}\t32800\t00000020\t1F000003000\t'
+                        f'{0x14076C000 + shift:08X}\t00000999\tTSI14A.OPTIONS_BUT\t-\t-\t-\t-\t-\n')
+            g = uilookup.parse(p, a)['gadgets'][0]
+            return g['key'], g['class']
+        want = ('PDAInterface/TSI14A.OPTIONS_BUT', 'UIMeshBttnClass')
+        self.assertEqual(key('client', 0x1407755D8 + base), want)
+        self.assertEqual(key('login', 0x140770898 + base), want)
+        self.assertEqual(key('client', 0x1407755D8, 0), want)           # loaded where the map says
+        # no task, or a table that is not the task's: no shift, so no name is guessed
+        for source, task_vt in (('none', 0), ('client', 0x1407755D8 + base + 8)):
+            self.assertEqual(key(source, task_vt)[1], f'{0x14076D000 + base:08X}')
+        # off by the distance of two tables: without the 64 KB check another class's name would come out
+        self.assertEqual(key('client', 0x1407755D8 + base + 0x1000)[1], f'{0x14076D000 + base:08X}')
+        self.assertEqual(uilookup.load_shift(a, 'client', 0x1407755D8 + base + 0x1000), 0)
+        self.assertEqual(uilookup.load_shift(a, 'client', 0x1407755D8 + base), base)
+        self.assertEqual(uilookup.request_line(a, 'z', [0x1F000002000]),
+                         'gadgets z 140bde400 140770898 1407755d8 1f000002000 4')
+
     def test_report(self):
         d = self.dump()
         lines = e2e.gadget_report(d, 8, {'hud.options': (176, 933), 'chat.tab.chat': (267, 38), 'far': (5, 5),
