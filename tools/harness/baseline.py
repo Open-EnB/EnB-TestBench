@@ -1540,6 +1540,10 @@ def semlog_exact_diff(a, b):
     """What differs between two semantic draw logs (paths), exactly (O-DRW-1), or None. Only SAME passes: one that cannot be
     read, holds no draw or lacks a field on both sides is a difference here."""
     import semdraw
+    for p in (a, b):
+        plain = p.removesuffix('.gz')
+        if os.path.isfile(plain) and os.path.isfile(plain + '.gz'):
+            return f'NOT COMPARABLE ({plain}: there with and without .gz)'
     try:
         one = semdraw.load(a)
         return semlog_diff_of(one, one if b == a else semdraw.load(b))
@@ -1557,21 +1561,23 @@ def semlog_diff_of(a, b):
     if verdict == 'DIFF':
         field = sorted(res.diffs)[0]
         return f'{len(res.diffs)} field(s) differ, {field}: {res.first[field]}'
-    return f'{verdict} ({", ".join(f"{k} ({n})" for k, n in sorted(res.not_compared.items()) if n) or "no draw"})'
+    return f'NOT COMPARABLE: {verdict} ({", ".join(f"{k} ({n})" for k, n in sorted(res.not_compared.items()) if n) or "no draw"})'
 
 
 def semlog_gaps(session):
-    """Why the session's semantic draw logs may not be stored, or None: every scenario has a shot, and every shot a log
-    that is the same as itself (it can be read, holds draws and every field a comparison needs) with the all-state
-    keys (ENB_SEMDRAW=2). For a capture whose client declares draws: a gap is refused, never stored."""
+    """Why the session's semantic draw logs may not be stored, or None: every scenario has a shot (fixed frames count for
+    a session of one scenario: they are nobody's in a set), and every shot on disk its own log, which is the same as
+    itself (it can be read, holds draws and every field a comparison needs) and has the all-state keys and the
+    record of what happened beside the draws (ENB_SEMDRAW=2). For a capture whose client declares draws: a gap is
+    refused, never stored."""
     import semdraw
-    indexed, frames = indexed_shots([session]), fixed_frames(session)[0]
-    bare = sorted(m.group(1) for m in (re.fullmatch(r'result-(.+)\.json', f) for f in os.listdir(session)) if m
-                  and not indexed.get(m.group(1)))
-    if bare and not frames:
+    indexed, frames, files = indexed_shots([session]), fixed_frames(session)[0], sorted(os.listdir(session))
+    ran = [m.group(1) for m in (re.fullmatch(r'result-(.+)\.json', f) for f in files) if m]
+    bare = [n for n in ran if not indexed.get(n)]
+    if bare and not (frames and len(ran) == 1):
         return f'draw declared, but no shot in {", ".join(bare)}: nothing of its drawing was logged'
-    for path in [p for shots in indexed.values() for _, p in shot_keys(shots)] + sorted(frames.values()):
-        log, name = semlog_path(path), os.path.basename(path)
+    for name in (f for f in files if re.fullmatch(r'shot_.+_\d+\.(bmp|png)', f)):
+        log = semlog_path(os.path.join(session, name))
         if log is None:
             return f'draw declared, but no draw log of {name}'
         try:
@@ -1581,8 +1587,10 @@ def semlog_gaps(session):
             why = f'NOT COMPARABLE ({e})'
         if why:
             return f'draw declared, but the draw log of {name}: {why}'
-        if not semdraw.has_all_state(log):
-            return f'draw declared, but the draw log of {name} lacks the all-state keys (ENB_SEMDRAW=2)'
+        if not semdraw.has_all_state(log) or any(k not in log for k in semdraw.RECORD):
+            return f'draw declared, but the draw log of {name} lacks the all-state keys or the record (ENB_SEMDRAW=2)'
+        if f'shot_{log["shot"]}_{log["frame"]:05d}' != os.path.splitext(name)[0]:
+            return f'draw declared, but the draw log of {name} is of shot {log["shot"]}, frame {log["frame"]}'
     return None
 
 
@@ -4546,8 +4554,12 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     if hidden:
         notes.append(f'{MASKED_PIXELS} (shot_mask.txt; not judged): ' + ' / '.join(hidden))
     dl_diffs, skin_notes, dreport = [], [], drawmask.new_report()
-    sa, sb = a.get('semlogs') or {}, b.get('semlogs') or {}
-    if dec_draw and (sa or sb):
+    # semantic draw logs count only where a native client's contract.json declares draws: a folder without one that
+    # happens to hold them is compared by its device logs, as ever
+    native_draw = any(c and c.get('binding') == 'native' and 'draw' in (c.get('profiles') or ()) for c in (ca, cb))
+    sa, sb = ((r.get('semlogs') or {}) if native_draw else {} for r in (a, b))
+    use_sem = dec_draw and bool(sa or sb)
+    if use_sem:
         if (a['drawlogs'] and not sa) or (b['drawlogs'] and not sb):
             diffs.append('draw: NOT COMPARED (a semantic draw log against the shim\'s: semdraw.py derive, compare)')
         else:
@@ -4558,7 +4570,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     dl_diffs.append(f'draw log {key}: {d}')
             if dl_diffs:
                 diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
-    elif dec_draw:
+    if dec_draw and (not use_sem or (a['drawlogs'] and b['drawlogs'])):
+        dl_diffs = []
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
             diffs.append('draw: NOTHING COMPARED')
         else:
@@ -4646,7 +4659,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         return False, diffs, ', '.join(notes)
     net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
     pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
-    draw_s = f'{len(a["drawlogs"]) or len(a.get("semlogs") or {})} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
+    draw_s = f'{len(sa) if use_sem else len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
     audio_s = ((f'audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else 'no audio (0 items)')
                if dec_audio else 'audio: NOT DECLARED')
     summary = f'{net_s}, {pix_s}, {draw_s}, {audio_s}'

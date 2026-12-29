@@ -3,6 +3,7 @@ python -m unittest discover -s tools -p "test_*.py" (or run this file). Also the
 (d3d8shot D3D8SHOT_DRAWLOG, test-plan C3) on synthetic logs."""
 import argparse
 import contextlib
+import functools
 import gzip
 import io
 import json
@@ -2219,6 +2220,48 @@ class ExactMode(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('on channel 1: bytes 128 (masked: LOGIN 8 bytes of 1 message', out)
 
+    def test_semantic_logs_never_stand_in_for_device_logs(self):
+        # no contract.json: the device logs are compared, whatever sem logs lie beside them
+        import test_capture_native
+        a, b = self._run_dir(self.tmp.name, 'a'), self._run_dir(self.tmp.name, 'b', world_x=5)
+        same = self._run_dir(self.tmp.name, 'same')
+        for d in (a, b):
+            with open(os.path.join(d, 'sem_one_00010.json'), 'w', encoding='utf-8') as f:
+                f.write(test_capture_native.sem_log(shot='one', frame=10))
+        self.assertEqual(self._run_cli('compare-runs', a, b)[0], 1)
+        rc, out = self._run_cli('compare-runs', a, same)
+        self.assertEqual(rc, 0, out)
+        native = {'contract': '1.8', 'binding': 'native', 'profiles': sorted(baseline.STORED_LAYERS)}
+        for d in (a, b):                                    # declared, and both kinds there: both are compared
+            baseline.write_json(os.path.join(d, 'contract.json'), native)
+        self.assertIn('draw log one: ', self._run_cli('compare-runs', a, b)[1])
+
+    def test_verify_exact_reads_stored_semantic_draw_logs(self):
+        import test_capture_native
+        native = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'draw', 'pixels']}
+
+        def put(d, text, gz):
+            os.remove(os.path.join(d, 'shot_one_00010.json'))
+            baseline.write_json(os.path.join(d, 'contract.json'), native)
+            if text:
+                with (gzip.open(os.path.join(d, 'sem_one_00010.json.gz'), 'wt', encoding='utf-8') if gz
+                      else open(os.path.join(d, 'sem_one_00010.json'), 'w', encoding='utf-8')) as f:
+                    f.write(text)
+            return d
+        store, good = os.path.join(self.tmp.name, 'store'), test_capture_native.sem_log(shot='one', frame=10)
+        d = put(self._run_dir(os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn'), '20261216-000001',
+                              stored=True), good, True)
+        man = baseline.read_json(os.path.join(d, 'manifest.json'))
+        baseline.write_json(os.path.join(d, 'manifest.json'), dict(man, drawlogs=[]))
+        other = test_capture_native.sem_log(shot='one', frame=10, w=641)
+        for n, (text, want, said) in enumerate(((good, 0, '1 draw logs equal'), (other, 1, 'viewport'),
+                                                (None, 1, 'draw log one: missing in '))):
+            rc, out = self._run_cli('verify', '--exact', '--store', store, '--run',
+                                    put(self._run_dir(self.tmp.name, f'mine{n}'), text, False),
+                                    '--client', 'retail-00000000', '--env', 'box-64x64')
+            self.assertEqual(rc, want, out)
+            self.assertIn(said, out)
+
     def test_verify_exact_run_against_store_and_set(self):
         store = os.path.join(self.tmp.name, 'store')
         scen_dir = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
@@ -4051,7 +4094,8 @@ class ContractDeclaration(unittest.TestCase):
         self.assertNotIn('scn: SAME', out)
 
     def test_native_draw_logs_are_compared_exactly(self):
-        from test_capture_native import sem_log
+        import test_capture_native
+        sem_log = functools.partial(test_capture_native.sem_log, shot='one', frame=10)
         contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'draw', 'pixels']}
 
         def run(name, text, gz=False, extra=None, **kw):
@@ -4070,13 +4114,18 @@ class ContractDeclaration(unittest.TestCase):
         for n, (text, said) in enumerate(((sem_log(w=641), 'viewport'), (None, 'missing in second run'),
                                           ('{', 'not readable'), (sem_log(state=False), 'draw log one'))):
             rc, out = self._compare(a, run(f'sem_bad{n}', text))
-            self.assertEqual(rc, 2 if text == '{' else 1, out)
+            self.assertEqual(rc, 2 if n > 1 else 1, out)
             self.assertIn(said, out)
             self.assertNotIn('draw logs equal', out)
         # a log no shot of the scenario names is said, and never SAME
         rc, out = self._compare(a, run('sem_more', sem_log(), extra='sem_two_00011.json'))
         self.assertEqual(rc, 1, out)
         self.assertIn('NOT COMPARED: 1 of 2 semantic draw log(s)', out)
+        both = run('sem_both', sem_log())
+        shutil.copy(os.path.join(run('sem_gz2', sem_log(), gz=True), 'sem_one_00010.json.gz'), both)
+        rc, out = self._compare(a, both)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('with and without .gz', out)
         # the shim's device logs are another format
         rc, out = self._compare(a, run('sem_dev', None, with_draw=True))
         self.assertEqual(rc, 1, out)

@@ -23,7 +23,7 @@ NO_DRAW = [p for p in ALL if p != 'draw']
 E2E_LOG = '10:00:00   result: {"name": "_det_idle", "frame_start": 1, "frame_end": 3}\n'
 
 
-def sem_log(state=True, draws=True, **viewport):
+def sem_log(state=True, draws=True, shot='frame', frame=2, record=True, **viewport):
     """A native client's semantic draw log as text (test_semdraw's), its first draw's viewport changed by VIEWPORT."""
     import test_semdraw
     case = test_semdraw.Native()
@@ -32,9 +32,13 @@ def sem_log(state=True, draws=True, **viewport):
         log = case.native(state=state)
     finally:
         case.doCleanups()
+    log.update(shot=shot, frame=frame)
+    if record and state:
+        log.update(unlogged=dict(sky=0, sky_bloom=0, movie=0), errors=[], ops=[])
     if not draws:
         log['layers'] = {k: [] for k in log['layers']}
         log['counts'] = dict.fromkeys(log['counts'], 0)
+        log['textures'] = []
     for d in (log['layers']['3d'] + log['layers']['2d'])[:1] if viewport else []:
         d['viewport'].update(viewport)
     return json.dumps(log)
@@ -102,12 +106,22 @@ class NativeLayers(unittest.TestCase):
         self.write('sem_frame_00002.json', sem_log())
         self.assertIsNone(why())
         for text, said in ((sem_log(state=False), 'all-state'), ('{', 'not readable'),
-                           (sem_log(draws=False), 'no draw)')):
+                           (sem_log(draws=False), 'no draw)'), (sem_log(record=False), 'the record'),
+                           (sem_log(frame=3), 'is of shot frame, frame 3'), (sem_log(shot='one'), 'is of shot one')):
             self.write('sem_frame_00002.json', text)
             self.assertIn(said, why())
         self.write('sem_frame_00002.json', sem_log())
         self.write('shot_frame_00003.png', 'x')                              # one of two
         self.assertIn('no draw log of shot_frame_00003.png', why())
+        self.write('sem_frame_00003.json', sem_log(frame=3))
+        self.assertIsNone(why())
+        self.write('sem_frame_00003.json.gz', 'x')                           # which one is it?
+        self.assertIsNone(why())                                             # the client writes none: not its gap
+        self.write('result-other.json', '{"name": "other"}')                 # fixed frames excuse no scenario of a set
+        self.assertIn('no shot in _det_idle, other', why())
+        os.remove(os.path.join(self.dir, 'result-other.json'))
+        self.write('shot_nobodys_00003.png', 'x')
+        self.assertIn('no draw log of shot_nobodys_00003.png', why())
         self.contract(NO_DRAW)                                               # not declared: not looked at
         self.assertIsNone(baseline.native_layers(self.dir, ['draw'])[1])
 

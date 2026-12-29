@@ -1306,9 +1306,10 @@ when it declares every layer (`baseline.STORED_LAYERS`) but those named with `--
 out, and a declared state or audio log is there. (EnB-Next's client declares `audio` only with `ENB_DECLARE_AUDIO=1` in
 the environment; without it the run is refused, not stored with a layer less.) Unless `draw` is named with
 `--undeclared`, the capture sets `ENB_SEMDRAW=2`, and every shot and fixed frame must have its semantic draw log
-(`sem_NAME_FFFFF.json`, contract C-DRW-2): whole, with at least one draw and the all-state keys. A run with a gap, or with a
-scenario that takes no shot, is refused. The logs are stored gzipped (`.json.gz`) and compared by `semdraw.py`'s exact
-rule; only its SAME passes, and against device draw logs the layer reads `draw: NOT COMPARED`. The capture sets `ENB_STATE_LOG=1-1000000`
+(`sem_NAME_FFFFF.json`, contract C-DRW-2): of that shot and frame, whole, with at least one draw, the all-state keys and
+the record beside them (`unlogged`, `ops`, `errors`). A run with a gap is refused, and so is one with a scenario that
+takes no shot (fixed frames count only for a session of one scenario). The logs are stored gzipped (`.json.gz`) and compared by `semdraw.py`'s exact
+rule; only its SAME passes (its INCOMPLETE and PARTIAL read NOT COMPARABLE here), and against device draw logs the layer reads `draw: NOT COMPARED`. The capture sets `ENB_STATE_LOG=1-1000000`
 itself: without it only the shots' frames get a line, and a run whose state log lacks a frame from 1 to the last
 scenario's `frame_end` is refused. So is one without the files its health is read from (`detclock.json` with the barrier
 counts, `detclock_frames.txt`, `detnet.log`, `d3d8shot.log`, `testserver.log`), or with one of them empty, and runs whose binding or layers are not those of the runs
