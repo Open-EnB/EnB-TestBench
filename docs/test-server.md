@@ -1302,6 +1302,10 @@ crash record itself (code, faulting instruction, address: `baseline.crash_record
 line), and the audio up to the last step's frame (the scenario's audio cut ends there, as every scenario's does; what
 plays between that frame and the crash is not compared). The scenario's own `expect-no` watches are checked before
 the expected crash, so one of them still fails it.
+EnB-Next's client has that crash repaired and can never pass this scenario: it refuses the index, and then waits for a
+START the recording does not have. It is left out of that client's sets, with this reason, and **ui_chardecal_refused** takes
+its place: the client logs the refusal, enters space and lives on. Its conversation is made by hand, ui_chardecal_swatch's
+with the index 1000 in the DECAL message, as its first lines say; there is no run of the original for it.
 
 **The click-until's lease** (#39, sp_nexttarget, sp_combat). Under the hold, a click-until waiting for its line let
 the client run at once to the frame before its next click (`allow(due - 1)`, 1.5-2 s of frames). When the line came

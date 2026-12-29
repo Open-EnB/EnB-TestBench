@@ -1,0 +1,12 @@
+name: UI-01 a ship's decal that no list holds (live): Elanor's ship with decal 1000 in space, and a client that refuses it
+# test-plan UI-01 (P0). For EnB-Next's clients only, named only: --det --testserver live/ui_chardecal_refused.
+# The counterpart of ui_chardecal_secret, whose expected result is the original's crash at this index (B-42). EnB-Next
+# checks the index (decal.cpp, DecalLibraryClass::Get_Decal_Material), logs the refusal and gives the empty slot's
+# material. ui_chardecal_secret's recording ends at the crash, before START, so no client with the check can pass it.
+# The conversation is made by hand: ui_chardecal_swatch's, with the index 1000 in its DECAL message. There is no
+# recording of the original for it, and there can be none.
+timeout: 240
+include _login_space
+expect-event msg 'FAIL_IF: ERROR: !loaded +decal\.cpp'
+alive 2
+shot ship_refused

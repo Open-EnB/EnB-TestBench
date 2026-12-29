@@ -858,6 +858,7 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes every client at
   Get_Decal_Material+0x165 (retail 0x75CC75: the secret array is empty, the shipped file's only section being
   Decal0124 where the loader starts at Decal0000, and the FAIL_IF lets 1000 through), a FAIL the scenario expects.
+  EnB-Next's client refuses 1000 (B-42): `ui_chardecal_refused` checks that, on the test server only.
 - **Restoring in place (control port, 2026-11-24):** Net7.exe has a loopback UDP control port (`Net7/Net7/ControlPort.cpp`):
   `e2e.net7_control_port` takes machine.py `net7_control_port` (`ENB_NET7_CONTROL_PORT`) when set, else the last
   `control_port=` line of `<net7_bin>\Net7Config.cfg` (the server reads it at start), else 3810; 0 is off. Commands:
