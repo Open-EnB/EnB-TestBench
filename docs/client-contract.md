@@ -683,7 +683,7 @@ without is INCOMPLETE. The reader and the writer are to build.
 
 *Limit:* the hash of a texture that was drawn into is read back from the renderer, so it is that renderer's output and
 may differ between two renderers by rounding. Such a texture gets the mark `"drawn": true` in the table. The mark excepts
-nothing: a different hash stays a DIFF.
+nothing: a different hash stays a DIFF, and the verdict line counts these textures and how many differ.
 
 | ID | Rule |
 |---|---|
