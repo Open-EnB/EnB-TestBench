@@ -1167,7 +1167,7 @@ def det_runs(store):
 
 
 DIAG_LOG = '.diag.log'          # beside a captured native run's folder: the client's ENB_DIAG_LOG, not stored
-_RENDERER = re.compile(r'\s*\d+ SDL_GPU: ([^,]+), (.+), ([^,]*), depth ')
+_RENDERER = re.compile(r'\s*\d+ SDL_GPU: ([^,]+), (.*), ([^,]*), depth ')
 
 
 def renderer_of(path):

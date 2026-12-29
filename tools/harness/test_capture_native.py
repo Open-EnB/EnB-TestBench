@@ -270,7 +270,8 @@ class Capture(unittest.TestCase):
         gpu = {'driver': 'direct3d12', 'card': 'NVIDIA GeForce RTX 3060 Ti', 'version': '32.0.15.9000'}
         for diag, want in ((line, gpu), ('         5 other\n' + line + line, gpu), (None, 'unknown'), ('', 'unknown'),
                            (line + line.replace('direct3d12', 'vulkan'), 'unknown'),
-                           (line.replace('32.0.15.9000', ''), dict(gpu, version=''))):
+                           (line.replace('32.0.15.9000', ''), dict(gpu, version='')),
+                           (line.replace('NVIDIA GeForce RTX 3060 Ti', ''), dict(gpu, card=''))):
             self.setUp()
             self.diag = diag
             rc, text = self.native()
