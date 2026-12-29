@@ -1395,6 +1395,11 @@ differences listed against any one stored run. Without the option every output i
   `events.log` that holds that message, or a `detclock_frames.txt` that is whole up to F. The scenario line reads `NOT COMPARABLE
   split=GLOBAL_CONNECT: <why>`, the RES line `exit=2` and `fail=[<scenario>:NOT-COMPARABLE]`.
 
+**What a line names.** A DIFF line names every layer that differs, and every shot and draw log in it (the first in
+full, the others by name). Pixels that differ under `e2e/shot_mask.txt`'s rectangles are not judged, but never silent:
+the scenario's line, SAME too, says `masked pixels differ (shot_mask.txt; not judged): shot browser_credits 32552 px in
+80,256-1200,896`, a total line names the scenarios, and `verify --exact`'s RES line ends `masked-pixels=<scenarios>`.
+
 **The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
 events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from its result line's
 `frame_start` in e2e.log (the schedule's frame when it began, the previous scenario's `frame_end`) to the next
