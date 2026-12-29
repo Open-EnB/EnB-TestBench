@@ -1450,6 +1450,8 @@ server); this document and the harness's readers do not need it.
     client. This one **loosens** 1.9.
   - **C-PRC-3**: whether the off-monitor window is allowed for `next-transitional-x64` too. It asks less of that client
     than 1.9. **Open: the owner decides.**
+  - **Gates G1 and G8** (test plan; *owner, 2026-12-28*): two retail runs per scenario instead of three, and no equality
+    of a rebuilt 2002 program with retail.
   - **Gate G6** (test plan): a cell whose rounding Direct3D 8 leaves open is judged by a threshold, not exactly. It may
     ask less than 1.9. **Open: the owner decides.**
   - `client` in `contract.json` is the tag the harness gives (C-DCL-1, unchanged), `build` the client's own; an older
