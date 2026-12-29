@@ -78,13 +78,28 @@ bool ConversationScript::load_text(const std::string &text, std::string &error, 
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
+        const std::string at = where + ":" + std::to_string(number) + ": ";
+        if (line.rfind("# clock ", 0) == 0) { // the server's clock at MS 0 of the session it stands in
+            std::istringstream words(line.substr(8));
+            std::string label;
+            std::string value;
+            std::string more;
+            words >> label >> value >> more;
+            if (!current || current->label != label || current->clock || !more.empty() || value.empty() ||
+                value.size() > 10 || value.find_first_not_of("0123456789") != std::string::npos ||
+                std::stoull(value) > 0xFFFFFFFFull) {
+                error = at + "# clock LABEL VALUE: once in a session, with its label and a time in ms";
+                return false;
+            }
+            current->clock = static_cast<std::uint32_t>(std::stoull(value));
+            continue;
+        }
         if (line.empty() || line[0] == '#') {
             continue;
         }
         std::istringstream words(line);
         std::string head;
         words >> head;
-        const std::string at = where + ":" + std::to_string(number) + ": ";
         if (head == "conv") {
             int version = 0;
             words >> version;
@@ -180,6 +195,44 @@ bool ConversationScript::is_chatter(std::uint16_t opcode) const { return chatter
 
 bool ConversationScript::is_scripted(std::uint16_t opcode) {
     return opcode == conv_op::request_time || opcode == conv_op::logoff_request;
+}
+
+std::string ConversationScript::shift_fault() const {
+    constexpr std::int32_t clock_slack_ms = 1000; // EnB-Server's step clock is up to 100 ms behind
+    for (const auto &session : sessions_) {
+        const std::string at = "session " + session.label;
+        if (!session.clock) {
+            return at + " has no '# clock' line";
+        }
+        const ConvMessage *time = nullptr;
+        bool entry = true; // still among what followed the LOGIN by itself
+        for (const auto &m : session.messages) {
+            if (!m.to_client) {
+                entry = entry && (m.opcode == conv_op::login || is_chatter(m.opcode) || is_scripted(m.opcode));
+                continue;
+            }
+            if (m.opcode == conv_op::start) {
+                entry = false;
+            }
+            if (entry && !time && m.opcode == conv_op::set_client_time) {
+                time = &m;
+            }
+            if (m.opcode == conv_op::advanced_positional_update && m.payload.size() < 10) {
+                return at + " has an ADVANCED_POSITIONAL_UPDATE without a TimeStamp";
+            }
+        }
+        if (!time || time->payload.size() < 8) {
+            return at + " has no CLIENT_SET_TIME between LOGIN and START";
+        }
+        const auto &p = time->payload;
+        const auto said = static_cast<std::uint32_t>(p[4]) | static_cast<std::uint32_t>(p[5]) << 8 |
+                          static_cast<std::uint32_t>(p[6]) << 16 | static_cast<std::uint32_t>(p[7]) << 24;
+        const auto off = static_cast<std::int32_t>(*session.clock + static_cast<std::uint32_t>(time->time_ms) - said);
+        if (off > clock_slack_ms || off < -clock_slack_ms) {
+            return at + ": its '# clock' is " + std::to_string(off) + " ms from its CLIENT_SET_TIME";
+        }
+    }
+    return "";
 }
 
 void ConversationScript::build_triggers() {

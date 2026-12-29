@@ -3128,6 +3128,8 @@ class DetCapture(unittest.TestCase):
         # a live scenario has its own recorded conversation on the live account (docs/test-server.md section 12)
         self.assertEqual([baseline.det_server(n) for _, n in units],
                          ['replay', 'live/sb_emote_dock', 'replay', 'jupiter_karen'])
+        self.assertEqual([baseline.det_server([n]) for n in ('form_join', 'gate_stay', 'form_plain')],
+                         ['formations/form_join', 'formations/gate_stay', 'formations_plain/form_plain'])
         with self.assertRaises(SystemExit):
             baseline.det_server(['sb_talk', 'sb_buysell'])          # one conversation a session
         with self.assertRaises(SystemExit):
