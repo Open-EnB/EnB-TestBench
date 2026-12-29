@@ -9,9 +9,12 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gfxjudge                 # noqa: E402
+import gfxpixel                 # noqa: E402
 
 VALUES = {
     'prim': ['TRILIST'], 'layout': ['xyzrhw+uv0:2', 'xyz+nrm+diffuse+uv0:2+uv1:2'],
@@ -140,6 +143,73 @@ class Limits(Folder):
                 gfxjudge.limit_of(dict(cells['copy'], **{axis: text}))
 
 
+class PerPixel(Folder):
+    """gfxpixel.py: a smaller limit where the calculated colours say so."""
+
+    def setUp(self):
+        super().setUp()
+        self.known, _, _ = gfxjudge.read_cells(self.cells)
+
+    def calculate(self, name, **state):
+        return gfxpixel.calculate(dict(self.known[name], **state), gfxjudge, gfxjudge._operation)
+
+    def drawn(self, found, away=0):
+        """The middle of every range over the background, as a renderer could have drawn it"""
+        value = np.where(gfxpixel.raster()[1][..., None], (found.low + found.high) / 2, gfxpixel.background()) * 255
+        value[32, 32] += away
+        return np.clip(np.round(value), 0, 255).astype(np.uint8).tobytes()
+
+    def test_never_above_the_cells_own(self):
+        for name in self.known:
+            own = np.array(gfxjudge.limit_of(self.known[name])[0])
+            with self.subTest(name):
+                self.assertTrue((gfxjudge.limits_of(self.known[name], bytes(scene()))[0] <= own).all())
+
+    def test_smaller_where_the_drawing_is_as_calculated(self):
+        found = self.calculate('lit')
+        limit, reason, kept = gfxjudge.limits_of(self.known['lit'], self.drawn(found))
+        self.assertIsNone(reason)
+        self.assertEqual(kept, 0)
+        self.assertLess(limit[gfxpixel.raster()[1]].mean(), 3)
+
+    def test_a_pixel_outside_the_range_keeps_the_cells_limit(self):
+        found = self.calculate('lit')
+        limit, _, kept = gfxjudge.limits_of(self.known['lit'], self.drawn(found, away=120))
+        self.assertEqual(kept, 1)
+        self.assertEqual(limit[32, 32].tolist(), [3, 3, 3])
+
+    def test_sdl_gpus_picture_decides_nothing(self):
+        pair = self.drawn(self.calculate('lit')), bytes(len(scene()))
+        self.assertEqual(gfxjudge.judge_cell(self.known['lit'], (), pair)[0], 'FAIL')
+
+    def test_what_is_not_calculated_keeps_the_cells_limit(self):
+        for name, state in (('copy', {}), ('lit', {'setup': 'plane=128x16'}), ('lit', {'lights': 'spot'}),
+                            ('lit', {'s0tex': 'A8R8G8B8 1level type5'}), ('lit', {'prim': 'TRIFAN'})):
+            with self.subTest(name=name, state=state):
+                cell = dict(self.known[name], **state)
+                limit, reason, _ = gfxjudge.limits_of(cell, bytes(scene()))
+                self.assertTrue(reason)
+                self.assertEqual(limit[5, 5].tolist(), list(gfxjudge.limit_of(cell)[0]))
+
+    def test_every_pixel_of_the_patch_has_one_triangle(self):
+        corners, covered = gfxpixel.raster()
+        sx, sy = gfxpixel.patch()[4:]
+        self.assertEqual(corners[32, 32].tolist().count(12), 1)          # the middle point, exactly on the pixel
+        inside = [(x, y) for y in range(64) for x in range(64)
+                  if sx[10] < x < sx[14] and sy[2] < y < sy[22] and 8 < x < 56 and 8 < y < 56]
+        self.assertTrue(all(covered[y, x] for x, y in inside))
+
+    def test_ranges(self):
+        a, b, half = (gfxpixel.Range(np.full((1, 1, 4), low), np.full((1, 1, 4), high), 1.)
+                      for low, high in ((.2, .4), (.5, .5), (.5, .5)))
+        both = gfxpixel.multiply(a, b)
+        self.assertEqual((both.low[0, 0, 0], both.high[0, 0, 0], both.error[0, 0, 0]), (.1, .2, .9))
+        mixed = gfxpixel.mix(b, b, half)
+        self.assertEqual((mixed.low[0, 0, 0], mixed.error[0, 0, 0]), (.5, 1.))
+        self.assertEqual(gfxpixel.Range([1.2], [1.4], 5).held().error.tolist(), [0])        # white either way
+        self.assertEqual(gfxpixel.Range([.99], [1.4], 5).held().error.tolist(), [5])
+
+
 class Judge(Folder):
     def test_equal_pictures_leave_only_the_open_cell(self):
         code, out = self.judge()
@@ -151,7 +221,7 @@ class Judge(Folder):
         self.assertIn('NO GATE VERDICT', self.judge()[1])
 
     def test_one_pixel_one_step_over_fails(self):
-        for name, step, good in (('copy', 1, False), ('lit', 3, True), ('lit', 4, False), ('blended', 4, True),
+        for name, step, good in (('copy', 1, False), ('lit', 1, True), ('lit', 2, False), ('blended', 4, True),
                                  ('blended', 5, False)):
             with self.subTest(name=name, step=step):
                 self.assertEqual(f'FAIL {name}:' not in self.judge({name: moved(1, step)})[1], good)
@@ -216,9 +286,9 @@ class Planted(Folder):
 
     def test_a_mistake_within_the_limit_is_named(self):
         code, out = self.planted(self.render('cull', {n: moved(100, 40) for n in CELLS}),
-                                 self.render('fog', {'lit': moved(100, 2)}))
+                                 self.render('fog', {'lit': moved(100, 1)}))
         self.assertEqual(code, 1)
-        self.assertIn('NOT REFUSED fog in lit: limit 3, the mistake changes 100 pixels by at most 2', out)
+        self.assertIn('NOT REFUSED fog in lit: limit 1 to 3, the mistake changes 100 pixels by at most 1', out)
 
     def test_a_cell_no_mistake_reaches_is_named(self):
         code, out = self.planted(self.render('cull', {n: moved(100, 40) if n != 'copy' else scene() for n in CELLS}))

@@ -44,6 +44,26 @@ by a doubling step.
 **Open:** a cell whose fog starts and ends at the same distance neither passes nor fails. What is right there is the
 owner's open decision.
 
+## A smaller limit per pixel
+
+One number for a cell has to hold for its worst pixel. `gfxpixel.py` calculates 694 of the 778 cells from the scene's
+geometry, textures, lights and states: for every pixel the lowest and the highest value each colour can have. The errors
+above then count only as far as they can matter there:
+
+- a filter's error is a share of the range of the texels it can reach, not of the whole scale;
+- a product weighs each factor's error with the other factor's highest value, a blend with its real factors;
+- a colour that is held at black or white by more than its error has none left.
+
+The pixel's limit is its E + 1.2, rounded down, and never more than the cell's. A pixel takes the largest E of itself and
+its neighbours, because an edge may lie on either side of it.
+
+**Pictures and limits:** no picture goes into a range or an E. Direct3D 8's picture is used for one check: it has to lie
+inside the calculated range (2 steps of room). Where it does not, the calculation does not describe the drawing, and the
+pixel keeps the cell's limit. SDL_GPU's picture has no influence.
+
+**Not calculated,** so the cell's limit holds in every pixel: 84 cells, among them those with an exact answer, the
+receding plane, cube and bump maps, specular light, the spot light and the dot product. `judge` lists them by reason.
+
 ## Is a limit too wide?
 
 `planted` answers it with the mistakes that `enb_gfx_scene render --fault` draws, one part of the state changed to the
@@ -63,19 +83,24 @@ Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
     cone, the card lets the falloff run on there (1.28 times the light by the formula), and Direct3D 8 is the brighter
     one in every differing value.
   - `fog_step` is open: its fog starts and ends at the same distance.
-- Planted mistakes: 67 kinds, 23,403 visible, 23,357 refused, 46 not. Every cell refuses at least one.
+- The calculation fits: in 691 of its 694 cells no pixel of Direct3D 8's picture lies outside the range, in the other
+  three (`log187`, `log377`, `log405`) two pixels each do.
+- The limits per pixel are on average about half of the cell's limit.
+- Planted mistakes: 67 kinds, 23,403 visible, 23,398 refused, 5 not. Every cell refuses at least one. With one limit per
+  cell 46 were not refused.
 
 **What is missing:**
 
-1. **The 46.** They lie in 31 cells with limits from 3 to 14; 17 of them are the second texture's reducing filter, 14 an
-   argument of the first stage's alpha. The limits are wide because one number has to hold for the worst pixel of the
-   cell. The rule was meant per pixel, from a picture calculated in double precision; that can only give a smaller E.
-   The calculation is not written, so it is not known how many of the 46 it would refuse.
+1. **The 5.** They change the picture by 1 to 5 steps: `misc.spec` in `log341` and `scaled_normals`, `s1samp.mag` in
+   `log341`, `s1samp.min` in `log582` and `log660`. The errors the rules allow are as large there. So `planted` still
+   ends with FAIL; no rule was changed to get rid of them.
 2. **Five cells show one single colour** in Direct3D 8's picture: `alpha_x8r8g8b8`, `alpha_r5g6b5`, `alpha_x1r5g5b5`,
    `alpha_l8` and `unwritten_keyed`. Mistakes are still refused in them, but fewer kinds can show.
 3. **The spread between several known-good cards** that G6 asks for. There is one card.
-4. **The results were known** when this was written. No number was fitted to them, and where two sets existed the
-   smaller number was taken, but G6 asks for limits set before any result is seen. The owner has to accept that too.
+4. **The results were known** when this was written, also when the limits per pixel were. No number was fitted to them,
+   and where two sets existed the smaller number was taken. Direct3D 8's pictures did help to find faults in the
+   calculation (which triangle's slope counts, who owns a pixel on an edge, how a compressed block is rounded). G6 asks
+   for limits set before any result is seen. The owner has to accept that too.
 
     python tools/harness/gfxjudge.py limits --cells cells.txt
     python tools/harness/gfxjudge.py judge --cells cells.txt PICTURES

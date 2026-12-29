@@ -1,5 +1,6 @@
 """Gate G6's judge of the renderer's test scene (test-plan G6, RD-07): every cell's Direct3D 8 picture against its
-SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone. DRAFT: the limits are proposed,
+SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone and, where gfxpixel.py can calculate
+the cell, a smaller one per pixel. DRAFT: the limits are proposed,
 the owner has not accepted them (gfxjudge.md), so no run of this file is a gate verdict.
 
     python tools/harness/gfxjudge.py limits --cells CELLS                 the limit of every cell and what it is made of
@@ -11,7 +12,7 @@ CELLS is EnB-Next's tests/gfx/cells.txt ("enb-gfxcells 1"). PICTURES is the fold
 ("enb-gfxjudge 1": index.json and ID.d3d8.bmp, ID.sdl.bmp); the verdicts in its index are EnB-Next's own and are not
 used. RENDER is a folder of `enb_gfx_judge render --backend sdl --fault NAME --out` ("enb-gfxscene 1").
 
-A pixel passes when red, green and blue each differ by no more than the cell's limit. Every pixel counts: no average,
+A pixel passes when red, green and blue each differ by no more than its limit. Every pixel counts: no average,
 no share of allowed misses, no pixel left out.
 
 Exit code: 0 every cell passes (planted: every visible mistake is refused), 1 not, 2 the input can't be judged.
@@ -25,6 +26,10 @@ import math
 import os
 import struct
 import sys
+
+import numpy as np
+
+import gfxpixel
 
 STATUS = 'PROPOSED'             # 'ACCEPTED' only with the owner's acceptance of gfxjudge.md's rules
 CELLS_FORMAT = 'enb-gfxcells 1'
@@ -280,20 +285,47 @@ def read_pictures(folder, cells, sha256):
     return out
 
 
+def pixels(picture):
+    return np.frombuffer(picture, np.uint8).reshape(SIZE, SIZE, 3).astype(int)
+
+
+def limits_of(cell, d3d8):
+    """(limit per pixel and colour, None or why the cell's own limit holds everywhere, pixels that keep it)
+
+    gfxpixel.py's errors never raise the cell's limit. Direct3D 8's picture decides one thing only: where it lies
+    outside the calculated range, the calculation doesn't describe the drawing and the pixel keeps the cell's limit.
+    """
+    own = np.broadcast_to(np.array(limit_of(cell)[0]), (SIZE, SIZE, 3))
+    try:
+        found = gfxpixel.calculate(cell, sys.modules[__name__], _operation)
+    except gfxpixel.NotCovered as reason:
+        return own, str(reason), SIZE * SIZE
+    smaller = np.minimum(own, np.floor(gfxpixel.errors(found, sys.modules[__name__]) + ROUNDING)).astype(int)
+    unlike = gfxpixel.outside(found, pixels(d3d8))
+    return np.where(unlike[..., None], own, smaller), None, int(unlike.sum())
+
+
+def _limits(work):
+    name, cell, d3d8 = work
+    return name, limits_of(cell, d3d8)
+
+
+def all_limits(cells, pictures, jobs):
+    work = [(name, cell, pictures[name][0]) for name, cell in cells.items()]
+    if jobs < 2:
+        return dict(map(_limits, work))
+    with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
+        return dict(pool.map(_limits, work, chunksize=8))
+
+
 def compare(a, b, limit):
-    """(pixels beyond the limit, pixels beyond twice the limit, pixels that differ, largest step)"""
+    """(pixels beyond the limit, pixels beyond twice the limit, pixels that differ, largest step). limit: for red, green
+    and blue, or those of every pixel"""
     if a == b:
         return 0, 0, 0, 0
-    over = twice = differ = most = 0
-    for i in range(0, len(a), 3):
-        if a[i:i + 3] == b[i:i + 3]:
-            continue
-        differ += 1
-        steps = [abs(a[i + c] - b[i + c]) for c in range(3)]
-        most = max(most, *steps)
-        over += any(s > m for s, m in zip(steps, limit))
-        twice += any(s > 2 * m for s, m in zip(steps, limit))
-    return over, twice, differ, most
+    steps, limit = np.abs(pixels(a) - pixels(b)), np.asarray(limit)
+    return (int((steps > limit).any(-1).sum()), int((steps > 2 * limit).any(-1).sum()), int(steps.any(-1).sum()),
+            int(steps.max()))
 
 
 def answer_missed(picture, expected):
@@ -307,15 +339,22 @@ def answer_missed(picture, expected):
     return wrong
 
 
-def judge_cell(cell, expected, pair):
-    """(verdict, text): PASS, FAIL or OPEN."""
-    limit, _, opened = limit_of(cell)
+def _span(limit):
+    low, high = int(np.max(limit, -1).min()), int(np.max(limit))
+    return str(high) if low == high else f'{low} to {high}'
+
+
+def judge_cell(cell, expected, pair, limit=None):
+    """(verdict, text): PASS, FAIL or OPEN. limit: limits_of()'s, if it is known already"""
+    opened = limit_of(cell)[2]
+    if limit is None:
+        limit = limits_of(cell, pair[0])[0]
     over, _, differ, most = compare(*pair, limit)
     for name, picture in zip(('Direct3D 8', 'SDL_GPU'), pair):
         wrong = answer_missed(picture, expected)
         if wrong:
             return 'FAIL', f'{name}: {wrong} pixels are not the computed answer'
-    seen = f'limit {max(limit)}: {over} pixels over it, {differ} differ, by at most {most}'
+    seen = f'limit {_span(limit)}: {over} pixels over it, {differ} differ, by at most {most}'
     if opened:
         return 'OPEN', f'{opened}; {seen}'
     return ('FAIL' if over else 'PASS'), seen
@@ -338,15 +377,23 @@ def command_limits(args):
 def command_judge(args):
     cells, expected, sha256 = read_cells(args.cells)
     pictures = read_pictures(args.pictures, cells, sha256)
+    limits = all_limits(cells, pictures, args.jobs)
     count = collections.Counter()
     for name, cell in cells.items():
-        verdict, text = judge_cell(cell, expected.get(name, ()), pictures[name])
+        verdict, text = judge_cell(cell, expected.get(name, ()), pictures[name], limits[name][0])
         count[verdict] += 1
         if verdict != 'PASS' or args.all:
             print(f'{verdict} {name}: {text}')
     flat = [n for n, (a, _) in pictures.items() if a == a[:3] * (SIZE * SIZE)]
     if flat:
         print(f'one single colour in Direct3D 8\'s picture, so they show little: {", ".join(flat)}')
+    kept = collections.Counter(reason for _, reason, _ in limits.values() if reason)
+    unlike = {n: count for n, (_, reason, count) in limits.items() if not reason and count}
+    print(f'limits per pixel in {len(cells) - sum(kept.values())} cells; the cell\'s own limit in {sum(kept.values())}: '
+          + ', '.join(f'{k} {v}' for k, v in kept.most_common()))
+    if unlike:
+        print('pixels outside the calculated range, which keep the cell\'s limit: '
+              + ', '.join(f'{n} {c}' for n, c in unlike.items()))
     good = count['PASS'] == len(cells)
     word = ('PASS' if good else 'FAIL') if STATUS == 'ACCEPTED' else \
         f'NO GATE VERDICT, the limits are {STATUS.lower()}; under them'
@@ -356,7 +403,7 @@ def command_judge(args):
 
 def planted_in(work):
     """One RENDER folder: (fault, visible, well refused, [refused cells], [(cell, limit, pixels, step) not refused])"""
-    folder, cells, expected, sha256, pictures = work
+    folder, cells, expected, sha256, pictures, limits = work
     index = _index(folder, 'manifest.json', RENDER_FORMAT)
     if index.get('cells_sha256') != sha256 or index.get('backend') != 'sdl' or not index.get('fault'):
         raise Unjudgeable(f'{folder}: not SDL_GPU\'s pictures of these cells with a planted mistake')
@@ -370,13 +417,13 @@ def planted_in(work):
         if wrong == clean:
             continue                            # does not apply to the cell, or changes nothing in it
         visible += 1
-        limit = limit_of(cells[name])[0]
+        limit = limits[name][0]
         over, twice, _, _ = compare(right, wrong, limit)
         if over or answer_missed(wrong, expected.get(name, ())):
             refused.append(name)
             well += twice >= VISIBLE_PIXELS
         else:
-            passed.append((name, max(limit), *compare(clean, wrong, limit)[2:]))
+            passed.append((name, _span(limit), *compare(clean, wrong, limit)[2:]))
     return index['fault'], visible, well, refused, passed
 
 
@@ -384,7 +431,8 @@ def command_planted(args):
     """A mistake is visible in a cell when SDL_GPU's picture with it differs from the one without it at all."""
     cells, expected, sha256 = read_cells(args.cells)
     pictures = read_pictures(args.pictures, cells, sha256)
-    work = [(folder, cells, expected, sha256, pictures) for folder in args.renders]
+    limits = all_limits(cells, pictures, args.jobs)
+    work = [(folder, cells, expected, sha256, pictures, limits) for folder in args.renders]
     if args.jobs > 1:
         with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
             results = list(pool.map(planted_in, work))
@@ -399,7 +447,7 @@ def command_planted(args):
         print(f'{fault}: visible in {visible} cells, refused in {len(refused)}, '
               f'{well} of them with {VISIBLE_PIXELS} pixels beyond twice the limit')
     for row in passed:
-        print('NOT REFUSED %s in %s: limit %d, the mistake changes %d pixels by at most %d' % row)
+        print('NOT REFUSED %s in %s: limit %s, the mistake changes %d pixels by at most %d' % row)
     if never:
         print(f'no mistake is refused in {len(never)} cells: {", ".join(sorted(never))}')
     good = seen > 0 and not passed and not never
@@ -421,6 +469,7 @@ def main(argv=None):
             sub.add_argument('--all', action='store_true', help='print the cells that pass, too')
         if name == 'planted':
             sub.add_argument('renders', nargs='+')
+        if name != 'limits':
             sub.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args(argv)
     try:
