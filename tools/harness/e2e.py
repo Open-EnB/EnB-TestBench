@@ -304,18 +304,19 @@ class Pilot:
     LONGEST = 1.0       # s, one press of face() at most: then it looks again
     SHORT = 0.16        # s, the same with the pointer so near the middle that the button walks too
     IN_PLACE = 384      # pixels from the window's middle from which the button only turns (0.3 of the width)
-    LAZY = 0.8          # of TURN: a client that turns slower at normal frames fails (measured: 0.99-1.01 in 54 presses)
+    LAZY = 0.8          # of TURN: a client that turns slower in every press fails (measured: 0.99-1.01 in 54 presses)
     REACH = 560         # the largest offset used (pixels from the window's middle)
     PIVOT = 4.6         # the avatar turns about a point this far ahead of the place pose() gives (169 turns in place: 4.55-4.64)
     COAST = 4.5         # units the avatar still walks after the button or key is let go
     CX, CY = 640, 512
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
 
-    def __init__(self, hwnd, camera, tick, note, held=None, send=None):
+    def __init__(self, hwnd, camera, tick, note, held=None, send=None, short=None):
         import clientrun
         self.send = send or clientrun._poster(hwnd)
         self.hwnd, self.camera, self.tick, self.note = hwnd, camera, tick, note
         self.held = set() if held is None else held     # the session's keys held down (keydown steps)
+        self.short = [] if short is None else short     # the session's last presses that turned too little (lazy)
 
     def _post(self, msg, w, l):
         self.send(msg, w | (0x5043 << 16), l)
@@ -384,13 +385,12 @@ class Pilot:
         """Turns to yaw in place, in right-button presses at the full offset, each as long as the turn needs (LONGEST at
         most). The client turns by whole frames, so with slow frames the shortest press can turn further than the
         tolerance is wide and the heading only jumps over the goal: from the third overshoot on, the speed is what two
-        frames need for the rest, and the button then walks too, so those presses are short (SHORT). Only when the frames counted here are
-        that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing. So must one that
-        turns too slowly, which long presses would hide: at normal frames what the presses turned is held against what they
-        should have (LAZY). A press that did nothing is left out: the client ignores some, during a room's entry move."""
+        frames need for the rest, and the button then walks too, so those presses are short (SHORT). Only when the frames
+        counted here are that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing.
+        So must one that turns too slowly, which long presses would hide (lazy)."""
         end = time.time() + within
         last, over, first = 0.0, 0, None
-        press, turned, due = None, 0.0, 0.0
+        press = None
         while True:
             p = self.still(3.0)
             if p is None:
@@ -398,14 +398,12 @@ class Pilot:
             first = first or (time.time(), p['frame'])
             err = _wrap(yaw - p['yaw'])
             frames = p['frame'] - first[1]
-            slow = frames > 0 and (time.time() - first[0]) / frames > max(tol, 4.0) / 120
-            if press:
-                did = math.copysign(1, last) * _wrap(p['yaw'] - press[0])
-                if abs(did) > 1:
-                    turned, due = turned + did, due + press[1]
-            if not slow and due > 15 and turned < self.LAZY * due:
-                return (f'face {yaw:.1f}: the client turned {turned:.1f} degrees where {due:.1f} were due '
-                        f'({self.TURN * turned / due:.0f} a second, not {self.TURN:.0f})')
+            frame = (time.time() - first[0]) / frames if frames > 0 else 0.0
+            slow = frame > max(tol, 4.0) / 120
+            if press and 0 < frame <= 0.125:
+                fail = self.lazy(math.copysign(1, last) * _wrap(p['yaw'] - press[0]), press[1] * (press[2] - 1.5 * frame))
+                if fail:
+                    return f'face {yaw:.1f}: {fail}'
             if abs(err) < tol:
                 return None
             fail = self.tick()
@@ -422,25 +420,41 @@ class Pilot:
                 reach = max(self.REACH / 16, min(self.FULL / 2, self.FULL * abs(err) / (self.TURN * two)))
             longest = self.LONGEST if reach >= self.IN_PLACE else self.SHORT
             secs = max(0.04, min(longest, abs(err) / self.turn_rate(reach)))
-            press = p['yaw'], secs * self.turn_rate(reach)
-            self._turn(-math.copysign(reach, err), secs, slow)      # a drag to the right turns the heading down
+            held = self._turn(-math.copysign(reach, err), secs, slow)   # a drag to the right turns the heading down
+            press = p['yaw'], self.turn_rate(reach), held
+
+    def lazy(self, did, due):
+        """What is wrong when two presses in a row, of this turn or an earlier one, turned less than they should have
+        (LAZY), or None. DID: degrees turned; DUE: degrees due at least, for the time held less one and a half frames, as
+        the client turns by whole ones. One is not enough: a frame over 0.25 s turns nothing, so a hitch spoils a press.
+        Only presses with 8 to 150 degrees due count, and none that did nothing: the client ignores some, during a room's
+        entry move. face() leaves out frames over 0.125 s on average, where such hitches are common."""
+        if not 8 < due < 150 or abs(did) <= 1:
+            return None
+        self.short[:] = self.short[-1:] + [(did, due)] if did < self.LAZY * due else []
+        if len(self.short) < 2:
+            return None
+        did, due = map(sum, zip(*self.short))
+        return f'the client turned {did:.1f} degrees where {due:.1f} were due in two presses'
 
     def _turn(self, dx, secs, slow):
         """The right button down for SECS with the pointer DX from the middle from the press to the release: in the middle
         it would walk. With SLOW frames it stays down until the client has drawn two more: a press shorter than a frame
-        can be missed altogether."""
+        can be missed altogether. The seconds it was down."""
         x = self.CX + dx
         self._mouse(0x200, 0, x, self.CY)
         time.sleep(0.03)
         p = self.pose() if slow else None
         self._mouse(0x204, 2, x, self.CY)
+        began = time.time()
         try:
-            end = time.time() + secs
+            end = began + secs
             time.sleep(secs)
             while p and time.time() < end + 0.5 and (self.pose() or p)['frame'] < p['frame'] + 2:
                 time.sleep(0.005)
         finally:
             self._mouse(0x205, 0, x, self.CY)
+        return time.time() - began
 
     def key(self, vk, down):
         """vk down (again: each a fresh down, no repeat bit; the client's 0x4307A0 drops a repeat outside text entry)
@@ -1559,6 +1573,7 @@ class Session:
         self.record = bool(getattr(args, 'record', False))
         self.results = []       # the scenarios' results, failed at close by a session-wide finding (the Miles guard)
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
+        self.short = []         # the pilot's last presses that turned too little (Pilot.lazy)
         if self.binding == 'native':
             self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
             if getattr(args, 'draw_proxy', False):      # removed at close, as the shim's proxy is
@@ -2464,7 +2479,7 @@ class Session:
                     else:
                         fail = f'{st["line"]}: {op}: {fail}'
                 elif op in ('pose-mark', 'expect-pose'):
-                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send())
+                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send(), self.short)
                     if sched:
                         sched.enter_wait()      # the camera read live: the client runs
                     p = pilot.still(3.0)
@@ -2538,7 +2553,7 @@ class Session:
                     ev.poll()
                     self.mark = ev.total
                     ev.mark_epoch()
-                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send())
+                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send(), self.short)
                     samples = getattr(self, 'pose_samples', None)
                     sample = (lambda p: p is not None and samples is not None and samples.append(p))
                     if op not in ('hold', 'rdrag'):

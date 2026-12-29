@@ -30,7 +30,7 @@ class Model(e2e.Pilot):
     def __init__(self, clock, frame, yaw, seed, fast=1.0):
         self.clock, self.yaw, self.rnd, self.mean = clock, yaw, random.Random(seed), frame
         self.down, self.dx, self.at, self.pulses, self.offsets = False, 0.0, clock.t, 0, []
-        self.next, self.frames, self.fast, self.start = clock.t + self.length(), 0, fast, abs(yaw)
+        self.next, self.frames, self.fast, self.short = clock.t + self.length(), 0, fast, []
 
     def length(self):
         return self.mean * self.rnd.uniform(0.7, 1.5)
@@ -136,12 +136,40 @@ class FaceTest(unittest.TestCase):
 
     def test_a_client_that_turns_too_slowly_fails(self):
         """Presses as long as the turn needs would arrive all the same (0.5 of the rate: 60 of 60): the rate is checked."""
-        for tol, within in ((4.0, 12.2), (2.0, 15.0)):
-            for fast in (0.3, 0.5, 0.7):
-                with self.subTest(tol=tol, fast=fast):
-                    big = [f for m, f in turns(1 / 60, tol, within=within, fast=fast)[1] if m.pulses and m.start > 20]
-                    self.assertGreater(len(big), 40)
-                    self.assertTrue(all(f and 'were due' in f for f in big), big)
+        for frame, rates in ((1 / 60, (0.3, 0.5, 0.7)), (0.05, (0.3, 0.5)), (0.1, (0.3, 0.5))):
+            for fast in rates:
+                with self.subTest(frame=frame, fast=fast):
+                    said = 0
+                    for seed in range(60):
+                        clock, rnd = Clock(), random.Random(-seed - 1)
+                        with mock.patch.object(e2e, 'time', clock):
+                            m = Model(clock, frame, rnd.uniform(-180, 180), seed, fast)
+                            fails = [m.face(rnd.uniform(-180, 180), 4.0, 15.0) for _ in range(5)]      # a walk's turns
+                        said += any(f and 'were due' in f for f in fails)
+                    self.assertGreaterEqual(said, 54)      # nine of ten
+
+    def test_a_healthy_client_is_never_too_slow(self):
+        for frame in (1 / 60, 0.033, 0.05, 0.07, 0.1):
+            for tol in (2.0, 4.0, 10.0):
+                with self.subTest(frame=frame, tol=tol):
+                    self.assertEqual([f for _, f in turns(frame, tol, 300)[1] if f and 'were due' in f], [])
+
+    def test_one_hitch_is_no_slow_client(self):
+        """A frame over 0.25 s turns nothing at all: the first press comes up short."""
+        for hitch in (0.26, 0.4):
+            for seed in range(100):
+                clock = Clock()
+                with mock.patch.object(e2e, 'time', clock):
+                    m = Model(clock, 1 / 60, random.Random(-seed - 1).uniform(-180, 180), seed)
+                    mouse, seen = m._mouse, []
+
+                    def slip(msg, keys, x, y):
+                        mouse(msg, keys, x, y)
+                        if msg == 0x204 and not seen:
+                            seen.append(msg)
+                            m.next = m.at + hitch
+                    m._mouse = slip
+                    self.assertIsNone(m.face(0.0, 4.0, 15.0))
 
     def test_an_ignored_press_is_no_slow_client(self):
         clock = Clock()
@@ -258,7 +286,8 @@ class Walker(Model):
 
 class WalkTest(unittest.TestCase):
     def test_a_turn_with_slow_frames_stays_near(self):
-        """How far face() leaves its place with frames of 0.1 s: a median of 9.9 units with the former pulses."""
+        """How far face() leaves its place with frames of 0.1 s: a median of 9.9 units and 28.7 at most with
+        the former pulses, 7.3 and 40 with a finer turn as long as any other."""
         far = []
         for seed in range(60):
             clock = Clock()
@@ -267,7 +296,8 @@ class WalkTest(unittest.TestCase):
                 x, y = m.x, m.y                                 # the point it turns about
                 m.face(0.0, 2.0, 15.0)
             far.append(math.hypot(m.x - x, m.y - y))
-        self.assertLess(sorted(far)[30], 9.9)
+        self.assertLess(sorted(far)[30], 6.5)
+        self.assertLess(max(far), 25)
 
     def test_a_walk_turns_seldom(self):
         """The walk of the failed runs, 61.5,3.0 to 60,-1: with the bearing from the place itself 45 and 42 of 60
