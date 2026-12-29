@@ -9,11 +9,12 @@ with --token each is 4 bytes longer than without, and the number at its end is a
 100 ms from the TimeStamp of an ADVANCED_POSITIONAL_UPDATE sent for that ship on that connection, and within --near ms
 (default 300) of where that update's time has got to. Which update the ship flies by is not in the log: the last --updates
 (default 3) may be it, the newest being still under way, and so may the last ones before an input that the later ones had
-not heard of yet (their MovementID is lower: the client drops them). So a step that is wrong by a whole number of steps
+not heard of yet (their MovementID is no higher: the client may drop them). So a step that is wrong by a whole number of steps
 and less than --near is not seen, and a made-up one passes about 1 time in 100 for each such update: --min (default 10)
 judged inputs are asked for, and at least one judged of every kind in --kinds. A ship whose last position message was a
 FORMATION_POSITIONAL_UPDATE, or that has had none, has no course of its own: its steps are counted, not judged. With
---no-token every message has its old length. Needs a server log with payloads (a conversation, or LogFormat=antreplay).
+--no-token every message has its old length. Needs a server log with payloads (a conversation, or LogFormat=antreplay),
+and TimeStamps on the clock that the server answers with (RebaseAdvTime=1): recorded ones lag it, by 400 ms and more.
 
 `clock`, the token `keeps-clock` (section 13). The client's ENB_DIAG_LOG lines
 
@@ -95,8 +96,8 @@ class Course:
 
     def update(self, ms, stamp, movement):
         self.last = (self.last + [(ms, stamp)])[-self.updates:]
-        if self.pending and signed(movement - self.movement) < 0:
-            return                      # the client drops it: it is older than an input
+        if self.pending and signed(movement - self.movement) <= 0:
+            return                      # older than an input: the client drops it (a ship at rest: also as old as one)
         self.taken, self.movement, self.pending = self.last, movement, False
 
     def input(self):
@@ -134,8 +135,7 @@ def check_steps(lines, token, kinds=(), least=10, updates=3, near=300):
         if not token:
             continue
         step, known = u32(payload, len(payload) - 4), course.candidates()
-        if kind != 'warp':
-            course.input()
+        course.input()
         gone = [signed(step - stamp) for _, stamp in known]
         if not any(g % STEP_MS == 0 and abs(g - (ms - sent)) <= near for g, (sent, _) in zip(gone, known)):
             faults.append(f'line {no}: {kind} names step {step}, {", ".join(f"{g:+d}" for g in gone)} ms from the '

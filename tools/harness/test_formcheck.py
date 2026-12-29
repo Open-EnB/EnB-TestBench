@@ -82,9 +82,16 @@ class Steps(unittest.TestCase):
         self.assertEqual(steps(log + late + [move(1260, 5337)]), [])
         self.assertEqual(len(steps(log + late + [move(1260, 5338)])), 1)
         # the update that knows the input is taken; then the old ones go
-        heard = [update(1300 + 50 * i, 5355 + 53 * i, movement=5) for i in range(3)]
+        heard = [update(1300 + 50 * i, 5355 + 53 * i, movement=6) for i in range(3)]
         self.assertEqual(steps(log + late + heard + [move(1410, 5461)]), [])
         self.assertEqual(len(steps(log + late + heard + [move(1410, 5437)])), 1)
+
+    def test_updates_as_old_as_an_input_and_a_warp(self):
+        for first, movement in ((turn(1010, 5037), 5), (warp(1010, 5037), 4)):
+            log = [update(1000, 5037, movement=4), first]
+            log += [update(1000 + 50 * i, 5037 + 53 * i, movement=movement) for i in range(1, 6)]
+            self.assertEqual(steps(log + [turn(1260, 5337)]), [])
+            self.assertEqual(len(steps(log + [turn(1260, 5338)])), 1)
 
     def test_an_update_that_was_not_sent_is_none(self):
         gone = update(1000, 5037).replace(' on channel 1 |', ' on channel 1 NOT SENT |')
