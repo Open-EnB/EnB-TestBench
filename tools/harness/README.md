@@ -1410,7 +1410,9 @@ draw log that differs (the first in full, the others by name; the first differen
 layers and audio values that were not compared. Pixels that differ under `e2e/shot_mask.txt`'s rectangles are not judged, but never silent:
 the scenario's line, SAME too, says `masked pixels differ (shot_mask.txt; not judged): shot browser_credits 32552 px in
 80,256-1200,896`, a total line names the scenarios, and `verify --exact`'s RES line has `masked-pixels=<scenarios>`. A difference under the
-mask against another stored run than the reported one is said with that run (`against RUN: ...`).
+mask against another stored run than the reported one is said with that run (`against RUN: ...`), and so is a shot that differs from it. The rectangles count only between
+two different clients, or when the harness can't name a run's build. Between two runs of one client (the same kind in both:
+`retail-ea` and `retail-net7` are one) every pixel is judged.
 
 **The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
 events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from its result line's
