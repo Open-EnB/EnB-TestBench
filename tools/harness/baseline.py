@@ -138,6 +138,7 @@ DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock
             'detclock.log', 'detnet.log', 'early_dialogs.log',
             'contract.json')   # a native client's own declarations (deviations.py): a stored run keeps them
 DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
+SEM_DRAWLOG = 'enb-semdraw 1'               # a native client's own (contract section 13.3; semdraw.py)
 EXACT_FILE = 'exact.json'
 STATE_LOG, STATE_GZ = 'state.jsonl', 'state.jsonl.gz'       # a stored native run keeps its declared state log gzipped
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
@@ -487,6 +488,15 @@ def stored_net_profile(results):
     return None
 
 
+def store_semlog(shot, dest):
+    """The semantic draw log of SHOT gzipped into DEST -> 1, or 0 without one."""
+    log = semlog_path(shot)
+    if log is None:
+        return 0
+    gzip_copy(log, os.path.join(dest, os.path.basename(log) + '.gz'))
+    return 1
+
+
 def store_run(store, client, label, name, session, result, start_utc, common, ini, db, log, set_scens=None,
               srv=None, secs=None, extra=None, user_root=None):
     """Copies one PASS run from an e2e session folder into the store; returns the run folder. set_scens: a set's run
@@ -509,6 +519,8 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         dest = os.path.join(store, 'runs', client, env, name, f'{stamp}-{n}')
     os.makedirs(dest)
     det = common.get('method') == 'det'
+    sem = det and 'draw' in declared_profiles(session)      # the native client's semantic draw logs, gzipped
+    n_sem = 0
     for f in LOGS + (DET_LOGS if det else ()) + tuple(f'result-{x}.json' for x in names):
         if f != 'messages.log' and os.path.exists(os.path.join(session, f)):
             shutil.copy2(os.path.join(session, f), os.path.join(dest, f))
@@ -522,6 +534,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         for key, path in shot_keys(all_shots.get(x, [])):
             shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
             shot_list.append([key, os.path.basename(path)])
+            n_sem += store_semlog(path, dest) if sem else 0
             dl = drawlog_path(path)
             if dl:
                 shutil.copy2(dl, os.path.join(dest, os.path.basename(dl)))
@@ -533,6 +546,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         if found:
             for path in found.values():
                 shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
+                n_sem += store_semlog(path, dest) if sem and field == 'frame_shots' else 0
             entries[0][field] = [[key, os.path.basename(path)] for key, path in sorted(found.items())]
     audio, alog = session_audio(session, set_scens or [(name, result)])
     for en in entries:
@@ -596,6 +610,8 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
                    **{k: entries[0][k] for k in ('audio', 'frame_shots', 'frame_drawlogs') if k in entries[0]})
         what = f'{len(entries[0]["shots"])} shots, {len(entries[0]["drawlogs"])} draw logs' \
             + (f', {len(entries[0]["frame_shots"])} fixed frames' if 'frame_shots' in entries[0] else '')
+    if n_sem:
+        what += f', {n_sem} semantic draw logs'
     man['files'] = files
     write_json(os.path.join(dest, 'manifest.json'), man)
     log(f'baseline: stored {os.path.relpath(dest, store)} ({what})')
@@ -755,6 +771,7 @@ def capture_live(args):
 # ---------------------------------------------------------------- capture under the deterministic method (gate G1)
 
 LIVE_PREFIXES = ('sb_', 'sp_', 'ui_', '_sb_')   # the live sets: each its own recorded conversation (test-server.md 12)
+FORMATION_PREFIXES = ('form_', 'gate_')         # the formation scenarios: each a conversation recorded from EnB-Server
 
 
 def det_server_of(name):
@@ -764,6 +781,8 @@ def det_server_of(name):
         return DET_SERVERS[name]
     if name.startswith(LIVE_PREFIXES):
         return 'live/' + name
+    if name.startswith(FORMATION_PREFIXES):
+        return ('formations_plain/' if name == 'form_plain' else 'formations/') + name
     return DET_SERVER
 
 
@@ -1061,6 +1080,10 @@ def native_layers(session, undeclared=()):
         path = os.path.join(session, name)
         if layer in declared and not (os.path.isfile(path) and os.path.getsize(path)):
             return None, f'{layer} declared, but no {name}'
+    if 'draw' in declared:
+        why = semlog_gaps(session)
+        if why:
+            return None, why
     if 'state' in declared:
         why = state_log_gaps(session)
         if why:
@@ -1184,13 +1207,16 @@ def renderer_of(path):
     return dict(zip(('driver', 'card', 'version'), found.pop()))
 
 
-def capture_env(base_env, native, out=None):
-    """The environment of one captured run: detrun's, and for a native client the state log of every frame and, with
-    OUT (the run's folder), its diagnostic log beside that folder (renderer_of)."""
+def capture_env(base_env, native, out=None, undeclared=()):
+    """The environment of one captured run: detrun's, and for a native client the state log of every frame, its semantic
+    draw logs with every key (unless UNDECLARED names draw) and, with OUT (the run's folder), its diagnostic log beside
+    that folder (renderer_of)."""
     import detrun
     env = detrun.build_run_env(base_env)
     if native:
         env['ENB_STATE_LOG'] = NATIVE_STATE_RANGE
+        if 'draw' not in undeclared:
+            env['ENB_SEMDRAW'] = '2'
         if out:
             env['ENB_DIAG_LOG'] = os.path.abspath(out) + DIAG_LOG
     return env
@@ -1302,7 +1328,7 @@ def capture(args):
     rejected, reruns = [], {}                   # reruns: unit -> what was wrong with each run that was run again
     while todo:
         jobs = [make_job(*t) for t in todo]
-        detrun.run_all([(j['label'], j, capture_env(os.environ, native, j['out']), j['out'] + '.out') for j in jobs],
+        detrun.run_all([(j['label'], j, capture_env(os.environ, native, j['out'], args.undeclared), j['out'] + '.out') for j in jobs],
                        args.parallel, run_job)
         again = []
         for (unit, names, i, attempt), job in zip(todo, jobs):
@@ -1348,6 +1374,8 @@ def capture(args):
                      'event_log': event_log_probes(session)}
             if native:          # the proxies' own notes: a native client has none
                 extra['native'] = j['native']
+                if 'draw' in j['native']['declared']:
+                    extra['det']['drawlog_format'] = SEM_DRAWLOG
                 extra['renderer'] = renderer_of(j['out'] + DIAG_LOG)
                 del extra['det']['switches'], extra['event_log']
             dests.append(store_run(store, client, label, unit, session, None if is_set else results[0][1], j['t0'],
@@ -1463,6 +1491,11 @@ def unread_files(folder, shots, drawlogs, audio):
             out.append(f'NOTHING COMPARED: {len(have)} {kind}(s) on disk, none read ({left[0]} ...)')
         elif left:
             out.append(f'NOT COMPARED: {len(left)} of {len(have)} {kind}(s) on disk ({left[0]} ...)')
+    if 'draw' in declared_profiles(folder):     # else its shots' logs are not compared, and the verdict says so
+        have = {f.split('.')[0] for f in os.listdir(folder) if re.fullmatch(r'sem_.+_\d+\.json(\.gz)?', f)}
+        left = sorted(have - {'sem_' + os.path.splitext(os.path.basename(p))[0][len('shot_'):] for p in shots})
+        if left:
+            out.append(f'NOT COMPARED: {len(left)} of {len(have)} semantic draw log(s) on disk ({left[0]} ...)')
     log = raw_audio_log(folder)                 # audio.jsonl, or a stored run's audio.jsonl.gz
     uncut = [name for name, a in (audio or {}).items() if a is None]
     # the log is read only when what was cut may have missed it: a scenario with no slice, or no item in any
@@ -1491,6 +1524,77 @@ def drawlog_path(shot_path):
         return None
     p = os.path.splitext(shot_path)[0] + '.json'
     return p if os.path.isfile(p) else None
+
+
+def semlog_path(shot_path):
+    """The native client's semantic draw log of a shot (shot_NAME_<frame>.png -> sem_NAME_<frame>.json; .json.gz in a
+    stored run), or None."""
+    folder, leaf = os.path.split(os.path.splitext(shot_path)[0])
+    p = os.path.join(folder, 'sem_' + leaf[len('shot_'):] + '.json')
+    return next((x for x in (p, p + '.gz') if os.path.isfile(x)), None) if leaf.startswith('shot_') else None
+
+
+def semlogs_of(shots):
+    """{shot key: its semantic draw log} of {shot key: image}, for those that have one."""
+    return {k: p for k, p in ((k, semlog_path(s)) for k, s in shots.items()) if p}
+
+
+def semlog_exact_diff(a, b):
+    """What differs between two semantic draw logs (paths), exactly (O-DRW-1), or None. Only SAME passes: one that cannot be
+    read, holds no draw or lacks a field on both sides is a difference here."""
+    import semdraw
+    for p in (a, b):
+        plain = p.removesuffix('.gz')
+        if os.path.isfile(plain) and os.path.isfile(plain + '.gz'):
+            return f'NOT COMPARABLE ({plain}: there with and without .gz)'
+    try:
+        one = semdraw.load(a)
+        return semlog_diff_of(one, one if b == a else semdraw.load(b))
+    except semdraw.Bad as e:
+        return f'NOT COMPARABLE ({e})'
+
+
+def semlog_diff_of(a, b):
+    """semlog_exact_diff of two loaded logs; raises semdraw.Bad."""
+    import semdraw
+    res = semdraw.compare_logs(a, b, True)
+    verdict = res.verdict()
+    if verdict == 'SAME':
+        return None
+    if verdict == 'DIFF':
+        field = sorted(res.diffs)[0]
+        return f'{len(res.diffs)} field(s) differ, {field}: {res.first[field]}'
+    return f'NOT COMPARABLE: {verdict} ({", ".join(f"{k} ({n})" for k, n in sorted(res.not_compared.items()) if n) or "no draw"})'
+
+
+def semlog_gaps(session):
+    """Why the session's semantic draw logs may not be stored, or None: every scenario has a shot (fixed frames count for
+    a session of one scenario: they are nobody's in a set), and every shot on disk its own log, which is the same as
+    itself (it can be read, holds draws and every field a comparison needs) and has the all-state keys and the
+    record of what happened beside the draws (ENB_SEMDRAW=2). For a capture whose client declares draws: a gap is
+    refused, never stored."""
+    import semdraw
+    indexed, frames, files = indexed_shots([session]), fixed_frames(session)[0], sorted(os.listdir(session))
+    ran = [m.group(1) for m in (re.fullmatch(r'result-(.+)\.json', f) for f in files) if m]
+    bare = [n for n in ran if not indexed.get(n)]
+    if bare and not (frames and len(ran) == 1):
+        return f'draw declared, but no shot in {", ".join(bare)}: nothing of its drawing was logged'
+    for name in (f for f in files if re.fullmatch(r'shot_.+_\d+\.(bmp|png)', f)):
+        log = semlog_path(os.path.join(session, name))
+        if log is None:
+            return f'draw declared, but no draw log of {name}'
+        try:
+            log = semdraw.load(log)
+            why = semlog_diff_of(log, log)
+        except semdraw.Bad as e:
+            why = f'NOT COMPARABLE ({e})'
+        if why:
+            return f'draw declared, but the draw log of {name}: {why}'
+        if not semdraw.has_all_state(log) or any(k not in log for k in semdraw.RECORD):
+            return f'draw declared, but the draw log of {name} lacks the all-state keys or the record (ENB_SEMDRAW=2)'
+        if f'shot_{log["shot"]}_{log["frame"]:05d}' != os.path.splitext(name)[0]:
+            return f'draw declared, but the draw log of {name} is of shot {log["shot"]}, frame {log["frame"]}'
+    return None
 
 
 def float_of_bits(h):
@@ -1622,9 +1726,18 @@ def _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=()):
     return differ, box
 
 
-def shot_exact_diff(path_a, path_b, ignore=()):
+def _masked_diff_py(wa, ha, na, ra, nb, rb, rect):
+    """Pure-Python count of the differing pixels inside RECT (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = max(0, rect[0]), max(0, rect[1]), min(wa, rect[2]), min(ha, rect[3])
+    return sum(ra[y][x * na:x * na + 3] != rb[y][x * nb:x * nb + 3] for y in range(y0, y1)
+               if na != nb or ra[y] != rb[y] for x in range(x0, x1))
+
+
+def shot_exact_diff(path_a, path_b, ignore=(), masked=None):
     """Two back-buffer shots -> {'differ': differing unmasked pixels, 'box': (x0, y0, x1, y1) or None};
-    {'size': ...} when sizes differ. Pixels inside any rectangle (x0, y0, x1, y1) of ignore are masked out."""
+    {'size': ...} when sizes differ. Pixels inside any rectangle (x0, y0, x1, y1) of ignore are masked out: never in
+    'differ', but each rectangle that hides a difference is appended to MASKED (a list, when given) as
+    (rectangle, differing pixels in it), so the caller can say it."""
     import e2e
     wa, ha, na, ra = e2e.read_shot(path_a)
     wb, hb, nb, rb = e2e.read_shot(path_b)
@@ -1634,6 +1747,10 @@ def shot_exact_diff(path_a, path_b, ignore=()):
         a = _np.frombuffer(b''.join(ra), dtype=_np.uint8).reshape(ha, wa, na)[:, :, :3]
         b = _np.frombuffer(b''.join(rb), dtype=_np.uint8).reshape(hb, wb, nb)[:, :, :3]
         diff = _np.any(a != b, axis=2)
+        if masked is not None:
+            hidden = [(r, int(_np.count_nonzero(diff[max(0, r[1]):min(ha, r[3]), max(0, r[0]):min(wa, r[2])])))
+                      for r in ignore]
+            masked.extend(x for x in hidden if x[1])
         for x0, y0, x1, y1 in ignore:
             diff[max(0, y0):min(ha, y1), max(0, x0):min(wa, x1)] = False
         differ = int(_np.count_nonzero(diff))
@@ -1643,6 +1760,8 @@ def shot_exact_diff(path_a, path_b, ignore=()):
         else:
             box = None
         return {'differ': differ, 'box': box}
+    if masked is not None:
+        masked.extend(x for x in ((r, _masked_diff_py(wa, ha, na, ra, nb, rb, r)) for r in ignore) if x[1])
     differ, box = _shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore)
     return {'differ': differ, 'box': box}
 
@@ -4149,6 +4268,7 @@ def _load_run_exact(run_arg, cut=None):
             'crash': crash_record(results[name]),
             'shots': shots,
             'drawlogs': drawlogs,
+            'semlogs': semlogs_of(shots),
             'packets_2way': packets_2way.get(name, []) if has_ev else None,
             'packets_1way': packets_1way.get(name, []),
             'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
@@ -4310,6 +4430,15 @@ def compare_state_logs(path_a, path_b, e2e_a=None, e2e_b=None):
     return 'SAME', note
 
 
+MASKED_PIXELS = 'masked pixels differ'
+
+
+def others_text(found, what):
+    """The differences after the first ('WHAT KEY: text' each), by name: ' (+2 more shots: a, b)', '' for one."""
+    names = [x[len(what) + 1:].split(': ', 1)[0] for x in found[1:]]
+    return f' (+{len(names)} more {what}{"s" if len(names) > 1 else ""}: {", ".join(names)})' if names else ''
+
+
 def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None,
                            sides=("the first run's", "the second run's")):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
@@ -4326,6 +4455,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     (never SAME); when state is declared and both runs have state.jsonl, statelog is invoked (O-STA-4/5). With no
     contract.json on either side, two state.jsonl are compared the same way; without both the summary says
     'state: NOT COMPARED (...)': the layer is never left out silently.
+    Every shot and draw log that differs is named, the first in full. Differing pixels under shot_mask.txt's rectangles
+    are not judged, but the summary says them (MASKED_PIXELS), of a SAME scenario too.
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     for side, run in (('first', a), ('second', b)):
@@ -4391,7 +4522,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             pdiff = packet_exact_diff(pa, pb)
             if pdiff:
                 diffs.append(pdiff)
-    shot_diffs = []
+    shot_diffs, hidden = [], []
     if dec_pix:
         if has_contract and not a['shots'] and not b['shots']:
             if not (a.get('run_has_shots', False) and b.get('run_has_shots', False)):
@@ -4406,7 +4537,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
                 else:
                     regions, _ = e2e.mask_for(key.split('#')[0], mask)
-                    r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions)
+                    r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions,
+                                        masked=(under := []))
+                    hidden.extend(f'shot {key} {n} px in {x0},{y0}-{x1},{y1}' for (x0, y0, x1, y1), n in under)
                     if r['differ']:
                         if 'size' in r:
                             shot_diffs.append(f'shot {key}: size {r["size"]}')
@@ -4420,9 +4553,28 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             elif key not in b['shots']:
                 shot_diffs.append(f'shot {key}: missing in second run')
     if shot_diffs:
-        diffs.append(shot_diffs[0] + (f' (+{len(shot_diffs) - 1} more shots)' if len(shot_diffs) > 1 else ''))
+        diffs.append(shot_diffs[0] + others_text(shot_diffs, 'shot'))
+    if hidden:
+        notes.append(f'{MASKED_PIXELS} (shot_mask.txt; not judged): ' + ' / '.join(hidden))
     dl_diffs, skin_notes, dreport = [], [], drawmask.new_report()
-    if dec_draw:
+    # semantic draw logs count only where a native client's contract.json declares draws: a folder without one that
+    # happens to hold them is compared by its device logs, as ever
+    native_draw = any(c and c.get('binding') == 'native' and 'draw' in (c.get('profiles') or ()) for c in (ca, cb))
+    sem_a, sem_b = ((r.get('semlogs') or {}) if native_draw else {} for r in (a, b))
+    use_sem = dec_draw and bool(sem_a or sem_b)
+    if use_sem:
+        if (a['drawlogs'] and not sem_a) or (b['drawlogs'] and not sem_b):
+            diffs.append('draw: NOT COMPARED (a semantic draw log against the shim\'s: semdraw.py derive, compare)')
+        else:
+            for key in sorted(set(a['shots']) | set(b['shots'])):
+                lost = [side for side, logs in (('first', sem_a), ('second', sem_b)) if key not in logs]
+                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key])
+                if d:
+                    dl_diffs.append(f'draw log {key}: {d}')
+            if dl_diffs:
+                diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
+    if dec_draw and (not use_sem or a['drawlogs'] or b['drawlogs']):
+        dl_diffs = []
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
             diffs.append('draw: NOTHING COMPARED')
         else:
@@ -4442,7 +4594,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                     if skin:
                         skin_notes.append(f'{key}: {skin[0]}')
             if dl_diffs:
-                diffs.append(dl_diffs[0] + (f' (+{len(dl_diffs) - 1} more draw logs)' if len(dl_diffs) > 1 else ''))
+                diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
             if draw_masked is not None:
                 drawmask.add(draw_masked, dreport)
             if drawmask.report_text(dreport):
@@ -4470,7 +4622,9 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 values_note = ('audio values: NOTHING COMPARED ('
                                + ("both runs' summaries are" if len(old) == 2 else f'{old[0]} summaries are')
                                + ' schema 1)')
-            elif vdiff and not adiff:
+            elif vdiff and adiff:               # one entry of DIFFS as before: verify picks its stored run by their count
+                diffs[-1] += f'; audio values: {vdiff}'
+            elif vdiff:
                 diffs.append(f'audio values: {vdiff}')
             elif not vdiff:
                 values_note = f'audio values equal ({audio_values_count(aa, floats=against is None)})'
@@ -4500,11 +4654,15 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     fdiffs, fnotes = file_layers(a, b)
     diffs.extend(fdiffs)
     notes.extend(fnotes)
-    if diffs:
+    if diffs:                                   # what was not compared is said on a DIFF too
+        notes = [f'{layer}: NOT DECLARED' for layer, dec in (('network', dec_net), ('pixels', dec_pix),
+                                                             ('draw', dec_draw), ('audio', dec_audio)) if not dec] + notes
+        if values_note and values_note.startswith(VALUES_NOTHING):
+            notes.append(values_note)
         return False, diffs, ', '.join(notes)
     net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
     pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
-    draw_s = f'{len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
+    draw_s = f'{len(sem_a) if use_sem else len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
     audio_s = ((f'audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else 'no audio (0 items)')
                if dec_audio else 'audio: NOT DECLARED')
     summary = f'{net_s}, {pix_s}, {draw_s}, {audio_s}'
@@ -4592,6 +4750,17 @@ def file_layers(a, b):
     return loadevents.files_text(res)
 
 
+def masked_against(shown, outcomes):
+    """verify --exact: the masked-pixel notes of the stored runs whose compare is not the one SHOWN (a summary), each
+    with its run; one SHOWN already says is not repeated."""
+    out = ''
+    for o in outcomes:
+        for part in o[3].split(', '):
+            if part.startswith(MASKED_PIXELS) and part not in shown + out:
+                out += f', against {o[0].get("run", "another stored run")}: {part}'
+    return out
+
+
 def same_line(most, outcomes):
     """verify --exact --run's SAME line: MOST's summary, with the skin rule's note of any other stored run's compare
     when MOST's has none (the rule used against another stored run is said all the same), and every NOT COMPARED
@@ -4599,7 +4768,7 @@ def same_line(most, outcomes):
     the run). When MOST compared the audio values, another stored run's 'audio values: NOTHING COMPARED' (an older
     schema-1 run kept beside re-captured ones) is said as a note that does not qualify the SAME.
     outcomes: (entry, same, diffs, summary, declared)."""
-    line = most[3]
+    line = most[3] + masked_against(most[3], outcomes)
     skin = next((part for o in outcomes for part in o[3].split(', ') if part.startswith(SKIN_NOTE)), None)
     if skin and SKIN_NOTE not in line:
         line += ', ' + skin                     # the skin rule's own clause, never what follows it
@@ -4867,7 +5036,7 @@ def verify_exact_run(args):
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     split = getattr(args, 'split_at', None)
-    sp, split_pre, noncomp, listed = (SplitRuns() if split else None), 0, 0, set()
+    sp, split_pre, noncomp, listed, pixels_masked = (SplitRuns() if split else None), 0, 0, set(), []
     stores = [store]
     try:
         stores.append(os.path.abspath(machine.get('baselines')))
@@ -4933,6 +5102,7 @@ def verify_exact_run(args):
                                       if os.path.isfile(os.path.join(en['dir'], f'result-{name}.json')) else None),
                 'shots': b_shots,
                 'drawlogs': b_drawlogs,
+                'semlogs': semlogs_of(b_shots),
                 'packets_2way': exact_packets_dir(en['dir']).get(name, []) if b_has_ev else None,
                 'packets_1way': en['packets'],
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
@@ -4994,6 +5164,7 @@ def verify_exact_run(args):
             most = max(valued, key=lambda o: sum(n for n, _ in o[4].values()))
             line = same_line(most, outcomes)
             print(f'{name}: {same_word(most[4], line)} {line}{tag}')
+            pixels_masked += [name] if MASKED_PIXELS in line else []
             has_nd = bool(not_declared_layers(line))
             with_declared += bool(most[4])
             values_nothing += VALUES_NOTHING in line and not most[4]
@@ -5003,7 +5174,9 @@ def verify_exact_run(args):
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
-            masked = f' ({best[3]})' if best[3] else ''
+            notes = (best[3] + masked_against(best[3], outcomes)).removeprefix(', ')
+            masked = f' ({notes})' if notes else ''
+            pixels_masked += [name] if MASKED_PIXELS in notes else []
             if any('NOT COMPARABLE' in d for d in best[2]):
                 noncomp += 1
                 print(f'{name}: NOT COMPARABLE {prefix}{"; ".join(best[2])}{masked}{tag}')
@@ -5013,6 +5186,9 @@ def verify_exact_run(args):
                 failed.append(name)
             bad += 1
     missed = skipped_scenarios(args, dirs, results, names, holders, used)
+    if pixels_masked:
+        print(f'baseline verify --exact --run: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
+              f'{", ".join(pixels_masked)}')
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
     print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing - with_not_declared} of {len(names)} '
@@ -5031,6 +5207,7 @@ def verify_exact_run(args):
     import resline
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
                            ([f'missed={missed}'] if missed else [])
+                           + ([f'masked-pixels={len(pixels_masked)}'] if pixels_masked else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
                            + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
@@ -5070,7 +5247,7 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad, noncomp, masked, draw_masked = 0, 0, {}, {}
+    bad, noncomp, masked, draw_masked, pixels_masked = 0, 0, {}, {}, []
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
     dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
@@ -5095,6 +5272,7 @@ def compare_runs_cmd(args):
                                                       mask=mask, audio_cut=cut, masked=masked, deviated=declared,
                                                       draw_masked=draw_masked)
         deviations.add(total_declared, declared)
+        pixels_masked += [name] if MASKED_PIXELS in summary else []
         if same:
             print(f'{name}: {same_word(declared, summary)} {summary}')
             has_nd = bool(not_declared_layers(summary))
@@ -5111,6 +5289,9 @@ def compare_runs_cmd(args):
             bad += 1
     if masked:
         print(f'baseline compare-runs: client garbage, all scenarios: {pktmask.report_text(masked)}')
+    if pixels_masked:
+        print(f'baseline compare-runs: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
+              f'{", ".join(pixels_masked)}')
     if drawmask.report_text(draw_masked):
         print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
@@ -5396,7 +5577,7 @@ def check_recapture_cmd(args):
             bad += 1
             continue
         for name in names:
-            problems, words, compared = list(unit_problems), set(), 0
+            problems, words, said, compared = list(unit_problems), set(), set(), 0
             for rn, a in new:
                 sa = a['scenarios'].get(name)
                 if sa is None:
@@ -5429,6 +5610,7 @@ def check_recapture_cmd(args):
                                         ': a re-capture is the same image')
                     if same:
                         words.add(same_word({}, summary))
+                        said.update(x for x in summary.split(', ') if x.startswith(MASKED_PIXELS))
                     else:
                         problems.append(f'{rn} vs {ro}: ' + '; '.join(diffs))
             lines += 1
@@ -5438,7 +5620,8 @@ def check_recapture_cmd(args):
                                                               else ''))
             else:
                 exact += 1
-                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)')
+                print(f'{unit}/{name}: {" / ".join(sorted(words))}, schema-1 audio fields equal ({compared} pairs)'
+                      + ''.join(f', {x}' for x in sorted(said)))
     print(f'baseline check-recapture: {exact} of {lines} scenarios exact against the stored runs with every '
           'schema-1 audio field equal' + (f'; {bad} DIFF' if bad else '') + ('; NOTHING COMPARED' if not lines else ''))
     return 1 if bad or not lines else 0

@@ -1187,8 +1187,8 @@ takes a **variant**, not a second recording: `tools/testserver/scenarios/NAME.va
 one or more of its server messages (session, time, opcode, name and the payload's SHA-256) and the fields to change,
 each with its recorded value. `--testserver live/NAME` builds `.work/testserver/variant/NAME.conv` from the base
 (`conv_variant.py`); any other payload or recorded value, or a message not found exactly once, refuses the run. A
-name without a `.variant` file is served as before, byte for byte. The C++ server is not changed. Only the
-`Visible` flags of the ManufacturingLab's categories can be changed today.
+name without a `.variant` file is served as before, byte for byte. The C++ server is not changed. What can be changed
+today: the `Visible` flags of the ManufacturingLab's categories, and the decal indices of a DECAL message.
 
 **Where sb_manufacture carries them.** `ManufacturingLab.PrimaryCategories` is 2 primaries of 5 categories of 5
 subcategories, each subcategory `Name`, `ID`, `Visible` (EnB-Next's `aux_manufacturing_lab_schema`). The manufacturing
@@ -1302,6 +1302,10 @@ crash record itself (code, faulting instruction, address: `baseline.crash_record
 line), and the audio up to the last step's frame (the scenario's audio cut ends there, as every scenario's does; what
 plays between that frame and the crash is not compared). The scenario's own `expect-no` watches are checked before
 the expected crash, so one of them still fails it.
+EnB-Next's client has that crash repaired and can never pass this scenario: it refuses the index, and then waits for a
+START the recording does not have. It is left out of that client's sets, with this reason, and **ui_chardecal_refused** takes
+its place: the client logs the refusal, enters space and lives on. Its conversation is a variant of ui_chardecal_swatch's
+with the index 1000 in the DECAL message; there is no run of the original for it.
 
 **The click-until's lease** (#39, sp_nexttarget, sp_combat). Under the hold, a click-until waiting for its line let
 the client run at once to the frame before its next click (`allow(due - 1)`, 1.5-2 s of frames). When the line came
@@ -1430,12 +1434,26 @@ That count starts again at each answer about the time, and the client asks at ST
 ship. So a conversation for this needs 65 updates and more between two answers, most of them of other ships; the stored
 ones have at most about 55. 0x08 updates count too and are not re-based. The game clock must be above MS.
 
+**`[Replay] ShiftAdvTime=1`** (a recorded conversation only, in place of `RebaseAdvTime`) keeps what a server meant by its
+stamps. EnB-Server's are its step's clock, up to about 100 ms behind the moment of sending, and at a warp's start and
+end about 500 ms ahead of it (the server lane's description, 2026-12-29; to be checked in the first recording). Each ADV keeps the
+distance its TimeStamp had from the recorded server's clock, on the clock REQUEST_TIME answers with. The recorded clock
+comes from the file: `# clock LABEL VALUE` after a `session` line, the server's clock in ms at MS 0 of that session, which
+EnB-Server writes. The server does not start with `RebaseAdvTime` beside it, without a conversation, or when a sector
+session has no clock line, no CLIENT_SET_TIME between LOGIN and START, one more than 1000 ms from the clock line, or an ADV too
+short for a TimeStamp. The recording's `# Features` line is not compared with the scenario's: do that when recording.
+Only this message is moved. OBJECT_EFFECT, OBJECT_TO_OBJECT_EFFECT and AUX_DATA can hold times too and go as recorded.
+
+Its bases are `scenarios/formations.ini` (all five of the server interface's tokens) and `formations_plain.ini` (none), for the
+planned formation scenarios: `form_*` and `gate_*` run against `formations/NAME`, `form_plain` against
+`formations_plain/form_plain` (`baseline.det_server_of`). Character select comes from the recording's `session global 0`.
+
 **Log.** One note line in testserver.log at startup (`note: [Replay] RebaseAdvTime=1: ...`); none without the option.
 Self-test: `run.py selftest --playback` (a synthetic recording whose session 2 has CLIENT_SET_TIME 9000 and an ADV
 stamped 1000 at 10 ms: 1000 without the option or with it 0, 9010 with it) and `--conv-adv` (the live fixture
 `tools/testserver/scenarios/conv_adv.conv`: an ADV, CLIENT_SET_TIME 5000, an ADV, START, an ADV 5 ms later; on: 1000,
 5000, 5005; off: 1000 three times; with
-`AdvTimeLate=200`: 1000, 4800, 4805). Off equals origin/main: `selftest --playback --baseline-exe PATH` (PATH: a
+`AdvTimeLate=200`: 1000, 4800, 4805; with `ShiftAdvTime=1`: 1001, 999, 998). Off equals origin/main: `selftest --playback --baseline-exe PATH` (PATH: a
 `testserver.exe` built from origin/main's tools/testserver, its `testserver_selftest.exe` beside it) runs the self-test
 scenario and the synthetic playback against both builds and compares every message of the two logs, payloads in hex.
 

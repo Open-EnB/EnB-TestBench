@@ -11,9 +11,11 @@ scenarios/NAME.variant, and `--testserver live/NAME` builds its conversation fro
     Opcode=0x001b
     Sha256=...                          of its payload bytes: any other payload is refused
     Visible.P.C=11111 > 10100           PrimaryCategories.P.Categories.C.Subcategories.0-4.Visible, recorded > new
+    Decal.K=-1 > 1000                   (a DECAL message, 0x0010) its K-th entry's decal index, recorded > new
 
-Only the character's ManufacturingLab AUX_DATA is decoded (the tree form). The changed bytes are the values of those
-fields, one byte each, so the message keeps its length. Anything unexpected raises VariantError and no file is made.
+A message is changed by one kind of key. Of AUX_DATA only the character's ManufacturingLab is decoded (the tree form).
+The changed bytes are the values of those fields, so the message keeps its length. Anything unexpected raises
+VariantError and no file is made.
 """
 import configparser
 import hashlib
@@ -122,11 +124,34 @@ def lab_fields(payload):
     return out
 
 
+# ---------------------------------------------------------------- DECAL (0x0010)
+
+DECAL = 0x0010
+_DECAL_ENTRY = 24       # slot i32, decal index i32, four floats; after GameID i32 and count u16
+
+
+def patch_decals(payload, decals, where='message'):
+    """payload with those entries' decal index changed; every one must be there with its recorded value."""
+    count = struct.unpack_from('<H', payload, 4)[0] if len(payload) >= 6 else 0
+    if len(payload) != 6 + count * _DECAL_ENTRY or not count:
+        raise VariantError(f'{where}: not a DECAL message of its stated {count} entries')
+    out = bytearray(payload)
+    for k, (old, new) in decals.items():
+        if k >= count:
+            raise VariantError(f'{where}: Decal.{k}: the message has {count} entries')
+        offset = 6 + k * _DECAL_ENTRY + 4
+        got = struct.unpack_from('<i', payload, offset)[0]
+        if got != old:
+            raise VariantError(f'{where}: Decal.{k} is {got}, not {old}')
+        struct.pack_into('<i', out, offset, new)
+    return bytes(out)
+
+
 # ---------------------------------------------------------------- the variant
 
 def load(path):
     """{'base': NAME, 'messages': [{'id', 'session', 'ms', 'name', 'opcode', 'sha256', 'visible': {(p, c):
-    (recorded, new)}}]}. A malformed file is a VariantError. Base is a recording, never a variant (no chains, so no
+    (recorded, new)}, 'decal': {k: (recorded, new)}}]}. A malformed file is a VariantError. Base is a recording, never a variant (no chains, so no
     cycle)."""
     ini = configparser.ConfigParser(comment_prefixes=(';', '#'), interpolation=None)
     ini.optionxform = str
@@ -153,8 +178,17 @@ def load(path):
             keys = dict(ini.items(section))
             m = {'id': section[len('Message.'):], 'session': keys.pop('Session'), 'ms': int(keys.pop('Ms')),
                  'name': keys.pop('Name'), 'opcode': int(keys.pop('Opcode'), 16), 'sha256': keys.pop('Sha256').lower(),
-                 'visible': {}}
+                 'visible': {}, 'decal': {}}
             for key, text in keys.items():
+                entry = re.fullmatch(r'Decal\.(0|[1-9][0-9]?)', key)
+                if entry:
+                    if m['opcode'] != DECAL:
+                        raise VariantError(f'{path}: [{section}]: {key}: only of a DECAL message (0x0010)')
+                    was, now = (s.strip() for s in text.split('>'))
+                    if any(not re.fullmatch(r'-?[0-9]{1,9}', s) for s in (was, now)) or int(was) == int(now):
+                        raise VariantError(f'{path}: {key}={text}: Decal.K=RECORDED > NEW, two different numbers')
+                    m['decal'][int(entry[1])] = (int(was), int(now))
+                    continue
                 # one spelling a category, so that no two keys name the same one
                 which = re.fullmatch(r'Visible\.([01])\.([0-4])', key)
                 if not which:
@@ -163,7 +197,9 @@ def load(path):
                 if any(len(s) != 5 or set(s) - {'0', '1'} for s in (old, new)):
                     raise VariantError(f'{path}: {key}={text}: Visible.P.C=RECORDED > NEW, five 0 / 1 each')
                 m['visible'][int(which[1]), int(which[2])] = (old, new)
-            if not m['visible']:
+            if m['visible'] and m['decal']:
+                raise VariantError(f'{path}: [{section}]: Visible and Decal keys in one message')
+            if not m['visible'] and not m['decal']:
                 raise VariantError(f'{path}: [{section}] changes nothing')
             messages.append(m)
     except (configparser.Error, KeyError, ValueError) as e:     # ValueError: a bad encoding too
@@ -219,7 +255,8 @@ def apply(text, spec, where='conversation'):
         if i in changed:        # the second section would be applied to the recorded bytes, over the first's
             raise VariantError(f'{label}: [Message.{changed[i]}] already changes this message')
         changed[i] = m['id']
-        lines[i] = ' '.join(part[:4] + [patch_payload(payload, m['visible'], label).hex()])
+        new = patch_decals(payload, m['decal'], label) if m.get('decal') else patch_payload(payload, m['visible'], label)
+        lines[i] = ' '.join(part[:4] + [new.hex()])
     return '\n'.join(lines)
 
 

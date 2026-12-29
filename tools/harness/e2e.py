@@ -231,7 +231,8 @@ ORDER = ['world_entry', 'starmap', 'options', 'pda_pages', 'cargo', 'chat']
 # use it: it then costs no extra client start). None today.
 LAST = []
 # The G3 scenarios (test-plan AUTH-01, AUTH-04, WB-01, WB-02) run only when named: tools/harness/README.md, "The G3 scenarios".
-NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_')
+# The formation scenarios too: each plays a conversation of its own (baseline.det_server_of).
+NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_', 'form_', 'gate_')
 # the same for one scenario by its whole name
 NAMED_ONLY_EXACT = ('sb_manufacture_visible',)
 STANDIN_HIT = 'stand-in hit:'
@@ -295,22 +296,28 @@ class Pilot:
     view matrix is the room's camera, which trails the avatar), and the closed loops that steer by it. Measured on
     the retail client 2026-11-15, in the open hangar: the walk key 'A' and a held right button both walk about
     26 units a second along the camera's heading (0.15 s to start, about 4.5 units of coast after); the right
-    button also steers, at a RATE set by the cursor's offset from where it went down (about 0.43 degrees a
-    second per pixel). Nothing turns the avatar in place (the arrow keys do nothing; 'Z' walks back), so the
-    loops steer while walking and watch the pose rather than count pixels or seconds."""
+    button also steers, by the pointer's offset from the window's middle: at TURN from FULL on, less in proportion
+    nearer to the middle (71 pulses on the virtual clock, 2026-12-29; the client's 2 radians a second). With the
+    pointer in the outer fifth of the width on either side (384 pixels from the middle) it turns in place."""
     TRAIL = 6.4         # the camera's distance behind the avatar (two camera places at one avatar place)
-    RATE = 0.43         # degrees a second per pixel of drag offset
+    TURN = 114.6        # degrees a second, the fastest
+    FULL = 320          # pixels from the window's middle at which it turns that fast (a quarter of the width)
+    LONGEST = 1.0       # s, one press of face() at most: then it looks again
+    SHORT = 0.16        # s, the same with the pointer so near the middle that the button walks too
+    IN_PLACE = 384      # pixels from the window's middle from which the button only turns (0.3 of the width)
+    LAZY = 0.8          # of TURN: a client that turns slower in every press fails (measured: 0.99-1.01 in 54 presses)
     REACH = 560         # the largest offset used (pixels from the window's middle)
     PIVOT = 4.6         # the avatar turns about a point this far ahead of the place pose() gives (169 turns in place: 4.55-4.64)
     COAST = 4.5         # units the avatar still walks after the button or key is let go
     CX, CY = 640, 512
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
 
-    def __init__(self, hwnd, camera, tick, note, held=None, send=None):
+    def __init__(self, hwnd, camera, tick, note, held=None, send=None, short=None):
         import clientrun
         self.send = send or clientrun._poster(hwnd)
         self.hwnd, self.camera, self.tick, self.note = hwnd, camera, tick, note
         self.held = set() if held is None else held     # the session's keys held down (keydown steps)
+        self.short = [] if short is None else short     # the session's last presses that turned too little (lazy)
 
     def _post(self, msg, w, l):
         self.send(msg, w | (0x5043 << 16), l)
@@ -371,20 +378,33 @@ class Pilot:
         time.sleep(0.03)
         self._mouse(0x205, 0, self.CX, self.CY)
 
+    def turn_rate(self, dx):
+        """Degrees a second the client turns with the pointer DX pixels from the middle."""
+        return self.TURN * min(1.0, abs(dx) / self.FULL)
+
     def face(self, yaw, tol=2.0, within=15.0):
-        """Turns to yaw in short right-button pulses at the full offset: each walks a little (the walk's first
-        0.15 s covers about half a unit) and turns a lot. The client turns by whole frames, so with slow frames the
-        shortest pulse can turn further than the tolerance is wide (240 degrees a second: 17 in a frame of 73 ms) and
-        the heading only jumps over the goal: from the third overshoot on, each one halves the offset. Only when the
-        frames counted here are that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing."""
+        """Turns to yaw in place, in right-button presses at the full offset, each as long as the turn needs (LONGEST at
+        most). The client turns by whole frames, so with slow frames the shortest press can turn further than the
+        tolerance is wide and the heading only jumps over the goal: from the third overshoot on, the speed is what two
+        frames need for the rest, and the button then walks too, so those presses are short (SHORT). Only when the frames
+        counted here are that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing.
+        So must one that turns too slowly, which long presses would hide (lazy)."""
         end = time.time() + within
-        reach, last, over, first = self.REACH, 0.0, 0, None
+        last, over, first = 0.0, 0, None
+        press = None
         while True:
             p = self.still(3.0)
             if p is None:
                 return 'no camera from the proxy (run_reference.py build)'
             first = first or (time.time(), p['frame'])
             err = _wrap(yaw - p['yaw'])
+            frames = p['frame'] - first[1]
+            frame = (time.time() - first[0]) / frames if frames > 0 else 0.0
+            slow = frame > max(tol, 4.0) / 120
+            if press and 0 < frame <= 0.125:
+                fail = self.lazy(math.copysign(1, last) * _wrap(p['yaw'] - press[0]), press[1] * (press[2] - 1.5 * frame))
+                if fail:
+                    return f'face {yaw:.1f}: {fail}'
             if abs(err) < tol:
                 return None
             fail = self.tick()
@@ -394,14 +414,48 @@ class Pilot:
                 return fail
             if err * last < 0:
                 over += 1
-                frames = p['frame'] - first[1]
-                if over > 2 and frames > 0 and self.RATE * self.REACH * (time.time() - first[0]) / frames > 2 * max(tol, 4.0):
-                    reach = max(self.REACH / 16, reach / 2)
             last = err
-            self._rdown()
-            self._steer(-math.copysign(reach, err))             # a drag to the right turns the heading down
-            time.sleep(max(0.04, min(0.16, abs(err) / (self.RATE * reach))))
-            self._rup()
+            reach = self.REACH
+            if over > 2 and slow:               # as fast as two frames, the press's least, need for what is left
+                two = 2 * (time.time() - first[0]) / frames
+                reach = max(self.REACH / 16, min(self.FULL / 2, self.FULL * abs(err) / (self.TURN * two)))
+            longest = self.LONGEST if reach >= self.IN_PLACE else self.SHORT
+            secs = max(0.04, min(longest, abs(err) / self.turn_rate(reach)))
+            held = self._turn(-math.copysign(reach, err), secs, slow)   # a drag to the right turns the heading down
+            press = p['yaw'], self.turn_rate(reach), held
+
+    def lazy(self, did, due):
+        """What is wrong when two presses in a row, of this turn or an earlier one, turned less than they should have
+        (LAZY), or None. DID: degrees turned; DUE: degrees due at least, for the time held less one and a half frames, as
+        the client turns by whole ones. One is not enough: a frame over 0.25 s turns nothing, so a hitch spoils a press.
+        Only presses with 8 to 150 degrees due count, and none that did nothing: the client ignores some, during a room's
+        entry move. face() leaves out frames over 0.125 s on average, where such hitches are common."""
+        if not 8 < due < 150 or abs(did) <= 1:
+            return None
+        self.short[:] = self.short[-1:] + [(did, due)] if did < self.LAZY * due else []
+        if len(self.short) < 2:
+            return None
+        did, due = map(sum, zip(*self.short))
+        return f'the client turned {did:.1f} degrees where {due:.1f} were due in two presses'
+
+    def _turn(self, dx, secs, slow):
+        """The right button down for SECS with the pointer DX from the middle from the press to the release: in the middle
+        it would walk. With SLOW frames it stays down until the client has drawn two more: a press shorter than a frame
+        can be missed altogether. The seconds it was down."""
+        x = self.CX + dx
+        self._mouse(0x200, 0, x, self.CY)
+        time.sleep(0.03)
+        p = self.pose() if slow else None
+        self._mouse(0x204, 2, x, self.CY)
+        began = time.time()
+        try:
+            end = began + secs
+            time.sleep(secs)
+            while p and time.time() < end + 0.5 and (self.pose() or p)['frame'] < p['frame'] + 2:
+                time.sleep(0.005)
+        finally:
+            self._mouse(0x205, 0, x, self.CY)
+        return time.time() - began
 
     def key(self, vk, down):
         """vk down (again: each a fresh down, no repeat bit; the client's 0x4307A0 drops a repeat outside text entry)
@@ -962,7 +1016,7 @@ def scenario_names(live=False):
     """The default set: on the test server every scenario but the live ones; with --live the station ones (sb_*).
     The space ones (sp_*: live, another character in space, avatar 7) and the account screens' (ui_*: live, they
     create and delete characters, --db-snapshot schema) run only when named, and so do the G3 scenarios of the test
-    server's own scripts (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*: each needs a server scenario of its own, the
+    server's own scripts and the formation ones (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*, form_*, gate_*: each needs a server scenario of its own, the
     ts_lkey_* ones an hour of virtual time), so that none joins the default set or a det capture's; and
     sb_manufacture_visible, whose flags only its test server variant says (no --live default either)."""
     have = sorted(f[:-4] for f in os.listdir(SCN) if f.endswith('.scn') and not f.startswith(('_', 'sp_', 'ui_') + NAMED_ONLY)
@@ -1520,6 +1574,7 @@ class Session:
         self.record = bool(getattr(args, 'record', False))
         self.results = []       # the scenarios' results, failed at close by a session-wide finding (the Miles guard)
         self.held = set()       # keys a keydown step holds down (clientrun.post_keys); let go at a scenario's end
+        self.short = []         # the pilot's last presses that turned too little (Pilot.lazy)
         if self.binding == 'native':
             self.proxy = self.inst.use_native(env, self.out, input=True, tag=not self.record)
             if getattr(args, 'draw_proxy', False):      # removed at close, as the shim's proxy is
@@ -2425,7 +2480,7 @@ class Session:
                     else:
                         fail = f'{st["line"]}: {op}: {fail}'
                 elif op in ('pose-mark', 'expect-pose'):
-                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send())
+                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send(), self.short)
                     if sched:
                         sched.enter_wait()      # the camera read live: the client runs
                     p = pilot.still(3.0)
@@ -2499,7 +2554,7 @@ class Session:
                     ev.poll()
                     self.mark = ev.total
                     ev.mark_epoch()
-                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send())
+                    pilot = Pilot(self.hwnd, self.camera, tick, note, self.held, self._send(), self.short)
                     samples = getattr(self, 'pose_samples', None)
                     sample = (lambda p: p is not None and samples is not None and samples.append(p))
                     if op not in ('hold', 'rdrag'):

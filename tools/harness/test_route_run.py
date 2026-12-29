@@ -364,6 +364,15 @@ class SessionTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(s.out, 'events.log')))
             self.assertFalse(os.path.exists(os.path.join(s.out, 'd3d8shot.log')))       # the client's to write, never ours
 
+    def test_it_has_what_the_pilot_is_given(self):
+        """The session sets its own fields: one that e2e's steps hand to the pilot and this lacks stops the route there."""
+        with open(e2e.__file__, encoding='utf-8') as f:
+            given = {n for line in f if 'pilot = Pilot(' in line for n in re.findall(r'self\.(\w+)', line)}
+        self.assertIn('held', given)
+        with tempfile.TemporaryDirectory() as d:
+            s, _, _ = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12))
+        self.assertEqual([n for n in sorted(given) if not hasattr(s, n)], [])
+
     def files(self, d):
         os.makedirs(os.path.join(d, 'files'))
         with open(os.path.join(d, 'files', 'tutorial.dat'), 'w') as f:

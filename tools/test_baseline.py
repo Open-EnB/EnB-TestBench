@@ -3,9 +3,12 @@ python -m unittest discover -s tools -p "test_*.py" (or run this file). Also the
 (d3d8shot D3D8SHOT_DRAWLOG, test-plan C3) on synthetic logs."""
 import argparse
 import contextlib
+import functools
+import gzip
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -2025,6 +2028,117 @@ class ExactMode(unittest.TestCase):
         self.assertEqual(baseline._shot_exact_diff_py(wa, ha, na, ra, wb, hb, nb, rb, ignore=[(8, 16, 16, 24)]),
                          (0, None))
 
+    def test_masked_pixels_are_said(self):
+        """A difference under shot_mask.txt's rectangles is not judged, but never silent: on the SAME line, on the DIFF
+        line, in the total, on verify's RES line; with numpy and without."""
+        rule = [('one', (8, 16, 16, 24)), ('one', (30, 30, 40, 40)), ('other', (0, 0, 64, 64))]
+        a = self._run_dir(self.tmp.name, 'a')
+        b = self._run_dir(self.tmp.name, 'b', pixel=(10, 20))
+        c = self._run_dir(self.tmp.name, 'c', pixel=(10, 20), world_x=1e-6)
+        d = self._run_dir(self.tmp.name, 'd', box=(14, 20, 18, 22))         # 4 pixels in the mask, 4 beside it
+        note = 'masked pixels differ (shot_mask.txt; not judged): shot one 1 px in 8,16-16,24'
+        total = 'baseline compare-runs: masked pixels differ, not judged, in 1 scenario(s): scn'
+        for np in {baseline._np, None}:
+            with mock.patch.object(baseline, '_np', np), mock.patch.object(e2e, 'load_shot_mask', return_value=rule):
+                rc, out = self._run_cli('compare-runs', a, b)
+                self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r'(?m)^scn: SAME .*' + re.escape(note))
+                self.assertIn(total, out)
+                rc, out = self._run_cli('compare-runs', a, c)
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, r'(?m)^scn: DIFF draw log .*' + re.escape(note))
+                self.assertIn(total, out)
+                rc, out = self._run_cli('compare-runs', a, d)
+                self.assertEqual(rc, 1, out)
+                self.assertIn('shot one: 4 pixel(s) differ, box 16,20-18,22', out)
+                self.assertIn('shot one 4 px in 8,16-16,24', out)
+                rc, out = self._run_cli('compare-runs', a, a)
+                self.assertEqual(rc, 0, out)
+                self.assertNotIn('masked pixels', out)
+
+    def test_masked_pixels_on_verify(self):
+        rule = [('one', (8, 16, 16, 24))]
+        store = os.path.join(self.tmp.name, 'store')
+        self._run_dir(os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn'), '20261211-000001', stored=True)
+        for name, kw, rc_want in (('same', {}, 0), ('diff', {'world_x': 1e-6}, 1)):
+            mine = self._run_dir(self.tmp.name, name, pixel=(10, 20), **kw)
+            with mock.patch.object(e2e, 'load_shot_mask', return_value=rule):
+                rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine,
+                                        '--client', 'retail-00000000')
+            self.assertEqual(rc, rc_want, out)
+            self.assertIn('shot one 1 px in 8,16-16,24', out)
+            self.assertIn('baseline verify --exact --run: masked pixels differ, not judged, in 1 scenario(s): scn', out)
+            self.assertRegex(out, r'(?m)^RES .* masked-pixels=1$')
+
+    def test_masked_pixels_against_another_stored_run(self):
+        """Two stored runs, one equal and one different under the mask: said with its run, SAME and DIFF."""
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', pixel=(10, 20), stored=True)
+        for name, kw, rc_want in (('same', {}, 0), ('diff', {'world_x': 1e-6}, 1)):
+            mine = self._run_dir(self.tmp.name, name, **kw)
+            with mock.patch.object(e2e, 'load_shot_mask', return_value=[('one', (8, 16, 16, 24))]):
+                rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine,
+                                        '--client', 'retail-00000000')
+            self.assertEqual(rc, rc_want, out)
+            self.assertIn('against 20261211-000002: masked pixels differ (shot_mask.txt; not judged): shot one 1 px', out)
+            self.assertRegex(out, r'(?m)^RES .* masked-pixels=1$')
+
+    def test_the_audio_entry_does_not_move_the_reported_run(self):
+        """verify reports the stored run with the fewest differences: an item and a value difference count as one, so
+        naming both cannot turn a DIFF (exit 1) into another run's NOT COMPARABLE (exit 2)."""
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', stored=True)
+        mine = self._run_dir(self.tmp.name, 'mine')
+        real, calls = baseline.exact_compare_scenario, []
+
+        def compare(*a, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                return False, ['state: NOT COMPARABLE (x)'], ''
+            with mock.patch.object(baseline, 'audio_exact_diff', return_value='item 3: x vs y'), \
+                    mock.patch.object(baseline, 'audio_values_diff', return_value='frame 9 volume 1 vs 2'):
+                return real(*a, **kw)
+        with mock.patch.object(baseline, 'exact_compare_scenario', compare):
+            rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine, '--client', 'retail-00000000')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('audio: item 3: x vs y; audio values: frame 9 volume 1 vs 2', out)
+
+    def test_a_diff_says_what_was_not_compared(self):
+        a = baseline._load_run_exact(self._run_dir(self.tmp.name, 'a'))['scenarios']['scn']
+        b = baseline._load_run_exact(self._run_dir(self.tmp.name, 'b', pixel=(10, 20)))['scenarios']['scn']
+        old = {k: dict(v, schema=1) for k, v in b['audio_by_cut'].items() if v}
+        self.assertTrue(old)
+        same, _, notes = baseline.exact_compare_scenario(a, dict(b, audio_by_cut=old), mask=[])
+        self.assertFalse(same)
+        self.assertIn('audio values: NOTHING COMPARED', notes)
+        con = {'profiles': ['pixels']}
+        same, _, notes = baseline.exact_compare_scenario(dict(a, contract=con), dict(b, contract=con), mask=[])
+        self.assertFalse(same)
+        self.assertEqual(baseline.not_declared_layers(notes), ['network', 'draw', 'audio', 'state'])
+
+    def test_every_differing_layer_and_file_is_named(self):
+        """No difference hides another: every shot and draw log by name, audio values beside a differing item."""
+        a = self._run_dir(self.tmp.name, 'a')
+        b = self._run_dir(self.tmp.name, 'b', pixel=(10, 20), world_x=1e-6)
+        la, lb = baseline._load_run_exact(a), baseline._load_run_exact(b)
+        sa, sb = la['scenarios']['scn'], lb['scenarios']['scn']
+        for s in (sa, sb):
+            for layer in ('shots', 'drawlogs'):
+                s[layer].update({k: s[layer]['one'] for k in ('two', 'three')})
+        same, diffs, _ = baseline.exact_compare_scenario(sa, sb, mask=[])
+        self.assertFalse(same)
+        self.assertTrue(diffs[0].endswith(' (+2 more shots: three, two)'), diffs)
+        self.assertTrue(diffs[1].endswith(' (+2 more draw logs: three, two)'), diffs)
+        with mock.patch.object(baseline, 'audio_exact_diff', return_value='item 3: x vs y'), \
+                mock.patch.object(baseline, 'audio_values_diff', return_value='frame 9 volume 1 vs 2'):
+            same, diffs, _ = baseline.exact_compare_scenario(sa, sa, mask=[])
+        self.assertFalse(same)
+        self.assertEqual(diffs, ['audio: item 3: x vs y; audio values: frame 9 volume 1 vs 2'])   # one entry
+
     def test_diff_matrix_value_no_slack_no_multiset(self):
         a = self._run_dir(self.tmp.name, 'a')
         b = self._run_dir(self.tmp.name, 'b', world_x=1e-6)
@@ -2105,6 +2219,48 @@ class ExactMode(unittest.TestCase):
         rc, out = self._run_cli('compare-runs', a, run('c', payload('60f76215', 0x60)))
         self.assertEqual(rc, 1, out)
         self.assertIn('on channel 1: bytes 128 (masked: LOGIN 8 bytes of 1 message', out)
+
+    def test_semantic_logs_never_stand_in_for_device_logs(self):
+        # no contract.json: the device logs are compared, whatever sem logs lie beside them
+        import test_capture_native
+        a, b = self._run_dir(self.tmp.name, 'a'), self._run_dir(self.tmp.name, 'b', world_x=5)
+        same = self._run_dir(self.tmp.name, 'same')
+        for d in (a, b):
+            with open(os.path.join(d, 'sem_one_00010.json'), 'w', encoding='utf-8') as f:
+                f.write(test_capture_native.sem_log(shot='one', frame=10))
+        self.assertEqual(self._run_cli('compare-runs', a, b)[0], 1)
+        rc, out = self._run_cli('compare-runs', a, same)
+        self.assertEqual(rc, 0, out)
+        native = {'contract': '1.8', 'binding': 'native', 'profiles': sorted(baseline.STORED_LAYERS)}
+        for d in (a, b):                                    # declared, and both kinds there: both are compared
+            baseline.write_json(os.path.join(d, 'contract.json'), native)
+        self.assertIn('draw log one: ', self._run_cli('compare-runs', a, b)[1])
+
+    def test_verify_exact_reads_stored_semantic_draw_logs(self):
+        import test_capture_native
+        native = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'draw', 'pixels']}
+
+        def put(d, text, gz):
+            os.remove(os.path.join(d, 'shot_one_00010.json'))
+            baseline.write_json(os.path.join(d, 'contract.json'), native)
+            if text:
+                with (gzip.open(os.path.join(d, 'sem_one_00010.json.gz'), 'wt', encoding='utf-8') if gz
+                      else open(os.path.join(d, 'sem_one_00010.json'), 'w', encoding='utf-8')) as f:
+                    f.write(text)
+            return d
+        store, good = os.path.join(self.tmp.name, 'store'), test_capture_native.sem_log(shot='one', frame=10)
+        d = put(self._run_dir(os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn'), '20261216-000001',
+                              stored=True), good, True)
+        man = baseline.read_json(os.path.join(d, 'manifest.json'))
+        baseline.write_json(os.path.join(d, 'manifest.json'), dict(man, drawlogs=[]))
+        other = test_capture_native.sem_log(shot='one', frame=10, w=641)
+        for n, (text, want, said) in enumerate(((good, 0, '1 draw logs equal'), (other, 1, 'viewport'),
+                                                (None, 1, 'draw log one: missing in '))):
+            rc, out = self._run_cli('verify', '--exact', '--store', store, '--run',
+                                    put(self._run_dir(self.tmp.name, f'mine{n}'), text, False),
+                                    '--client', 'retail-00000000', '--env', 'box-64x64')
+            self.assertEqual(rc, want, out)
+            self.assertIn(said, out)
 
     def test_verify_exact_run_against_store_and_set(self):
         store = os.path.join(self.tmp.name, 'store')
@@ -2972,6 +3128,8 @@ class DetCapture(unittest.TestCase):
         # a live scenario has its own recorded conversation on the live account (docs/test-server.md section 12)
         self.assertEqual([baseline.det_server(n) for _, n in units],
                          ['replay', 'live/sb_emote_dock', 'replay', 'jupiter_karen'])
+        self.assertEqual([baseline.det_server([n]) for n in ('form_join', 'gate_stay', 'form_plain')],
+                         ['formations/form_join', 'formations/gate_stay', 'formations_plain/form_plain'])
         with self.assertRaises(SystemExit):
             baseline.det_server(['sb_talk', 'sb_buysell'])          # one conversation a session
         with self.assertRaises(SystemExit):
@@ -3936,6 +4094,47 @@ class ContractDeclaration(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn('draw: NOTHING COMPARED', out)
         self.assertNotIn('scn: SAME', out)
+
+    def test_native_draw_logs_are_compared_exactly(self):
+        import test_capture_native
+        sem_log = functools.partial(test_capture_native.sem_log, shot='one', frame=10)
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'draw', 'pixels', 'state']}
+        slines = [self._state_line(1, 0), self._state_line(2, 16)]
+
+        def run(name, text, gz=False, extra=None, **kw):
+            d = self._make_native_run(name, contract=contract, with_state=slines, with_e2e_result=True, **kw)
+            for leaf, t in (('sem_one_00010.json', text), (extra, text)):
+                if leaf and t:
+                    with (gzip.open(os.path.join(d, leaf + '.gz'), 'wt', encoding='utf-8') if gz
+                          else open(os.path.join(d, leaf), 'w', encoding='utf-8')) as f:
+                        f.write(t)
+            return d
+        a = run('sem_a', sem_log())
+        for b in (run('sem_b', sem_log()), run('sem_gz', sem_log(), gz=True)):       # a stored run's is gzipped
+            rc, out = self._compare(a, b)
+            self.assertEqual(rc, 0, out)
+            self.assertIn(' 1 draw logs equal', out)
+        for n, (text, said) in enumerate(((sem_log(w=641), 'viewport'), (None, 'missing in second run'),
+                                          ('{', 'not readable'), (sem_log(state=False), 'draw log one'))):
+            rc, out = self._compare(a, run(f'sem_bad{n}', text))
+            self.assertEqual(rc, 2 if n > 1 else 1, out)
+            self.assertIn(said, out)
+            self.assertNotIn('draw logs equal', out)
+        # a log no shot of the scenario names is said, and never SAME
+        rc, out = self._compare(a, run('sem_more', sem_log(), extra='sem_two_00011.json'))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('NOT COMPARED: 1 of 2 semantic draw log(s)', out)
+        # both kinds on one side, the semantic ones equal: the device log is not passed over
+        self.assertEqual(self._compare(a, run('sem_and_dev', sem_log(), with_draw=True))[0], 1)
+        both = run('sem_both', sem_log())
+        shutil.copy(os.path.join(run('sem_gz2', sem_log(), gz=True), 'sem_one_00010.json.gz'), both)
+        rc, out = self._compare(a, both)
+        self.assertEqual(rc, 2, out)
+        self.assertIn('with and without .gz', out)
+        # the shim's device logs are another format
+        rc, out = self._compare(a, run('sem_dev', None, with_draw=True))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('draw: NOT COMPARED', out)
 
     def test_state_diff_and_not_comparable(self):
         contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'state', 'pixels']}

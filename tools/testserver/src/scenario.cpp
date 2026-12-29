@@ -479,6 +479,11 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.replay_log_format = iequals(ini.get_string("Replay", "LogFormat"), "antreplay");
     s.auto_play = ini.get_int("Replay", "AutoPlay", 0);
     s.rebase_adv_time = ini.get_int("Replay", "RebaseAdvTime", 0) != 0;
+    s.shift_adv_time = ini.get_int("Replay", "ShiftAdvTime", 0) != 0;
+    if (s.shift_adv_time && (s.rebase_adv_time || ini.get_string("Conversation", "File").empty())) {
+        error = "Replay.ShiftAdvTime: needs a [Conversation], and no RebaseAdvTime";
+        return std::nullopt;
+    }
     if (adv_time_late_lines != (ini.has_entry("Replay", "AdvTimeLate") ? 1 : 0)) {
         // without a value, in another section, in a second [Replay] or twice: a run with no late update
         error = "Replay.AdvTimeLate: once, in the first [Replay], with a value";

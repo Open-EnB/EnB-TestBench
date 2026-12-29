@@ -6,13 +6,16 @@
 #include "galaxy_patch.h"
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
+#include "playback.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 using testserver::ConversationScript;
+using testserver::shifted_stamp;
 using Kind = ConversationScript::Outcome::Kind;
 
 namespace {
@@ -343,6 +346,60 @@ int main(int argc, char **argv) {
         check(error.find("session global has no message") != std::string::npos, "and says which: " + error);
         check(!s.load_text("conv 1\nsession a 1\n", error), "an empty sector session is refused");
         check(!s.load_text("conv 1\nsession global 0\n", error), "a file of one empty global session is refused");
+    }
+    {
+        // the server's clock at MS 0 of a session (EnB-Server's own recordings); any other '#' line is a comment
+        const std::string head = "conv 1\n# Features a, b\nsession global 0\n# clock global 7\n0 c>s 0x0000 V 01\nsession a#1 5\n";
+        const std::string tail = "0 c>s 0x0002 LOGIN 01\nsession a#2 6\n0 c>s 0x0002 LOGIN 01\n";
+        ConversationScript s;
+        check(s.load_text(head + "# clock a#1 4294967295\n# clocks\n" + tail, error), "clock lines load: " + error);
+        check(s.sessions()[0].clock == 4294967295u && !s.sessions()[1].clock, "a session's clock is its own");
+        for (const char *bad : {"# clock a#2 5\n", "# clock a#1\n", "# clock a#1 -5\n", "# clock a#1 5 6\n",
+                                "# clock a#1 4294967296\n", "# clock a#1 5\n# clock a#1 5\n"}) {
+            check(!s.load_text(head + bad + tail, error) && error.find("# clock LABEL VALUE") != std::string::npos,
+                  std::string("refused: ") + bad);
+        }
+        check(!s.load_text("conv 1\n# clock a 5\n" + tail, error), "a clock before any session is refused");
+    }
+    {
+        // [Replay] ShiftAdvTime: what it needs of a file, and which session's clock is used
+        const std::string login = "0 c>s 0x0002 LOGIN 01\n";
+        const std::string time = "4 s>c 0x0034 T 000000008813000088130000\n"; // the server's clock 5000
+        const std::string start = "5 s>c 0x0005 START -\n";
+        const std::string good = "conv 1\nsession a#1 5\n# clock a#1 4900\n" + login + time + start;
+        const auto fault = [&](const std::string &text) {
+            ConversationScript s;
+            return s.load_text(text, error) ? s.shift_fault() : "not loaded: " + error;
+        };
+        const std::string wraps = "session a#2 6\n# clock a#2 4294967290\n" + login +
+                                  "9 s>c 0x0034 T 000000000300000003000000\n10 s>c 0x0005 START -\n";
+        check(fault(good).empty(), "a session with both clocks can be shifted: " + fault(good));
+        check(fault(good + wraps).empty(), "and one whose clock wraps: " + fault(good + wraps));
+        const std::string a2 = good + "session a#2 6\n";
+        const std::string clocked = a2 + "# clock a#2 4999\n" + login;
+        const std::pair<std::string, const char *> bad[] = {
+            {a2 + login + time + start, "session a#2 has no '# clock'"},
+            {clocked + start, "session a#2 has no CLIENT_SET_TIME"},
+            {clocked + start + "6 s>c 0x0034 T 000000008813000088130000\n", "no CLIENT_SET_TIME"},
+            {clocked + "1 c>s 0x0014 ASK 01\n" + time + start, "no CLIENT_SET_TIME"},
+            {clocked + "4 s>c 0x0034 T 00000000\n" + start, "no CLIENT_SET_TIME"},
+            {a2 + "# clock a#2 5997\n" + login + time + start, "is 1001 ms from"},
+            {a2 + "# clock a#2 3995\n" + login + time + start, "is -1001 ms from"},
+            {good + "9 s>c 0x003e ADV 000070000040e803\n", "without a TimeStamp"}};
+        for (const auto &[text, want] : bad) {
+            check(fault(text).find(want) != std::string::npos, std::string("cannot be shifted: ") + want + ": " + fault(text));
+        }
+        ConversationScript s;
+        check(s.load_text(good + wraps, error), "two sessions load: " + error);
+        const std::vector<std::uint8_t> payload{1};
+        check(!s.session_clock(), "no session, no clock");
+        s.begin_session(payload);
+        check(s.session_clock() == 4900u, "the first session's clock");
+        s.begin_session(payload);
+        check(s.session_clock() == 4294967290u, "after a gate the second's");
+        check(shifted_stamp(4850, 4900, 50, 7000, 250) == 7150, "100 ms behind stays 100 ms behind, played later");
+        check(shifted_stamp(5450, 4900, 50, 7000, 20) == 7520, "500 ms ahead stays 500 ms ahead, played earlier");
+        check(shifted_stamp(4294967295u, 4294967290u, 105, 3, 0) == 4294967199u, "both clocks may wrap");
     }
     {
         // the recorded avatar list's address (galaxy_patch.cpp)

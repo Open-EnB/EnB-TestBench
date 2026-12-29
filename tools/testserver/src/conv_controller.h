@@ -27,6 +27,9 @@ public:
     void set_rebase_adv_time(bool on) { rebase_adv_ = on; }
     // [Replay] AdvTimeLate=MS: that clock less MS, as if the update had been so long on its way
     void set_adv_time_late(std::uint32_t ms) { adv_late_ = ms; }
+    // [Replay] ShiftAdvTime=1: each keeps the place its TimeStamp had beside the recorded server's clock (# clock), on
+    // the clock REQUEST_TIME answers with
+    void set_shift_adv_time(bool on) { shift_adv_ = on; }
     // [Late] Sector=: LOGIN's replies that have a delay of their own keep it from when the held entry goes out
     void set_late_entry(std::uint64_t ms) { late_entry_ = ms; }
 
@@ -52,6 +55,7 @@ private:
     std::vector<std::uint8_t> login_time_; // the client's LOGIN time_sent (its 4 bytes after the ticket)
     std::uint64_t login_at_ = 0;
     bool rebase_adv_ = false;
+    bool shift_adv_ = false;
     std::uint32_t adv_late_ = 0;
     std::uint64_t late_entry_ = 0;
     bool clock_given_ = false; // a CLIENT_SET_TIME has been sent to the client since its LOGIN (send order)

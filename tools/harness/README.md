@@ -856,9 +856,10 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   swatch (a negative decal index) or a secret decal (1000 and up): the ship page's rows step through
   decal_textures.ini and a Creator character skips the page. The server's DECAL packet does: `ui_chardecal_swatch`
   / `ui_chardecal_secret` set Elanor's ship_data.decal (header `db-sql: STATEMENT`, run after `--db-snapshot`'s
-  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes every client at
+  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes retail and client-exact at
   Get_Decal_Material+0x165 (retail 0x75CC75: the secret array is empty, the shipped file's only section being
   Decal0124 where the loader starts at Decal0000, and the FAIL_IF lets 1000 through), a FAIL the scenario expects.
+  EnB-Next's client refuses 1000 (B-42): `ui_chardecal_refused` checks that, on the test server only.
 - **Restoring in place (control port, 2026-11-24):** Net7.exe has a loopback UDP control port (`Net7/Net7/ControlPort.cpp`):
   `e2e.net7_control_port` takes machine.py `net7_control_port` (`ENB_NET7_CONTROL_PORT`) when set, else the last
   `control_port=` line of `<net7_bin>\Net7Config.cfg` (the server reads it at start), else 3810; 0 is off. Commands:
@@ -899,8 +900,11 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   PATTERN [within S]` (walk through a door until the room changes), `pose` (logs it). They are closed loops on
   the pose, not timed input, since the avatar starts on a random pad of the hangar. Measured on retail: 'A' and a
   held right button both walk about 26 units a second with about 4.5 units of coast; the right button steers by
-  the cursor's offset from where it went down (about 0.43 degrees a second per pixel); nothing turns in place
-  (a 180 degree turn takes about 11 s and drifts about 9 units); turning is ignored during the hangar's entry
+  the pointer's offset from the window's middle: 114.6 degrees a second (2 radians, the client's own rate) from 320
+  pixels on, less in proportion nearer to it, however short the press, and nothing in a frame over 0.25 s. From 384
+  pixels on it turns in place, which `face` does; with slow frames its last fine turns are short presses nearer in, which
+  walk a little. A client that turns at under 0.8 of that rate in two presses in a row fails the step (one can be a hitch) (the `--det` pilot, `framepilot.py`, keeps its older pulses and rate:
+  its inputs belong to the stored references); turning is ignored during the hangar's entry
   camera move. A wall stops a walk: give a waypoint. `_sb_home.scn` logs in (`_login_live.scn`) and walks from
   any pad to room 1's middle; every `sb_*` scenario starts and ends there.
 - **Recording a person's session:** `e2e.py record --live --retail --instance NAME` starts the same session with
@@ -1302,7 +1306,12 @@ and retail or client-exact as between two runs, never between a build and itself
 ones its `contract.json` declares (contract C-DCL-1), and an undeclared layer is never compared, so a run is usable only
 when it declares every layer (`baseline.STORED_LAYERS`) but those named with `--undeclared`, a named one is really left
 out, and a declared state or audio log is there. (EnB-Next's client declares `audio` only with `ENB_DECLARE_AUDIO=1` in
-the environment; without it the run is refused, not stored with a layer less.) The capture sets `ENB_STATE_LOG=1-1000000`
+the environment; without it the run is refused, not stored with a layer less.) Unless `draw` is named with
+`--undeclared`, the capture sets `ENB_SEMDRAW=2`, and every shot and fixed frame must have its semantic draw log
+(`sem_NAME_FFFFF.json`, contract C-DRW-2): of that shot and frame, whole, with at least one draw, the all-state keys and
+the record beside them (`unlogged`, `ops`, `errors`). A run with a gap is refused, and so is one with a scenario that
+takes no shot (fixed frames count only for a session of one scenario). The logs are stored gzipped (`.json.gz`) and compared by `semdraw.py`'s exact
+rule; only its SAME passes (its INCOMPLETE and PARTIAL read NOT COMPARABLE here), and against device draw logs the layer reads `draw: NOT COMPARED`. The capture sets `ENB_STATE_LOG=1-1000000`
 itself: without it only the shots' frames get a line, and a run whose state log lacks a frame from 1 to the last
 scenario's `frame_end` is refused. So is one without the files its health is read from (`detclock.json` with the barrier
 counts, `detclock_frames.txt`, `detnet.log`, `d3d8shot.log`, `testserver.log`), or with one of them empty, and runs whose binding or layers are not those of the runs
@@ -1315,14 +1324,14 @@ clock.
 A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `<kind>-<8 hex of the
 exe's SHA-256>`, kind `retail`, `client-exact`, `next-transitional` or `next-portable`; `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
 d3d8shot_stamps.log (each proxy line with its frame), detclock.json, detclock.log, detclock_frames.txt, detnet.log,
-camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
+camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), sem_*.json.gz (one that declares `draw`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
 `manifest.json`:
 
 | Key | What |
 |---|---|
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
-| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
+| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is `enb-semdraw 1` when it declares `draw`, else null |
 | `renderer` | `--binding native` only, for information, compared by nothing: `driver` (`direct3d12`, `vulkan`), `card` and `version` as the client names them in its `ENB_DIAG_LOG` (`SDL_GPU: ...`; capture sets the key and does not store the log); `unknown` when it does not, or when its lines differ |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
@@ -1395,6 +1404,13 @@ differences listed against any one stored run. Without the option every output i
 - **NOT COMPARABLE, never SAME:** a run (or the reference) without a `testserver.log`, a client GLOBAL_CONNECT message in it, an
   `events.log` that holds that message, or a `detclock_frames.txt` that is whole up to F. The scenario line reads `NOT COMPARABLE
   split=GLOBAL_CONNECT: <why>`, the RES line `exit=2` and `fail=[<scenario>:NOT-COMPARABLE]`.
+
+**What a line names.** A DIFF line names every layer that differs from the stored run it reports against, every shot and
+draw log that differs (the first in full, the others by name; the first difference inside each layer or file), and the
+layers and audio values that were not compared. Pixels that differ under `e2e/shot_mask.txt`'s rectangles are not judged, but never silent:
+the scenario's line, SAME too, says `masked pixels differ (shot_mask.txt; not judged): shot browser_credits 32552 px in
+80,256-1200,896`, a total line names the scenarios, and `verify --exact`'s RES line has `masked-pixels=<scenarios>`. A difference under the
+mask against another stored run than the reported one is said with that run (`against RUN: ...`).
 
 **The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
 events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from its result line's

@@ -51,6 +51,21 @@ private:
     [[nodiscard]] std::size_t count_messages() const;
 };
 
+// The TimeStamp an ADVANCED_POSITIONAL_UPDATE's payload holds, if it is long enough.
+inline std::optional<std::uint32_t> adv_time_stamp(const std::vector<std::uint8_t> &payload) {
+    if (payload.size() < 10) {
+        return std::nullopt;
+    }
+    return payload[6] | payload[7] << 8 | payload[8] << 16 | static_cast<std::uint32_t>(payload[9]) << 24;
+}
+
+// [Replay] ShiftAdvTime: a recorded stamp, as far from the clock now (`server` + `since_login` ms) as it was from the
+// recorded one (`clock` + `ms`). Unsigned: it wraps as the clock does.
+inline std::uint32_t shifted_stamp(std::uint32_t stamp, std::uint32_t clock, std::uint64_t ms, std::uint32_t server,
+                                   std::uint64_t since_login) {
+    return stamp - (clock + static_cast<std::uint32_t>(ms)) + (server + static_cast<std::uint32_t>(since_login));
+}
+
 // The TimeStamp of an ADVANCED_POSITIONAL_UPDATE's payload (flags u16, GameID i32, TimeStamp u32, ...): false when the
 // payload is too short to hold it. [Replay] RebaseAdvTime=1 writes the game clock there (docs/test-server.md).
 inline bool set_adv_time_stamp(std::vector<std::uint8_t> &payload, std::uint32_t time_stamp) {
