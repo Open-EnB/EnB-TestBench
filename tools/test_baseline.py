@@ -1916,7 +1916,7 @@ class ExactMode(unittest.TestCase):
         self.tmp.cleanup()
 
     def _run_dir(self, parent, name, scenario='scn', pixel=None, world_x=0, audio_items=None,
-                 events_pkts=None, stored=False, box=None):
+                 events_pkts=None, stored=False, box=None, tag=None):
         d = os.path.join(parent, name)
         os.makedirs(d, exist_ok=True)
         shot_name = 'shot_one_00010.png'
@@ -1936,6 +1936,9 @@ class ExactMode(unittest.TestCase):
         lg['draws'][0]['world'] = list(IDENT[:12]) + [world_x] + list(IDENT[13:])
         baseline.write_json(os.path.join(d, 'shot_one_00010.json'), lg)
         with open(os.path.join(d, 'e2e.log'), 'w', encoding='utf-8') as f:
+            if tag:
+                f.write(f'00:00:00 session of 1: {scenario}; exe C:\\x\\EnBTransitional.exe, instance x\n'
+                        f'00:00:00 antprox pid 1, client pid 2, window tag {tag}\n')
             f.write(f'00:00:00 scenario {scenario}\n00:00:01   shot one taken\n')
         with open(os.path.join(d, f'result-{scenario}.json'), 'w', encoding='utf-8') as f:
             json.dump({'name': scenario, 'passed': True, 'expected_fail': None, 'tick_end': 500}, f)
@@ -2063,12 +2066,50 @@ class ExactMode(unittest.TestCase):
                 for n, kw in (('a', {}), ('b', {'pixel': (10, 20)})))
         rule = [('one', (8, 16, 16, 24))]
         for x, y, want in (('next-transitional', 'next-transitional', False), ('retail', 'retail', False),
-                           ('next-transitional', 'retail', True), (None, 'retail', True), (None, None, True)):
+                           ('next-transitional', 'retail', True), ('next-transitional', 'next-transitional-x64', True),
+                           (None, 'retail', True), (None, None, True)):
             with self.subTest(x=x, y=y):
-                same, diffs, summary = baseline.exact_compare_scenario(dict(a, build=Build(x)), dict(b, build=Build(y)), mask=rule)
+                same, diffs, summary = baseline.exact_compare_scenario(
+                    dict(a, build=Build(x)), dict(b, build=Build(y)), mask=rule)
                 self.assertEqual(same, want, diffs)
                 self.assertEqual('masked pixels' in summary, want)
                 self.assertEqual(diffs, [] if want else ['shot one: 1 pixel(s) differ, box 10,20-11,21'])
+
+    def test_one_clients_runs_have_no_mask_in_any_command(self):
+        """The build comes from each run's own e2e.log, on both sides, in compare-runs, capture's pairs and verify."""
+        def run(n, tag, **kw):
+            return self._run_dir(self.tmp.name, n, tag=tag, **kw)
+        old, x64 = 'next-transitional', 'next-transitional-x64'
+        a = run('a', old)
+        with mock.patch.object(e2e, 'load_shot_mask', return_value=[('one', (8, 16, 16, 24))]):
+            for n, tag, rc_want in (('b', old, 1), ('c', x64, 0), ('d', None, 0)):
+                b = run(n, tag, pixel=(10, 20))
+                for x, y in ((a, b), (b, a)):
+                    with self.subTest(tag=tag, first=x):
+                        rc, out = self._run_cli('compare-runs', x, y)
+                        self.assertEqual(rc, rc_want, out)
+                        self.assertEqual('masked pixels' in out, not rc_want)
+                        loaded = [(p, baseline._load_run_exact(p)) for p in (x, y)]
+                        same, text = baseline.exact_pairs(loaded)[0][2]['scn']
+                        self.assertEqual(same, not rc_want, text)
+                store = os.path.join(self.tmp.name, 'store-' + n)
+                self._run_dir(os.path.join(store, 'runs', f'{old}-00000000', 'box-64x64', 'scn'), '20261211-000001',
+                              stored=True, tag=old)
+                rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', b, '--client', f'{old}-00000000',
+                                        '--allow-stale')            # the exe of these runs does not exist
+                self.assertEqual(rc, rc_want, out)
+
+    def test_a_shot_that_differs_from_another_stored_run_is_said(self):
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', pixel=(10, 20), stored=True)
+        mine = self._run_dir(self.tmp.name, 'mine', world_x=1e-6)
+        with mock.patch.object(e2e, 'load_shot_mask', return_value=[]):
+            rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', mine, '--client', 'retail-00000000')
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r'(?m)^scn: DIFF against 20261211-000001: draw log one.*'
+                              r'against 20261211-000002: shot one: 1 pixel\(s\) differ')
 
     def test_masked_pixels_on_verify(self):
         rule = [('one', (8, 16, 16, 24))]
