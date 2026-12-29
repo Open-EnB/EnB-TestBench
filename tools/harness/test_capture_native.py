@@ -195,6 +195,7 @@ class Capture(unittest.TestCase):
     """capture() with the client's runs replaced by session folders: what is started, asked for and stored
     (the comparison is stubbed: such folders hold nothing to compare, which it refuses)."""
     CLIENT = 'next-transitional-22222222'
+    diag = None         # what each run's client writes to its ENB_DIAG_LOG
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -211,6 +212,9 @@ class Capture(unittest.TestCase):
             self.envs.append(env)
             session = os.path.join(job['out'], 's')
             native_session(session)
+            if self.diag is not None:
+                with open(env['ENB_DIAG_LOG'], 'w', encoding='utf-8') as f:
+                    f.write(self.diag)
             job.update(rc=0, secs=1.0, ini={}, t0=0.0)
             with open(job['manifest'], 'w', encoding='utf-8') as f:
                 json.dump({'scenarios': [{'name': '_det_idle', 'verdict': 'PASS', 'out': session}]}, f)
@@ -260,6 +264,21 @@ class Capture(unittest.TestCase):
             self.assertIsNone(man['det']['drawlog_format'])
             self.assertNotIn('switches', man['det'])
             self.assertNotIn('event_log', man)
+
+    def test_the_renderer_is_noted(self):
+        line = '       812 SDL_GPU: direct3d12, NVIDIA GeForce RTX 3060 Ti, 32.0.15.9000, depth D24S8, 40 pipelines learned earlier\n'
+        gpu = {'driver': 'direct3d12', 'card': 'NVIDIA GeForce RTX 3060 Ti', 'version': '32.0.15.9000'}
+        for diag, want in ((line, gpu), ('         5 other\n' + line + line, gpu), (None, 'unknown'), ('', 'unknown'),
+                           (line + line.replace('direct3d12', 'vulkan'), 'unknown'),
+                           (line.replace('32.0.15.9000', ''), dict(gpu, version=''))):
+            self.setUp()
+            self.diag = diag
+            rc, text = self.native()
+            self.assertEqual(rc, 0, text)
+            logs = [e['ENB_DIAG_LOG'] for e in self.envs]
+            self.assertEqual(len(set(logs)), 2)                 # each run its own
+            self.assertTrue(all(map(os.path.isabs, logs)))
+            self.assertEqual([m['renderer'] for m in self.manifests()], [want] * 2)
 
     def test_a_stale_test_server_is_refused(self):
         self.builds['testserver']['stale'] = ['testserver: old']

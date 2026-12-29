@@ -1320,6 +1320,7 @@ camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
 | `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
+| `renderer` | `--binding native` only, for information, compared by nothing: `driver` (`direct3d12`, `vulkan`), `card` and `version` as the client names them in its `ENB_DIAG_LOG` (`SDL_GPU: ...`; capture sets the key and does not store the log); `unknown` when it does not, or when its lines differ |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
 | `contract` | `version` (1.1), `tag` (`contract-v1.1`), `tag_commit`, `document_matches_tag` |
