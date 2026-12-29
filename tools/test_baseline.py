@@ -4096,10 +4096,11 @@ class ContractDeclaration(unittest.TestCase):
     def test_native_draw_logs_are_compared_exactly(self):
         import test_capture_native
         sem_log = functools.partial(test_capture_native.sem_log, shot='one', frame=10)
-        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'draw', 'pixels']}
+        contract = {'contract': '1.8', 'binding': 'native', 'profiles': ['core', 'network', 'draw', 'pixels', 'state']}
+        slines = [self._state_line(1, 0), self._state_line(2, 16)]
 
         def run(name, text, gz=False, extra=None, **kw):
-            d = self._make_native_run(name, contract=contract, **kw)
+            d = self._make_native_run(name, contract=contract, with_state=slines, with_e2e_result=True, **kw)
             for leaf, t in (('sem_one_00010.json', text), (extra, text)):
                 if leaf and t:
                     with (gzip.open(os.path.join(d, leaf + '.gz'), 'wt', encoding='utf-8') if gz
@@ -4110,7 +4111,7 @@ class ContractDeclaration(unittest.TestCase):
         for b in (run('sem_b', sem_log()), run('sem_gz', sem_log(), gz=True)):       # a stored run's is gzipped
             rc, out = self._compare(a, b)
             self.assertEqual(rc, 0, out)
-            self.assertIn('1 draw logs equal', out)
+            self.assertIn(' 1 draw logs equal', out)
         for n, (text, said) in enumerate(((sem_log(w=641), 'viewport'), (None, 'missing in second run'),
                                           ('{', 'not readable'), (sem_log(state=False), 'draw log one'))):
             rc, out = self._compare(a, run(f'sem_bad{n}', text))
@@ -4121,6 +4122,8 @@ class ContractDeclaration(unittest.TestCase):
         rc, out = self._compare(a, run('sem_more', sem_log(), extra='sem_two_00011.json'))
         self.assertEqual(rc, 1, out)
         self.assertIn('NOT COMPARED: 1 of 2 semantic draw log(s)', out)
+        # both kinds on one side, the semantic ones equal: the device log is not passed over
+        self.assertEqual(self._compare(a, run('sem_and_dev', sem_log(), with_draw=True))[0], 1)
         both = run('sem_both', sem_log())
         shutil.copy(os.path.join(run('sem_gz2', sem_log(), gz=True), 'sem_one_00010.json.gz'), both)
         rc, out = self._compare(a, both)

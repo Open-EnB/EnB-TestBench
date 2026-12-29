@@ -4557,20 +4557,20 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     # semantic draw logs count only where a native client's contract.json declares draws: a folder without one that
     # happens to hold them is compared by its device logs, as ever
     native_draw = any(c and c.get('binding') == 'native' and 'draw' in (c.get('profiles') or ()) for c in (ca, cb))
-    sa, sb = ((r.get('semlogs') or {}) if native_draw else {} for r in (a, b))
-    use_sem = dec_draw and bool(sa or sb)
+    sem_a, sem_b = ((r.get('semlogs') or {}) if native_draw else {} for r in (a, b))
+    use_sem = dec_draw and bool(sem_a or sem_b)
     if use_sem:
-        if (a['drawlogs'] and not sa) or (b['drawlogs'] and not sb):
+        if (a['drawlogs'] and not sem_a) or (b['drawlogs'] and not sem_b):
             diffs.append('draw: NOT COMPARED (a semantic draw log against the shim\'s: semdraw.py derive, compare)')
         else:
             for key in sorted(set(a['shots']) | set(b['shots'])):
-                lost = [side for side, logs in (('first', sa), ('second', sb)) if key not in logs]
-                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sa[key], sb[key])
+                lost = [side for side, logs in (('first', sem_a), ('second', sem_b)) if key not in logs]
+                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key])
                 if d:
                     dl_diffs.append(f'draw log {key}: {d}')
             if dl_diffs:
                 diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
-    if dec_draw and (not use_sem or (a['drawlogs'] and b['drawlogs'])):
+    if dec_draw and (not use_sem or a['drawlogs'] or b['drawlogs']):
         dl_diffs = []
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
             diffs.append('draw: NOTHING COMPARED')
@@ -4659,7 +4659,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         return False, diffs, ', '.join(notes)
     net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
     pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
-    draw_s = f'{len(sa) if use_sem else len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
+    draw_s = f'{len(sem_a) if use_sem else len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
     audio_s = ((f'audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else 'no audio (0 items)')
                if dec_audio else 'audio: NOT DECLARED')
     summary = f'{net_s}, {pix_s}, {draw_s}, {audio_s}'
