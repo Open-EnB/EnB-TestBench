@@ -365,6 +365,15 @@ class SessionTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(s.out, 'events.log')))
             self.assertFalse(os.path.exists(os.path.join(s.out, 'd3d8shot.log')))       # the client's to write, never ours
 
+    def test_the_name_is_the_programs(self):
+        for wide, want in ((True, 'next-transitional-x64'), (False, 'next-transitional')):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(clientrun, 'is_64_bit', return_value=wide):
+                s, _, _ = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12))
+                call = self.launch.call_args
+                env = next(x for x in [*call.args, *call.kwargs.values()]
+                           if isinstance(x, dict) and 'D3D8SHOT_TITLE_TAG' in x)
+                self.assertEqual((s.window_tag, env['D3D8SHOT_TITLE_TAG']), (want, want))
+
     def files(self, d):
         os.makedirs(os.path.join(d, 'files'))
         with open(os.path.join(d, 'files', 'tutorial.dat'), 'w') as f:

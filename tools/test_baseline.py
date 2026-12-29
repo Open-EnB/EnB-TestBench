@@ -3055,6 +3055,12 @@ class FileLayersTest(unittest.TestCase):
         diffs, notes = baseline.file_layers(self.side(a, 'retail', 'one'), self.side(b, 'retail', 'one'))
         self.assertTrue(diffs[0].startswith('load events: 2 frame(s) differ (with SRC), first 10'), diffs)
         self.assertTrue(diffs[1].startswith('probe lines: 2 frame(s) differ'), diffs)
+        # the 32-bit and the 64-bit build of the transitional client are one client for SRC, no other pair is
+        old, x64 = 'next-transitional', 'next-transitional-x64'
+        for ka, kb, src in ((old, x64, True), (x64, old, True), (x64, x64, True), (x64, 'retail', False),
+                            (x64, 'next-portable', False), (None, None, False)):
+            _, notes = baseline.file_layers(self.side(a, ka), self.side(b, kb))
+            self.assertIn('with SRC' if src else 'cross-client key', notes[0], (ka, kb))
         # binding (b): its own lines; the probe layer NOT COMPARED
         c = self.run_dir('c', self.walk('y.ini', 120)[:2] + ['@120 load: y.ini = ok data:client\\ini\\y.ini ? ?'],
                          self.LOG)

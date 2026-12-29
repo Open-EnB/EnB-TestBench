@@ -861,7 +861,7 @@ A mask says a byte is garbage in both clients. A **deviation** says one build se
 is never a mask row. `tools/harness/deviations.py` applies it, after the masks:
 
 - **Who declares.** The build: a native client's `contract.json`, `"deviations": [...]`; for a build that writes none,
-  its entry in `tools/harness/deviations.json`, keyed by build kind (`next-transitional`, `next-portable`, from the
+  its entry in `tools/harness/deviations.json`, keyed by build kind (`next-transitional`, `next-transitional-x64`, `next-portable`, from the
   window tag e2e logs) and exe file name. A `contract.json` replaces the table.
 - **Where it applies.** The declaring build against retail or client-exact, as the entry's `against` lists. Never a
   build against itself or another run of it, never to client-exact (it must match retail's layout byte for byte), never

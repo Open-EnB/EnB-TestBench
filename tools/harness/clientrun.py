@@ -237,8 +237,8 @@ USER_ROOT_KINDS = ('next-transitional', 'next-transitional-x64')
 # --manifest and in a stored run's manifest (`net_profile`).
 NET_PROFILE_KINDS = ('next-transitional', 'next-transitional-x64')
 
-# The file names (their start) EnB-Next gives its 64-bit transitional client: the build's and the package's.
-X64_NAMES = ('enb_client_x64', 'enb-next')
+# The file names EnB-Next gives its 64-bit transitional client: the build's and the package's.
+X64_NAMES = ('enb_client_x64.exe', 'enb-next.exe')
 
 
 def is_64_bit(exe):
@@ -274,12 +274,13 @@ def window_tag(exe, ea=False):
         return 'retail-ea' if ea else 'retail-net7'
     parts = [p for p in re.split(r'[\\/]+', os.path.abspath(exe).lower()) if p]
     name, folders = parts[-1], parts[:-1]
-    if name.startswith(X64_NAMES) and name.endswith('.exe') and is_64_bit(exe):
-        return 'next-transitional-x64'
     # under an EnB-Next checkout or worktree (a folder named so): the build folder says which
     under = next((i for i, p in enumerate(folders) if p.startswith('enb-next')), None)
     inside = [] if under is None else folders[under + 1:]
     found = set()
+    if name in X64_NAMES and is_64_bit(exe):
+        found.add('next-transitional-x64')
+        inside = folders                # these names are taken anywhere, but never under a portable* folder
     if name.startswith('enb_transitional') or any(p.startswith('transitional') or 'tnext' in p for p in inside):
         found.add(transitional_tag(exe))
     if any(p.startswith('portable') for p in inside):

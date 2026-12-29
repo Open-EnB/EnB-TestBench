@@ -1404,7 +1404,7 @@ at frame 0 and also takes the real-time threads' frame-less loads. Two layers:
 - **Load events** (O-EVT-1): per frame, as multisets. A binding (a) run's events are derived from its CreateFileA
   lines (`loadevents.py`, SIZE and HASH from the game data). A binding (b) run, one whose log holds a `load: ` or
   `write: ` line, contributes its own lines. SRC is compared when both runs are one build kind (`retail`,
-  `client-exact`, `next-transitional`: O-EVT-2); otherwise the cross-client key is used.
+  `client-exact`, `next-transitional`; its 32-bit and 64-bit builds count as one: O-EVT-2); otherwise the cross-client key is used.
 - **Probe lines**: for two binding (a) runs, the CreateFileA lines per frame as well. This is stricter (retail's
   search order) and is reported apart. For a binding (b) run the line reads `probe lines NOT COMPARED (binding (b)
   ...: O-EVT-3)`.

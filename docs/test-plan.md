@@ -511,8 +511,9 @@ and its image's SHA-256 (the run's manifest); the title bar shows the tag (C13).
   to the transitional client is compared exactly against the previous transitional baseline, and against retail on
   the discrete layers (contract O-0.7, O-0.8).
 - **next-transitional-x64** is compared against its own earlier runs exactly. Against the 32-bit `next-transitional` and
-  retail its differences are reported and are no pass condition until the owner sets one (contract O-0.7, O-PIX-3 and
-  O-PIX-4 stay as they are). Its first baseline is stored only with the owner's approval (7.2).
+  retail the discrete layers are compared exactly, and each difference is fixed or attributed (contract O-0.7, O-0.8).
+  Its float and pixel differences are reported, and are no pass condition until the owner sets one (O-PIX-3 and O-PIX-4
+  stay as they are). Its first baseline is stored only with the owner's approval (7.2).
 - **next-portable** is compared against its own earlier runs exactly, and against retail and the transitional client
   layer by layer (contract section 13): the discrete layers exact, float fields on the wire by reviewed per-field
   rules, pixels on the controlled scene (gate G6; contract Q4: *owner, 2026-12-23*), never a tolerance fitted to observed deltas. Once it passes, its runs on lavapipe (Linux) and WARP (Windows) become self-exact baselines for

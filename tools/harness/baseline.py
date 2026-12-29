@@ -4571,10 +4571,17 @@ def load_content():
     return _CONTENT[0]
 
 
+def one_client(ka, kb):
+    """Whether two build kinds are one client for SRC (contract O-EVT-2): the same kind, or the 32-bit and the 64-bit
+    build of EnB-Next's transitional client, which look their files up with the same code."""
+    ka, kb = ('next-transitional' if k == 'next-transitional-x64' else k for k in (ka, kb))
+    return ka is not None and ka == kb
+
+
 def file_layers(a, b):
     """(differences, notes) of the file layers of one scenario of two runs (contract 1.2 section 13.5): the load
     events per frame (loadevents.compare_files: derived from the probe lines for a binding (a) run, the client's own
-    for binding (b)); SRC too when both runs are one client (the same build kind, O-EVT-2), else the cross-client key
+    for binding (b)); SRC too when both runs are one client (one_client, O-EVT-2), else the cross-client key
     (O-EVT-1). For two binding (a) runs the probe lines per frame too, and reported apart; for a binding (b) run
     the probe layer is NOT COMPARED (O-EVT-3). The anomalies of the derivation or the logged lines (a `!` class) make
     the layer differ, but `!abs` occurrences, each reported (O-EVT-1). A stamps file in one run only, or a Git LFS
@@ -4586,7 +4593,7 @@ def file_layers(a, b):
         state, text = problem
         return [f'file layers: NOTHING COMPARED ({text})' if state == 'nothing' else f'file layers: {text}'], []
     ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
-    src = ka is not None and ka == kb
+    src = one_client(ka, kb)
     exempt = a.get('split_frame') is not None or b.get('split_frame') is not None     # --split-at: network.ini, auth.ini
     res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src, exempt)
     return loadevents.files_text(res)
@@ -4961,8 +4968,8 @@ def verify_exact_run(args):
                 if this is None:
                     outcomes.append((en, None, [info], '', declared, ''))
                     continue
-                lines = split_pre_text(sp, info, this, other, getattr(this['build'], 'kind', None) is not None
-                                       and getattr(this['build'], 'kind', None) == getattr(other['build'], 'kind', None))
+                lines = split_pre_text(sp, info, this, other, one_client(getattr(this['build'], 'kind', None),
+                                                                                getattr(other['build'], 'kind', None)))
                 if (info[0][0], info[1][0], en['run']) not in listed:
                     listed.add((info[0][0], info[1][0], en['run']))
                     path = write_split_pre(info[0][0], en['run'], info, lines, stores)

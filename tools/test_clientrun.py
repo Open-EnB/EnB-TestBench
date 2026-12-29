@@ -372,11 +372,16 @@ class WindowTagTest(unittest.TestCase):
     def test_the_64_bit_transitional_client_by_its_header(self):
         tag, x64 = self.cp.window_tag, 'next-transitional-x64'
         tree = ('EnB-Next', 'build', 'transitional-x64', 'Release')
-        for folders in (('copied',), tree, ('EnB-Next', 'build', 'portable', 'transitional')):
+        for folders in (('copied',), tree):
             for name in ('enb_client_x64.exe', 'enb-next.exe'):
                 self.assertEqual(tag(self.program(self.path(*folders, name), 0x20b)), x64, (folders, name))
         self.assertEqual(tag(self.program(self.path(*tree, 'client.exe'), 0x20b)), x64)
         self.assertEqual(tag(self.program(self.path('c', 'enb_transitional_client.exe'), 0x20b)), x64)
+        # the exact names only, and under a portable* folder no guess
+        for name in ('enb-next-setup.exe', 'enb_client_x64_old.exe'):
+            self.assertIsNone(tag(self.program(self.path('copied', name), 0x20b)), name)
+        for folders in (('EnB-Next', 'build', 'portable', 'Release'), ('copied', 'portable-1')):
+            self.assertIsNone(tag(self.program(self.path(*folders, 'enb-next.exe'), 0x20b)), folders)
         # 32 bit under any name or folder is never the 64-bit client
         self.assertEqual(tag(self.program(self.path('d', 'enb_transitional_client.exe'), 0x10b)), 'next-transitional')
         self.assertEqual(tag(self.program(self.path(*tree, 'client32.exe'), 0x10b)), 'next-transitional')
