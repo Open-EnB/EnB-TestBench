@@ -196,7 +196,7 @@ sys.path.insert(0, sys.argv[1])
 import clientlock as c
 c.POLL, c.HEARTBEAT, c.CONFIRM = 0.05, 0.1, 0.05
 p = c.paths(sys.argv[2])
-log = f'{sys.argv[3]}.{os.getpid()}'       # one file per process: on Windows two processes appending to one file at
+log = f'{sys.argv[3]}.{sys.argv[4]}'       # one file per process: on Windows two processes appending to one file at
                                             # once write over each other's lines, and a lost E looks like an overlap
 rnd = random.Random(int(sys.argv[4]))
 for i in range(int(sys.argv[5])):
@@ -261,28 +261,30 @@ class HammerTest(unittest.TestCase):
             excl = slots = 0
             begins = ends = 0
             lines = []
-            for w in workers:
-                with open(f'{log}.{w.pid}') as f:
+            for i in range(len(workers)):
+                with open(f'{log}.{i}') as f:
                     lines += [line.split() for line in f]
             # The clock is the machine's (QueryPerformanceCounter, CLOCK_MONOTONIC). A hold's B is stamped after the
             # lock is taken and its E before it is released, so holds that do not overlap are in order here.
-            for _, ev, kind, *_ in sorted(lines, key=lambda x: int(x[0])):
+            lines.sort(key=lambda x: int(x[0]))
+            told = '\n' + '\n'.join(' '.join(x) for x in lines)
+            for _, ev, kind, *_ in lines:
                 if ev == 'B':
                     begins += 1
                     if kind == 'exclusive':
-                        self.assertEqual((excl, slots), (0, 0), 'an exclusive hold beside another')
+                        self.assertEqual((excl, slots), (0, 0), 'an exclusive hold beside another' + told)
                         excl += 1
                     else:
-                        self.assertEqual(excl, 0, 'a slot beside an exclusive hold')
+                        self.assertEqual(excl, 0, 'a slot beside an exclusive hold' + told)
                         slots += 1
-                        self.assertLessEqual(slots, 3)
+                        self.assertLessEqual(slots, 3, told)
                 else:
                     ends += 1
                     if kind == 'exclusive':
                         excl -= 1
                     else:
                         slots -= 1
-            self.assertEqual((begins, ends), (24, 24))
+            self.assertEqual((begins, ends), (24, 24), told)
             self.assertEqual(clientlock.status(clientlock.paths(root)), 'free')
 
 
