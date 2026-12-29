@@ -18,7 +18,8 @@ python tools/harness/semdraw.py compare --discrete A B        # against retail
 - **Numbers.** Every float is its IEEE-754 binary32 bits as 8 lower-case hex digits (`1.0` is `"3f800000"`, `-0.0` is
   `"80000000"`). Everything else is a whole number. D3D enums and states are D3D8's numeric values.
 - **Exactly these keys.** A missing or extra key makes the log NOT COMPARABLE. Optional keys are named below.
-- **`null` means not captured.** It never counts as equal ("Verdicts"). A client that can name a mesh or an asset
+- **`null` means not captured.** It never counts as equal ("Verdicts"), except a name between two native
+  logs ("Comparison"). A client that can name a mesh or an asset
   writes it; one that cannot writes `null`, never a placeholder. `layout`, a texture's `w`, `h`, `form` and `hash` are
   required: with one of them null a comparison cannot pass.
 - **Order.** `i` is the draw's place in the frame, from 0, over both layers. `layers` holds the `3d` and the `2d`
@@ -60,7 +61,7 @@ Each draw:
 | `tex` | two entries, stages 0 and 1: an id in `textures`, or null when the stage has none |
 | `texm` | one entry per stage (0-7) that transforms its coordinates, in stage order: `s`, `count` (1-4, nothing else), `projected` (**harness**: D3DTTFF_PROJECTED), `src` (`uv0`..`uv7`, `camera_normal`, `camera_pos`, `camera_reflect`), `m` (16 floats) |
 | `mat` | below |
-| `skin` | optional, `true`, **harness**, the shim's only: the skin renderer's block (baseline.py's rule #37). `raw` and `skin` are how a reader knows a log the shim derived |
+| `skin` | optional, `true`, **harness**, the shim's only: the skin renderer's block (baseline.py's rule #37). `raw` and `skin` are how a reader knows a log the shim derived, so a native client must never write them: it would get the shim's exceptions. No proxy writes a mesh hash yet |
 | `program`, `lights`, `material`, `bump`, `viewport`, `target` | optional, a native client's only, below: all six in every draw of the log, or none |
 
 The six all-state keys (**harness**, proposed: EnB-Next's `ENB_SEMDRAW=2`; gate G6 needs them, and the contract is to
@@ -88,7 +89,7 @@ the device comparison apply: the texture matrices' columns the device never read
 0x252 with the identity world under a rotated view, consecutive in the frame, one camera, holding the same draws).
 
 `--exact --shim-native`: a shim-derived log against a native one. A `mesh.name`, `mesh.hash`, `tex` `src` or `raw`
-that only one side holds is not a difference; nothing else is relaxed. Refused for two native logs.
+that only one side holds is not a difference; nothing else is relaxed. Refused for two native logs when both hold a mesh hash.
 
 `--discrete` (O-DRW-4): counts, states, layouts, materials and textures, paired in submission order within a layer.
 Floats are not compared. How the two layers interleave is. The skin block's order

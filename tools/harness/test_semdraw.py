@@ -243,6 +243,9 @@ class Compare(Case):
         semdraw.report(res, 1, 'discrete', out.append)
         self.assertIn('device block formats of one form differ (section 13.3): 1', out[-1])
         b = copy.deepcopy(a)
+        b['textures'][1]['raw']['format'] = 21                              # rgba8 of two device formats: no block
+        self.assertEqual(0, self.compare(a, b, False).relaxed['block format'])
+        b = copy.deepcopy(a)
         b['textures'][1]['raw']['hash'] = '9' * 16
         self.assertEqual({'tex0.raw.hash'}, set(self.compare(a, b, True).diffs))
         b['textures'][1]['raw']['hash'] = None
@@ -626,7 +629,6 @@ int main(void)
 '''
 
 
-@unittest.skipUnless(_VC6, 'no VC6 on this machine')
 class Native(Case):
     """Logs a native client writes (contract 1.9, section 13.3, O-DRW-1, O-DRW-5): no raw, no skin."""
 
@@ -714,7 +716,8 @@ class Native(Case):
         out = []
         semdraw.report(res, 1, 'exact', out.append)
         self.assertIn('; names null on both sides: 4; all-state keys in neither (1); ', out[-1])
-        self.assertEqual({'mesh.name', 'tex0.src'}, set(self.compare(a, self.native(), True).diffs))
+        for exact in (True, False):
+            self.assertEqual({'mesh.name', 'tex0.src'}, set(self.compare(a, self.native(), exact).diffs))
         b = copy.deepcopy(a)
         b['layers']['3d'][0]['mesh']['hash'] = '5' * 16
         self.assertEqual({'mesh.hash'}, set(self.compare(a, b, True).diffs))
@@ -771,6 +774,7 @@ class Native(Case):
                 semdraw.validate(x)
 
 
+@unittest.skipUnless(_VC6, 'no VC6 on this machine')
 class Header(unittest.TestCase):
     def test_header_matches_the_definition(self):
         with tempfile.TemporaryDirectory() as d:

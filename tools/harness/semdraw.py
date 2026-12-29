@@ -540,10 +540,12 @@ class Result:
 def _optional(res, field, a, b, where, content=(None, None)):
     """A value that may be null. CONTENT: for a name, the two hashes of what it names: between two native logs a name
     null on both sides is equal when they are known and equal (O-DRW-5). --exact: null against a value is a difference
-    (but for a name a native writer has and the shim has not, under --shim-native). Any other null on both sides, or
-    on one in --discrete, is not compared."""
+    (but for a name a native writer has and the shim has not, under --shim-native). A name between two
+    native logs so in both modes. Any other null on both sides, or on one in --discrete, is not compared."""
     if a is None or b is None:
-        if res.exact and (a is None) != (b is None) and not (res.native and field in _NAMES):
+        one_sided = (a is None) != (b is None)
+        if one_sided and ((res.exact and not (res.native and field in _NAMES))
+                          or (field in _NAMES and not res.shim and not res.native)):
             res.diff(field, f'{where}: {a} vs {b}')
         elif a is not None or b is not None or res.shim or content[0] is None or content[0] != content[1]:
             res.not_compared[field] += 1
@@ -573,7 +575,7 @@ def _compare_texture(res, a, b, where, stage):
             _optional(res, f'{f}.raw.hash', ra['hash'], rb['hash'], where)
         elif (ra or rb) and not res.native:
             res.diff(f'{f}.raw', f'{where}: in one log only')
-    elif a['form'] == b['form'] and ra and rb and ra['format'] != rb['format']:
+    elif a['form'] == b['form'] and a['form'] in BLOCK_FORMS.values() and ra and rb and ra['format'] != rb['format']:
         res.relaxed['block format'] += 1
     if a['hash'] is not None and b['hash'] is not None:
         if a['form'] == b['form'] and a['hash'] != b['hash']:       # two forms: already a form difference
