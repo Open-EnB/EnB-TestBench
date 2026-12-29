@@ -5,7 +5,7 @@ more; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
-**Marks in this version:** *owner, 2026-12-28*: the owner's yes to the name `next-transitional-x64`. *owner, 2026-12-29*: the owner's answers to the first three questions of
+**Marks in this version:** *owner, 2026-12-28*: the owner's yes to the name `next-transitional-x64`. *owner, 2026-12-29*: the owner's answers to the four questions of
 TestBench #184. *owner, 2026-12-23*: a decision the owner confirmed by accepting 1.9 (section 15, "The owner's
 decisions"; Qn is its number there); *gap*: not known yet. "Proposed" keeps its meaning: agreed text, not built.
 
@@ -1454,7 +1454,7 @@ server); this document and the harness's readers do not need it.
   - **Gates G1 and G8** (test plan; *owner, 2026-12-28*): two retail runs per scenario instead of three, and no equality
     of a rebuilt 2002 program with retail.
   - **Gate G6** (test plan): a cell whose rounding Direct3D 8 leaves open is judged by a threshold, not exactly. It may
-    ask less than 1.9. **Open: the owner decides.**
+    ask less than 1.9 (*owner, 2026-12-29*).
   - **O-PIX-1**: two runs of one client are compared without `shot_mask.txt`'s rectangles. Stricter than 1.9.
     Its code is TestBench #191, which waits for this version.
   - `client` in `contract.json` is the tag the harness gives (C-DCL-1, unchanged), `build` the client's own; an older
