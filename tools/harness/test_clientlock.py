@@ -196,7 +196,8 @@ sys.path.insert(0, sys.argv[1])
 import clientlock as c
 c.POLL, c.HEARTBEAT, c.CONFIRM = 0.05, 0.1, 0.05
 p = c.paths(sys.argv[2])
-log = sys.argv[3]
+log = f'{sys.argv[3]}.{sys.argv[4]}'       # one file per process: on Windows two processes appending to one file at
+                                            # once write over each other's lines, and a lost E looks like an overlap
 rnd = random.Random(int(sys.argv[4]))
 for i in range(int(sys.argv[5])):
     slot = rnd.random() < 0.6
@@ -207,10 +208,10 @@ for i in range(int(sys.argv[5])):
     hb = threading.Thread(target=c.heartbeat if slot else c.heartbeat_exclusive, args=(p, stop), daemon=True)
     hb.start()
     with open(log, 'a') as f:
-        f.write(f'B {how[0]} {os.getpid()} {how[1]}\n')
+        f.write(f'{time.perf_counter_ns()} B {how[0]} {os.getpid()} {how[1]}\n')
     time.sleep(rnd.uniform(0.05, 0.25))
     with open(log, 'a') as f:
-        f.write(f'E {how[0]} {os.getpid()} {how[1]}\n')
+        f.write(f'{time.perf_counter_ns()} E {how[0]} {os.getpid()} {how[1]}\n')
     stop.set()
     hb.join()
     c.release(how, p)
@@ -258,25 +259,32 @@ class HammerTest(unittest.TestCase):
             for w, out in zip(workers, outs):
                 self.assertEqual(w.returncode, 0, out)
             excl = slots = 0
-            begins = 0
-            with open(log) as f:
-                for line in f:
-                    ev, kind = line.split()[:2]
-                    if ev == 'B':
-                        begins += 1
-                        if kind == 'exclusive':
-                            self.assertEqual((excl, slots), (0, 0), 'an exclusive hold beside another')
-                            excl += 1
-                        else:
-                            self.assertEqual(excl, 0, 'a slot beside an exclusive hold')
-                            slots += 1
-                            self.assertLessEqual(slots, 3)
+            begins = ends = 0
+            lines = []
+            for i in range(len(workers)):
+                with open(f'{log}.{i}') as f:
+                    lines += [line.split() for line in f]
+            # The clock is the machine's (QueryPerformanceCounter, CLOCK_MONOTONIC). A hold's B is stamped after the
+            # lock is taken and its E before it is released, so holds that do not overlap are in order here.
+            lines.sort(key=lambda x: int(x[0]))
+            told = '\n' + '\n'.join(' '.join(x) for x in lines)
+            for _, ev, kind, *_ in lines:
+                if ev == 'B':
+                    begins += 1
+                    if kind == 'exclusive':
+                        self.assertEqual((excl, slots), (0, 0), 'an exclusive hold beside another' + told)
+                        excl += 1
                     else:
-                        if kind == 'exclusive':
-                            excl -= 1
-                        else:
-                            slots -= 1
-            self.assertEqual(begins, 24)
+                        self.assertEqual(excl, 0, 'a slot beside an exclusive hold' + told)
+                        slots += 1
+                        self.assertLessEqual(slots, 3, told)
+                else:
+                    ends += 1
+                    if kind == 'exclusive':
+                        excl -= 1
+                    else:
+                        slots -= 1
+            self.assertEqual((begins, ends), (24, 24), told)
             self.assertEqual(clientlock.status(clientlock.paths(root)), 'free')
 
 

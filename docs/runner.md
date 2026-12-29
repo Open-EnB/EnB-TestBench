@@ -135,7 +135,8 @@ FLAG <PR#> <file> <one-line concern>
 
 `NOT COMPARED` is not a pass and not a result for a gate: `detrun.py` had one run in the batch, so no comparison was
 made (a run that failed reads `FAIL`). Report it as it is. The run's folder can still be checked against a stored
-reference with `baseline.py verify --exact`, whose RES line is then the result.
+reference with `baseline.py verify --exact`, whose RES line is then the result. `masked-pixels=<n>` on it: pictures of n
+scenarios differ under the shot mask (not judged, named in the output); report it with the line.
 
 A run with antprox in front of the test server (`--front`, an experiment) says `RES EXPERIMENT ...` in place of PASS or FAIL;
 it is never a gate result. The tools print the `RES` line themselves; a runner copies it, adding the build or PR it ran. It lists the scenarios as

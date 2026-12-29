@@ -898,8 +898,11 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   PATTERN [within S]` (walk through a door until the room changes), `pose` (logs it). They are closed loops on
   the pose, not timed input, since the avatar starts on a random pad of the hangar. Measured on retail: 'A' and a
   held right button both walk about 26 units a second with about 4.5 units of coast; the right button steers by
-  the cursor's offset from where it went down (about 0.43 degrees a second per pixel); nothing turns in place
-  (a 180 degree turn takes about 11 s and drifts about 9 units); turning is ignored during the hangar's entry
+  the pointer's offset from the window's middle: 114.6 degrees a second (2 radians, the client's own rate) from 320
+  pixels on, less in proportion nearer to it, however short the press, and nothing in a frame over 0.25 s. From 384
+  pixels on it turns in place, which `face` does; with slow frames its last fine turns are short presses nearer in, which
+  walk a little. A client that turns at under 0.8 of that rate in two presses in a row fails the step (one can be a hitch) (the `--det` pilot, `framepilot.py`, keeps its older pulses and rate:
+  its inputs belong to the stored references); turning is ignored during the hangar's entry
   camera move. A wall stops a walk: give a waypoint. `_sb_home.scn` logs in (`_login_live.scn`) and walks from
   any pad to room 1's middle; every `sb_*` scenario starts and ends there.
 - **Recording a person's session:** `e2e.py record --live --retail --instance NAME` starts the same session with
@@ -1394,6 +1397,13 @@ differences listed against any one stored run. Without the option every output i
 - **NOT COMPARABLE, never SAME:** a run (or the reference) without a `testserver.log`, a client GLOBAL_CONNECT message in it, an
   `events.log` that holds that message, or a `detclock_frames.txt` that is whole up to F. The scenario line reads `NOT COMPARABLE
   split=GLOBAL_CONNECT: <why>`, the RES line `exit=2` and `fail=[<scenario>:NOT-COMPARABLE]`.
+
+**What a line names.** A DIFF line names every layer that differs from the stored run it reports against, every shot and
+draw log that differs (the first in full, the others by name; the first difference inside each layer or file), and the
+layers and audio values that were not compared. Pixels that differ under `e2e/shot_mask.txt`'s rectangles are not judged, but never silent:
+the scenario's line, SAME too, says `masked pixels differ (shot_mask.txt; not judged): shot browser_credits 32552 px in
+80,256-1200,896`, a total line names the scenarios, and `verify --exact`'s RES line has `masked-pixels=<scenarios>`. A difference under the
+mask against another stored run than the reported one is said with that run (`against RUN: ...`).
 
 **The file layers (contract 1.2 section 13.5).** `verify --exact` and `compare-runs` compare each scenario's file
 events too (`baseline.file_layers`, `loadevents.compare_files`). A scenario's frames run from its result line's
