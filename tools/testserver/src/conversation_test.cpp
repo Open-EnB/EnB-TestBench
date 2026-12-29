@@ -345,6 +345,20 @@ int main(int argc, char **argv) {
         check(!s.load_text("conv 1\nsession global 0\n", error), "a file of one empty global session is refused");
     }
     {
+        // the server's clock at MS 0 of a session (EnB-Server's own recordings); any other '#' line is a comment
+        const std::string head = "conv 1\n# Features a, b\nsession global 0\n# clock global 7\n0 c>s 0x0000 V 01\nsession a#1 5\n";
+        const std::string tail = "0 c>s 0x0002 LOGIN 01\nsession a#2 6\n0 c>s 0x0002 LOGIN 01\n";
+        ConversationScript s;
+        check(s.load_text(head + "# clock a#1 4294967295\n# clocks\n" + tail, error), "clock lines load: " + error);
+        check(s.sessions()[0].clock == 4294967295u && !s.sessions()[1].clock, "a session's clock is its own");
+        for (const char *bad : {"# clock a#2 5\n", "# clock a#1\n", "# clock a#1 -5\n", "# clock a#1 5 6\n",
+                                "# clock a#1 4294967296\n", "# clock a#1 5\n# clock a#1 5\n"}) {
+            check(!s.load_text(head + bad + tail, error) && error.find("# clock LABEL VALUE") != std::string::npos,
+                  std::string("refused: ") + bad);
+        }
+        check(!s.load_text("conv 1\n# clock a 5\n" + tail, error), "a clock before any session is refused");
+    }
+    {
         // the recorded avatar list's address (galaxy_patch.cpp)
         const std::uint32_t here = 0x7F00000B; // 127.0.0.11
         enb::GlobalAvatarListPacket list;

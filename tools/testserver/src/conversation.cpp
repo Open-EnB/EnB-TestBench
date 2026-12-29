@@ -78,13 +78,28 @@ bool ConversationScript::load_text(const std::string &text, std::string &error, 
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
+        const std::string at = where + ":" + std::to_string(number) + ": ";
+        if (line.rfind("# clock ", 0) == 0) { // the server's clock at MS 0 of the session it stands in
+            std::istringstream words(line.substr(8));
+            std::string label;
+            std::string value;
+            std::string more;
+            words >> label >> value >> more;
+            if (!current || current->label != label || current->clock || !more.empty() || value.empty() ||
+                value.size() > 10 || value.find_first_not_of("0123456789") != std::string::npos ||
+                std::stoull(value) > 0xFFFFFFFFull) {
+                error = at + "# clock LABEL VALUE: once in a session, with its label and a time in ms";
+                return false;
+            }
+            current->clock = static_cast<std::uint32_t>(std::stoull(value));
+            continue;
+        }
         if (line.empty() || line[0] == '#') {
             continue;
         }
         std::istringstream words(line);
         std::string head;
         words >> head;
-        const std::string at = where + ":" + std::to_string(number) + ": ";
         if (head == "conv") {
             int version = 0;
             words >> version;

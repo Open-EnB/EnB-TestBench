@@ -755,6 +755,7 @@ def capture_live(args):
 # ---------------------------------------------------------------- capture under the deterministic method (gate G1)
 
 LIVE_PREFIXES = ('sb_', 'sp_', 'ui_', '_sb_')   # the live sets: each its own recorded conversation (test-server.md 12)
+FORMATION_PREFIXES = ('form_', 'gate_')         # the formation scenarios: each a conversation recorded from EnB-Server
 
 
 def det_server_of(name):
@@ -764,6 +765,8 @@ def det_server_of(name):
         return DET_SERVERS[name]
     if name.startswith(LIVE_PREFIXES):
         return 'live/' + name
+    if name.startswith(FORMATION_PREFIXES):
+        return ('formations_plain/' if name == 'form_plain' else 'formations/') + name
     return DET_SERVER
 
 

@@ -148,6 +148,15 @@ void ConversationController::tick() {
             set_adv_time_stamp(payload, *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_) -
                                             adv_late_);
         }
+        const auto &session = script_.sessions()[script_.session_index()];
+        if (shift_adv_ && session.clock && script_.recorded_server_clock() &&
+            p.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::advanced_positional_update)) {
+            if (const auto stamp = adv_time_stamp(payload)) { // (unsigned: wraps as the clock does)
+                const auto recorded = *session.clock + static_cast<std::uint32_t>(p.message->time_ms);
+                const auto played = *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_);
+                set_adv_time_stamp(payload, *stamp - recorded + played);
+            }
+        }
         for (const auto &n : unmask_secrets(p.message->opcode, payload, std::string{})) {
             log_.event(peer->name_, "conversation: " + n);
         }

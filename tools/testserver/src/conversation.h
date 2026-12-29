@@ -15,6 +15,8 @@
 //                                                its client messages are the global side's triggers (main.cpp)
 //   MS c>s 0xOPCODE NAME HEX                     a client message, MS its time in the session (ms)
 //   MS s>c 0xOPCODE NAME HEX                     a server message
+//   # clock LABEL VALUE                          the server's clock (ms) at MS 0 of session LABEL (EnB-Server's own
+//                                                recordings; the one '#' line that is read: [Replay] ShiftAdvTime)
 #pragma once
 
 #include <cstdint>
@@ -37,6 +39,7 @@ struct ConvMessage {
 struct ConvSession {
     std::string label;
     std::int32_t sector = 0;
+    std::optional<std::uint32_t> clock; // the server's clock at MS 0, when the file says it (# clock)
     std::vector<ConvMessage> messages;
 };
 

@@ -410,6 +410,13 @@ public:
         if (!conv_script_.load(scenario_.conversation, error)) {
             return false;
         }
+        for (const auto &session : conv_script_.sessions()) {
+            if (scenario_.shift_adv_time && !session.clock) {
+                error = scenario_.conversation + ": session " + session.label + " has no '# clock' line, which "
+                                                 "[Replay] ShiftAdvTime needs";
+                return false;
+            }
+        }
         for (const auto op : scenario_.chatter) {
             conv_script_.add_chatter(op);
         }
@@ -417,6 +424,7 @@ public:
         set_opcode_names(conv_script_.names());
         conv_.emplace(clock_, log_, sector_, conv_script_);
         conv_->set_rebase_adv_time(scenario_.rebase_adv_time);
+        conv_->set_shift_adv_time(scenario_.shift_adv_time);
         conv_->set_adv_time_late(static_cast<std::uint32_t>(scenario_.adv_time_late));
         conv_->set_late_entry(scenario_.late.sector);
         if (conv_script_.has_global()) {
@@ -2010,6 +2018,10 @@ int run(int argc, char **argv) {
     if (scenario->rebase_adv_time) {
         log.event("server", "note: [Replay] RebaseAdvTime=1: each replayed ADVANCED_POSITIONAL_UPDATE's TimeStamp is "
                             "put on the game clock the client was given (CLIENT_SET_TIME), at the message's recorded moment");
+    }
+    if (scenario->shift_adv_time) {
+        log.event("server", "note: [Replay] ShiftAdvTime=1: each replayed ADVANCED_POSITIONAL_UPDATE's TimeStamp keeps its "
+                            "place beside the recorded server's clock, on the game clock the client was given");
     }
     if (scenario->adv_time_late) {
         log.event("server", "note: [Replay] AdvTimeLate: those TimeStamps are " +
