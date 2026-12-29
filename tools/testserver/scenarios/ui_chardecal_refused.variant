@@ -1,0 +1,14 @@
+; ui_chardecal_swatch's recorded conversation with a decal that no list holds (conv_variant.py; docs/test-server.md
+; section 12, 'Variants of a recording'): the ship's two decals are 1000, the first secret one, instead of -1. The
+; original crashes at that index (B-42, ui_chardecal_secret); EnB-Next's client refuses it.
+[Variant]
+Base=ui_chardecal_swatch
+
+[Message.decal]
+Session=antprox#1
+Ms=2135
+Name=DECAL
+Opcode=0x0010
+Sha256=7b1f238270597702329f60158e4ee8eb0547d777b23e2c265defe34e375a553b
+Decal.0=-1 > 1000
+Decal.1=-1 > 1000
