@@ -2054,6 +2054,20 @@ class ExactMode(unittest.TestCase):
                 self.assertEqual(rc, 0, out)
                 self.assertNotIn('masked pixels', out)
 
+    def test_one_clients_runs_have_no_mask(self):
+        """Two runs of one client: a pixel under the mask is a DIFF. Two clients, or one unknown: said, not judged."""
+        from deviations import Build
+        a, b = (baseline._load_run_exact(self._run_dir(self.tmp.name, n, **kw))['scenarios']['scn']
+                for n, kw in (('a', {}), ('b', {'pixel': (10, 20)})))
+        rule = [('one', (8, 16, 16, 24))]
+        for x, y, want in (('next-transitional', 'next-transitional', False), ('retail', 'retail', False),
+                           ('next-transitional', 'retail', True), (None, 'retail', True), (None, None, True)):
+            with self.subTest(x=x, y=y):
+                same, diffs, summary = baseline.exact_compare_scenario(dict(a, build=Build(x)), dict(b, build=Build(y)), mask=rule)
+                self.assertEqual(same, want, diffs)
+                self.assertEqual('masked pixels' in summary, want)
+                self.assertEqual(diffs, [] if want else ['shot one: 1 pixel(s) differ, box 10,20-11,21'])
+
     def test_masked_pixels_on_verify(self):
         rule = [('one', (8, 16, 16, 24))]
         store = os.path.join(self.tmp.name, 'store')
