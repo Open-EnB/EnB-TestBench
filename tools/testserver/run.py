@@ -660,6 +660,10 @@ def bad_adv_time_late_check():
            for v in ('-1', '10001', '200ms', '1.5', '999999')]
     bad += [(conv + '[Replay]\nAdvTimeLate=200\n', 'needs RebaseAdvTime=1'),
             ('[Replay]\nRebaseAdvTime=1\nAdvTimeLate=200\n', 'and a [Conversation]')]
+    once = 'once, in the first [Replay]'
+    bad += [(conv + '[Replay]\nRebaseAdvTime=1\n' + text, once)
+            for text in ('AdvTimeLate=\n', 'AdvTimeLate\n', 'AdvTimeLate=;200\n', 'AdvTimeLate=200\nadvtimelate=300\n',
+                         '\n[Replay]\nAdvTimeLate=200\n', '\n[Log]\nAdvTimeLate=200\n')]
     for text, want in bad:
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
             f.write('[Scenario]\nName=bad\n\n' + text)

@@ -344,6 +344,7 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     bool has_late = false;
     bool has_key_fault = false;
     bool has_silent = false;
+    int adv_time_late_lines = 0;
     {
         const auto trim = [](const std::string &t) {
             const auto first = t.find_first_not_of(" \t\r");
@@ -369,6 +370,7 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
                 has_silent = has_silent || iequals(section, "Silent");
                 continue;
             }
+            adv_time_late_lines += iequals(trim(line.substr(0, line.find('='))), "AdvTimeLate");
             if (!in_fault) {
                 continue;
             }
@@ -477,7 +479,12 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
     s.replay_log_format = iequals(ini.get_string("Replay", "LogFormat"), "antreplay");
     s.auto_play = ini.get_int("Replay", "AutoPlay", 0);
     s.rebase_adv_time = ini.get_int("Replay", "RebaseAdvTime", 0) != 0;
-    if (ini.has_entry("Replay", "AdvTimeLate")) {
+    if (adv_time_late_lines != (ini.has_entry("Replay", "AdvTimeLate") ? 1 : 0)) {
+        // without a value, in another section, in a second [Replay] or twice: a run with no late update
+        error = "Replay.AdvTimeLate: once, in the first [Replay], with a value";
+        return std::nullopt;
+    }
+    if (adv_time_late_lines) {
         const std::string late(ini.get_string("Replay", "AdvTimeLate"));
         s.adv_time_late = -1;
         if (!late.empty() && late.size() <= 5 &&

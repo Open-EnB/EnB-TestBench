@@ -1426,6 +1426,9 @@ ticks fall differently, and equals the server's game time at send when the playb
 **Late on purpose.** `AdvTimeLate=MS` beside it (0 to 10000, a recorded conversation only) takes MS from each of those
 TimeStamps, and nothing else changes. To the client that is an update that was MS on its way: retail's client moves its
 own clock when they are more than 50 ms late on average, over more than 64 updates. A second note line in the log says so.
+That count starts again at each answer about the time, and the client asks at START and at every 33rd update of its own
+ship. So a conversation for this needs 65 updates and more between two answers, most of them of other ships; the stored
+ones have at most about 55. 0x08 updates count too and are not re-based. The game clock must be above MS.
 
 **Log.** One note line in testserver.log at startup (`note: [Replay] RebaseAdvTime=1: ...`); none without the option.
 Self-test: `run.py selftest --playback` (a synthetic recording whose session 2 has CLIENT_SET_TIME 9000 and an ADV
