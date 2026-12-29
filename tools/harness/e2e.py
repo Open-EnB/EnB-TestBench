@@ -175,7 +175,7 @@ packets the client sent (antprox.out's 'received NAME' lines between the scenari
 the retail run is the expected result.
 
 --read-only (T4; readonly.py): the read-only install run, for a client that honours the per-user roots
-(clientrun.USER_ROOT_KINDS: next-transitional) under --testserver only; refused for retail and client-exact, which
+(clientrun.USER_ROOT_KINDS: next-transitional, next-transitional-x64) under --testserver only; refused for retail and client-exact, which
 write in place by design (C-PRC-8). The instance's Data junctions lead to a copy of the shared data of its own
 (CLIENT_DATA_ROOT\\rodata\\NAME\\Data, synced before the launch; the shared CLIENT_DATA_ROOT\\Data is never denied).
 After the harness's last write into the instance (prepare, the proxy, the Mss32.dll swap, the exe DLL overlay, the

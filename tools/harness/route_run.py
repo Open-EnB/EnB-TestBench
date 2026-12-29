@@ -60,7 +60,6 @@ OPS = {'alive', 'click', 'expect-event', 'expect-no', 'face', 'key', 'move', 'po
        'wait-quiet', 'wait-since', 'walk-to'}
 SOURCES = {'antprox', 'proxy', 'msg', 'any'}        # those this runner has a log for
 PORTS = ('auth', 'global', 'master', 'sector', 'control')
-TAG = 'next-transitional'
 WINDOWS = os.name == 'nt'
 EMULATOR = '/run/rosetta/rosetta'       # an x86-64 program in Docker on an ARM Mac: /proc/PID/exe is this for each of them
 
@@ -86,7 +85,7 @@ def ports(text):
     return got
 
 
-def client_env(base, out, data):
+def client_env(base, out, data, tag):
     """The client's environment: BASE without another run's harness keys, then this run's."""
     env = {k: v for k, v in base.items() if not k.startswith(('D3D8SHOT_', 'DETNET_', 'MSS32', 'ENB_'))
            or k in (userroots.BACKBUFFER, userroots.GPU_ADAPTER, 'ENB_STATE_LOG')}
@@ -94,7 +93,7 @@ def client_env(base, out, data):
     for folder in (user, temp, creator):
         os.makedirs(folder)
     env.update(ENB_USER_ROOT=user, ENB_TEMP_ROOT=temp, ENB_CREATOR_DIR=creator, D3D8SHOT_CREATOR_DIR=creator,
-               ENB_DATA_ROOT=os.path.abspath(data), D3D8SHOT_DIR=out, D3D8SHOT_TITLE_TAG=TAG, D3D8SHOT_INPUT='1',
+               ENB_DATA_ROOT=os.path.abspath(data), D3D8SHOT_DIR=out, D3D8SHOT_TITLE_TAG=tag, D3D8SHOT_INPUT='1',
                D3D8SHOT_INPUT_TAG='1', D3D8SHOT_DESKTOP='off', D3D8SHOT_DRAWLOG='1', D3D8SHOT_MAX='20',
                D3D8SHOT_STABLE=e2e.STABLE, D3D8SHOT_TRIGGER=os.path.join(out, 'trigger.txt'), TZ='UTC0')
     env.setdefault('ENB_STATE_LOG', '1-1000000')
@@ -243,7 +242,8 @@ class RouteSession(e2e.Session):
         self.mark_time = 0.0
         self.logged_in, self.gen_before, self.results, self.held, self.shot_frames = False, [], [], set(), {}
         self.short = []
-        self.args, self.cp, self.binding, self.window_tag, self.messages = args, clientrun, 'native', TAG, True
+        self.args, self.cp, self.binding, self.messages = args, clientrun, 'native', True
+        self.window_tag = clientrun.transitional_tag(args.client)
         self.out = os.path.join(os.path.abspath(args.out), time.strftime(e2e.STAMP) + '-' + sc['name'])
         os.makedirs(self.out)           # never another run's folder
         self.elog = open(os.path.join(self.out, 'e2e.log'), 'w', encoding='utf-8', newline='\n')
@@ -269,9 +269,10 @@ class RouteSession(e2e.Session):
                                  'or left there by an earlier run: take a clean build): no client started')
             shutil.copyfile(os.path.join(args.files, name), os.path.join(cwd, name))
             self.note(f'file for the client\'s own folder: {name}')
-        env = client_env(os.environ, out, args.data)
-        for line in (userroots.net_profile(env, TAG, False, (TAG,), native=True)
-                     + userroots.display_config(env, TAG, False, (TAG,), native=True)):
+        tag = self.window_tag
+        env = client_env(os.environ, out, args.data, tag)
+        for line in (userroots.net_profile(env, tag, False, (tag,), native=True)
+                     + userroots.display_config(env, tag, False, (tag,), native=True)):
             self.note(line)
         self.net_profile = env[userroots.NET_PROFILE]
         self.live_queue = livequeue.LiveQueue(out)
@@ -305,7 +306,7 @@ class RouteSession(e2e.Session):
                 + [self.inst.exe, '-PROTOCOL', 'UDP', '-HARNESS', '-ENABLE_MESSAGES'], cwd, env, stderr, flags)
         self.pid = self.client_proc.pid
         # the checker counts this line: written here only, once for the client just started
-        self.note(f'test server pid {self.a.pid}, client pid {self.pid}, window tag {TAG}')
+        self.note(f'test server pid {self.a.pid}, client pid {self.pid}, window tag {tag}')
         clientrun.to_job(self.client_proc)
         server.control(ready, f'client {self.pid}')
         self.ev = e2e.Events({'antprox': os.path.join(out, 'testserver.log'), 'stubs': self.inst.log,

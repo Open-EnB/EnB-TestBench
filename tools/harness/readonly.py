@@ -2,7 +2,7 @@
 item 1; contract 1.4 C-PRC-8 and appendix C 1; test plan G2a).
 
 With the instance's exe and data folders denied to writers, a client that honours the per-user roots
-(clientrun.USER_ROOT_KINDS, today next-transitional) must run its scenarios as it does on a writable install, leave
+(clientrun.USER_ROOT_KINDS) must run its scenarios as it does on a writable install, leave
 every file of the install unchanged, and try no write there.
 
 The deny. One deny ACE for the current user's SID on each protected folder, inherited by files and subfolders:
