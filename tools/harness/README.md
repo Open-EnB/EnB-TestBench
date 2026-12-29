@@ -900,7 +900,8 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   held right button both walk about 26 units a second with about 4.5 units of coast; the right button steers by
   the pointer's offset from the window's middle: 114.6 degrees a second (2 radians, the client's own rate) from 320
   pixels on, less in proportion nearer to it, however short the press, and nothing in a frame over 0.25 s. From 384
-  pixels on it turns in place, which `face` does (the `--det` pilot, `framepilot.py`, keeps its older pulses and rate:
+  pixels on it turns in place, which `face` does; with slow frames its last fine turns are short presses nearer in, which
+  walk a little. A client that turns at under 0.8 of that rate at normal frames fails the step (the `--det` pilot, `framepilot.py`, keeps its older pulses and rate:
   its inputs belong to the stored references); turning is ignored during the hangar's entry
   camera move. A wall stops a walk: give a waypoint. `_sb_home.scn` logs in (`_login_live.scn`) and walks from
   any pad to room 1's middle; every `sb_*` scenario starts and ends there.

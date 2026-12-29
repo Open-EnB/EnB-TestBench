@@ -30,7 +30,7 @@ class Model(e2e.Pilot):
     def __init__(self, clock, frame, yaw, seed, fast=1.0):
         self.clock, self.yaw, self.rnd, self.mean = clock, yaw, random.Random(seed), frame
         self.down, self.dx, self.at, self.pulses, self.offsets = False, 0.0, clock.t, 0, []
-        self.next, self.frames, self.fast = clock.t + self.length(), 0, fast
+        self.next, self.frames, self.fast, self.start = clock.t + self.length(), 0, fast, abs(yaw)
 
     def length(self):
         return self.mean * self.rnd.uniform(0.7, 1.5)
@@ -134,6 +134,37 @@ class FaceTest(unittest.TestCase):
                     self.assertLess(done, 20)
                     self.assertEqual(self.finer(models), 0)
 
+    def test_a_client_that_turns_too_slowly_fails(self):
+        """Presses as long as the turn needs would arrive all the same (0.5 of the rate: 60 of 60): the rate is checked."""
+        for tol, within in ((4.0, 12.2), (2.0, 15.0)):
+            for fast in (0.3, 0.5, 0.7):
+                with self.subTest(tol=tol, fast=fast):
+                    big = [f for m, f in turns(1 / 60, tol, within=within, fast=fast)[1] if m.pulses and m.start > 20]
+                    self.assertGreater(len(big), 40)
+                    self.assertTrue(all(f and 'were due' in f for f in big), big)
+
+    def test_an_ignored_press_is_no_slow_client(self):
+        clock = Clock()
+        with mock.patch.object(e2e, 'time', clock):
+            m = Model(clock, 1 / 60, 90.0, 1)
+            mouse, seen = m._mouse, []
+
+            def drop(msg, keys, x, y):
+                seen.append(msg)
+                return mouse(0x200 if msg == 0x204 and seen.count(0x204) == 1 else msg, keys, x, y)
+            m._mouse = drop
+            self.assertIsNone(m.face(0.0, 4.0, 15.0))
+        self.assertGreaterEqual(seen.count(0x204), 2)
+
+    def test_the_button_goes_up_after_an_error(self):
+        clock = Clock()
+        with mock.patch.object(e2e, 'time', clock):
+            m = Model(clock, 0.1, 90.0, 1)
+            poses = [m.pose(), OSError('gone')]
+            with mock.patch.object(m, 'pose', side_effect=poses), self.assertRaises(OSError):
+                m._turn(560, 0.04, True)
+        self.assertFalse(m.down)
+
     def test_a_client_that_does_not_turn_still_fails(self):
         clock = Clock()
         with mock.patch.object(e2e, 'time', clock):
@@ -226,6 +257,18 @@ class Walker(Model):
 
 
 class WalkTest(unittest.TestCase):
+    def test_a_turn_with_slow_frames_stays_near(self):
+        """How far face() leaves its place with frames of 0.1 s: a median of 9.9 units with the former pulses."""
+        far = []
+        for seed in range(60):
+            clock = Clock()
+            with mock.patch.object(e2e, 'time', clock):
+                m = Walker(clock, 0.1, 0.0, 0.0, random.Random(-seed - 1).uniform(-180, 180), seed)
+                x, y = m.x, m.y                                 # the point it turns about
+                m.face(0.0, 2.0, 15.0)
+            far.append(math.hypot(m.x - x, m.y - y))
+        self.assertLess(sorted(far)[30], 9.9)
+
     def test_a_walk_turns_seldom(self):
         """The walk of the failed runs, 61.5,3.0 to 60,-1: with the bearing from the place itself 45 and 42 of 60
         arrive, with 6.4 and 5.6 turns a walk."""

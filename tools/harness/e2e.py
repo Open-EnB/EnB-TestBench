@@ -302,6 +302,9 @@ class Pilot:
     TURN = 114.6        # degrees a second, the fastest
     FULL = 320          # pixels from the window's middle at which it turns that fast (a quarter of the width)
     LONGEST = 1.0       # s, one press of face() at most: then it looks again
+    SHORT = 0.16        # s, the same with the pointer so near the middle that the button walks too
+    IN_PLACE = 384      # pixels from the window's middle from which the button only turns (0.3 of the width)
+    LAZY = 0.8          # of TURN: a client that turns slower at normal frames fails (measured: 0.99-1.01 in 54 presses)
     REACH = 560         # the largest offset used (pixels from the window's middle)
     PIVOT = 4.6         # the avatar turns about a point this far ahead of the place pose() gives (169 turns in place: 4.55-4.64)
     COAST = 4.5         # units the avatar still walks after the button or key is let go
@@ -380,17 +383,29 @@ class Pilot:
     def face(self, yaw, tol=2.0, within=15.0):
         """Turns to yaw in place, in right-button presses at the full offset, each as long as the turn needs (LONGEST at
         most). The client turns by whole frames, so with slow frames the shortest press can turn further than the
-        tolerance is wide and the heading only jumps over the goal: from the third overshoot on, each one halves the
-        speed. Only when the frames counted here are that slow (never under 33 ms): a client that turns too fast at
-        normal frames must go on failing."""
+        tolerance is wide and the heading only jumps over the goal: from the third overshoot on, the speed is what two
+        frames need for the rest, and the button then walks too, so those presses are short (SHORT). Only when the frames counted here are
+        that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing. So must one that
+        turns too slowly, which long presses would hide: at normal frames what the presses turned is held against what they
+        should have (LAZY). A press that did nothing is left out: the client ignores some, during a room's entry move."""
         end = time.time() + within
-        reach, last, over, first = self.REACH, 0.0, 0, None
+        last, over, first = 0.0, 0, None
+        press, turned, due = None, 0.0, 0.0
         while True:
             p = self.still(3.0)
             if p is None:
                 return 'no camera from the proxy (run_reference.py build)'
             first = first or (time.time(), p['frame'])
             err = _wrap(yaw - p['yaw'])
+            frames = p['frame'] - first[1]
+            slow = frames > 0 and (time.time() - first[0]) / frames > max(tol, 4.0) / 120
+            if press:
+                did = math.copysign(1, last) * _wrap(p['yaw'] - press[0])
+                if abs(did) > 1:
+                    turned, due = turned + did, due + press[1]
+            if not slow and due > 15 and turned < self.LAZY * due:
+                return (f'face {yaw:.1f}: the client turned {turned:.1f} degrees where {due:.1f} were due '
+                        f'({self.TURN * turned / due:.0f} a second, not {self.TURN:.0f})')
             if abs(err) < tol:
                 return None
             fail = self.tick()
@@ -398,14 +413,16 @@ class Pilot:
                 fail = f'face {yaw:.1f}: at {self.say(p)} after {within:g} s'
             if fail:
                 return fail
-            frames = p['frame'] - first[1]
-            slow = frames > 0 and (time.time() - first[0]) / frames > max(tol, 4.0) / 120
             if err * last < 0:
                 over += 1
-                if over > 2 and slow:
-                    reach = max(self.REACH / 16, min(reach, self.FULL) / 2)
             last = err
-            secs = max(0.04, min(self.LONGEST, abs(err) / self.turn_rate(reach)))
+            reach = self.REACH
+            if over > 2 and slow:               # as fast as two frames, the press's least, need for what is left
+                two = 2 * (time.time() - first[0]) / frames
+                reach = max(self.REACH / 16, min(self.FULL / 2, self.FULL * abs(err) / (self.TURN * two)))
+            longest = self.LONGEST if reach >= self.IN_PLACE else self.SHORT
+            secs = max(0.04, min(longest, abs(err) / self.turn_rate(reach)))
+            press = p['yaw'], secs * self.turn_rate(reach)
             self._turn(-math.copysign(reach, err), secs, slow)      # a drag to the right turns the heading down
 
     def _turn(self, dx, secs, slow):
@@ -417,11 +434,13 @@ class Pilot:
         time.sleep(0.03)
         p = self.pose() if slow else None
         self._mouse(0x204, 2, x, self.CY)
-        end = time.time() + secs
-        time.sleep(secs)
-        while p and time.time() < end + 0.5 and (self.pose() or p)['frame'] < p['frame'] + 2:
-            time.sleep(0.005)
-        self._mouse(0x205, 0, x, self.CY)
+        try:
+            end = time.time() + secs
+            time.sleep(secs)
+            while p and time.time() < end + 0.5 and (self.pose() or p)['frame'] < p['frame'] + 2:
+                time.sleep(0.005)
+        finally:
+            self._mouse(0x205, 0, x, self.CY)
 
     def key(self, vk, down):
         """vk down (again: each a fresh down, no repeat bit; the client's 0x4307A0 drops a repeat outside text entry)
