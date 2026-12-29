@@ -87,6 +87,7 @@ struct Scenario {
     bool replay_log_format = false;  // [Replay] LogFormat=antreplay: log lines match antreplay's events
     int auto_play = 0;               // [Replay] AutoPlay=N: start recording N on first LOGIN
     bool rebase_adv_time = false;    // [Replay] RebaseAdvTime=1: replayed ADVANCED_POSITIONAL_UPDATEs get the game clock
+    int adv_time_late = 0;           // [Replay] AdvTimeLate=MS, 0 to 10000: that TimeStamp so much earlier, as if the update came late
     bool log_datagrams = false;      // [Log] Datagrams=1: datagrams.log beside the server log (a line per client datagram)
     std::vector<RecordingSpec> recordings;
     std::string conversation;                 // [Conversation] File: a recorded conversation (conversation.h)

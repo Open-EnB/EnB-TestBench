@@ -417,6 +417,7 @@ public:
         set_opcode_names(conv_script_.names());
         conv_.emplace(clock_, log_, sector_, conv_script_);
         conv_->set_rebase_adv_time(scenario_.rebase_adv_time);
+        conv_->set_adv_time_late(static_cast<std::uint32_t>(scenario_.adv_time_late));
         conv_->set_late_entry(scenario_.late.sector);
         if (conv_script_.has_global()) {
             // the recording's login connections answer the global side (character creation's name checks and
@@ -2009,6 +2010,10 @@ int run(int argc, char **argv) {
     if (scenario->rebase_adv_time) {
         log.event("server", "note: [Replay] RebaseAdvTime=1: each replayed ADVANCED_POSITIONAL_UPDATE's TimeStamp is "
                             "put on the game clock the client was given (CLIENT_SET_TIME), at the message's recorded moment");
+    }
+    if (scenario->adv_time_late) {
+        log.event("server", "note: [Replay] AdvTimeLate: those TimeStamps are " +
+                                std::to_string(scenario->adv_time_late) + " ms earlier");
     }
     std::printf("testserver listening on %s\n", where.c_str());
     std::fflush(stdout);

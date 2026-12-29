@@ -650,6 +650,31 @@ def late_selftest():
     return rc or late_count_check(out, {'Sector': 1}, "a recorded conversation's entry")
 
 
+def bad_adv_time_late_check():
+    """[Replay] AdvTimeLate that is no number of ms from 0 to 10000, or without what it changes, does not start."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, 'bad-adv-late.ini')
+    conv = '[Conversation]\nFile=' + os.path.join(HERE, 'scenarios', 'conv_adv.conv').replace('\\', '/') + '\n'
+    bad = [(conv + f'[Replay]\nRebaseAdvTime=1\nAdvTimeLate={v}\n', 'is not 0 to 10000 ms')
+           for v in ('-1', '10001', '200ms', '1.5', '999999')]
+    bad += [(conv + '[Replay]\nAdvTimeLate=200\n', 'needs RebaseAdvTime=1'),
+            ('[Replay]\nRebaseAdvTime=1\nAdvTimeLate=200\n', 'and a [Conversation]')]
+    for text, want in bad:
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('[Scenario]\nName=bad\n\n' + text)
+        try:        # a server that starts runs on: killed at the timeout, and that is this case's failure
+            r = subprocess.run([EXE, '--scenario', path, '--key', KEY], capture_output=True, text=True, timeout=10)
+            ok = r.returncode != 0 and want in r.stderr
+        except subprocess.TimeoutExpired:
+            ok = False
+        if not ok:
+            print(f'FAIL: a bad AdvTimeLate was not refused with "{want}"')
+            return 1
+    print(f'ok: {len(bad)} bad AdvTimeLate scenarios refused')
+    return 0
+
+
 def bad_late_options_check():
     """A [Late] that holds nothing or is unclear, one beside a fault, and one under --pace gate, do not start."""
     d = os.path.join(REPO, '.work', 'testserver')
@@ -785,7 +810,7 @@ def cmd_selftest(a):
         return rc or fault_selftest() or late_python_selftest() or oversize_serverinfo_check() or refuse_port_taken_check()
     if a.playback:
         rc = playback_options_selftest()
-        return rc or conv_adv_selftest() or (baseline_check(a.baseline_exe) if a.baseline_exe else 0)
+        return rc or conv_adv_selftest() or bad_adv_time_late_check() or (baseline_check(a.baseline_exe) if a.baseline_exe else 0)
     scenario = a.scenario
     # twice, and the two server logs compared with their time column: the server's own determinism
     rc1, out1 = selftest_once(scenario)
@@ -839,12 +864,13 @@ def baseline_check(baseline_exe):
 
 def conv_adv_selftest():
     """The live conversation fixture (scenarios/conv_adv.conv: an ADV before the entry's CLIENT_SET_TIME, one after, one
-    after START): with RebaseAdvTime=1 the first goes as recorded, the others are re-based; off: all as recorded."""
+    after START): with RebaseAdvTime=1 the first goes as recorded, the others are re-based; off: all as recorded;
+    late: AdvTimeLate=200 beside it, 200 ms less."""
     d = os.path.join(REPO, '.work', 'testserver', 'opts')
     os.makedirs(d, exist_ok=True)
     base = open(scenario_path('jupiter_karen'), encoding='utf-8').read().rstrip('\n')
     rc = 0
-    for mode, key in (('on', 1), ('off', None)):
+    for mode, key in (('on', '1'), ('off', None), ('late', '1\nAdvTimeLate=200')):
         path = os.path.join(d, f'conv_adv_{mode}.ini')
         text = base + '\n\n[Conversation]\nFile=' + os.path.join(HERE, 'scenarios', 'conv_adv.conv').replace('\\', '/') + '\n'
         if key is not None:

@@ -1423,11 +1423,16 @@ CLIENT_SET_TIME and the ADV reproduces the 10.4 s lag (the recorded stamps are t
 too). The clock at the moment the message is due, not the tick that sends it, keeps the stamp the same in runs whose
 ticks fall differently, and equals the server's game time at send when the playback is on schedule.
 
+**Late on purpose.** `AdvTimeLate=MS` beside it (0 to 10000, a recorded conversation only) takes MS from each of those
+TimeStamps, and nothing else changes. To the client that is an update that was MS on its way: retail's client moves its
+own clock when they are more than 50 ms late on average, over more than 64 updates. A second note line in the log says so.
+
 **Log.** One note line in testserver.log at startup (`note: [Replay] RebaseAdvTime=1: ...`); none without the option.
 Self-test: `run.py selftest --playback` (a synthetic recording whose session 2 has CLIENT_SET_TIME 9000 and an ADV
 stamped 1000 at 10 ms: 1000 without the option or with it 0, 9010 with it) and `--conv-adv` (the live fixture
 `tools/testserver/scenarios/conv_adv.conv`: an ADV, CLIENT_SET_TIME 5000, an ADV, START, an ADV 5 ms later; on: 1000,
-5000, 5005; off: 1000 three times). Off equals origin/main: `selftest --playback --baseline-exe PATH` (PATH: a
+5000, 5005; off: 1000 three times; with
+`AdvTimeLate=200`: 1000, 4800, 4805). Off equals origin/main: `selftest --playback --baseline-exe PATH` (PATH: a
 `testserver.exe` built from origin/main's tools/testserver, its `testserver_selftest.exe` beside it) runs the self-test
 scenario and the synthetic playback against both builds and compares every message of the two logs, payloads in hex.
 

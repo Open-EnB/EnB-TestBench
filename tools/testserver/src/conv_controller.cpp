@@ -145,7 +145,8 @@ void ConversationController::tick() {
             p.message->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::advanced_positional_update) &&
             script_.recorded_server_clock()) {
             // the game clock as REQUEST_TIME answers it, at the moment the reply was due
-            set_adv_time_stamp(payload, *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_));
+            set_adv_time_stamp(payload, *script_.recorded_server_clock() + static_cast<std::uint32_t>(p.due - login_at_) -
+                                            adv_late_);
         }
         for (const auto &n : unmask_secrets(p.message->opcode, payload, std::string{})) {
             log_.event(peer->name_, "conversation: " + n);
