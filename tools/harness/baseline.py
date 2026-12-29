@@ -1166,12 +1166,33 @@ def det_runs(store):
     return any(is_det_folder(d) for _c, _e, _s, d in scenario_dirs(store))
 
 
-def capture_env(base_env, native):
-    """The environment of one captured run: detrun's, and for a native client the state log of every frame."""
+DIAG_LOG = '.diag.log'          # beside a captured native run's folder: the client's ENB_DIAG_LOG, not stored
+_RENDERER = re.compile(r'\s*\d+ SDL_GPU: ([^,]+), (.*), ([^,]*), depth ')
+
+
+def renderer_of(path):
+    """The renderer a native client names in its diagnostic log ('SDL_GPU: <driver>, <card>, <driver version>, depth
+    ...', once for each device it makes) -> {'driver', 'card', 'version'}; 'unknown' without the line, or when two
+    lines name different ones. Kept in the manifest for information: nothing compares it."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            found = {m.groups() for m in map(_RENDERER.match, f) if m}
+    except OSError:
+        found = set()
+    if len(found) != 1:
+        return 'unknown'
+    return dict(zip(('driver', 'card', 'version'), found.pop()))
+
+
+def capture_env(base_env, native, out=None):
+    """The environment of one captured run: detrun's, and for a native client the state log of every frame and, with
+    OUT (the run's folder), its diagnostic log beside that folder (renderer_of)."""
     import detrun
     env = detrun.build_run_env(base_env)
     if native:
         env['ENB_STATE_LOG'] = NATIVE_STATE_RANGE
+        if out:
+            env['ENB_DIAG_LOG'] = os.path.abspath(out) + DIAG_LOG
     return env
 
 
@@ -1281,7 +1302,7 @@ def capture(args):
     rejected, reruns = [], {}                   # reruns: unit -> what was wrong with each run that was run again
     while todo:
         jobs = [make_job(*t) for t in todo]
-        detrun.run_all([(j['label'], j, capture_env(os.environ, native), j['out'] + '.out') for j in jobs],
+        detrun.run_all([(j['label'], j, capture_env(os.environ, native, j['out']), j['out'] + '.out') for j in jobs],
                        args.parallel, run_job)
         again = []
         for (unit, names, i, attempt), job in zip(todo, jobs):
@@ -1327,6 +1348,7 @@ def capture(args):
                      'event_log': event_log_probes(session)}
             if native:          # the proxies' own notes: a native client has none
                 extra['native'] = j['native']
+                extra['renderer'] = renderer_of(j['out'] + DIAG_LOG)
                 del extra['det']['switches'], extra['event_log']
             dests.append(store_run(store, client, label, unit, session, None if is_set else results[0][1], j['t0'],
                                    run_common, j['ini'], None, lambda m: print(m, flush=True),
