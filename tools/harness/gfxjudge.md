@@ -80,6 +80,8 @@ least one. The output also says how many are refused clearly, by 16 pixels beyon
 Pictures of EnB-Next `ddc9f87a4`, 778 cells, one card (RTX 3060 Ti):
 
 - 775 cells are judged and all pass. Of these, 768 are equal and 7 differ by one step in one pixel.
+  The owner looked at these 7 (`log003`, `log046`, `log073`, `log386`, `log411`, `log566`, `log577`) and passed them
+  (2026-12-29). That accepts these pictures, not the limits.
 - The three skipped cells did not pass before the owner's decision, and no limit was widened for them (rows B3, B2 and A5
   of EnB-Next's `phase-6-acceptance.md`):
   - `cube_map` failed: 59 pixels, up to 85 steps. Checked with a calculation of our own: all 59 lie within half a texel of
