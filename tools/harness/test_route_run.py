@@ -158,7 +158,8 @@ class EnvironmentTest(unittest.TestCase):
     def test_another_run_is_not_inherited(self):
         with tempfile.TemporaryDirectory() as d:
             env = route_run.client_env({'PATH': 'p', 'D3D8SHOT_QUEUE': 'old', 'DETNET_SERVER': 'old', 'ENB_ASSETS': 'old',
-                                        'ENB_STATE_LOG': '5-6'}, d, d)
+                                        'ENB_STATE_LOG': '5-6'}, d, d, 'next-transitional-x64')
+            self.assertEqual(env['D3D8SHOT_TITLE_TAG'], 'next-transitional-x64')
             self.assertEqual((env['PATH'], env['ENB_STATE_LOG'], env['ENB_USER_ROOT']),
                              ('p', '5-6', os.path.join(d, 'user')))
             self.assertFalse({'D3D8SHOT_QUEUE', 'DETNET_SERVER', 'ENB_ASSETS'} & set(env))
@@ -363,6 +364,15 @@ class SessionTest(unittest.TestCase):
             self.assertEqual(re.findall(r'client pid \d+', log), ['client pid 12'])
             self.assertTrue(os.path.isfile(os.path.join(s.out, 'events.log')))
             self.assertFalse(os.path.exists(os.path.join(s.out, 'd3d8shot.log')))       # the client's to write, never ours
+
+    def test_the_name_is_the_programs(self):
+        for wide, want in ((True, 'next-transitional-x64'), (False, 'next-transitional')):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(clientrun, 'is_64_bit', return_value=wide):
+                s, _, _ = self.session(d, e2e.parse('alive 0.2\n', 's'), Process(12))
+                call = self.launch.call_args
+                env = next(x for x in [*call.args, *call.kwargs.values()]
+                           if isinstance(x, dict) and 'D3D8SHOT_TITLE_TAG' in x)
+                self.assertEqual((s.window_tag, env['D3D8SHOT_TITLE_TAG']), (want, want))
 
     def test_it_has_what_the_pilot_is_given(self):
         """The session sets its own fields: one that e2e's steps hand to the pilot and this lacks stops the route there."""

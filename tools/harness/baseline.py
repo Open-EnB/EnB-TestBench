@@ -23,7 +23,7 @@ Layout of the store:  runs/<client>/<env>/<scenario or set>/<YYYYMMDD-HHMMSS>/  
     (the draw logs), packets.json ({scenario: [packets the client sent]}, e2e.sent_packets)
 runs/<client>/<env>/<scenario or set>/exact.json: every stored run of the folder against every other, exactly.
 <client> is <kind>-<first 8 hex of the exe's SHA-256>, kind 'retail' or, with --exe, the build's window tag
-(clientrun.window_tag: client-exact, next-transitional, next-portable); <env> is <machine label>-<W>x<H> (the shots'
+(clientrun.window_tag: client-exact, next-transitional, next-transitional-x64, next-portable); <env> is <machine label>-<W>x<H> (the shots'
 size).
 .staging/ (git-ignored) holds the session folders while capturing; a run that was not stored stays there.
 
@@ -138,6 +138,7 @@ DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock
             'detclock.log', 'detnet.log', 'early_dialogs.log',
             'contract.json')   # a native client's own declarations (deviations.py): a stored run keeps them
 DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
+SEM_DRAWLOG = 'enb-semdraw 1'               # a native client's own (contract section 13.3; semdraw.py)
 EXACT_FILE = 'exact.json'
 STATE_LOG, STATE_GZ = 'state.jsonl', 'state.jsonl.gz'       # a stored native run keeps its declared state log gzipped
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
@@ -487,6 +488,15 @@ def stored_net_profile(results):
     return None
 
 
+def store_semlog(shot, dest):
+    """The semantic draw log of SHOT gzipped into DEST -> 1, or 0 without one."""
+    log = semlog_path(shot)
+    if log is None:
+        return 0
+    gzip_copy(log, os.path.join(dest, os.path.basename(log) + '.gz'))
+    return 1
+
+
 def store_run(store, client, label, name, session, result, start_utc, common, ini, db, log, set_scens=None,
               srv=None, secs=None, extra=None, user_root=None):
     """Copies one PASS run from an e2e session folder into the store; returns the run folder. set_scens: a set's run
@@ -509,6 +519,8 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         dest = os.path.join(store, 'runs', client, env, name, f'{stamp}-{n}')
     os.makedirs(dest)
     det = common.get('method') == 'det'
+    sem = det and 'draw' in declared_profiles(session)      # the native client's semantic draw logs, gzipped
+    n_sem = 0
     for f in LOGS + (DET_LOGS if det else ()) + tuple(f'result-{x}.json' for x in names):
         if f != 'messages.log' and os.path.exists(os.path.join(session, f)):
             shutil.copy2(os.path.join(session, f), os.path.join(dest, f))
@@ -522,6 +534,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         for key, path in shot_keys(all_shots.get(x, [])):
             shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
             shot_list.append([key, os.path.basename(path)])
+            n_sem += store_semlog(path, dest) if sem else 0
             dl = drawlog_path(path)
             if dl:
                 shutil.copy2(dl, os.path.join(dest, os.path.basename(dl)))
@@ -533,6 +546,7 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
         if found:
             for path in found.values():
                 shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
+                n_sem += store_semlog(path, dest) if sem and field == 'frame_shots' else 0
             entries[0][field] = [[key, os.path.basename(path)] for key, path in sorted(found.items())]
     audio, alog = session_audio(session, set_scens or [(name, result)])
     for en in entries:
@@ -596,6 +610,8 @@ def store_run(store, client, label, name, session, result, start_utc, common, in
                    **{k: entries[0][k] for k in ('audio', 'frame_shots', 'frame_drawlogs') if k in entries[0]})
         what = f'{len(entries[0]["shots"])} shots, {len(entries[0]["drawlogs"])} draw logs' \
             + (f', {len(entries[0]["frame_shots"])} fixed frames' if 'frame_shots' in entries[0] else '')
+    if n_sem:
+        what += f', {n_sem} semantic draw logs'
     man['files'] = files
     write_json(os.path.join(dest, 'manifest.json'), man)
     log(f'baseline: stored {os.path.relpath(dest, store)} ({what})')
@@ -755,6 +771,7 @@ def capture_live(args):
 # ---------------------------------------------------------------- capture under the deterministic method (gate G1)
 
 LIVE_PREFIXES = ('sb_', 'sp_', 'ui_', '_sb_')   # the live sets: each its own recorded conversation (test-server.md 12)
+FORMATION_PREFIXES = ('form_', 'gate_')         # the formation scenarios: each a conversation recorded from EnB-Server
 
 
 def det_server_of(name):
@@ -764,6 +781,8 @@ def det_server_of(name):
         return DET_SERVERS[name]
     if name.startswith(LIVE_PREFIXES):
         return 'live/' + name
+    if name.startswith(FORMATION_PREFIXES):
+        return ('formations_plain/' if name == 'form_plain' else 'formations/') + name
     return DET_SERVER
 
 
@@ -1061,6 +1080,10 @@ def native_layers(session, undeclared=()):
         path = os.path.join(session, name)
         if layer in declared and not (os.path.isfile(path) and os.path.getsize(path)):
             return None, f'{layer} declared, but no {name}'
+    if 'draw' in declared:
+        why = semlog_gaps(session)
+        if why:
+            return None, why
     if 'state' in declared:
         why = state_log_gaps(session)
         if why:
@@ -1184,13 +1207,16 @@ def renderer_of(path):
     return dict(zip(('driver', 'card', 'version'), found.pop()))
 
 
-def capture_env(base_env, native, out=None):
-    """The environment of one captured run: detrun's, and for a native client the state log of every frame and, with
-    OUT (the run's folder), its diagnostic log beside that folder (renderer_of)."""
+def capture_env(base_env, native, out=None, undeclared=()):
+    """The environment of one captured run: detrun's, and for a native client the state log of every frame, its semantic
+    draw logs with every key (unless UNDECLARED names draw) and, with OUT (the run's folder), its diagnostic log beside
+    that folder (renderer_of)."""
     import detrun
     env = detrun.build_run_env(base_env)
     if native:
         env['ENB_STATE_LOG'] = NATIVE_STATE_RANGE
+        if 'draw' not in undeclared:
+            env['ENB_SEMDRAW'] = '2'
         if out:
             env['ENB_DIAG_LOG'] = os.path.abspath(out) + DIAG_LOG
     return env
@@ -1302,7 +1328,7 @@ def capture(args):
     rejected, reruns = [], {}                   # reruns: unit -> what was wrong with each run that was run again
     while todo:
         jobs = [make_job(*t) for t in todo]
-        detrun.run_all([(j['label'], j, capture_env(os.environ, native, j['out']), j['out'] + '.out') for j in jobs],
+        detrun.run_all([(j['label'], j, capture_env(os.environ, native, j['out'], args.undeclared), j['out'] + '.out') for j in jobs],
                        args.parallel, run_job)
         again = []
         for (unit, names, i, attempt), job in zip(todo, jobs):
@@ -1348,6 +1374,8 @@ def capture(args):
                      'event_log': event_log_probes(session)}
             if native:          # the proxies' own notes: a native client has none
                 extra['native'] = j['native']
+                if 'draw' in j['native']['declared']:
+                    extra['det']['drawlog_format'] = SEM_DRAWLOG
                 extra['renderer'] = renderer_of(j['out'] + DIAG_LOG)
                 del extra['det']['switches'], extra['event_log']
             dests.append(store_run(store, client, label, unit, session, None if is_set else results[0][1], j['t0'],
@@ -1463,6 +1491,11 @@ def unread_files(folder, shots, drawlogs, audio):
             out.append(f'NOTHING COMPARED: {len(have)} {kind}(s) on disk, none read ({left[0]} ...)')
         elif left:
             out.append(f'NOT COMPARED: {len(left)} of {len(have)} {kind}(s) on disk ({left[0]} ...)')
+    if 'draw' in declared_profiles(folder):     # else its shots' logs are not compared, and the verdict says so
+        have = {f.split('.')[0] for f in os.listdir(folder) if re.fullmatch(r'sem_.+_\d+\.json(\.gz)?', f)}
+        left = sorted(have - {'sem_' + os.path.splitext(os.path.basename(p))[0][len('shot_'):] for p in shots})
+        if left:
+            out.append(f'NOT COMPARED: {len(left)} of {len(have)} semantic draw log(s) on disk ({left[0]} ...)')
     log = raw_audio_log(folder)                 # audio.jsonl, or a stored run's audio.jsonl.gz
     uncut = [name for name, a in (audio or {}).items() if a is None]
     # the log is read only when what was cut may have missed it: a scenario with no slice, or no item in any
@@ -1491,6 +1524,77 @@ def drawlog_path(shot_path):
         return None
     p = os.path.splitext(shot_path)[0] + '.json'
     return p if os.path.isfile(p) else None
+
+
+def semlog_path(shot_path):
+    """The native client's semantic draw log of a shot (shot_NAME_<frame>.png -> sem_NAME_<frame>.json; .json.gz in a
+    stored run), or None."""
+    folder, leaf = os.path.split(os.path.splitext(shot_path)[0])
+    p = os.path.join(folder, 'sem_' + leaf[len('shot_'):] + '.json')
+    return next((x for x in (p, p + '.gz') if os.path.isfile(x)), None) if leaf.startswith('shot_') else None
+
+
+def semlogs_of(shots):
+    """{shot key: its semantic draw log} of {shot key: image}, for those that have one."""
+    return {k: p for k, p in ((k, semlog_path(s)) for k, s in shots.items()) if p}
+
+
+def semlog_exact_diff(a, b):
+    """What differs between two semantic draw logs (paths), exactly (O-DRW-1), or None. Only SAME passes: one that cannot be
+    read, holds no draw or lacks a field on both sides is a difference here."""
+    import semdraw
+    for p in (a, b):
+        plain = p.removesuffix('.gz')
+        if os.path.isfile(plain) and os.path.isfile(plain + '.gz'):
+            return f'NOT COMPARABLE ({plain}: there with and without .gz)'
+    try:
+        one = semdraw.load(a)
+        return semlog_diff_of(one, one if b == a else semdraw.load(b))
+    except semdraw.Bad as e:
+        return f'NOT COMPARABLE ({e})'
+
+
+def semlog_diff_of(a, b):
+    """semlog_exact_diff of two loaded logs; raises semdraw.Bad."""
+    import semdraw
+    res = semdraw.compare_logs(a, b, True)
+    verdict = res.verdict()
+    if verdict == 'SAME':
+        return None
+    if verdict == 'DIFF':
+        field = sorted(res.diffs)[0]
+        return f'{len(res.diffs)} field(s) differ, {field}: {res.first[field]}'
+    return f'NOT COMPARABLE: {verdict} ({", ".join(f"{k} ({n})" for k, n in sorted(res.not_compared.items()) if n) or "no draw"})'
+
+
+def semlog_gaps(session):
+    """Why the session's semantic draw logs may not be stored, or None: every scenario has a shot (fixed frames count for
+    a session of one scenario: they are nobody's in a set), and every shot on disk its own log, which is the same as
+    itself (it can be read, holds draws and every field a comparison needs) and has the all-state keys and the
+    record of what happened beside the draws (ENB_SEMDRAW=2). For a capture whose client declares draws: a gap is
+    refused, never stored."""
+    import semdraw
+    indexed, frames, files = indexed_shots([session]), fixed_frames(session)[0], sorted(os.listdir(session))
+    ran = [m.group(1) for m in (re.fullmatch(r'result-(.+)\.json', f) for f in files) if m]
+    bare = [n for n in ran if not indexed.get(n)]
+    if bare and not (frames and len(ran) == 1):
+        return f'draw declared, but no shot in {", ".join(bare)}: nothing of its drawing was logged'
+    for name in (f for f in files if re.fullmatch(r'shot_.+_\d+\.(bmp|png)', f)):
+        log = semlog_path(os.path.join(session, name))
+        if log is None:
+            return f'draw declared, but no draw log of {name}'
+        try:
+            log = semdraw.load(log)
+            why = semlog_diff_of(log, log)
+        except semdraw.Bad as e:
+            why = f'NOT COMPARABLE ({e})'
+        if why:
+            return f'draw declared, but the draw log of {name}: {why}'
+        if not semdraw.has_all_state(log) or any(k not in log for k in semdraw.RECORD):
+            return f'draw declared, but the draw log of {name} lacks the all-state keys or the record (ENB_SEMDRAW=2)'
+        if f'shot_{log["shot"]}_{log["frame"]:05d}' != os.path.splitext(name)[0]:
+            return f'draw declared, but the draw log of {name} is of shot {log["shot"]}, frame {log["frame"]}'
+    return None
 
 
 def float_of_bits(h):
@@ -2810,7 +2914,7 @@ def audio_values_diff(a, b, compare_floats=True):
 
 
 def floats_across_clients(build_a, build_b):
-    """The kind a declaring build (next-transitional, next-portable) is compared against (retail, client-exact),
+    """The kind a declaring build (deviations.DECLARING) is compared against (retail, client-exact),
     or None: the 3D floats are then not compared (contract O-AUD-2, O-0.7). Client-exact against retail, a client
     against itself and unknown kinds compare them."""
     ka, kb = getattr(build_a, 'kind', None), getattr(build_b, 'kind', None)
@@ -4164,6 +4268,7 @@ def _load_run_exact(run_arg, cut=None):
             'crash': crash_record(results[name]),
             'shots': shots,
             'drawlogs': drawlogs,
+            'semlogs': semlogs_of(shots),
             'packets_2way': packets_2way.get(name, []) if has_ev else None,
             'packets_1way': packets_1way.get(name, []),
             'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
@@ -4460,7 +4565,24 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     if hidden:
         notes.append(f'{MASKED_PIXELS} (shot_mask.txt; not judged): ' + ' / '.join(hidden))
     dl_diffs, skin_notes, dreport = [], [], drawmask.new_report()
-    if dec_draw:
+    # semantic draw logs count only where a native client's contract.json declares draws: a folder without one that
+    # happens to hold them is compared by its device logs, as ever
+    native_draw = any(c and c.get('binding') == 'native' and 'draw' in (c.get('profiles') or ()) for c in (ca, cb))
+    sem_a, sem_b = ((r.get('semlogs') or {}) if native_draw else {} for r in (a, b))
+    use_sem = dec_draw and bool(sem_a or sem_b)
+    if use_sem:
+        if (a['drawlogs'] and not sem_a) or (b['drawlogs'] and not sem_b):
+            diffs.append('draw: NOT COMPARED (a semantic draw log against the shim\'s: semdraw.py derive, compare)')
+        else:
+            for key in sorted(set(a['shots']) | set(b['shots'])):
+                lost = [side for side, logs in (('first', sem_a), ('second', sem_b)) if key not in logs]
+                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key])
+                if d:
+                    dl_diffs.append(f'draw log {key}: {d}')
+            if dl_diffs:
+                diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
+    if dec_draw and (not use_sem or a['drawlogs'] or b['drawlogs']):
+        dl_diffs = []
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
             diffs.append('draw: NOTHING COMPARED')
         else:
@@ -4548,7 +4670,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         return False, diffs, ', '.join(notes)
     net_s = f'{len(pa)} packets' if dec_net else 'network: NOT DECLARED'
     pix_s = f'{len(a["shots"])} shots equal' if dec_pix else 'pixels: NOT DECLARED'
-    draw_s = f'{len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
+    draw_s = f'{len(sem_a) if use_sem else len(a["drawlogs"])} draw logs equal' if dec_draw else 'draw: NOT DECLARED'
     audio_s = ((f'audio equal ({len(audio_exact_items(aa))} items)' if aa is not None else 'no audio (0 items)')
                if dec_audio else 'audio: NOT DECLARED')
     summary = f'{net_s}, {pix_s}, {draw_s}, {audio_s}'
@@ -4615,10 +4737,17 @@ def load_content():
     return _CONTENT[0]
 
 
+def one_client(ka, kb):
+    """Whether two build kinds are one client for SRC (contract O-EVT-2): the same kind, or the 32-bit and the 64-bit
+    build of EnB-Next's transitional client, which look their files up with the same code."""
+    ka, kb = ('next-transitional' if k == 'next-transitional-x64' else k for k in (ka, kb))
+    return ka is not None and ka == kb
+
+
 def file_layers(a, b):
     """(differences, notes) of the file layers of one scenario of two runs (contract 1.2 section 13.5): the load
     events per frame (loadevents.compare_files: derived from the probe lines for a binding (a) run, the client's own
-    for binding (b)); SRC too when both runs are one client (the same build kind, O-EVT-2), else the cross-client key
+    for binding (b)); SRC too when both runs are one client (one_client, O-EVT-2), else the cross-client key
     (O-EVT-1). For two binding (a) runs the probe lines per frame too, and reported apart; for a binding (b) run
     the probe layer is NOT COMPARED (O-EVT-3). The anomalies of the derivation or the logged lines (a `!` class) make
     the layer differ, but `!abs` occurrences, each reported (O-EVT-1). A stamps file in one run only, or a Git LFS
@@ -4630,7 +4759,7 @@ def file_layers(a, b):
         state, text = problem
         return [f'file layers: NOTHING COMPARED ({text})' if state == 'nothing' else f'file layers: {text}'], []
     ka, kb = getattr(a.get('build'), 'kind', None), getattr(b.get('build'), 'kind', None)
-    src = ka is not None and ka == kb
+    src = one_client(ka, kb)
     exempt = a.get('split_frame') is not None or b.get('split_frame') is not None     # --split-at: network.ini, auth.ini
     res = loadevents.compare_files(runs[0], runs[1], a.get('name'), src, exempt)
     return loadevents.files_text(res)
@@ -4988,6 +5117,7 @@ def verify_exact_run(args):
                                       if os.path.isfile(os.path.join(en['dir'], f'result-{name}.json')) else None),
                 'shots': b_shots,
                 'drawlogs': b_drawlogs,
+                'semlogs': semlogs_of(b_shots),
                 'packets_2way': exact_packets_dir(en['dir']).get(name, []) if b_has_ev else None,
                 'packets_1way': en['packets'],
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
@@ -5016,8 +5146,8 @@ def verify_exact_run(args):
                 if this is None:
                     outcomes.append((en, None, [info], '', declared, ''))
                     continue
-                lines = split_pre_text(sp, info, this, other, getattr(this['build'], 'kind', None) is not None
-                                       and getattr(this['build'], 'kind', None) == getattr(other['build'], 'kind', None))
+                lines = split_pre_text(sp, info, this, other, one_client(getattr(this['build'], 'kind', None),
+                                                                                getattr(other['build'], 'kind', None)))
                 if (info[0][0], info[1][0], en['run']) not in listed:
                     listed.add((info[0][0], info[1][0], en['run']))
                     path = write_split_pre(info[0][0], en['run'], info, lines, stores)
@@ -5580,7 +5710,7 @@ def main(argv=None):
     ap.add_argument('--instance', default='bl', help='capture: the clientrun.py instance (default bl)')
     ap.add_argument('--run', help='verify: an e2e run (folder, folders joined by ",", e2e manifest) or a stored manifest')
     ap.add_argument('--client', help='verify --run: the stored client, <kind>-<sha8> (retail-, client-exact-, '
-                    'next-transitional-, next-portable-); default: retail')
+                    'next-transitional-, next-transitional-x64-, next-portable-); default: retail')
     ap.add_argument('--env', help='verify --run: the stored env (<label>-<W>x<H>)')
     ap.add_argument('--audio-only', action='store_true',
                     help='verify --run: the audio verdict alone (test-plan AU-01: streams and 3D sounds in order, '

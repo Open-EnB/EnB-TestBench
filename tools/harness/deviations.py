@@ -5,7 +5,7 @@ A mask (pktmask.MASKS) says a byte is garbage in both clients. A deviation says 
 purpose. Its rules (docs/client-contract.md O-0.6 on):
   1. declared by the build, never by the harness: a native client's contract.json "deviations", or, for a build that
      writes none, its entry in deviations.json (keyed by build kind and exe file name);
-  2. only between clients: the declaring build (next-transitional, next-portable) against retail or client-exact.
+  2. only between clients: the declaring build (DECLARING below) against retail or client-exact.
      Never a build against itself, two runs of one build, client-exact (it must match retail byte for byte) or retail
      against retail. Only the bytes named, and only while the declaring run's bytes are what the rule says it sends;
   3. reported: 'SAME (N declared deviation(s))', counted on the scenario's line and in the totals with the reference;
@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TABLE = os.path.join(HERE, 'deviations.json')
 CONTRACT = 'contract.json'
 RULES = ('zeroed_after_nul', 'zeroed')
-DECLARING = ('next-transitional', 'next-portable')      # never retail, never client-exact
+DECLARING = ('next-transitional', 'next-transitional-x64', 'next-portable')      # never retail, never client-exact
 AGAINST = ('retail', 'client-exact')
 KEYS = ('message', 'opcode', 'size', 'field', 'bytes', 'rule', 'against', 'reference')
 MARK = '~~'                                             # a declared byte, in both payloads (a mask's is pktmask.MARK)
@@ -50,7 +50,7 @@ class Entry(NamedTuple):
 
 class Build(NamedTuple):
     """What one run's build is and what it declares."""
-    kind: str = None            # 'retail', 'client-exact', 'next-transitional', 'next-portable'; None: not known
+    kind: str = None            # 'retail', 'client-exact' or one of DECLARING; None: not known
     exe: str = None             # the exe's file name, lower case
     entries: tuple = ()
     problems: tuple = ()        # text: declarations refused (their differences stay DIFF)

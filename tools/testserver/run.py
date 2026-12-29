@@ -660,6 +660,18 @@ def bad_adv_time_late_check():
            for v in ('-1', '10001', '200ms', '1.5', '999999')]
     bad += [(conv + '[Replay]\nAdvTimeLate=200\n', 'needs RebaseAdvTime=1'),
             ('[Replay]\nRebaseAdvTime=1\nAdvTimeLate=200\n', 'and a [Conversation]')]
+    need = 'needs a [Conversation], and no RebaseAdvTime'
+    noclock = os.path.join(d, 'no-clock.conv')
+    with open(noclock, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('conv 1\nsession a 1070\n0 c>s 0x0002 LOGIN 01\n')
+    wrong = os.path.join(d, 'wrong-clock.conv')
+    with open(os.path.join(HERE, 'scenarios', 'conv_adv.conv'), encoding='utf-8') as f:
+        text = f.read()
+    with open(wrong, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text.replace('# clock proxy#1 4998', '# clock proxy#1 498'))
+    bad += [('[Replay]\nShiftAdvTime=1\n', need), (conv + '[Replay]\nShiftAdvTime=1\nRebaseAdvTime=1\n', need),
+            ('[Conversation]\nFile=' + noclock.replace('\\', '/') + '\n[Replay]\nShiftAdvTime=1\n', "no '# clock' line"),
+            ('[Conversation]\nFile=' + wrong.replace('\\', '/') + '\n[Replay]\nShiftAdvTime=1\n', '-4500 ms from')]
     once = 'once, in the first [Replay]'
     bad += [(conv + '[Replay]\nRebaseAdvTime=1\n' + text, once)
             for text in ('AdvTimeLate=\n', 'AdvTimeLate\n', 'AdvTimeLate=;200\n', 'AdvTimeLate=200\nadvtimelate=300\n',
@@ -869,12 +881,12 @@ def baseline_check(baseline_exe):
 def conv_adv_selftest():
     """The live conversation fixture (scenarios/conv_adv.conv: an ADV before the entry's CLIENT_SET_TIME, one after, one
     after START): with RebaseAdvTime=1 the first goes as recorded, the others are re-based; off: all as recorded;
-    late: AdvTimeLate=200 beside it, 200 ms less."""
+    late: AdvTimeLate=200 beside it, 200 ms less; shift: ShiftAdvTime=1, each as far from the clock as recorded."""
     d = os.path.join(REPO, '.work', 'testserver', 'opts')
     os.makedirs(d, exist_ok=True)
     base = open(scenario_path('jupiter_karen'), encoding='utf-8').read().rstrip('\n')
     rc = 0
-    for mode, key in (('on', '1'), ('off', None), ('late', '1\nAdvTimeLate=200')):
+    for mode, key in (('on', '1'), ('off', None), ('late', '1\nAdvTimeLate=200'), ('shift', '0\nShiftAdvTime=1')):
         path = os.path.join(d, f'conv_adv_{mode}.ini')
         text = base + '\n\n[Conversation]\nFile=' + os.path.join(HERE, 'scenarios', 'conv_adv.conv').replace('\\', '/') + '\n'
         if key is not None:

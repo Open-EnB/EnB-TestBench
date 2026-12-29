@@ -185,7 +185,8 @@ class ApplicabilityTest(Case):
     def test_unknown_kind_is_not_a_pass(self):
         self.put('detclock.log', CLEAN_DETCLOCK)
         self.assertEqual(self.check()[0], 'NOT-COMPARABLE')
-        self.assertEqual(self.check(kind='next-transitional')[0], 'PASS')
+        for kind in ('next-transitional', 'next-transitional-x64'):
+            self.assertEqual(self.check(kind=kind)[0], 'PASS', kind)
 
     def test_mixed_tags_are_unknown(self):
         self.put('result-a.json', json.dumps({'window_tag': 'next-transitional'}))

@@ -175,7 +175,7 @@ packets the client sent (antprox.out's 'received NAME' lines between the scenari
 the retail run is the expected result.
 
 --read-only (T4; readonly.py): the read-only install run, for a client that honours the per-user roots
-(clientrun.USER_ROOT_KINDS: next-transitional) under --testserver only; refused for retail and client-exact, which
+(clientrun.USER_ROOT_KINDS: next-transitional, next-transitional-x64) under --testserver only; refused for retail and client-exact, which
 write in place by design (C-PRC-8). The instance's Data junctions lead to a copy of the shared data of its own
 (CLIENT_DATA_ROOT\\rodata\\NAME\\Data, synced before the launch; the shared CLIENT_DATA_ROOT\\Data is never denied).
 After the harness's last write into the instance (prepare, the proxy, the Mss32.dll swap, the exe DLL overlay, the
@@ -231,7 +231,8 @@ ORDER = ['world_entry', 'starmap', 'options', 'pda_pages', 'cargo', 'chat']
 # use it: it then costs no extra client start). None today.
 LAST = []
 # The G3 scenarios (test-plan AUTH-01, AUTH-04, WB-01, WB-02) run only when named: tools/harness/README.md, "The G3 scenarios".
-NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_')
+# The formation scenarios too: each plays a conversation of its own (baseline.det_server_of).
+NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_', 'form_', 'gate_')
 # the same for one scenario by its whole name
 NAMED_ONLY_EXACT = ('sb_manufacture_visible',)
 STANDIN_HIT = 'stand-in hit:'
@@ -1015,7 +1016,7 @@ def scenario_names(live=False):
     """The default set: on the test server every scenario but the live ones; with --live the station ones (sb_*).
     The space ones (sp_*: live, another character in space, avatar 7) and the account screens' (ui_*: live, they
     create and delete characters, --db-snapshot schema) run only when named, and so do the G3 scenarios of the test
-    server's own scripts (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*: each needs a server scenario of its own, the
+    server's own scripts and the formation ones (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*, form_*, gate_*: each needs a server scenario of its own, the
     ts_lkey_* ones an hour of virtual time), so that none joins the default set or a det capture's; and
     sb_manufacture_visible, whose flags only its test server variant says (no --live default either)."""
     have = sorted(f[:-4] for f in os.listdir(SCN) if f.endswith('.scn') and not f.startswith(('_', 'sp_', 'ui_') + NAMED_ONLY)

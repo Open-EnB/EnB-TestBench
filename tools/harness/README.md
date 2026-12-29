@@ -86,7 +86,7 @@ its time, written as lines arrive with repeated identical `G_ASSERT` / `FAIL_IF`
 
 **`ENB_NET_PROFILE` by client kind (contract section 3, C-NET-9; `userroots.net_profile`):** e2e sets
 `ENB_NET_PROFILE=test` for a client kind listed in `clientrun.NET_PROFILE_KINDS`, decided before launch by the same
-window tag as the roots, never for retail or client-exact. The table is `('next-transitional',)` (contract 1.7:
+window tag as the roots, never for retail or client-exact. The table is `('next-transitional', 'next-transitional-x64')` (contract 1.7:
 EnB-Next's transitional client under every `--testserver` run; `next-portable` is not listed), so e2e sets it for that
 kind and no other. A value already in the environment is the caller's and is left alone, whatever it is. The effective
 value (the value, or null) is recorded in each `result-NAME.json` (`net_profile`), in e2e's `--manifest` (`net_profile`,
@@ -94,7 +94,7 @@ and per scenario) and in a stored run's `manifest.json` (`net_profile`; a run st
 loads and compares as before). The read-only run reads the run's value (below).
 
 **The per-user roots (contract 1.4 C-PRC-8, section 3, appendix C 1; T1; `userroots.py`):** for a client kind that
-honours them, `clientrun.USER_ROOT_KINDS` (today `next-transitional`; decided before launch by the window tag the run
+honours them, `clientrun.USER_ROOT_KINDS` (today `next-transitional` and `next-transitional-x64`; decided before launch by the window tag the run
 gives the client, `--tag` included, never from `contract.json`), the session sets `ENB_USER_ROOT` and `ENB_TEMP_ROOT`
 to empty folders outside the instance and `ENB_CREATOR_DIR` to the run's `creator` folder, the one
 `D3D8SHOT_CREATOR_DIR` names (per launch). Their lifetime is the instance's: a launch that restores the instance (the
@@ -127,7 +127,7 @@ with up to 64 KiB of the stderr (the rest stays in the file). The exit code come
 **The read-only install run (T4; `readonly.py`; EnB-Next's phase-2 user-files design, section 8 "The read-only
 test" and section 11 item 1; contract 1.4 C-PRC-8, appendix C 1; test plan G2a):** `e2e.py --read-only` (and
 `detrun.py --read-only`, which passes it to every run) runs a client that honours the per-user roots
-(`clientrun.USER_ROOT_KINDS`: next-transitional) with the instance's exe and data folders denied to writers. Refused
+(`clientrun.USER_ROOT_KINDS`: next-transitional, next-transitional-x64) with the instance's exe and data folders denied to writers. Refused
 for retail and client-exact (they write in place by design, C-PRC-8), for any other kind, without an instance, with
 `--ea`, and without `--testserver` named (under `--live` antprox starts the client and rewrites `ini\auth.ini` at that
 start: there is no point between its last write and the launch; e2e's default `replay` server does not apply to
@@ -250,7 +250,7 @@ baselines hold no output files.
 `ts_auth_*`, `ts_lkey_*`, `ts_panels_*` are in neither the default set nor a det capture's), each against a server scenario of its
 own, for EnB-Next's transitional client under its test profile (`ENB_NET_PROFILE=test`, set by the harness for its kind). The
 coordinator runs and calibrates them; none has run yet, so every wait pattern and text below is the design's, not a
-recording. `NAME` is the instance. `clientrun.NET_PROFILE_KINDS` lists `next-transitional`, so e2e sets `ENB_NET_PROFILE=test` for
+recording. `NAME` is the instance. `clientrun.NET_PROFILE_KINDS` lists `next-transitional` and `next-transitional-x64`, so e2e sets `ENB_NET_PROFILE=test` for
 it (a value already in e2e's environment is left alone); the run's manifest records the effective value (`net_profile`).
 
 | Scenario | Server scenario (`tools/testserver/scenarios/`) | What it asserts | Run, and judge |
@@ -855,9 +855,10 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   swatch (a negative decal index) or a secret decal (1000 and up): the ship page's rows step through
   decal_textures.ini and a Creator character skips the page. The server's DECAL packet does: `ui_chardecal_swatch`
   / `ui_chardecal_secret` set Elanor's ship_data.decal (header `db-sql: STATEMENT`, run after `--db-snapshot`'s
-  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes every client at
+  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes retail and client-exact at
   Get_Decal_Material+0x165 (retail 0x75CC75: the secret array is empty, the shipped file's only section being
   Decal0124 where the loader starts at Decal0000, and the FAIL_IF lets 1000 through), a FAIL the scenario expects.
+  EnB-Next's client refuses 1000 (B-42): `ui_chardecal_refused` checks that, on the test server only.
 - **Restoring in place (control port, 2026-11-24):** Net7.exe has a loopback UDP control port (`Net7/Net7/ControlPort.cpp`):
   `e2e.net7_control_port` takes machine.py `net7_control_port` (`ENB_NET7_CONTROL_PORT`) when set, else the last
   `control_port=` line of `<net7_bin>\Net7Config.cfg` (the server reads it at start), else 3810; 0 is off. Commands:
@@ -1292,7 +1293,7 @@ stored, and the stored copies are compared again. **A difference is reported and
 runs stay in `<store>/.staging/` to be read.
 
 **`capture --exe PATH`** stores a build other than retail, under the same rules: the build is compared with itself,
-so no declared deviation applies. The exe must be one `clientrun.window_tag` names (client-exact, next-transitional,
+so no declared deviation applies. The exe must be one `clientrun.window_tag` names (client-exact, next-transitional, next-transitional-x64,
 next-portable; not retail), its det switches must derive (`detswitches.py`, from the `.map` beside it), and a
 `REVISION.txt` beside it is recorded, and so is every DLL beside it (below, `client`). **The client id** is `<kind>-<first 8 hex of the exe's SHA-256>` for an exe with no DLL beside it, as it always was; with DLLs, the first 8 hex of the SHA-256 of `exe <sha>` and one `<name, lower case> <sha>` line per DLL in name order (`baseline.client_id_hash`), so a rebuilt `enb_vfs.dll` beside an unchanged exe is another client. `verify --exact` reads the stored client's `client.dlls` and the run's (e2e.log's `exe DLLs` note): when they differ it says `DLLS DIFFER` (first line and summary); the build guard prints the DLLs beside the exe and reads `STALE BUILD` when they are not the ones the run laid. **Comparing:** without `--client`, `verify` compares with the retail baselines
 only (none: `no stored retail baseline; give --client`), a stored run of a build of ours as `--run` too (only a
@@ -1304,7 +1305,12 @@ and retail or client-exact as between two runs, never between a build and itself
 ones its `contract.json` declares (contract C-DCL-1), and an undeclared layer is never compared, so a run is usable only
 when it declares every layer (`baseline.STORED_LAYERS`) but those named with `--undeclared`, a named one is really left
 out, and a declared state or audio log is there. (EnB-Next's client declares `audio` only with `ENB_DECLARE_AUDIO=1` in
-the environment; without it the run is refused, not stored with a layer less.) The capture sets `ENB_STATE_LOG=1-1000000`
+the environment; without it the run is refused, not stored with a layer less.) Unless `draw` is named with
+`--undeclared`, the capture sets `ENB_SEMDRAW=2`, and every shot and fixed frame must have its semantic draw log
+(`sem_NAME_FFFFF.json`, contract C-DRW-2): of that shot and frame, whole, with at least one draw, the all-state keys and
+the record beside them (`unlogged`, `ops`, `errors`). A run with a gap is refused, and so is one with a scenario that
+takes no shot (fixed frames count only for a session of one scenario). The logs are stored gzipped (`.json.gz`) and compared by `semdraw.py`'s exact
+rule; only its SAME passes (its INCOMPLETE and PARTIAL read NOT COMPARABLE here), and against device draw logs the layer reads `draw: NOT COMPARED`. The capture sets `ENB_STATE_LOG=1-1000000`
 itself: without it only the shots' frames get a line, and a run whose state log lacks a frame from 1 to the last
 scenario's `frame_end` is refused. So is one without the files its health is read from (`detclock.json` with the barrier
 counts, `detclock_frames.txt`, `detnet.log`, `d3d8shot.log`, `testserver.log`), or with one of them empty, and runs whose binding or layers are not those of the runs
@@ -1315,16 +1321,16 @@ declared state log is stored as
 clock.
 
 A stored run is `runs/<client>/<env>/<scenario or set>/<UTC YYYYMMDD-HHMMSS>/` (`<client>` `<kind>-<8 hex of the
-exe's SHA-256>`, kind `retail`, `client-exact`, `next-transitional` or `next-portable`; `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
+exe's SHA-256>`, kind `retail`, `client-exact`, `next-transitional`, `next-transitional-x64` or `next-portable`; `<env>` `<label>-<W>x<H>` from the shots): e2e.log, events.log, testserver.log, d3d8shot.log,
 d3d8shot_stamps.log (each proxy line with its frame), detclock.json, detclock.log, detclock_frames.txt, detnet.log,
-camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
+camera.txt, messages.log, contract.json (a client that writes one), state.jsonl.gz (a native run that declares `state`), sem_*.json.gz (one that declares `draw`), audio-NAME.json, result-NAME.json, the shots and their draw logs, packets.json and
 `manifest.json`:
 
 | Key | What |
 |---|---|
 | `method` | `det` |
 | `client` | the tag and the exe's SHA-256; with `--exe` also `file`, `map_sha256`, `revision` (REVISION.txt's text, null without one or when it is blank) and `dlls`: `[{file, sha256}]` of every DLL beside the exe that the run copied into its instance (`clientrun.exe_dlls`; `[]` for none), so a stored run names every binary it ran |
-| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is null without draw logs |
+| `native` | `--binding native` only: `declared` and `undeclared`, the layers of the runs' `contract.json`, and `state_range`, the capture's `ENB_STATE_LOG` (null: `state` not declared). Its `health.device_lost` is a count only when the client's d3d8shot.log says `device loss: logged`; without that line the build does not log a lost device, and the key is null (not measured). Such a run has no `event_log` and no `det.switches` (the proxies' notes), and `det.drawlog_format` is `enb-semdraw 1` when it declares `draw`, else null |
 | `renderer` | `--binding native` only, for information, compared by nothing: `driver` (`direct3d12`, `vulkan`), `card` and `version` as the client names them in its `ENB_DIAG_LOG` (`SDL_GPU: ...`; capture sets the key and does not store the log); `unknown` when it does not, or when its lines differ |
 | `reruns` | what was wrong with each run of the unit that was run again (empty: none) |
 | `data` | the data id: a hash over (path, size) of the data root plus the content of files up to 16 KB |
@@ -1415,7 +1421,7 @@ at frame 0 and also takes the real-time threads' frame-less loads. Two layers:
 - **Load events** (O-EVT-1): per frame, as multisets. A binding (a) run's events are derived from its CreateFileA
   lines (`loadevents.py`, SIZE and HASH from the game data). A binding (b) run, one whose log holds a `load: ` or
   `write: ` line, contributes its own lines. SRC is compared when both runs are one build kind (`retail`,
-  `client-exact`, `next-transitional`: O-EVT-2); otherwise the cross-client key is used.
+  `client-exact`, `next-transitional`; its 32-bit and 64-bit builds count as one: O-EVT-2); otherwise the cross-client key is used.
 - **Probe lines**: for two binding (a) runs, the CreateFileA lines per frame as well. This is stricter (retail's
   search order) and is reported apart. For a binding (b) run the line reads `probe lines NOT COMPARED (binding (b)
   ...: O-EVT-3)`.
@@ -1593,7 +1599,7 @@ count line says `N more SAME with the audio values NOTHING COMPARED` (and, when 
 declared deviations, how many in all). detrun's table counts those apart too. A folder that keeps re-captured
 schema-2 runs beside older schema-1 ones (test-plan section 7.2) reads SAME from a stored run whose values were
 compared; the schema-1 sibling is a note (`audio values not compared (its summaries are schema 1 ...)`) that does not
-qualify it. **Against retail** (a declaring build, `next-transitional` or `next-portable`, against `retail` or
+qualify it. **Against retail** (a declaring build, `next-transitional`, `next-transitional-x64` or `next-portable`, against `retail` or
 `client-exact`: `floats_across_clients`) the 3D floats are not compared (contract O-AUD-2, O-0.7) and the line says
 `audio 3D floats NOT COMPARED (against retail, O-AUD-2)`; the integer settings and positions are compared as ever.
 Client-exact against retail, a client against itself and unknown kinds compare the floats.

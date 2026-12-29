@@ -26,10 +26,12 @@ them holds is then not compared instead of a difference.
 import argparse
 import collections
 import glob
+import gzip
 import json
 import os
 import re
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -500,14 +502,20 @@ def _validate_mat(m, what):
         _ints(st, MAT_STAGE, f'{what}.stages[{s}]')
 
 
+def has_all_state(log):
+    """Whether the log's draws hold the all-state keys (section 13.3; the client's ENB_SEMDRAW=2)."""
+    return any('program' in dr for k in LAYERS for dr in log['layers'][k])
+
+
 def load(path):
+    """A validated sem log; a stored run's is gzipped (.json.gz)."""
     try:
-        with open(path, encoding='utf-8') as fh:
+        with (gzip.open(path, 'rt', encoding='utf-8') if path.endswith('.gz') else open(path, encoding='utf-8')) as fh:
             log = json.load(fh)
         validate(log)
     except Bad as e:
         raise Bad(f'{path}: {e}') from None
-    except (OSError, ValueError, TypeError, KeyError) as e:
+    except (OSError, EOFError, zlib.error, ValueError, TypeError, KeyError) as e:
         raise Bad(f'{path}: not readable ({type(e).__name__}: {e})') from None
     return log
 
@@ -894,7 +902,7 @@ def compare_logs(a, b, exact, native=False):
     if native and not res.shim and all(any(dr['mesh']['hash'] for k in LAYERS for dr in log['layers'][k])
                                        for log in (a, b)):
         raise Bad('--shim-native of two native logs: nothing is relaxed between those (O-DRW-1)')
-    states = [any('program' in dr for k in LAYERS for dr in log['layers'][k]) for log in (a, b)]
+    states = [has_all_state(log) for log in (a, b)]
     res.states['in both' if all(states) else 'in one log only' if any(states) else 'in neither'] += 1
     _compare_record(res, a, b)
     for k in ('shot', 'frame'):
@@ -930,10 +938,11 @@ def _error_line(path):
 
 
 def _sem_files(path):
-    """{file name: path} of a folder's sem logs (any depth)."""
+    """{file name: path} of a folder's sem logs (any depth); a stored run's .json.gz under the name without .gz."""
     out = {}
-    for p in sorted(glob.glob(os.path.join(glob.escape(path), '**', 'sem_*.json'), recursive=True)):
-        name = os.path.basename(p)
+    for p in sorted(p for pat in ('sem_*.json', 'sem_*.json.gz')
+                    for p in glob.glob(os.path.join(glob.escape(path), '**', pat), recursive=True)):
+        name = os.path.basename(p).removesuffix('.gz')
         if name in out:
             raise Bad(f'{path}: two files named {name}: compare one run\'s folder at a time')
         out[name] = p
