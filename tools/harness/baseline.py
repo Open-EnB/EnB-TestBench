@@ -4439,6 +4439,13 @@ def others_text(found, what):
     return f' (+{len(names)} more {what}{"s" if len(names) > 1 else ""}: {", ".join(names)})' if names else ''
 
 
+def same_kind(a, b):
+    """Whether two scenarios are known to be the same client's (deviations.Build.kind). Its runs under the moved clock
+    are equal under shot_mask.txt's rectangles too: no pixel differed there in any stored set (2026-12-29)."""
+    ka, kb = (getattr(x.get('build'), 'kind', None) for x in (a, b))
+    return ka is not None and ka == kb
+
+
 def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviated=None, draw_masked=None,
                            sides=("the first run's", "the second run's")):
     """Compare one scenario of run A against run B with zero tolerance, but for the message bytes the client fills
@@ -4456,7 +4463,8 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     contract.json on either side, two state.jsonl are compared the same way; without both the summary says
     'state: NOT COMPARED (...)': the layer is never left out silently.
     Every shot and draw log that differs is named, the first in full. Differing pixels under shot_mask.txt's rectangles
-    are not judged, but the summary says them (MASKED_PIXELS), of a SAME scenario too.
+    are not judged, but the summary says them (MASKED_PIXELS), of a SAME scenario too. Two runs of one client, each named
+    by its build, have no such rectangles: every pixel is judged (same_kind).
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     for side, run in (('first', a), ('second', b)):
@@ -4536,7 +4544,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 elif is_lfs_pointer(a['shots'][key]) or is_lfs_pointer(b['shots'][key]):
                     shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
                 else:
-                    regions, _ = e2e.mask_for(key.split('#')[0], mask)
+                    regions = () if same_kind(a, b) else e2e.mask_for(key.split('#')[0], mask)[0]
                     r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions,
                                         masked=(under := []))
                     hidden.extend(f'shot {key} {n} px in {x0},{y0}-{x1},{y1}' for (x0, y0, x1, y1), n in under)
@@ -4764,6 +4772,17 @@ def masked_against(shown, outcomes):
     for o in outcomes:
         for part in o[3].split(', '):
             if part.startswith(MASKED_PIXELS) and part not in shown + out:
+                out += f', against {o[0].get("run", "another stored run")}: {part}'
+    return out
+
+
+def shots_against(best, outcomes):
+    """verify --exact: the shots that differ from another stored run than the reported BEST, each with its run; one that
+    BEST names is not repeated."""
+    said, out = {x.split(':', 1)[0] for x in best[2]}, ''
+    for o in outcomes:
+        for part in o[2] or ():
+            if part.startswith('shot ') and part.split(':', 1)[0] not in said:
                 out += f', against {o[0].get("run", "another stored run")}: {part}'
     return out
 
@@ -5181,7 +5200,7 @@ def verify_exact_run(args):
         else:
             best = min(failing, key=lambda o: len(o[2]))
             prefix = f'against {best[0]["run"]}: ' if len(ents) > 1 else ''
-            notes = (best[3] + masked_against(best[3], outcomes)).removeprefix(', ')
+            notes = (best[3] + masked_against(best[3], outcomes) + shots_against(best, failing)).removeprefix(', ')
             masked = f' ({notes})' if notes else ''
             pixels_masked += [name] if MASKED_PIXELS in notes else []
             if any('NOT COMPARABLE' in d for d in best[2]):

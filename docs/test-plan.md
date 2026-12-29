@@ -116,7 +116,7 @@ treatment. A new source found later gets a census row and a treatment before any
 ### 2.4 Verdicts
 
 - **Exact** for every declared layer (section 3.1): `baseline.py compare-runs` (two runs) and `verify --exact` (a run
-  against the store). Shots are exact to the pixel outside `shot_mask.txt`'s rectangles; messages byte-exact outside
+  against the store). Shots are exact to the pixel, between two different clients, or when a build can't be named, outside `shot_mask.txt`'s rectangles; messages byte-exact outside
   `pktmask.MASKS`, each masked byte counted on its line.
 - A scenario reads SAME only when every declared layer it has data for is equal; a layer with no data reads NOTHING
   COMPARED; a layer the client does not declare reads NOT DECLARED (contract C-DCL-4).

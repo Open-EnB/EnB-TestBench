@@ -68,7 +68,7 @@ from 1,661,506 to 38,936 over that batch and the two pilot scenarios; the run ti
 
 ## Exact baseline comparison (deterministic layer)
 
-For runs captured under the deterministic layer (`docs/test-plan.md` section 2), `baseline.py` compares shots pixel-by-pixel (after `e2e/shot_mask.txt` region masks), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent; a test server run's messages with their payloads, from its `testserver.log`, the server's loopback address masked):
+For runs captured under the deterministic layer (`docs/test-plan.md` section 2), `baseline.py` compares shots pixel-by-pixel (between two different clients, or when a build can't be named, outside `e2e/shot_mask.txt`'s regions), draw logs field-by-field (the texture-stage matrices of the stages that transform their texture coordinates included; no matrix slack or multiset fallback), audio event logs item-by-item (streams, 3D and 2D in order), and packets both ways (`events.log`, or `packets.json` when absent; a test server run's messages with their payloads, from its `testserver.log`, the server's loopback address masked):
 
 ```powershell
 python tools/harness/baseline.py verify --exact --run RUN [--set SET] [--client C] [--env E] [--store DIR]
