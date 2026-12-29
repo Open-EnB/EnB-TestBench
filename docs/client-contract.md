@@ -669,6 +669,22 @@ the picture without an entry: the detailed sky and its bloom (`draw_sky`, `draw_
 textures, and movie frames written into a texture. For a scene to count under O-PIX-4 (4), each of these that it uses
 is written to the log, or covered by a cell, or switched off in both compared runs, and the verdict says which.
 
+So that this can be read from the log and not from a setting, a native writer that writes the all-state keys also writes
+three keys beside `draws`, all three or none:
+
+| Key | Meaning | Compared |
+|---|---|---|
+| `unlogged` | `{"sky", "sky_bloom", "movie"}`: how often each was drawn, or written straight into a texture, while the log was open. Counted at the call | A number above 0 in either log: never SAME |
+| `ops` | Clears and copies in order, `[]` when there is none. `at` is the `i` of the next draw (the number of draws after the last). `clear`: `target` and `viewport` as in a draw, `color` and `z`, null for a part that was not cleared. `copy`: `source` and `target` with level, face and rectangle | Exactly, in order |
+| `errors` | What the writer could not name, as texts, `[]` when there is none; an unknown target is one, and its `target` is null | An entry in either log: NOT COMPARABLE |
+
+A log without them can still be compared as before, but it does not count for O-PIX-4 (4); one with them against one
+without is INCOMPLETE. The reader and the writer are to build.
+
+*Limit:* the hash of a texture that was drawn into is read back from the renderer, so it is that renderer's output and
+may differ between two renderers by rounding. Such a texture gets the mark `"drawn": true` in the table. The mark excepts
+nothing: a different hash stays a DIFF.
+
 | ID | Rule |
 |---|---|
 | O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. So too between two backends of one build (1.10: what that means where no shipping build has two, O-PIX-4). **1.10, proposed exception, for the owner to decide:** between the 32-bit and the 64-bit transitional client the float fields and `mesh.hash` need not be equal; every draw that differs in one is reported and attributed. Two reviewed exceptions of the device comparison apply **only where a log is derived by the shim**: the texture-matrix columns the device never reads (`drawmask.py`) and the skin block's order (rule #37), the second not for the log-only proxy's logs (C-DRW-4). Between two native logs there is no exception (to build: `semdraw.py --exact` applies the first to every log today). |
