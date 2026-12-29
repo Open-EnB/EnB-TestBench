@@ -77,6 +77,15 @@ loffset}`; `viewport` `{x, y, w, h, min_z, max_z}` (the last two floats); `targe
 normalize_normals}`; `stages`, two of `{color_op, color_arg1, color_arg2, alpha_op, alpha_arg1, alpha_arg2,
 texcoord_index, address_u, address_v, mag_filter, min_filter, mip_filter}`.
 
+Beside `layers`, with the all-state keys only, all three or none (contract 1.10, proposed): `unlogged` `{sky, sky_bloom,
+movie}`, how often each was drawn past the log; `ops`, the clears `{at, op: "clear", target, viewport, color, z}`
+(`color` a whole number, `z` a float, null where not cleared) and copies `{at, op: "copy", source, from, target, to}`
+(`source` `"frame"` or a texture's `id`; `from`, `to` `{level, face, x, y, w, h}`) in order, `at` the `i` of the next
+draw; `errors`, texts, what the writer could not name. Only in a log with an error may a `target` be null. With these
+keys a texture has `"drawn": true` when part of its level 0 was last written by the renderer (a clear, a copy, a draw or
+a movie frame) and not uploaded: its `hash` is then the renderer's own output. Every texture in the table is used by a
+draw or a copy.
+
 The values are what the game set, also where the device would ignore them (a stage after a disabled one).
 
 ## Comparison
@@ -101,11 +110,17 @@ The all-state keys, in both modes: compared when both logs hold them (`--discret
 only they count as a required field that is null: INCOMPLETE. So write a log for a comparison against retail without
 them.
 
+`unlogged`, `ops` and `errors`, in both modes: an error in either log is NOT COMPARABLE; a number above 0 in `unlogged`
+is INCOMPLETE (two different numbers: DIFF); `ops` are compared in order (`--discrete` without `z`, `min_z`, `max_z`). In
+one log only: INCOMPLETE. In neither: compared as before, and the last line says so; such a pair does not count for
+contract O-PIX-4 (4). `drawn` excepts nothing: another hash is a DIFF, and the last line counts such textures.
+
 ## Verdicts
 
 The last line: the verdict, what was not compared, and what passed by a rule (`relaxed:` the masked matrix elements and
 how many differed, skin draws in another order, textures compared by their device hash, block formats that differ). It
-also says how many names were null on both sides, and in how many logs the all-state keys were in both, one or neither.
+also says how many names were null on both sides, in how many logs the all-state keys were in both, one or neither (and
+the same for the clears and copies), and how many uses of textures drawn into there were, and how many of those had another hash.
 
 | Verdict | Exit | Meaning |
 |---|---|---|
@@ -117,8 +132,8 @@ also says how many names were null on both sides, and in how many logs the all-s
 
 Expected omissions (`semdraw.py:EXPECTED`): `--exact`: `mesh.name`, `mesh.hash`, `tex0.src`, `tex1.src`, each null on
 both sides (or on one under `--shim-native`). `--discrete`: those and floats.
-Anything else not compared (`layout`, a texture's `w`, `h`, `form`, `hash`, a `raw` hash, the all-state keys) is
-INCOMPLETE.
+Anything else not compared (`layout`, a texture's `w`, `h`, `form`, `hash`, a `raw` hash, the all-state keys,
+clears and copies, unlogged drawing) is INCOMPLETE.
 
 `--discrete` never reads SAME, and neither does a comparison of logs derived from retail (no mesh, no asset name).
 A log derived from a device log written before the `rgba8` capture is INCOMPLETE wherever it draws an uncompressed

@@ -73,6 +73,10 @@ _LIGHT = {'diffuse': 4, 'specular': 4, 'ambient': 4, 'position': 3, 'direction':
           'attenuation': 3, 'theta': 0, 'phi': 0}               # name -> how many floats (0: one, not a list)
 _SURFACE = {'diffuse': 4, 'ambient': 4, 'specular': 4, 'emissive': 4, 'power': 0}
 _BUMP = {'m': 4, 'lscale': 0, 'loffset': 0}
+# what happened beside the draws, written with ALL_STATE, all three or none (contract 1.10, section 13.3; proposed)
+RECORD = ('unlogged', 'ops', 'errors')
+_UNLOGGED = ('sky', 'sky_bloom', 'movie')
+_PLACE = ('level', 'face', 'x', 'y', 'w', 'h')
 STAGE_STATES = set(MAT_STAGE.values()) | {'TEXTURETRANSFORMFLAGS'}       # the last one is texm's count / projected
 
 
@@ -263,7 +267,8 @@ def dump(log):
         return '[\n' + ',\n'.join(j(x) for x in items) + ']'
     return (f'{{"format":{j(log["format"])},"shot":{j(log["shot"])},"frame":{j(log["frame"])},\n'
             f'"counts":{j(log["counts"])},\n"textures":{block(log["textures"])},\n'
-            '"layers":{' + ',\n'.join(f'{j(k)}:{block(log["layers"][k])}' for k in LAYERS) + '}}\n')
+            '"layers":{' + ',\n'.join(f'{j(k)}:{block(log["layers"][k])}' for k in LAYERS) + '}'
+            + ''.join(f',\n{j(k)}:{block(log[k]) if k == "ops" else j(log[k])}' for k in RECORD if k in log) + '}\n')
 
 
 def not_derived(log):
@@ -335,12 +340,15 @@ def validate(log):
     """Raise Bad unless LOG is a well-formed enb-semdraw 1 log."""
     _need(isinstance(log, dict) and log.get('format') == FORMAT,
           f'not an {FORMAT!r} log (format {log.get("format") if isinstance(log, dict) else None!r})')
-    _keys(log, ('format', 'shot', 'frame', 'counts', 'textures', 'layers'), (), 'log')
+    _keys(log, ('format', 'shot', 'frame', 'counts', 'textures', 'layers'), RECORD, 'log')
+    recorded = [k for k in RECORD if k in log]
+    _need(len(recorded) in (0, len(RECORD)), f'the keys {", ".join(RECORD)}: not all of them, or none')
     _need(isinstance(log['shot'], str) and _int(log['frame']), 'shot / frame')
     _need(isinstance(log['textures'], list), 'textures: not a list')
     for n, t in enumerate(log['textures']):
         what = f'textures[{n}]'
-        _keys(t, ('id', 'w', 'h', 'form', 'hash', 'src'), ('raw', 'kind'), what)
+        _keys(t, ('id', 'w', 'h', 'form', 'hash', 'src'), ('raw', 'kind', 'drawn'), what)
+        _need('drawn' not in t or (t['drawn'] is True and recorded), f'{what}: drawn')
         _need(t.get('kind', 'cube') == 'cube', f'{what}: kind {t.get("kind")!r}')
         _need(t['id'] == n, f'{what}: id {t["id"]!r} is not its place')
         _need(all(t[k] is None or _int(t[k]) for k in ('w', 'h')), f'{what}: w / h')
@@ -396,11 +404,42 @@ def validate(log):
             _need(dr.get('skin', True) is True, f'{what}: skin')
             held.add(tuple(k for k in ALL_STATE if k in dr))
             if all(k in dr for k in ALL_STATE):
-                _validate_state(dr, what)
+                _validate_state(dr, what, bool(log.get('errors')))
     _need(held <= {()} or held == {ALL_STATE}, f'the keys {", ".join(ALL_STATE)}: not all of them in every draw, or none')
     _need(held <= {()} or not shim_derived(log), 'a native client\'s keys beside the shim\'s raw or skin')
     _need(sorted(seen) == list(range(len(seen))) and log['counts']['draws'] == len(seen),
           'i is not 0..draws-1 over the two layers, or counts.draws is not their number')
+    if recorded:
+        _need(held <= {ALL_STATE}, f'the keys {", ".join(RECORD)} without {", ".join(ALL_STATE)}')
+        _need(not shim_derived(log), 'a native client\'s keys beside the shim\'s raw or skin')
+        _validate_record(log)
+        used = {i for k in LAYERS for dr in log['layers'][k] for i in dr['tex']} | {op.get('source') for op in log['ops']}
+        _need(all(t['id'] in used for t in log['textures']), 'a texture that no draw and no copy uses')
+
+
+def _validate_record(log):
+    """The RECORD keys of a log."""
+    _ints(log['unlogged'], _UNLOGGED, 'unlogged')
+    _need(isinstance(log['errors'], list) and all(isinstance(e, str) and e for e in log['errors']), 'errors')
+    _need(isinstance(log['ops'], list), 'ops: not a list')
+    at = 0
+    for n, op in enumerate(log['ops']):
+        what = f'ops[{n}]'
+        _need(isinstance(op, dict) and op.get('op') in ('clear', 'copy'), f'{what}.op')
+        if op['op'] == 'clear':
+            _keys(op, ('at', 'op', 'target', 'viewport', 'color', 'z'), (), what)
+            _validate_viewport(op['viewport'], what)
+            _need(op['color'] is None or _int(op['color']), f'{what}.color')
+            _need(op['z'] is None or (isinstance(op['z'], str) and _HEX8.match(op['z'])), f'{what}.z')
+        else:
+            _keys(op, ('at', 'op', 'source', 'from', 'target', 'to'), (), what)
+            _need(op['source'] == 'frame' or (_int(op['source']) and op['source'] < len(log['textures'])),
+                  f'{what}.source')
+            _ints(op['from'], _PLACE, f'{what}.from')
+            _ints(op['to'], _PLACE, f'{what}.to')
+        _validate_target(op['target'], what, bool(log['errors']))
+        _need(_int(op['at']) and at <= op['at'] <= log['counts']['draws'], f'{what}.at: not a place in order')
+        at = op['at']
 
 
 def _canonical(layout):
@@ -411,7 +450,19 @@ def _canonical(layout):
             and rest == [a for a in ('nrm3', 'col0', 'col1') if a in rest] + uv)
 
 
-def _validate_state(dr, what):
+def _validate_viewport(v, what):
+    _float_fields(v, {'min_z': 0, 'max_z': 0}, f'{what}.viewport', ('x', 'y', 'w', 'h'))
+    _need(all(_int(v[k]) for k in 'xywh'), f'{what}.viewport')
+
+
+def _validate_target(t, what, unknown=False):
+    """UNKNOWN: the log names an error, so a target may be null."""
+    if t != 'frame' and not (t is None and unknown):
+        _keys(t, ('w', 'h', 'form'), (), f'{what}.target')
+        _need(_int(t['w']) and _int(t['h']) and t['form'] in FORMS, f'{what}.target')
+
+
+def _validate_state(dr, what, unknown=False):
     """The ALL_STATE keys of a draw."""
     _need(isinstance(dr['program'], str) and dr['program'], f'{what}.program')
     _need(isinstance(dr['lights'], list), f'{what}.lights: not a list')
@@ -424,11 +475,8 @@ def _validate_state(dr, what):
     _need(isinstance(dr['bump'], list) and len(dr['bump']) == 2, f'{what}.bump: not two stages')
     for b in dr['bump']:
         _float_fields(b, _BUMP, f'{what}.bump')
-    _float_fields(dr['viewport'], {'min_z': 0, 'max_z': 0}, f'{what}.viewport', ('x', 'y', 'w', 'h'))
-    _need(all(_int(dr['viewport'][k]) for k in 'xywh'), f'{what}.viewport')
-    if dr['target'] != 'frame':
-        _keys(dr['target'], ('w', 'h', 'form'), (), f'{what}.target')
-        _need(_int(dr['target']['w']) and _int(dr['target']['h']) and dr['target']['form'] in FORMS, f'{what}.target')
+    _validate_viewport(dr['viewport'], what)
+    _validate_target(dr['target'], what, unknown)
 
 
 def shim_derived(log):
@@ -484,13 +532,16 @@ class Result:
         self.relaxed = collections.Counter()    # what a rule let pass: relaxations() words it
         self.mask = drawmask.new_report()       # the texture matrices' unread columns (#38)
         self.draws = 0                          # draws paired
+        self.recorded = False                   # both logs hold the RECORD keys (compare_logs)
         self.shim = False                       # one of the two logs is derived by the shim (compare_logs)
         self.nulls = collections.Counter()      # names null on both sides -> how many
         self.states = collections.Counter()     # logs with the ALL_STATE keys on both sides / one / neither
+        self.records = collections.Counter()    # the same for the RECORD keys
+        self.drawn = collections.Counter()      # uses of textures drawn into: 'uses', 'other hash'
 
     def new(self):
         out = Result(self.exact, self.native)
-        out.shim = self.shim
+        out.shim, out.recorded = self.shim, self.recorded
         return out
 
     def diff(self, field, text, n=1):
@@ -506,6 +557,8 @@ class Result:
         self.relaxed += other.relaxed
         self.nulls += other.nulls
         self.states += other.states
+        self.records += other.records
+        self.drawn += other.drawn
         drawmask.add(self.mask, other.mask)
         self.draws += other.draws
 
@@ -545,7 +598,7 @@ def _optional(res, field, a, b, where, content=(None, None)):
     if a is None or b is None:
         one_sided = (a is None) != (b is None)
         if one_sided and ((res.exact and not (res.native and field in _NAMES))
-                          or (field in _NAMES and not res.shim and not res.native)):
+                          or (field in _NAMES + ('tex(copied).src',) and not res.shim and not res.native)):
             res.diff(field, f'{where}: {a} vs {b}')
         elif a is not None or b is not None or res.shim or content[0] is None or content[0] != content[1]:
             res.not_compared[field] += 1
@@ -564,6 +617,11 @@ def _compare_texture(res, a, b, where, stage):
         return
     if a.get('kind') != b.get('kind'):
         res.diff(f'{f}.kind', f'{where}: {a.get("kind", "2D")} vs {b.get("kind", "2D")}')
+    if res.recorded and a.get('drawn') != b.get('drawn'):
+        res.diff(f'{f}.drawn', f'{where}: drawn into in one log only')
+    if a.get('drawn') or b.get('drawn'):        # its hash is the renderer's own output: named, never excepted
+        res.drawn['uses'] += 1
+        res.drawn['other hash'] += a['hash'] != b['hash']
     for k in ('w', 'h', 'form'):
         _optional(res, f'{f}.{k}', a[k], b[k], where)
     _optional(res, f'{f}.src', a['src'], b['src'], where, (a['hash'], b['hash']))
@@ -631,6 +689,37 @@ def _compare_state(res, a, b, where):
             elif x != y and not told:
                 res.diff(key, f'{where}: {p}: {x} vs {y}')
                 told = True
+
+
+def _compare_record(res, a, b):
+    """The RECORD keys of two logs. In one log only: a required field that is null, never equal."""
+    has = ['ops' in a, 'ops' in b]
+    res.records['in both' if all(has) else 'in one log only' if any(has) else 'in neither'] += 1
+    for name, log in (('first', a), ('second', b)):
+        if log.get('errors'):
+            raise Bad(f'the {name} log ({log["shot"]}, frame {log["frame"]}) names {len(log["errors"])} errors of its '
+                      f'writer: {log["errors"][0]}')
+        res.not_compared['unlogged drawing'] += sum(log.get('unlogged', {}).values())
+    if not all(has):
+        res.not_compared['the record of clears and copies'] += any(has)
+        return
+    res.recorded = True
+    for k in _UNLOGGED:
+        if a['unlogged'][k] != b['unlogged'][k]:
+            res.diff(f'unlogged.{k}', f'{a["unlogged"][k]} vs {b["unlogged"][k]}')
+    if len(a['ops']) != len(b['ops']):
+        res.diff('ops', f'{len(a["ops"])} vs {len(b["ops"])} clears and copies')
+    for n, (x, y) in enumerate(zip(a['ops'], b['ops'])):
+        if x['op'] == y['op'] == 'copy' and 'frame' not in (x['source'], y['source']):
+            _compare_texture(res, a['textures'][x['source']], b['textures'][y['source']], f'ops[{n}]', '(copied)')
+            x, y = dict(x, source=None), dict(y, source=None)       # an id is only a place in its own log's table
+        la, lb = _leaves(x, 'ops'), _leaves(y, 'ops')
+        for p in sorted(set(la) | set(lb)):
+            if p.endswith(('.z', '.min_z', '.max_z')) and not res.exact and la.get(p) and lb.get(p):
+                res.not_compared['floats'] += 1
+            elif p not in la or p not in lb or la[p] != lb[p]:
+                res.diff('ops', f'ops[{n}]: {p}: {la.get(p)} vs {lb.get(p)}')
+                break
 
 
 def _compare_floats(res, field, a, b, where, unread=frozenset()):
@@ -807,6 +896,7 @@ def compare_logs(a, b, exact, native=False):
         raise Bad('--shim-native of two native logs: nothing is relaxed between those (O-DRW-1)')
     states = [any('program' in dr for k in LAYERS for dr in log['layers'][k]) for log in (a, b)]
     res.states['in both' if all(states) else 'in one log only' if any(states) else 'in neither'] += 1
+    _compare_record(res, a, b)
     for k in ('shot', 'frame'):
         if a[k] != b[k]:
             res.diff(k, f'{a[k]} vs {b[k]}')
@@ -890,6 +980,9 @@ def report(res, done, mode, out=print):
         line += f'; REQUIRED BUT NULL: {", ".join(res.required())}'
     line += f'; names null on both sides: {sum(res.nulls.values())}'
     line += f'; all-state keys {", ".join(f"{k} ({n})" for k, n in sorted(res.states.items()))}'
+    line += f'; clears and copies {", ".join(f"{k} ({n})" for k, n in sorted(res.records.items()))}'
+    if res.drawn['uses']:
+        line += f'; textures drawn into: {res.drawn["uses"]} uses, {res.drawn["other hash"]} with another hash'
     out(line + f'; relaxed: {"; ".join(res.relaxations()) or "nothing"}')
 
 

@@ -774,6 +774,126 @@ class Native(Case):
                 semdraw.validate(x)
 
 
+class Record(Case):
+    """Clears, copies, unlogged drawing and the writer's errors (contract 1.10, section 13.3; proposed)."""
+
+    native = Native.native
+
+    def recorded(self):
+        log = self.native(True)
+        view = copy.deepcopy(log['layers']['3d'][0]['viewport'])
+        place = dict(level=0, face=0, x=0, y=0, w=8, h=8)
+        log.update(unlogged=dict(sky=0, sky_bloom=0, movie=0), errors=[], ops=[
+            dict(at=0, op='clear', target='frame', viewport=view, color=0, z='3f800000'),
+            dict(at=1, op='copy', source=0, **{'from': place}, target=dict(w=8, h=8, form='rgba8'), to=dict(place)),
+            dict(at=log['counts']['draws'], op='clear', target='frame', viewport=view, color=None, z='3f800000')])
+        return json.loads(json.dumps(log))
+
+    def test_equal(self):
+        a, out = self.recorded(), []
+        res = self.compare(a, a, True)
+        semdraw.report(res, 1, 'exact', out.append)
+        self.assertEqual('SAME', res.verdict())
+        self.assertIn('; clears and copies in both (1); relaxed', out[-1])
+        res = self.compare(a, a, False)
+        self.assertEqual(('PARTIAL', {'floats'}), (res.verdict(), set(res.not_compared)))
+
+    def test_ops_differ(self):
+        for change, discrete in ((lambda o: o.pop(), True), (lambda o: o[0].update(color=1), True),
+                                 (lambda o: o[0].update(color=None), True), (lambda o: o[0].update(z=None), True),
+                                 (lambda o: o[0].update(z='3f000000'), False), (lambda o: o[0].update(at=1), True),
+                                 (lambda o: o[0]['viewport'].update(w=9), True),
+                                 (lambda o: o[0]['viewport'].update(max_z='3f000000'), False),
+                                 (lambda o: o[1].update(source='frame'), True), (lambda o: o[1]['to'].update(x=1), True),
+                                 (lambda o: o[1]['from'].update(face=1), True), (lambda o: o[1].update(target='frame'), True),
+                                 (lambda o: o.reverse() or [x.update(at=0) for x in o], True)):
+            a, b = self.recorded(), self.recorded()
+            change(b['ops'])
+            for pair in ((a, b), (b, a)):
+                self.assertEqual({'ops'}, set(self.compare(*pair, True).diffs))
+                self.assertEqual({'ops'} if discrete else set(), set(self.compare(*pair, False).diffs))
+
+    def test_a_copys_source_is_its_texture_not_its_number(self):
+        a = self.recorded()
+        a['textures'].append(dict(a['textures'][0], id=len(a['textures']), hash='7' * 16))
+        b = copy.deepcopy(a)
+        a['ops'].append(dict(a['ops'][1], at=a['counts']['draws'], source=len(a['textures']) - 1))
+        b['ops'].append(dict(a['ops'][-1], source=0))
+        b['ops'][1]['source'] = len(b['textures']) - 1
+        self.assertEqual({'tex(copied).hash'}, set(self.compare(a, b, True).diffs))
+        for x in (a, b):
+            x['textures'][-1]['hash'] = x['textures'][0]['hash']
+        self.assertEqual('SAME', self.compare(a, b, True).verdict())
+        b['textures'][-1]['src'] = None                                             # O-DRW-5: a name in one log only
+        for exact in (True, False):
+            self.assertEqual({'tex(copied).src'}, set(self.compare(a, b, exact).diffs))
+
+    def test_unlogged_drawing_is_never_the_same(self):
+        for key in ('sky', 'sky_bloom', 'movie'):
+            a, b = self.recorded(), self.recorded()
+            a['unlogged'][key] = 1
+            for exact in (True, False):
+                for pair in ((a, b), (b, a)):
+                    self.assertEqual({f'unlogged.{key}'}, set(self.compare(*pair, exact).diffs))
+                res = self.compare(a, a, exact)
+                self.assertEqual(('INCOMPLETE', ['unlogged drawing']), (res.verdict(), res.required()))
+
+    def test_an_error_is_not_comparable(self):
+        a, b = self.recorded(), self.recorded()
+        b['errors'] = ['unknown target']
+        b['layers']['3d'][0]['target'] = b['ops'][0]['target'] = None
+        semdraw.validate(b)
+        for pair in ((a, b), (b, a), (b, b), (b, self.native(True))):
+            for exact in (True, False):
+                with self.assertRaisesRegex(semdraw.Bad, 'frame .* unknown target'):
+                    self.compare(*pair, exact)
+
+    def test_in_one_log_only(self):
+        a, b = self.recorded(), self.native(True)
+        a['textures'][0]['drawn'] = True
+        for pair in ((a, b), (b, a)):
+            for exact in (True, False):
+                res = self.compare(*pair, exact)
+                self.assertEqual(('INCOMPLETE', ['the record of clears and copies']), (res.verdict(), res.required()))
+
+    def test_drawn_textures_are_named_not_excepted(self):
+        a = self.recorded()
+        a['textures'][0]['drawn'] = True
+        res = self.compare(a, a, True)
+        self.assertEqual('SAME', res.verdict())
+        self.assertGreater(res.drawn['uses'], 0)
+        b = copy.deepcopy(a)
+        b['textures'][0]['hash'] = '7' * 16
+        b['ops'] = a['ops'] = []
+        res, out = self.compare(a, b, True), []
+        semdraw.report(res, 1, 'exact', out.append)
+        self.assertEqual({'tex0.hash'}, set(res.diffs))
+        self.assertRegex(out[-1], r'textures drawn into: (\d+) uses, \1 with another hash')
+        self.assertIn('tex0.drawn', self.compare(a, dict(self.recorded(), ops=[]), True).diffs)
+
+    def test_malformed(self):
+        def first(x):
+            return x['ops'][0]
+        for change in (lambda x: x['textures'].append(dict(x['textures'][0], id=len(x['textures']))),
+                       lambda x: x.pop('ops'), lambda x: x.pop('errors'), lambda x: x['unlogged'].pop('sky'),
+                       lambda x: x['unlogged'].update(sky=-1), lambda x: x.update(errors=['']),
+                       lambda x: first(x).update(op='present'), lambda x: first(x).update(target=None),
+                       lambda x: first(x).update(z=1.0), lambda x: first(x).update(color=-1),
+                       lambda x: first(x).update(at=2), lambda x: x['ops'][2].update(at=99),
+                       lambda x: x['ops'][1].update(source=99), lambda x: x['ops'][1]['to'].pop('face'),
+                       lambda x: x['textures'][0].update(drawn=False), lambda x: x['layers']['3d'][0].update(target=None),
+                       lambda x: [d.pop(k) for l in x['layers'].values() for d in l for k in semdraw.ALL_STATE]):
+            x = self.recorded()
+            semdraw.validate(x)
+            change(x)
+            with self.assertRaises(semdraw.Bad):
+                semdraw.validate(x)
+        x = self.native(True)
+        x['textures'][0]['drawn'] = True                                            # without the three keys
+        with self.assertRaises(semdraw.Bad):
+            semdraw.validate(x)
+
+
 @unittest.skipUnless(_VC6, 'no VC6 on this machine')
 class Header(unittest.TestCase):
     def test_header_matches_the_definition(self):
