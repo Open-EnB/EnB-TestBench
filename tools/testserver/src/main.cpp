@@ -410,15 +410,12 @@ public:
         if (!conv_script_.load(scenario_.conversation, error)) {
             return false;
         }
-        for (const auto &session : conv_script_.sessions()) {
-            if (scenario_.shift_adv_time && !session.clock) {
-                error = scenario_.conversation + ": session " + session.label + " has no '# clock' line, which "
-                                                 "[Replay] ShiftAdvTime needs";
-                return false;
-            }
-        }
         for (const auto op : scenario_.chatter) {
             conv_script_.add_chatter(op);
+        }
+        if (const auto fault = scenario_.shift_adv_time ? conv_script_.shift_fault() : std::string{}; !fault.empty()) {
+            error = scenario_.conversation + ": [Replay] ShiftAdvTime: " + fault;
+            return false;
         }
         conv_script_.set_lookahead(static_cast<std::size_t>(std::max(0, scenario_.lookahead)));
         set_opcode_names(conv_script_.names());

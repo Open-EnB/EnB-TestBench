@@ -664,8 +664,14 @@ def bad_adv_time_late_check():
     noclock = os.path.join(d, 'no-clock.conv')
     with open(noclock, 'w', encoding='utf-8', newline='\n') as f:
         f.write('conv 1\nsession a 1070\n0 c>s 0x0002 LOGIN 01\n')
+    wrong = os.path.join(d, 'wrong-clock.conv')
+    with open(os.path.join(HERE, 'scenarios', 'conv_adv.conv'), encoding='utf-8') as f:
+        text = f.read()
+    with open(wrong, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text.replace('# clock proxy#1 4998', '# clock proxy#1 498'))
     bad += [('[Replay]\nShiftAdvTime=1\n', need), (conv + '[Replay]\nShiftAdvTime=1\nRebaseAdvTime=1\n', need),
-            ('[Conversation]\nFile=' + noclock.replace('\\', '/') + '\n[Replay]\nShiftAdvTime=1\n', "no '# clock' line")]
+            ('[Conversation]\nFile=' + noclock.replace('\\', '/') + '\n[Replay]\nShiftAdvTime=1\n', "no '# clock' line"),
+            ('[Conversation]\nFile=' + wrong.replace('\\', '/') + '\n[Replay]\nShiftAdvTime=1\n', '-4500 ms from')]
     once = 'once, in the first [Replay]'
     bad += [(conv + '[Replay]\nRebaseAdvTime=1\n' + text, once)
             for text in ('AdvTimeLate=\n', 'AdvTimeLate\n', 'AdvTimeLate=;200\n', 'AdvTimeLate=200\nadvtimelate=300\n',

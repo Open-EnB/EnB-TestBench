@@ -197,6 +197,44 @@ bool ConversationScript::is_scripted(std::uint16_t opcode) {
     return opcode == conv_op::request_time || opcode == conv_op::logoff_request;
 }
 
+std::string ConversationScript::shift_fault() const {
+    constexpr std::int32_t clock_slack_ms = 1000; // EnB-Server's step clock is up to 100 ms behind
+    for (const auto &session : sessions_) {
+        const std::string at = "session " + session.label;
+        if (!session.clock) {
+            return at + " has no '# clock' line";
+        }
+        const ConvMessage *time = nullptr;
+        bool entry = true; // still among what followed the LOGIN by itself
+        for (const auto &m : session.messages) {
+            if (!m.to_client) {
+                entry = entry && (m.opcode == conv_op::login || is_chatter(m.opcode) || is_scripted(m.opcode));
+                continue;
+            }
+            if (m.opcode == conv_op::start) {
+                entry = false;
+            }
+            if (entry && !time && m.opcode == conv_op::set_client_time) {
+                time = &m;
+            }
+            if (m.opcode == conv_op::advanced_positional_update && m.payload.size() < 10) {
+                return at + " has an ADVANCED_POSITIONAL_UPDATE without a TimeStamp";
+            }
+        }
+        if (!time || time->payload.size() < 8) {
+            return at + " has no CLIENT_SET_TIME between LOGIN and START";
+        }
+        const auto &p = time->payload;
+        const auto said = static_cast<std::uint32_t>(p[4]) | static_cast<std::uint32_t>(p[5]) << 8 |
+                          static_cast<std::uint32_t>(p[6]) << 16 | static_cast<std::uint32_t>(p[7]) << 24;
+        const auto off = static_cast<std::int32_t>(*session.clock + static_cast<std::uint32_t>(time->time_ms) - said);
+        if (off > clock_slack_ms || off < -clock_slack_ms) {
+            return at + ": its '# clock' is " + std::to_string(off) + " ms from its CLIENT_SET_TIME";
+        }
+    }
+    return "";
+}
+
 void ConversationScript::build_triggers() {
     triggers_.assign(sessions_.size(), {});
     first_time_.assign(sessions_.size(), static_cast<std::size_t>(-1));

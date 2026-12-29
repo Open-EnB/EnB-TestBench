@@ -1435,7 +1435,9 @@ stamps. EnB-Server's are its step's clock, up to about 100 ms behind the moment 
 end about 500 ms ahead of it (the server lane's description, 2026-12-29; to be checked in the first recording). Each ADV keeps the
 distance its TimeStamp had from the recorded server's clock, on the clock REQUEST_TIME answers with. The recorded clock
 comes from the file: `# clock LABEL VALUE` after a `session` line, the server's clock in ms at MS 0 of that session, which
-EnB-Server writes. A session without it, `RebaseAdvTime` beside it, or no conversation: the server does not start.
+EnB-Server writes. The server does not start with `RebaseAdvTime` beside it, without a conversation, or when a sector
+session has no clock line, no CLIENT_SET_TIME between LOGIN and START, one more than 1000 ms from the clock line, or an ADV too
+short for a TimeStamp. The recording's `# Features` line is not compared with the scenario's: do that when recording.
 Only this message is moved. OBJECT_EFFECT, OBJECT_TO_OBJECT_EFFECT and AUX_DATA can hold times too and go as recorded.
 
 Its bases are `scenarios/formations.ini` (all five of the server interface's tokens) and `formations_plain.ini` (none), for the

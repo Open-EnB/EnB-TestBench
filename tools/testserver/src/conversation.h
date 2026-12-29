@@ -48,6 +48,7 @@ namespace conv_op {
 constexpr std::uint16_t login = 0x0002;
 constexpr std::uint16_t start = 0x0005;
 constexpr std::uint16_t set_client_time = 0x0034;
+constexpr std::uint16_t advanced_positional_update = 0x003E;
 constexpr std::uint16_t request_time = 0x0044;
 constexpr std::uint16_t debug = 0x001A;
 constexpr std::uint16_t starbase_avatar_change = 0x009D; // and 0x009E, the same message's other class
@@ -87,6 +88,13 @@ public:
     // every opcode's name the file uses, both ways
     [[nodiscard]] const std::map<std::uint16_t, std::string> &names() const { return names_; }
     [[nodiscard]] std::optional<std::uint32_t> recorded_server_clock() const { return server_clock_; }
+    // the current session's `# clock`
+    [[nodiscard]] std::optional<std::uint32_t> session_clock() const {
+        return session_ < sessions_.size() ? sessions_[session_].clock : std::nullopt;
+    }
+    // Why [Replay] ShiftAdvTime cannot play this file, or "": every sector session needs its `# clock`, and before START
+    // and any client message with an answer of its own a CLIENT_SET_TIME that agrees with it; every ADV a TimeStamp
+    [[nodiscard]] std::string shift_fault() const;
     // The recording's global session (`session global`), when it has one: the global server's side, its own script
     // (one session, its triggers every client message on the login connections, matched as the sector's are).
     [[nodiscard]] bool has_global() const { return global_.has_value(); }
