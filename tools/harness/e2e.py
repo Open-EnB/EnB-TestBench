@@ -295,11 +295,13 @@ class Pilot:
     view matrix is the room's camera, which trails the avatar), and the closed loops that steer by it. Measured on
     the retail client 2026-11-15, in the open hangar: the walk key 'A' and a held right button both walk about
     26 units a second along the camera's heading (0.15 s to start, about 4.5 units of coast after); the right
-    button also steers, at a RATE set by the cursor's offset from where it went down (about 0.43 degrees a
-    second per pixel). Nothing turns the avatar in place (the arrow keys do nothing; 'Z' walks back), so the
-    loops steer while walking and watch the pose rather than count pixels or seconds."""
+    button also steers, by the pointer's offset from the window's middle: at TURN from FULL on, less in proportion
+    nearer to the middle (71 pulses on the virtual clock, 2026-12-29; the client's 2 radians a second). With the
+    pointer in the outer fifth of the width on either side (384 pixels from the middle) it turns in place."""
     TRAIL = 6.4         # the camera's distance behind the avatar (two camera places at one avatar place)
-    RATE = 0.43         # degrees a second per pixel of drag offset
+    TURN = 114.6        # degrees a second, the fastest
+    FULL = 320          # pixels from the window's middle at which it turns that fast (a quarter of the width)
+    LONGEST = 1.0       # s, one press of face() at most: then it looks again
     REACH = 560         # the largest offset used (pixels from the window's middle)
     PIVOT = 4.6         # the avatar turns about a point this far ahead of the place pose() gives (169 turns in place: 4.55-4.64)
     COAST = 4.5         # units the avatar still walks after the button or key is let go
@@ -371,12 +373,16 @@ class Pilot:
         time.sleep(0.03)
         self._mouse(0x205, 0, self.CX, self.CY)
 
+    def turn_rate(self, dx):
+        """Degrees a second the client turns with the pointer DX pixels from the middle."""
+        return self.TURN * min(1.0, abs(dx) / self.FULL)
+
     def face(self, yaw, tol=2.0, within=15.0):
-        """Turns to yaw in short right-button pulses at the full offset: each walks a little (the walk's first
-        0.15 s covers about half a unit) and turns a lot. The client turns by whole frames, so with slow frames the
-        shortest pulse can turn further than the tolerance is wide (240 degrees a second: 17 in a frame of 73 ms) and
-        the heading only jumps over the goal: from the third overshoot on, each one halves the offset. Only when the
-        frames counted here are that slow (never under 33 ms): a client that turns too fast at normal frames must go on failing."""
+        """Turns to yaw in place, in right-button presses at the full offset, each as long as the turn needs (LONGEST at
+        most). The client turns by whole frames, so with slow frames the shortest press can turn further than the
+        tolerance is wide and the heading only jumps over the goal: from the third overshoot on, each one halves the
+        speed. Only when the frames counted here are that slow (never under 33 ms): a client that turns too fast at
+        normal frames must go on failing."""
         end = time.time() + within
         reach, last, over, first = self.REACH, 0.0, 0, None
         while True:
@@ -392,16 +398,30 @@ class Pilot:
                 fail = f'face {yaw:.1f}: at {self.say(p)} after {within:g} s'
             if fail:
                 return fail
+            frames = p['frame'] - first[1]
+            slow = frames > 0 and (time.time() - first[0]) / frames > max(tol, 4.0) / 120
             if err * last < 0:
                 over += 1
-                frames = p['frame'] - first[1]
-                if over > 2 and frames > 0 and self.RATE * self.REACH * (time.time() - first[0]) / frames > 2 * max(tol, 4.0):
-                    reach = max(self.REACH / 16, reach / 2)
+                if over > 2 and slow:
+                    reach = max(self.REACH / 16, min(reach, self.FULL) / 2)
             last = err
-            self._rdown()
-            self._steer(-math.copysign(reach, err))             # a drag to the right turns the heading down
-            time.sleep(max(0.04, min(0.16, abs(err) / (self.RATE * reach))))
-            self._rup()
+            secs = max(0.04, min(self.LONGEST, abs(err) / self.turn_rate(reach)))
+            self._turn(-math.copysign(reach, err), secs, slow)      # a drag to the right turns the heading down
+
+    def _turn(self, dx, secs, slow):
+        """The right button down for SECS with the pointer DX from the middle from the press to the release: in the middle
+        it would walk. With SLOW frames it stays down until the client has drawn two more: a press shorter than a frame
+        can be missed altogether."""
+        x = self.CX + dx
+        self._mouse(0x200, 0, x, self.CY)
+        time.sleep(0.03)
+        p = self.pose() if slow else None
+        self._mouse(0x204, 2, x, self.CY)
+        end = time.time() + secs
+        time.sleep(secs)
+        while p and time.time() < end + 0.5 and (self.pose() or p)['frame'] < p['frame'] + 2:
+            time.sleep(0.005)
+        self._mouse(0x205, 0, x, self.CY)
 
     def key(self, vk, down):
         """vk down (again: each a fresh down, no repeat bit; the client's 0x4307A0 drops a repeat outside text entry)

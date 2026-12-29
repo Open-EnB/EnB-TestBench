@@ -1,6 +1,6 @@
 """The live pilot's face(): it must also reach a heading when the client's frames are slow. The client here is a model:
 it turns by whole frames, by the drag offset it sees at the frame, as the real one does. Left out: the walking while it
-turns, the coasting after it and any dead zone of the drag. No game needed."""
+turns and the coasting after it. No game needed."""
 import math
 import random
 import unittest
@@ -20,6 +20,12 @@ class Clock:
         self.t += s
 
 
+def turned(dx, dt):
+    """What the client turns in a frame of DT seconds, as measured and as its code has it (avatar.cpp): 2 radians a second
+    from a quarter of the 1280 pixels on, less in proportion nearer to the middle, nothing in a frame over 0.25 s."""
+    return math.copysign(math.degrees(2.0) * min(1.0, abs(dx) / 320) * dt, dx) if dt <= 0.25 else 0.0
+
+
 class Model(e2e.Pilot):
     def __init__(self, clock, frame, yaw, seed, fast=1.0):
         self.clock, self.yaw, self.rnd, self.mean = clock, yaw, random.Random(seed), frame
@@ -32,7 +38,7 @@ class Model(e2e.Pilot):
     def run(self):
         while self.next <= self.clock.t:
             if self.down:
-                self.yaw = e2e._wrap(self.yaw - self.dx * self.RATE * self.fast * (self.next - self.at))
+                self.yaw = e2e._wrap(self.yaw - turned(self.dx, self.next - self.at) * self.fast)
             self.frames += 1
             self.at, self.next = self.next, self.next + self.length()
 
@@ -43,13 +49,16 @@ class Model(e2e.Pilot):
             self.down, self.pulses = True, self.pulses + 1
         elif msg == 0x205:
             self.down = False
-        elif keys == 2 and self.dx:
+        if msg == 0x204 or keys == 2 and self.dx:
             self.offsets.append(abs(self.dx))
+
+    def pose(self, tries=50):
+        self.run()
+        return {'yaw': self.yaw, 'pitch': 0.0, 'x': 0.0, 'y': 0.0, 'z': 0.0, 'frame': self.frames}
 
     def still(self, within=20.0):
         self.clock.sleep(0.65)
-        self.run()
-        return {'yaw': self.yaw, 'pitch': 0.0, 'x': 0.0, 'y': 0.0, 'z': 0.0, 'frame': self.frames}
+        return self.pose()
 
     def tick(self):
         return None
@@ -70,7 +79,7 @@ def turns(frame, tol, n=60, within=12.2, fast=1.0):
 
 class FaceTest(unittest.TestCase):
     def test_slow_frames(self):
-        for frame, least in ((0.045, 60), (0.073, 59), (0.1, 54)):     # with the full offset only: 59, 53, 44
+        for frame, least in ((0.045, 60), (0.073, 60), (0.1, 60)):     # 60, 57, 53 with the pulses for 240 degrees a second
             with self.subTest(frame=frame):
                 self.assertGreaterEqual(turns(frame, 4.0)[0], least)
 
@@ -88,6 +97,33 @@ class FaceTest(unittest.TestCase):
                 done, models = turns(1 / 60, tol, within=within)
                 self.assertGreaterEqual(done, least)
                 self.assertEqual(self.finer(models), 0)
+
+    def test_a_turn_takes_few_presses(self):
+        """As long as the turn needs at the client's real rate: 6.3 pulses a turn before, at a rate taken for 240."""
+        for frame, most in ((1 / 60, 1.6), (0.045, 2.0), (0.1, 3.5)):
+            with self.subTest(frame=frame):
+                self.assertLess(sum(m.pulses for m, _ in turns(frame, 4.0)[1]) / 60, most)
+
+    def test_it_turns_in_place(self):
+        """The pointer is out where the button only turns from the press to the release (in the middle it walks)."""
+        clock, sent = Clock(), []
+        with mock.patch.object(e2e, 'time', clock):
+            m = Model(clock, 1 / 60, 90.0, 1)
+            mouse = m._mouse
+            m._mouse = lambda msg, keys, x, y: (sent.append((msg, abs(x - m.CX))), mouse(msg, keys, x, y))
+            self.assertIsNone(m.face(0.0, 4.0))
+        self.assertEqual([k for k, _ in sent[:3]], [0x200, 0x204, 0x205])
+        self.assertTrue(all(off >= 0.3 * 2 * m.CX for _, off in sent), sent)
+
+    def test_a_press_outlasts_a_slow_frame(self):
+        """With slow frames the button stays down until the client has drawn two more, else the press can be missed."""
+        for slow in (True, False):
+            clock = Clock()
+            with mock.patch.object(e2e, 'time', clock):
+                m = Model(clock, 0.1, 90.0, 1)
+                before = m.frames
+                m._turn(560, 0.04, slow)
+            (self.assertGreaterEqual if slow else self.assertLess)(m.frames - before, 2)
 
     def test_a_client_that_turns_too_fast_still_fails(self):
         """A wrong turn rate at normal frames is the client's fault: no finer turn may hide it."""
@@ -163,7 +199,7 @@ class Walker(Model):
                 self.x += self.SPEED * dt * math.cos(math.radians(self.yaw))
                 self.y += self.SPEED * dt * math.sin(math.radians(self.yaw))
             if self.down:
-                self.yaw = e2e._wrap(self.yaw - self.dx * self.RATE * dt)
+                self.yaw = e2e._wrap(self.yaw - turned(self.dx, dt))
             self.frames += 1
             self.at, self.next = self.next, self.next + self.length()
 
