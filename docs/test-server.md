@@ -1187,8 +1187,8 @@ takes a **variant**, not a second recording: `tools/testserver/scenarios/NAME.va
 one or more of its server messages (session, time, opcode, name and the payload's SHA-256) and the fields to change,
 each with its recorded value. `--testserver live/NAME` builds `.work/testserver/variant/NAME.conv` from the base
 (`conv_variant.py`); any other payload or recorded value, or a message not found exactly once, refuses the run. A
-name without a `.variant` file is served as before, byte for byte. The C++ server is not changed. Only the
-`Visible` flags of the ManufacturingLab's categories can be changed today.
+name without a `.variant` file is served as before, byte for byte. The C++ server is not changed. What can be changed
+today: the `Visible` flags of the ManufacturingLab's categories, and the decal indices of a DECAL message.
 
 **Where sb_manufacture carries them.** `ManufacturingLab.PrimaryCategories` is 2 primaries of 5 categories of 5
 subcategories, each subcategory `Name`, `ID`, `Visible` (EnB-Next's `aux_manufacturing_lab_schema`). The manufacturing
@@ -1304,8 +1304,8 @@ plays between that frame and the crash is not compared). The scenario's own `exp
 the expected crash, so one of them still fails it.
 EnB-Next's client has that crash repaired and can never pass this scenario: it refuses the index, and then waits for a
 START the recording does not have. It is left out of that client's sets, with this reason, and **ui_chardecal_refused** takes
-its place: the client logs the refusal, enters space and lives on. Its conversation is made by hand, ui_chardecal_swatch's
-with the index 1000 in the DECAL message, as its first lines say; there is no run of the original for it.
+its place: the client logs the refusal, enters space and lives on. Its conversation is a variant of ui_chardecal_swatch's
+with the index 1000 in the DECAL message; there is no run of the original for it.
 
 **The click-until's lease** (#39, sp_nexttarget, sp_combat). Under the hold, a click-until waiting for its line let
 the client run at once to the frame before its next click (`allow(due - 1)`, 1.5-2 s of frames). When the line came

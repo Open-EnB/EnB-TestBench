@@ -48,6 +48,43 @@ def spec_for(payload, new='00000', old='11111', ms=20):
                                        'visible': {(0, 2): (old, new)}}]}
 
 
+class DecalTest(unittest.TestCase):
+    PAYLOAD = struct.pack('<iH', 0x40000007, 2) + b''.join(struct.pack('<ii4f', s, -1, 0, 1, 1, 1) for s in (1, 2))
+
+    def test_only_the_named_index_changes(self):
+        out = cv.patch_decals(self.PAYLOAD, {1: (-1, 1000)})
+        want = struct.pack('<iH', 0x40000007, 2) + struct.pack('<ii4f', 1, -1, 0, 1, 1, 1) + struct.pack('<ii4f', 2, 1000, 0, 1, 1, 1)
+        self.assertEqual(out, want)
+
+    def test_refused(self):
+        for payload, decals, why in ((self.PAYLOAD, {0: (5, 1000)}, 'is -1, not 5'), (self.PAYLOAD, {2: (-1, 1)}, 'has 2 entries'),
+                                     (self.PAYLOAD[:-1], {0: (-1, 1)}, 'stated 2'), (b'', {0: (-1, 1)}, 'stated 0'),
+                                     (struct.pack('<iH', 7, 0), {0: (-1, 1)}, 'stated 0')):
+            with self.assertRaisesRegex(cv.VariantError, why):
+                cv.patch_decals(payload, decals)
+
+    def test_file(self):
+        head = ('[Variant]\nBase=b\n[Message.d]\nSession=antprox#1\nMs=20\nName=DECAL\nSha256='
+                + hashlib.sha256(self.PAYLOAD).hexdigest() + '\n')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'v.variant')
+
+            def load(text):
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(head + text)
+                return cv.load(path)
+            spec = load('Opcode=0x0010\nDecal.0=-1 > 1000\n')
+            line = f'20 s>c 0x0010 DECAL {self.PAYLOAD.hex()}'
+            out = cv.apply(f'session antprox#1 0\n{line}\n', spec).split('\n')[1]
+            self.assertEqual(bytes.fromhex(out.split()[4]), cv.patch_decals(self.PAYLOAD, {0: (-1, 1000)}))
+            for text, why in (('Opcode=0x001b\nDecal.0=-1 > 1000\n', 'only of a DECAL'), ('Opcode=0x0010\n', 'changes nothing'),
+                              ('Opcode=0x0010\nDecal.0=-1 > -1\n', 'two different'), ('Opcode=0x0010\nDecal.00=-1 > 5\n', 'unknown key'),
+                              ('Opcode=0x0010\nDecal.0=-1 > x\n', 'two different'),
+                              ('Opcode=0x0010\nDecal.0=-1 > 5\nVisible.0.0=11111 > 00000\n', 'in one message')):
+                with self.assertRaisesRegex(cv.VariantError, why):
+                    load(text)
+
+
 class VariantTest(unittest.TestCase):
     def test_applied_to_its_bytes_only(self):
         payload = flags_message([1] * 50)

@@ -855,7 +855,7 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   swatch (a negative decal index) or a secret decal (1000 and up): the ship page's rows step through
   decal_textures.ini and a Creator character skips the page. The server's DECAL packet does: `ui_chardecal_swatch`
   / `ui_chardecal_secret` set Elanor's ship_data.decal (header `db-sql: STATEMENT`, run after `--db-snapshot`'s
-  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes every client at
+  dump so its restore undoes it) and log in in space. The swatch draws as retail's; 1000 crashes retail and client-exact at
   Get_Decal_Material+0x165 (retail 0x75CC75: the secret array is empty, the shipped file's only section being
   Decal0124 where the loader starts at Decal0000, and the FAIL_IF lets 1000 through), a FAIL the scenario expects.
   EnB-Next's client refuses 1000 (B-42): `ui_chardecal_refused` checks that, on the test server only.
