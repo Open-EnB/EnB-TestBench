@@ -4334,7 +4334,7 @@ def others_text(found, what):
     return f' (+{len(names)} more {what}{"s" if len(names) > 1 else ""}: {", ".join(names)})' if names else ''
 
 
-def one_client(a, b):
+def same_kind(a, b):
     """Whether two scenarios are known to be the same client's (deviations.Build.kind). Its runs under the moved clock
     are equal under shot_mask.txt's rectangles too: no pixel differed there in any stored set (2026-12-29)."""
     ka, kb = (getattr(x.get('build'), 'kind', None) for x in (a, b))
@@ -4359,7 +4359,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
     'state: NOT COMPARED (...)': the layer is never left out silently.
     Every shot and draw log that differs is named, the first in full. Differing pixels under shot_mask.txt's rectangles
     are not judged, but the summary says them (MASKED_PIXELS), of a SAME scenario too. Two runs of one client have no
-    such rectangles: every pixel is judged (one_client).
+    such rectangles: every pixel is judged (same_kind).
     Returns (same_bool, diffs_list, summary_str); of a DIFF the summary is what was masked and declared."""
     import e2e
     for side, run in (('first', a), ('second', b)):
@@ -4439,7 +4439,7 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
                 elif is_lfs_pointer(a['shots'][key]) or is_lfs_pointer(b['shots'][key]):
                     shot_diffs.append(f'shot {key}: Git LFS pointer: run git lfs pull')
                 else:
-                    regions = () if one_client(a, b) else e2e.mask_for(key.split('#')[0], mask)[0]
+                    regions = () if same_kind(a, b) else e2e.mask_for(key.split('#')[0], mask)[0]
                     r = shot_exact_diff(a['shots'][key], b['shots'][key], ignore=regions,
                                         masked=(under := []))
                     hidden.extend(f'shot {key} {n} px in {x0},{y0}-{x1},{y1}' for (x0, y0, x1, y1), n in under)
