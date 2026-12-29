@@ -377,7 +377,7 @@ int run(int argc, char **argv) {
     std::string ready_path;
     bool playback = false;
     std::string drop;     // --drop master|sector|sector_refuse|sector_silent: AUTH-02, the drop scenarios
-    std::string conv_adv; // --conv-adv on|off: the live conversation fixture (scenarios/conv_adv.conv), its ADVs checked
+    std::string conv_adv; // --conv-adv on|off|late: the live conversation fixture (scenarios/conv_adv.conv), its ADVs checked
     long late = 0;        // --late MS
     long timed = 0;       // --timed N: the world has N timed lines soon after LOGIN and one much later
     long adv_expect = -1; // --adv-expect N: the TimeStamp session 2 of the synthetic recording's ADVANCED_POSITIONAL_UPDATE must carry
@@ -693,7 +693,8 @@ int run(int argc, char **argv) {
         }
         if (!conv_adv.empty()) {
             // conv_adv.conv: ADV (stamp 1000), CLIENT_SET_TIME (server clock 5000), ADV, START, 5 ms later ADV. On: the
-            // first goes as recorded (no clock sent yet), the others are on 5000 and 5005; off: all as recorded.
+            // first goes as recorded (no clock sent yet), the others are on 5000 and 5005; off: all as recorded;
+            // late (AdvTimeLate=200): 200 ms less than on.
             run_until([&] { sector.step(); },
                       [&] { return sector.has(enb::PacketOpcode::start) &&
                                    sector.count(enb::PacketOpcode::advanced_positional_update) >= 3; },
@@ -705,6 +706,7 @@ int run(int argc, char **argv) {
                 }
             }
             const std::vector<std::uint32_t> want = conv_adv == "on" ? std::vector<std::uint32_t>{1000, 5000, 5005}
+                                                    : conv_adv == "late" ? std::vector<std::uint32_t>{1000, 4800, 4805}
                                                                       : std::vector<std::uint32_t>{1000, 1000, 1000};
             if (stamps != want) {
                 std::string got;
