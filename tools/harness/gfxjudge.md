@@ -17,7 +17,8 @@ finds. On acceptance `STATUS` in `gfxjudge.py` changes, in the same change as th
 - Three cells are skipped by the owner's decision of 2026-12-29. They are listed in `SKIPPED` in `gfxjudge.py`, and every
   run prints them with the reason. A skipped cell has not passed and is not an accepted difference.
   - `cube_map`: not used by the game or its art.
-  - `light_spot`: not used by the client's code; its art is still being checked.
+  - `light_spot`: not used by the client's code or the 2004 art. The code creates only point and directional lights, and
+    none of the art's 6,371 `.w3d` files holds a light (EnB-Next's check).
   - `fog_step`: fog that starts and ends at the same distance is to be corrected in the scene configurations. EnB-Server
     refuses a planet with equal distances. Of our scenes only the old recording of sector 2409 still has them
     (`surface_2409`, `sp_land_pld_all`).

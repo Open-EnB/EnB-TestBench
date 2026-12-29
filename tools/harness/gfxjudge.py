@@ -43,7 +43,7 @@ AXES = ('prim', 'layout', 'blend', 'atest', 'depth', 'cull', 'fog', 'light', 'mi
 # can be skipped", and equal fog distances are "to be corrected in our scene configurations, no exceptions built for it".
 SKIPPED = {
     'cube_map': 'not used by the game or its art (owner, 2026-12-29)',
-    'light_spot': 'not used by the client\'s code; its art is still being checked (owner, 2026-12-29)',
+    'light_spot': 'not used by the client\'s code or the 2004 art (owner, 2026-12-29)',
     'fog_step': 'fog that starts and ends at the same distance is corrected in the scene configurations '
                 '(owner, 2026-12-29)',
 }
