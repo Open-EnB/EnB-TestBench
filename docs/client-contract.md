@@ -1,12 +1,11 @@
 # The harness-client contract
 
-**Version 1.10 (proposed 2026-12-28; 1.9 of 2026-12-23, which the owner accepted on that date, with one client name
-more; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.10 (2026-12-29; the owner accepted it on that date; 1.9 of 2026-12-23, with one client name more; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
 **Marks in this version:** *owner, 2026-12-28*: the owner's yes to the name `next-transitional-x64`. *owner, 2026-12-29*: the owner's answers to the four questions of
-TestBench #184. *owner, 2026-12-23*: a decision the owner confirmed by accepting 1.9 (section 15, "The owner's
+TestBench #184, and the owner's yes to version 1.10 as a whole. *owner, 2026-12-23*: a decision the owner confirmed by accepting 1.9 (section 15, "The owner's
 decisions"; Qn is its number there); *gap*: not known yet. "Proposed" keeps its meaning: agreed text, not built.
 
 ## 0. What this is, and why
@@ -1433,7 +1432,7 @@ server); this document and the harness's readers do not need it.
   one side by side first, and in the 1,293 device logs scanned that day no draw needs it; (3) in O-AUD-3, the frame on
   which `stop` and `close` must fall once a natural end has moved.
 
-- 1.10 (proposed 2026-12-28; the name: *owner, 2026-12-28*): EnB-Next's 64-bit transitional client gets a name of its own.
+- 1.10 (accepted by the owner, 2026-12-29; the name: *owner, 2026-12-28*): EnB-Next's 64-bit transitional client gets a name of its own.
   Paired with a revision of EnB-Next's decision record 0003.
   - **C-PRC-7**: the tag `next-transitional-x64`. Why: until now the harness gave that client no tag or the 32-bit one's,
     so its recordings could not be told from the 32-bit client's by name. `next-portable` stays free for the client in
