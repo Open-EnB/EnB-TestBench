@@ -23,7 +23,7 @@ Layout of the store:  runs/<client>/<env>/<scenario or set>/<YYYYMMDD-HHMMSS>/  
     (the draw logs), packets.json ({scenario: [packets the client sent]}, e2e.sent_packets)
 runs/<client>/<env>/<scenario or set>/exact.json: every stored run of the folder against every other, exactly.
 <client> is <kind>-<first 8 hex of the exe's SHA-256>, kind 'retail' or, with --exe, the build's window tag
-(clientrun.window_tag: client-exact, next-transitional, next-portable); <env> is <machine label>-<W>x<H> (the shots'
+(clientrun.window_tag: client-exact, next-transitional, next-transitional-x64, next-portable); <env> is <machine label>-<W>x<H> (the shots'
 size).
 .staging/ (git-ignored) holds the session folders while capturing; a run that was not stored stays there.
 
@@ -2795,7 +2795,7 @@ def audio_values_diff(a, b, compare_floats=True):
 
 
 def floats_across_clients(build_a, build_b):
-    """The kind a declaring build (next-transitional, next-portable) is compared against (retail, client-exact),
+    """The kind a declaring build (deviations.DECLARING) is compared against (retail, client-exact),
     or None: the 3D floats are then not compared (contract O-AUD-2, O-0.7). Client-exact against retail, a client
     against itself and unknown kinds compare them."""
     ka, kb = getattr(build_a, 'kind', None), getattr(build_b, 'kind', None)
@@ -5512,7 +5512,7 @@ def main(argv=None):
     ap.add_argument('--instance', default='bl', help='capture: the clientrun.py instance (default bl)')
     ap.add_argument('--run', help='verify: an e2e run (folder, folders joined by ",", e2e manifest) or a stored manifest')
     ap.add_argument('--client', help='verify --run: the stored client, <kind>-<sha8> (retail-, client-exact-, '
-                    'next-transitional-, next-portable-); default: retail')
+                    'next-transitional-, next-transitional-x64-, next-portable-); default: retail')
     ap.add_argument('--env', help='verify --run: the stored env (<label>-<W>x<H>)')
     ap.add_argument('--audio-only', action='store_true',
                     help='verify --run: the audio verdict alone (test-plan AU-01: streams and 3D sounds in order, '

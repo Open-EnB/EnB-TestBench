@@ -361,6 +361,40 @@ class WindowTagTest(unittest.TestCase):
         self.assertEqual(tag(self.path('worktrees', 'EnB-Next', 't3-1', 'build', 'portable', 'Release',
                                        'client.exe')), 'next-portable')
 
+    @staticmethod
+    def program(path, magic):
+        """A file with a PE header alone: MAGIC 0x10b is a 32-bit program, 0x20b a 64-bit one."""
+        head = bytearray(64)
+        head[:2], head[60:64] = b'MZ', (128).to_bytes(4, 'little')
+        _touch(path, bytes(head) + bytes(64) + b'PE\0\0' + bytes(20) + magic.to_bytes(2, 'little') + bytes(64))
+        return path
+
+    def test_the_64_bit_transitional_client_by_its_header(self):
+        tag, x64 = self.cp.window_tag, 'next-transitional-x64'
+        tree = ('EnB-Next', 'build', 'transitional-x64', 'Release')
+        for folders in (('copied',), tree, ('EnB-Next', 'build', 'portable', 'transitional')):
+            for name in ('enb_client_x64.exe', 'enb-next.exe'):
+                self.assertEqual(tag(self.program(self.path(*folders, name), 0x20b)), x64, (folders, name))
+        self.assertEqual(tag(self.program(self.path(*tree, 'client.exe'), 0x20b)), x64)
+        self.assertEqual(tag(self.program(self.path('c', 'enb_transitional_client.exe'), 0x20b)), x64)
+        # 32 bit under any name or folder is never the 64-bit client
+        self.assertEqual(tag(self.program(self.path('d', 'enb_transitional_client.exe'), 0x10b)), 'next-transitional')
+        self.assertEqual(tag(self.program(self.path(*tree, 'client32.exe'), 0x10b)), 'next-transitional')
+        self.assertIsNone(tag(self.program(self.path('e', 'enb_client_x64.exe'), 0x10b)))
+        # and another 64-bit program is not it
+        self.assertIsNone(tag(self.program(self.path('f', 'other.exe'), 0x20b)))
+        self.assertEqual(tag(self.program(self.path('EnB-Next', 'build', 'portable', 'Release', 'enb.exe'), 0x20b)),
+                         'next-portable')
+
+    def test_64_bit_programs_of_every_system(self):
+        for head, want in ((b'\x7fELF\x02' + bytes(60), True), (b'\x7fELF\x01' + bytes(60), False),
+                           (b'\xcf\xfa\xed\xfe' + bytes(60), True), (b'\xca\xfe\xba\xbe' + bytes(60), True),
+                           (b'MZ', False), (b'', False), (b'MZ' + bytes(62), False)):
+            path = self.path('p', 'program')
+            _touch(path, head)
+            self.assertEqual(self.cp.is_64_bit(path), want, head[:5])
+        self.assertFalse(self.cp.is_64_bit(self.path('p', 'missing')))
+
     def test_unknown_or_ambiguous_gets_none(self):
         tag = self.cp.window_tag
         self.assertIsNone(tag(None))

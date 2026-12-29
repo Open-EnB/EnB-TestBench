@@ -16,7 +16,8 @@ copies the exe and its map into the folder it runs in (release\\, or an instance
 The window tag: every client this starts (run, and through Inst.use_proxy e2e.py's) shows which build it is
 in its title bar, "<its title> [TAG]" (the d3d8shot proxy, D3D8SHOT_TITLE_TAG; window_tag below): client-exact;
 retail (the copy of 249f8524) as retail-ea with --ea (EA's final data) and retail-net7 without (Net-7's edited set);
-an EnB-Next build as next-transitional or next-portable, told from its path. Any other exe gets none. --tag TEXT
+an EnB-Next build as next-transitional, next-transitional-x64 or next-portable, told from its path and its
+PE header. Any other exe gets none. --tag TEXT
 says it instead (--tag "" for none). The title bar is outside the back buffer: shots and draw logs are unchanged.
 
 Several runs at once (builders): give each its own --instance NAME. The run then uses
@@ -226,7 +227,7 @@ RETAIL_SHA = '249f8524'                  # the start of the retail client.exe's 
 # The client kinds (window_tag's names) that honour the user-file roots ENB_USER_ROOT, ENB_TEMP_ROOT and
 # ENB_CREATOR_DIR (contract 1.4 C-PRC-8, section 3; docs/test-status.md section 1): e2e sets them only for these
 # (userroots.py), never for retail or client-exact, whose launch environment stays unchanged.
-USER_ROOT_KINDS = ('next-transitional',)
+USER_ROOT_KINDS = ('next-transitional', 'next-transitional-x64')
 
 # The client kinds (window_tag's names) that take the test profile, ENB_NET_PROFILE=test (contract C-NET-9, section 3;
 # docs/test-status.md section 1): e2e sets it only for these (userroots.net_profile), decided by kind before launch,
@@ -234,13 +235,37 @@ USER_ROOT_KINDS = ('next-transitional',)
 # every --testserver run of it), so its kind is listed; next-portable is not (docs/test-status.md records the list). A
 # value in e2e's own environment wins (userroots.net_profile), and the effective value is recorded in the run's
 # --manifest and in a stored run's manifest (`net_profile`).
-NET_PROFILE_KINDS = ('next-transitional',)
+NET_PROFILE_KINDS = ('next-transitional', 'next-transitional-x64')
+
+# The file names (their start) EnB-Next gives its 64-bit transitional client: the build's and the package's.
+X64_NAMES = ('enb_client_x64', 'enb-next')
+
+
+def is_64_bit(exe):
+    """True for a 64-bit program, by its own header (PE32+, 64-bit ELF, Mach-O or universal Mach-O),
+    whatever its name or folder; False for any other file and for one that cannot be read."""
+    try:
+        with open(exe, 'rb') as f:
+            head = f.read(64)
+            if head[:2] == b'MZ' and len(head) == 64:
+                f.seek(int.from_bytes(head[60:64], 'little'))
+                pe = f.read(26)
+                return pe[:4] == b'PE\0\0' and pe[24:26] == b'\x0b\x02'
+    except OSError:
+        return False
+    return head[:5] == b'\x7fELF\x02' or head[:4] in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
+
+
+def transitional_tag(exe):
+    """The tag of an exe known to be EnB-Next's transitional client: by its bits (contract C-PRC-7)."""
+    return 'next-transitional-x64' if is_64_bit(exe) else 'next-transitional'
 
 
 def window_tag(exe, ea=False):
     """The build's name for the window's title bar (D3D8SHOT_TITLE_TAG), or None when the exe is not one known:
     client-exact, retail-ea / retail-net7 (the retail exe by its hash; ea: the run is over EA's data), and by its
-    path an EnB-Next build, next-transitional / next-portable."""
+    path an EnB-Next build: next-transitional, or next-transitional-x64 when its header says 64 bit
+    (transitional_tag), / next-portable."""
     if not exe:
         return None
     if runs_as_retail(exe):
@@ -249,12 +274,14 @@ def window_tag(exe, ea=False):
         return 'retail-ea' if ea else 'retail-net7'
     parts = [p for p in re.split(r'[\\/]+', os.path.abspath(exe).lower()) if p]
     name, folders = parts[-1], parts[:-1]
+    if name.startswith(X64_NAMES) and name.endswith('.exe') and is_64_bit(exe):
+        return 'next-transitional-x64'
     # under an EnB-Next checkout or worktree (a folder named so): the build folder says which
     under = next((i for i, p in enumerate(folders) if p.startswith('enb-next')), None)
     inside = [] if under is None else folders[under + 1:]
     found = set()
     if name.startswith('enb_transitional') or any(p.startswith('transitional') or 'tnext' in p for p in inside):
-        found.add('next-transitional')
+        found.add(transitional_tag(exe))
     if any(p.startswith('portable') for p in inside):
         found.add('next-portable')
     return found.pop() if len(found) == 1 else None

@@ -158,7 +158,8 @@ class EnvironmentTest(unittest.TestCase):
     def test_another_run_is_not_inherited(self):
         with tempfile.TemporaryDirectory() as d:
             env = route_run.client_env({'PATH': 'p', 'D3D8SHOT_QUEUE': 'old', 'DETNET_SERVER': 'old', 'ENB_ASSETS': 'old',
-                                        'ENB_STATE_LOG': '5-6'}, d, d)
+                                        'ENB_STATE_LOG': '5-6'}, d, d, 'next-transitional-x64')
+            self.assertEqual(env['D3D8SHOT_TITLE_TAG'], 'next-transitional-x64')
             self.assertEqual((env['PATH'], env['ENB_STATE_LOG'], env['ENB_USER_ROOT']),
                              ('p', '5-6', os.path.join(d, 'user')))
             self.assertFalse({'D3D8SHOT_QUEUE', 'DETNET_SERVER', 'ENB_ASSETS'} & set(env))

@@ -242,7 +242,7 @@ def main(argv=None):
                               f'-{sorted(d[0][1].elements(), key=str)[:3]} +{sorted(d[0][2].elements(), key=str)[:3]}')
     print(f'  pairs equal: {nb[(False, True)]} of {nb[(False, True)] + nb[(False, False)]}; with SRC '
           f'{nb[(True, True)]} of {nb[(True, True)] + nb[(True, False)]}')
-    trs = [r for r in runs if os.sep + 'next-transitional' in r and os.sep + 'default' + os.sep in r]
+    trs = [r for r in runs if re.search(r'[\\/]next-transitional-[0-9a-f]{8}[\\/]', r) and os.sep + 'default' + os.sep in r]
     rds = [r for r in runs if os.sep + 'retail-' in r and os.sep + 'default' + os.sep in r]
     if not trs or not rds:
         failed.append(f'default: {len(trs)} transitional, {len(rds)} retail runs')

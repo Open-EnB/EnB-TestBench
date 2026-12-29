@@ -1,6 +1,6 @@
 """The per-user roots e2e gives a client that honours them (contract 1.4 C-PRC-8, section 3, appendix C 1; T1).
 
-A client kind listed in clientrun.USER_ROOT_KINDS (today next-transitional) gets ENB_USER_ROOT and ENB_TEMP_ROOT, two
+A client kind listed in clientrun.USER_ROOT_KINDS gets ENB_USER_ROOT and ENB_TEMP_ROOT, two
 empty folders outside the instance, and ENB_CREATOR_DIR, the folder D3D8SHOT_CREATOR_DIR names. The kind is the
 window tag the run gives the client (clientrun.Inst.window_tag, --tag included), decided before launch: contract.json
 is written after it. Retail and client-exact, and every kind not listed, never get them, and one inherited from
