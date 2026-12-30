@@ -105,7 +105,7 @@ pictures.
   pixels and so stands one pixel further right. The owner accepted the recordings on 2026-12-30, told of the label,
   the room up to 0.6 pixel apart, single pixels at a station's edge, the 13 texture logs, and that not every
   difference was traced one by one. The ice particles' 2.5 pixels and the engine trail were not named to the owner.
-- **`tex0.hash` differs in 14 logs. The owner has accepted all of them: the one of the star map on 2026-12-29 (EnB-Next's `docs/engineering/phase-6-acceptance.md`), the other 13 on 2026-12-30.** These are textures the client writes or draws itself: the ground of sectors
+- **`tex0.hash` differs in 14 logs. The owner has accepted all of them: the one of the star map on 2026-12-29 (EnB-Next's `docs/engineering/baseline-freeze.md`), the other 13 on 2026-12-30.** These are textures the client writes or draws itself: the ground of sectors
   2409 and 2295 (7 of 262,144 and 1 of 65,536 texels, one step); a hidden digit in `sp_gate`'s speed number (2 logs);
   the ship's picture in the star map (11 of 16,384 texels, at most 2 steps); and the ship's shadow in 9 logs, 1 to 5
   of 4,096 texels: at most 2 steps of its 16-bit colour in 7 logs, but in sectors 1493 and 4195 also 2 and 1 texels by
