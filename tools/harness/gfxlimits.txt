@@ -1,4 +1,4 @@
-enb-gfxlimits 1 298c9c13d797cf24b494ad1a27f63c21d83e3bd1e21e879db9ad6ae30a916cd5
+enb-gfxlimits 1 c4903fd26e939bd68422791115b22a28b5b00bfbcb122424a970d44f9240d085
 log000 5,5,5 16436
 log001 5,5,5 18873
 log002 5,5,5 22634
@@ -775,3 +775,13 @@ level_4x1_linear 4,4,4 -
 level_4x1_aniso 4,4,4 -
 level_1x4_aniso 4,4,4 -
 level_4x4_aniso 4,4,4 -
+ship_base 1,1,1 -
+recolored 7,7,7 21020
+recolored_smooth 14,14,14 36349
+recolored_add 11,11,11 31738
+lights_two 1,1,1 -
+lights_point_two 1,1,1 -
+lights_four 1,1,1 -
+depth_near 1,1,1 -
+depth_slice 1,1,1 -
+depth_far 3,3,3 -

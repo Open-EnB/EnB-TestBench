@@ -376,12 +376,13 @@ class Pinned(unittest.TestCase):
         self.assertEqual(gfxjudge.KINDS, set('''
             atest atest.func atest.ref blend blend.dst blend.src bump.matrix bump.offset bump.scale cull
             depth depth.bias depth.func depth.write fog fog.range fogdist layout.diffuse layout.nrm
-            layout.specular layout.uv0 layout.uv1 layout.uv2 light light.amb light.dif light.emi lights
+            layout.specular layout.uv0 layout.uv1 layout.uv2 light light.amb light.dif light.emi lights lights.missing
             misc.fill misc.mask misc.spec prim s0.alpha.arg1 s0.alpha.arg2 s0.alpha.op s0.color.arg1
             s0.color.arg2 s0.color.op s0coord.divide s0coord.matrix s0coord.source s0samp.mag s0samp.min
             s0samp.mip s0samp.u s0samp.v s0tex.bound s0tex.format s0tex.levels s1 s1.alpha.arg1
             s1.alpha.arg2 s1.alpha.op s1.color.arg1 s1.color.arg2 s1.color.op s1coord.matrix s1coord.source
-            s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels world'''.split()))
+            s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels
+            setup.range setup.target setup.viewport world'''.split()))
 
 
 class Planted(Folder):
