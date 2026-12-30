@@ -1223,9 +1223,9 @@ and run only when named.
 |---|---|---|
 | `sb_jobs_reply_4` | 4 bytes, then the mission: sb_jobs_fixed's recording as it is | nothing shown, the job stays (0x5A4066), the button goes dark (0x5A4249); both stored runs of the original show this |
 | `sb_jobs_reply_4_refused` | 4 bytes, then "Job unavailable." in the chat, no mission | the same |
-| `sb_jobs_reply_4_delete` | 4 bytes, the mission, then JOB_DELETE (0x0095) for the job: the order of a recorded Net-7 session | the job goes with JOB_DELETE (0x5A4430), its text and reward stay |
+| `sb_jobs_reply_4_delete` | 4 bytes, the mission, then JOB_DELETE (0x0095) for the job: the order of a recorded Net-7 session (session_2026-10-19_115352) | the job goes with JOB_DELETE (0x5A4430), its text and reward stay |
 | `sb_jobs_reply_empty` | 0 bytes, then the mission. Net-7 sends this on leaving the terminal (STARBASE_REQUEST 9) | as `sb_jobs_reply_4` |
-| `sb_jobs_reply_0` | 12 bytes, status 0, then the mission | "Job Accepted" (0x5A40AD), the job goes (0x5A41AB) |
+| `sb_jobs_reply_0` | 12 bytes, status 0, then the mission | "Job Accepted" (0x5A40AD), the job goes (0x5A41AB). On the Trade tab the text is "Acquiring Trade Job" (0x5A4073); this job is on the Explore tab, and Trade is not tested |
 | `sb_jobs_reply_1` | status 1, no mission | "Job no longer available" (0x5A40DE), the job goes (0x5A41AB) |
 | `sb_jobs_reply_2` | status 2, no mission | "Cannot Accept another mission" (0x5A410F), the job stays (0x5A419B) |
 | `sb_jobs_reply_3` | status 3, 45 seconds, no mission | "Cannot Accept another mission now." with the seconds (0x5A4120), the job stays (0x5A419B) |
@@ -1234,12 +1234,13 @@ All but the first are **hand-made**: variants of that recording, never sent by a
 what is expected is read from its code. That its status is not 0 to 3 after 4 bytes or none is what the stored runs show, not a
 rule of the code: the memory decides.
 
-The check counts bright pixels (`expect-ink`, with a maximum) in boxes: the text, the list's first and second row and, where
-nothing may change, the reward. The limits for the four texts are around the counts measured on EnB-Next's client (2,374, 5,264,
+The check counts bright pixels (`expect-ink`, with a maximum) in boxes: the text, the list's first and second row and the reward. The limits for the four texts are around the counts measured on EnB-Next's client (2,374, 5,264,
 5,583 and 5,347), whose pictures were read by eye against the original's strings; the counts of 1 and 3 are close, the list tells
-them apart. Whether the original clears the reward with status 2 and 3 is not known and not checked.
+them apart. With status 0 to 3 the original clears the reward too: its handler gives an empty one to the function that a job's
+description fills with text and reward (0x5A3930, called from 0x5A3F10).
 
-Results of 2026-12-30, EnB-Next's frozen client (d14eaa86d, x64), hidden, one run each: status 0 to 3 pass; the four others
+Results of 2026-12-30, EnB-Next's frozen client (d14eaa86d, x64), hidden, one run each: status 0 to 3 pass (run again after the
+limits were set from the pictures of the first runs); the four others
 fail, as they must: that client reads a reply shorter than 12 bytes as status 0, shows "Job Accepted" and takes the job off the
 list. They pass when it is repaired. They are no part of a stored reference.
 

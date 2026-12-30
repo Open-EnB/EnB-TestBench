@@ -1086,7 +1086,7 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   then the PDA's missions (U): the new third mission, its Forfeit (603,356), Yes on 'Are you sure you want to
   forfeit this mission?' (500,405): MISSION_FORFEIT. A board without an Explore job fails it: rerun after the next
   refresh. Leftover: the Deploy Satellite job's item stays in the cargo (a stack, column 2 row 4) after the forfeit.
-  JOB_DELETE is never sent (the server's notes). `sb_manufacture_make`: the Vesta 4P's three components by GM
+  The local Net-7 never sends JOB_DELETE (the server's notes). `sb_manufacture_make`: the Vesta 4P's three components by GM
   (`/createitem 1381 1`, `1399 1`, `1435 1`: BlackBox CoreCage, Evolver PowR-Prison, Vortex Dielectric
   Micro-Plates; net7 item_base), the tree to the Vesta 4P, Manufacture (MANUFACTURE_ACTION; about 3 s later the
   server's PRIORITY_MESSAGE 'NAME manufactured a 200% Vesta 4P', 'Attempt Succeeded', the Vesta in cargo column 2
