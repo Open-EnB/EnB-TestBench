@@ -3,14 +3,14 @@
 `gfxjudge.py` judges the renderer's test scene (test plan G6, RD-07): for each of its cells, the picture that Direct3D 8
 draws against the one that SDL_GPU draws, on the same card.
 
-**The picture verdict passes: 786 of 786 judged cells. Gate G6 as a whole is not met:** contract 1.11 with ten of the limits
+**The picture verdict passes: 787 of 787 judged cells. Gate G6 as a whole is not met:** contract 1.11 with eleven of the limits
 is proposed; the coverage rests in part on a listed exception (Coverage, below); conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
 2026-12-29).
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
 after the results were seen, on one card, and that 5 planted mistakes get through. That was for a file of 778 cells. The
 same day the owner accepted a limit of 1 step for one cell more, `fog_wide`, calculated by the same
-rule; its pictures already existed, on one card. Ten more cells cover states of the game that
+rule; its pictures already existed, on one card. Eleven more cells cover states of the game that
 no cell had (contract 1.11, proposed). Their limits were calculated by the same rule and written down before anything of
 them was drawn; **the owner has not yet been asked about them**. Afterwards only `depth_far`'s background changed, no cell line and no limit.
 The other limits are unchanged. `gfxlimits.txt` holds them, for one
@@ -62,10 +62,11 @@ values. The pictures are not evidence for the gate, only a test of the reasoning
 - Not redrawn: the cells with a setup of their own (other texture contents and sizes, render targets). The setup
   changes neither axis's path.
 
-**No exception for the depth offset in a depth range.** The card adds the offset after the viewport: its constant part
+**No exception for the depth offset in a depth range; it has a cell, `bias_range`.** The card adds the offset after the viewport: its constant part
 does not shrink with the range, its part from the slope does. In the redrawn cells both renderers agree, but there the
 planted mistake `depth.bias` shows only in the range 0..1, so this proves nothing. The game draws an offset of 1 in the
-range 0..0.95. That needs a cell.
+range 0..0.95 and in no other (191 draws). `bias_range` has both, with the surface below in the same range. There the offset
+left out, one step too large, and the range lost for the decal are each refused.
 
 ## Colour
 
@@ -95,7 +96,7 @@ by a doubling step.
 
 ## A smaller limit per pixel
 
-One number for a cell has to hold for its worst pixel. `gfxpixel.py` calculates 697 of the 789 cells from the scene's
+One number for a cell has to hold for its worst pixel. `gfxpixel.py` calculates 697 of the 790 cells from the scene's
 geometry, textures, lights and states: for every pixel the lowest and the highest value each colour can have. The errors
 above then count only as far as they can matter there:
 
@@ -112,23 +113,23 @@ mixed a quarter with the pink of the probe drawn last. A pixel outside keeps the
 more of them than on 2026-12-29 (`OUTSIDE`: two each in `log187`, `log377` and `log405`, else none) fails: its picture is not the cell's
 drawing. SDL_GPU's picture has no influence.
 
-**Not calculated,** so the cell's limit holds in every pixel: 92 cells (3 of them skipped), among them those with an exact answer, the
+**Not calculated,** so the cell's limit holds in every pixel: 93 cells (3 of them skipped), among them those with an exact answer, the
 receding plane, cube and bump maps, specular light, the spot light and the dot product. `judge` lists them by reason.
 
 ## Is a limit too wide?
 
 `planted` answers it with the mistakes that `enb_gfx_scene render --fault` draws, one part of the state changed to the
 nearest wrong value. Every mistake that changes SDL_GPU's picture at all must be refused, except the five named below, and every cell must refuse at
-least one. It needs the full set: each of the 71 kinds (`KINDS`) once, drawn in every cell, from the same source, card
+least one. It needs the full set: each of the 72 kinds (`KINDS`) once, drawn in every cell, from the same source, card
 and driver as the pictures, and under the accepted limits. Otherwise there is no verdict. The output also says how many
 are refused clearly, by 16 pixels beyond twice the limit.
 
 ## State on 2026-12-30
 
-Pictures of EnB-Next `ca2165c00`, 789 cells, one card (RTX 3060 Ti). Against `d14eaa86d` (the client frozen on 2026-12-29)
-only the test scene, its build and documents changed. The 1,558 pictures of the 779 older cells are the same to the byte:
+Pictures of EnB-Next `3411dc3eb`, 790 cells, one card (RTX 3060 Ti). Against `d14eaa86d` (the client frozen on 2026-12-29)
+only the test scene, its build and documents changed. The 1,558 pictures of the 779 older cells are the same to the byte, and so are the ten cells of `ca2165c00`:
 
-- 786 cells are judged and all pass. Of these, 779 are equal, the ten new ones among them, and 7 differ by one step in one pixel.
+- 787 cells are judged and all pass. Of these, 780 are equal, the eleven new ones among them, and 7 differ by one step in one pixel.
   The owner looked at these 7 (`log003`, `log046`, `log073`, `log386`, `log411`, `log566`, `log577`) and passed them
   (2026-12-29).
 - The three skipped cells did not pass before the owner's decision, and no limit was widened for them (rows B3, B2 and A5
@@ -142,9 +143,9 @@ only the test scene, its build and documents changed. The 1,558 pictures of the 
 - The calculation fits: in 694 of its 697 cells no pixel of Direct3D 8's picture lies outside the range, in the other
   three (`log187`, `log377`, `log405`) two pixels each do.
 - The limits per pixel are on average about half of the cell's limit.
-- Planted mistakes: 71 kinds, 24,308 visible in the judged cells, 24,303 refused, 5 not. Every judged cell refuses at least
-  one. With one limit per cell 46 were not refused (counted with the 67 kinds and 779 cells of 2026-12-29). The four kinds
-  new since then: `setup.viewport` is refused in 741 cells, `setup.target` in 7, `lights.missing` in 5, `setup.range` in 3. One kind, `fogdist`, shows in one judged cell only,
+- Planted mistakes: 72 kinds, 24,347 visible in the judged cells, 24,342 refused, 5 not. Every judged cell refuses at least
+  one. With one limit per cell 46 were not refused (counted with the 67 kinds and 779 cells of 2026-12-29). The five kinds
+  new since then: `setup.viewport` is refused in 742 cells, `setup.target` in 7, `lights.missing` in 5, `setup.range` in 4, `depth.bias_more` in 5. One kind, `fogdist`, shows in one judged cell only,
   `fog_wide`, and is refused there.
 
 **What is missing, or was accepted as it is:**
@@ -163,7 +164,7 @@ only the test scene, its build and documents changed. The 1,558 pictures of the 
    the difference in row 1 and 2, but it's subtle. If that was hidden in a small 64x64 area on screen I likely would not
    notice". Asked whether the test plan may name exactly these 5 as known exceptions: "Yes". `SEEN` holds the pairs
    with these numbers. Any other mistake that passes, or one of these with more pixels or a larger step, fails. They
-   hold for these cells and limits only, in the file of 778 cells and, carried over once by contract 1.11 (proposed), that of 789.
+   hold for these cells and limits only, in the file of 778 cells and, carried over once by contract 1.11 (proposed), that of 790.
    Another cell file ends them.
 2. **Five cells show one single colour** in Direct3D 8's picture: `alpha_x8r8g8b8`, `alpha_r5g6b5`, `alpha_x1r5g5b5`,
    `alpha_l8` and `unwritten_keyed`. Mistakes are still refused in them, but fewer kinds can show.
@@ -171,7 +172,7 @@ only the test scene, its build and documents changed. The 1,558 pictures of the 
 4. **The results were known** when this was written, also when the limits per pixel were. No number was fitted to them,
    and where two sets existed the smaller number was taken. Direct3D 8's pictures did help to find faults in the
    calculation (which triangle's slope counts, who owns a pixel on an edge, how a compressed block is rounded). G6 asks
-   for limits set before any result is seen. The owner accepted these limits knowing that. For the ten cells of
+   for limits set before any result is seen. The owner accepted these limits knowing that. For the eleven cells of
    2026-12-30 the limits came first; the rule was made before, with the older cells' results known.
 5. **`gfxlimits.txt` holds a sum per cell.** Limits that move between the pixels of a cell and keep the sum would not be
    noticed. A checksum of all limits is better. It was to go in with the next change of that file; contract 1.11 only

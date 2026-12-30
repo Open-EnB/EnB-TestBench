@@ -1,4 +1,4 @@
-enb-gfxlimits 1 c4903fd26e939bd68422791115b22a28b5b00bfbcb122424a970d44f9240d085
+enb-gfxlimits 1 8dd61793b97a79055f6ca1d38a264da1610c2ea7ac33e0abecabda82eee5fa0d
 log000 5,5,5 16436
 log001 5,5,5 18873
 log002 5,5,5 22634
@@ -785,3 +785,4 @@ lights_four 1,1,1 -
 depth_near 1,1,1 -
 depth_slice 1,1,1 -
 depth_far 3,3,3 -
+bias_range 14,14,14 -

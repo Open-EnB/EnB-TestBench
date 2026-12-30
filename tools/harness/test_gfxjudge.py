@@ -375,7 +375,7 @@ class Pinned(unittest.TestCase):
         self.assertEqual(gfxjudge.OUTSIDE, {'log187': 2, 'log377': 2, 'log405': 2})
         self.assertEqual(gfxjudge.KINDS, set('''
             atest atest.func atest.ref blend blend.dst blend.src bump.matrix bump.offset bump.scale cull
-            depth depth.bias depth.func depth.write fog fog.range fogdist layout.diffuse layout.nrm
+            depth depth.bias depth.bias_more depth.func depth.write fog fog.range fogdist layout.diffuse layout.nrm
             layout.specular layout.uv0 layout.uv1 layout.uv2 light light.amb light.dif light.emi lights lights.missing
             misc.fill misc.mask misc.spec prim s0.alpha.arg1 s0.alpha.arg2 s0.alpha.op s0.color.arg1
             s0.color.arg2 s0.color.op s0coord.divide s0coord.matrix s0coord.source s0samp.mag s0samp.min
