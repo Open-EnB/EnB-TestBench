@@ -74,7 +74,10 @@ inline void claim_address(SOCKET s, int type) {
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     }
 }
-// Does a listener take connections at this loopback address (host order) and port?
+// An fd_set is a bit for each number below FD_SETSIZE here: FD_SET beyond it writes past the set
+inline bool selectable(SOCKET s) { return s < FD_SETSIZE; }
+// Does a listener hold this loopback address (host order) and port? A free port refuses at once; no answer within a
+// second is a listener whose queue is full
 inline bool is_answered(std::uint32_t address, std::uint16_t port) {
     const SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) {
@@ -84,7 +87,18 @@ inline bool is_answered(std::uint32_t address, std::uint16_t port) {
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(address);
     a.sin_port = htons(port);
-    const bool answered = ::connect(s, reinterpret_cast<const sockaddr *>(&a), sizeof(a)) == 0;
+    nonblocking(s);
+    bool answered = ::connect(s, reinterpret_cast<const sockaddr *>(&a), sizeof(a)) == 0;
+    if (!answered && errno == EINPROGRESS && selectable(s)) {
+        fd_set writable;
+        FD_ZERO(&writable);
+        FD_SET(s, &writable);
+        timeval limit{1, 0};
+        int error = 0;
+        socklen_t size = sizeof(error);
+        answered = ::select(s + 1, nullptr, &writable, nullptr, &limit) == 0 ||
+                   (::getsockopt(s, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && error == 0);
+    }
     ::close(s);
     return answered;
 }
@@ -96,8 +110,6 @@ inline void send_at_once(SOCKET s) {
     const int on = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
 }
-// An fd_set is a bit for each number below FD_SETSIZE here: FD_SET beyond it writes past the set
-inline bool selectable(SOCKET s) { return s < FD_SETSIZE; }
 inline unsigned long process_id() { return static_cast<unsigned long>(::getpid()); }
 #endif
 } // namespace testserver

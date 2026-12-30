@@ -387,7 +387,9 @@ class ClientGuardTest(unittest.TestCase):
             server, ready = testserver.start_server(out, 'jupiter_karen', expect_client=True)
             try:
                 testserver.control(ready, f'client {os.getpid()}')
-                for i in range(3000):
+                # macOS looks through every process for a socket that is gone, some 5 ms each (and reads a process's
+                # sockets in one step, so it has not this race)
+                for i in range(300 if sys.platform == 'darwin' else 3000):
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                         udp.sendto(bytes([5, 0, 1]) + bytes(13), (ready['address'], 3101))
                         until = time.perf_counter() + (i % 50) * 4e-6       # open for 0 to 0.2 ms more
