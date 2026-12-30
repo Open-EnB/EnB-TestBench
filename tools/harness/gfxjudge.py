@@ -9,6 +9,8 @@ Another cell file gets no gate verdict, and limits that no longer come out as ac
     python tools/harness/gfxjudge.py judge --cells CELLS PICTURES         the verdict per cell and for the scene
     python tools/harness/gfxjudge.py planted --cells CELLS PICTURES RENDER...
                                                                          every planted mistake has to be refused
+    python tools/harness/gfxjudge.py own --cells CELLS PICTURES CLEAN RENDER...
+                                                                         the same for TestBench's own mistakes
 
 CELLS is EnB-Next's tests/gfx/cells.txt ("enb-gfxcells 1"). PICTURES is the folder `enb_gfx_judge judge --out` writes
 ("enb-gfxjudge 1": index.json and ID.d3d8.bmp, ID.sdl.bmp); the verdicts in its index are EnB-Next's own and are not
@@ -19,10 +21,13 @@ no share of allowed misses, no pixel left out.
 
 `planted` needs every kind of mistake in KINDS once, drawn in every cell from the source and on the card of PICTURES.
 
+`own` needs every mistake in OWN_KINDS once but those in OWN_STOPPED, each folder named after its mistake, and CLEAN:
+the same program's pictures without one, which must equal SDL_GPU's of PICTURES to the byte.
+
 The cells in SKIPPED are not judged. Each is printed with its reason; none counts as passed.
 
 Exit code: 0 every judged cell passes under the accepted limits (planted: every visible mistake but the five
-in SEEN is refused), 1 not, 2 the input can't be judged.
+in SEEN is refused; own: but those in OWN_SEEN and OWN_SEEN_BEFORE), 1 not, 2 the input can't be judged.
 """
 import argparse
 import collections
@@ -77,6 +82,58 @@ SEEN = {
     ('misc.spec', 'log341'): (84, 2),
     ('misc.spec', 'scaled_normals'): (29, 1),
     ('s1samp.mag', 'log341'): (5, 1),
+}
+# TestBench's own mistakes (gfxfaults.h, which says what each one does), chosen and listed before their runs.
+OWN_KINDS = frozenset('''
+    mat.blend.exchanged mat.blend.lost mat.alpha_test.edge mat.alpha_test.ref mat.depth.equal mat.depth.reversed
+    mat.depth.write_lost mat.other.zbias_lost mat.cull.winding mat.fog.color mat.fog.start mat.lighting.ambient
+    mat.lighting.color_vertex mat.lighting.diffuse_source mat.lighting.ambient_source
+    mat.lighting.emissive_source mat.lighting.specular_source mat.color_write.reversed mat.color_write.lost
+    mat.other.fill mat.other.texture_factor mat.other.specular mat.stage0.color_op mat.stage1.color_op
+    mat.stage0.color_args mat.stage1.color_args mat.stage0.alpha_op mat.stage1.alpha_op mat.stage0.alpha_args
+    mat.stage1.alpha_args mat.stage0.coordinates mat.stage1.coordinates mat.stage0.projected mat.stage0.address
+    mat.stage0.wrap mat.stage1.wrap mat.stage0.min_filter mat.stage1.min_filter mat.stage1.min_point
+    mat.stage0.mag_filter mat.stage0.mip_filter mat.stage1.mip_filter texm.stage0.transposed
+    texm.stage1.transposed texm.stage0.no_move texm.stage1.no_move texm.exchanged lights.type lights.diffuse
+    lights.ambient lights.specular lights.position lights.direction lights.range lights.attenuation
+    lights.first_lost material.diffuse material.diffuse_alpha material.ambient material.specular
+    material.emissive material.power bump.matrix_sign bump.matrix_lost bump.scale bump.offset viewport.y
+    viewport.size viewport.min_z viewport.max_z target.frame target.frame_fitted target.lost tex.bgra8 tex.bgrx8
+    tex.bgr565 tex.bgra5551 tex.bgrx5551 tex.bgra4444 tex.l8 tex.a8 tex.u8v8 tex.bc1 tex.bc2 tex.bc3 tex.mips
+    tex.yuv'''.split())
+# SDL's assertion stops the program, so there are no pictures. `target.lost` stands for the field.
+OWN_STOPPED = frozenset(('target.frame', 'target.frame_fitted'))
+# They change nothing in any cell, and each has a replacement: mat.color_write.lost and mat.stage1.min_point.
+OWN_WITHOUT_EFFECT = frozenset(('mat.color_write.reversed', 'mat.stage1.min_filter'))
+# The only ones of them that may pass, like SEEN: "The 20 new mistakes are accepted and pass." (owner, 2026-12-30).
+OWN_SEEN = {
+    ('mat.stage0.alpha_op', 'bias_range'): (875, 5),
+    ('lights.diffuse', 'log022'): (1530, 3),
+    ('lights.diffuse', 'log104'): (1441, 7),
+    ('lights.diffuse', 'log287'): (907, 5),
+    ('lights.diffuse', 'log499'): (1001, 3),
+    ('lights.diffuse', 'log564'): (846, 3),
+    ('lights.diffuse', 'bias_range'): (631, 11),
+    ('lights.ambient', 'bias_range'): (836, 12),
+    ('lights.position', 'log341'): (21, 2),
+    ('material.diffuse', 'log022'): (1887, 3),
+    ('material.diffuse', 'log341'): (17, 2),
+    ('material.diffuse', 'log499'): (1299, 3),
+    ('material.diffuse', 'bias_range'): (759, 10),
+    ('material.diffuse_alpha', 'bias_range'): (875, 5),
+    ('material.ambient', 'log341'): (12, 2),
+    ('material.ambient', 'bias_range'): (849, 12),
+    ('material.emissive', 'bias_range'): (791, 13),
+    ('tex.bgr565', 'log341'): (3, 1),
+    ('mat.stage1.min_point', 'log341'): (9, 3),
+    ('mat.stage1.min_point', 'shadow_redrawn'): (63, 4),
+}
+# Two mistakes of SEEN as TestBench planted them, in the same cells and no larger than what the owner accepted there on 2026-12-29.
+OWN_SEEN_BEFORE = {
+    ('mat.other.specular', 'log341'): (2, 1),
+    ('mat.other.specular', 'scaled_normals'): (29, 1),
+    ('mat.stage1.min_point', 'log582'): (374, 5),
+    ('mat.stage1.min_point', 'log660'): (545, 3),
 }
 SIZE = 64
 VISIBLE_PIXELS = 16             # a mistake is caught well when this many pixels are beyond twice the limit
@@ -544,6 +601,10 @@ def planted_in(work):
         raise Unjudgeable(f'{folder}: made from uncommitted source')
     if _made(folder, index.get('revision'), index) != made:
         raise Unjudgeable(f'{folder}: not from the revision, card and driver of the pictures')
+    return index['fault'], *caught_in(folder, index, cells, expected, pictures, limits)
+
+
+def caught_in(folder, index, cells, expected, pictures, limits):
     visible, well, refused, passed = 0, 0, [], []
     for name, (wrong,) in _files(folder, index.get('cells'), pictures, ('',)).items():
         if name not in cells:
@@ -559,7 +620,7 @@ def planted_in(work):
             well += twice >= VISIBLE_PIXELS
         else:
             passed.append((name, _span(limit), *compare(clean, wrong, limit)[2:]))
-    return index['fault'], visible, well, refused, passed
+    return visible, well, refused, passed
 
 
 def command_planted(args):
@@ -611,10 +672,90 @@ def command_planted(args):
     return 0 if good and not without else 1
 
 
+def own_index(folder, sha256, made):
+    """The manifest of a program with gfxfaults.h in it, and that program: (revision, SHA-256)"""
+    index = _index(folder, 'manifest.json', RENDER_FORMAT)
+    if index.get('cells_sha256') != sha256 or index.get('backend') != 'sdl' or index.get('fault') is not None:
+        raise Unjudgeable(f'{folder}: not SDL_GPU\'s pictures of these cells, or with a mistake of EnB-Next')
+    if index.get('modified') is not True:
+        raise Unjudgeable(f'{folder}: from unchanged source, so without a mistake of TestBench')
+    program = index.get('revision'), index.get('runner_sha256')
+    if _made(folder, program[0], index)[1:] != made[1:] or not program[1]:
+        raise Unjudgeable(f'{folder}: not from the card and driver of the pictures, or from an unnamed program')
+    return index, program
+
+
+def own_in(work):
+    folder, cells, expected, sha256, pictures, limits, made, program = work
+    index, by = own_index(folder, sha256, made)
+    if by != program:
+        raise Unjudgeable(f'{folder}: not from the program of the pictures without a mistake')
+    return os.path.basename(os.path.normpath(folder)), *caught_in(folder, index, cells, expected, pictures, limits)
+
+
+def command_own(args):
+    """TestBench's own mistakes: every one that shows is refused in a cell, and passes in none but those accepted."""
+    cells, expected, sha256 = read_cells(args.cells)
+    pictures, made = read_pictures(args.pictures, cells, sha256)
+    cells, skipped = judged(cells)
+    without = accepted(cells, sha256, args.jobs)
+    limits = all_limits(cells, pictures, args.jobs)
+    stray = strayed(limits)
+    if stray:
+        raise Unjudgeable(f'Direct3D 8\'s picture is not the calculated drawing in {", ".join(stray)}')
+    index, program = own_index(args.clean, sha256, made)
+    clean = _files(args.clean, index.get('cells'), pictures, ('',))
+    other = sorted(n for n, (picture,) in clean.items() if picture != pictures[n][1])
+    if other:
+        raise Unjudgeable(f'{args.clean}: without a mistake {len(other)} pictures differ: {", ".join(other[:10])}')
+    names = [os.path.basename(os.path.normpath(folder)) for folder in args.renders]
+    twice = sorted(k for k, n in collections.Counter(names).items() if n > 1)
+    if twice:
+        raise Unjudgeable(f'the same mistake twice: {", ".join(twice)}')
+    print('pictures of EnB-Next %s, %s, driver %s' % made)
+    print('mistakes drawn by EnB-Next %s with gfxfaults.h, program %s' % program)
+    wanted = OWN_KINDS - OWN_STOPPED
+    for what, kinds in (('missing', wanted - set(names)), ('not known', set(names) - wanted)):
+        if kinds:
+            print(f'mistakes that are {what}: {", ".join(sorted(kinds))}')
+            without = without or 'the mistakes are not the full set'
+    work = [(folder, cells, expected, sha256, pictures, limits, made, program) for folder in args.renders]
+    if args.jobs > 1:
+        with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
+            results = list(pool.map(own_in, work))
+    else:
+        results = [own_in(w) for w in work]
+    seen, caught, known, open_, bad = 0, 0, 0, 0, []
+    for fault, visible, well, refused, missed in results:
+        seen += visible
+        caught += len(refused)
+        print(f'{fault}: visible in {visible} cells, refused in {len(refused)}, '
+              f'{well} of them with {VISIBLE_PIXELS} pixels beyond twice the limit')
+        if not refused and (visible or fault not in OWN_WITHOUT_EFFECT):
+            bad.append(fault)
+        for name, limit, pixels_, step in missed:
+            most, largest = {**OWN_SEEN, **OWN_SEEN_BEFORE}.get((fault, name), (0, 0))
+            good = pixels_ <= most and step <= largest
+            known += good
+            open_ += not good
+            print(f'NOT REFUSED {fault} in {name}: limit {limit}, the mistake changes {pixels_} pixels by at most {step}'
+                  + (' (accepted by the owner)' if good else ''))
+    for fault in sorted(OWN_STOPPED):
+        print(f'NO PICTURES {fault}: SDL\'s assertion stops the program')
+    if bad:
+        print(f'refused in no cell: {", ".join(sorted(bad))}')
+    good = seen > 0 and not open_ and not bad
+    word = f'NO GATE VERDICT, {without};' if without else 'PASS' if good else 'FAIL'
+    print(f'gfxjudge own: {word} {len(results)} mistakes, {seen} visible pictures, {caught} refused, '
+          f'{known + open_} not ({known} of them accepted); {len(skipped)} cells skipped')
+    return 0 if good and not without else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    for name, function in (('limits', command_limits), ('judge', command_judge), ('planted', command_planted)):
+    for name, function in (('limits', command_limits), ('judge', command_judge), ('planted', command_planted),
+                           ('own', command_own)):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
         sub.add_argument('--cells', required=True)
@@ -622,7 +763,9 @@ def main(argv=None):
             sub.add_argument('pictures')
         if name == 'judge':
             sub.add_argument('--all', action='store_true', help='print the cells that pass, too')
-        if name == 'planted':
+        if name == 'own':
+            sub.add_argument('clean')
+        if name in ('planted', 'own'):
             sub.add_argument('renders', nargs='+')
         if name == 'limits':
             sub.add_argument('--store', action='store_true', help="gfxlimits.txt's form")

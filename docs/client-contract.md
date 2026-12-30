@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.11 (2026-12-30, accepted by the owner that day; 1.10 of 2026-12-29 with gate G6's rules under a version, its scene file of 790 cells, and three remarks corrected; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.12 (2026-12-30; 1.11 of the same day with 20 more named exceptions in gate G6, accepted by the owner; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -89,7 +89,7 @@ implemented, by the gate request that asks for its state layer to be compared, r
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.11", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
+| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.12", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
 | C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.9 profiles core,network,...`. | proposed |
 | C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | built (harness: TestBench #132) |
@@ -949,8 +949,8 @@ parity across bindings:
 
 ## 15. Versioning
 
-- **The version** is `MAJOR.MINOR`. This document is 1.11, and the declaration's `contract` field is the version as
-  a string (`"1.11"`, C-DCL-1; a client that declares `"1.9"` or `"1.10"` still conforms). The two parts are whole numbers: 1.10 is the
+- **The version** is `MAJOR.MINOR`. This document is 1.12, and the declaration's `contract` field is the version as
+  a string (`"1.12"`, C-DCL-1; a client that declares `"1.9"`, `"1.10"` or `"1.11"` still conforms). The two parts are whole numbers: 1.10 is the
   minor version after 1.9.
 - **A change** is made by a TestBench PR that edits this document and its changelog below, in lockstep with EnB-Next
   (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
@@ -1491,6 +1491,24 @@ server); this document and the harness's readers do not need it.
 
   **Why it is minor.** No client has to do anything it did not have to do under 1.10. A client that declares `"1.10"` still
   conforms, so the frozen client of 2026-12-29 goes on declaring that.
+- 1.12 (2026-12-30): 20 more named exceptions in gate G6. No obligation of a client is added, removed or changed.
+  Paired with a revision of EnB-Next's decision record 0003.
+  - **Gate G6, TestBench's own planted mistakes** (test plan). G6 asks TestBench to choose mistakes of its own. There are 87, in
+    `tools/harness/gfxfaults.h`, listed before their runs and drawn by the 64-bit client's renderer in the 790 cells. 83 of them show, each
+    refused in at least one cell: 17,427 visible pictures, 17,403 refused, 24 not. 2 change nothing and have a
+    replacement, 2 stop the program, so that there are no pictures.
+  - **20 of the 24 were new, and may pass** (*owner, 2026-12-30:* "The 20 new mistakes are accepted and pass."). The owner
+    had seen a sheet with the 20. Each exception is one pair of mistake and cell, up to the
+    number of pixels and the largest step on that sheet. The list is in `tools/harness/gfxjudge.md`, and the judge
+    (`gfxjudge.py own`) enforces it: a pair that is not listed, or a listed one with more pixels or a larger step, fails.
+    Another cell file or other limits end them.
+  - **The other 4** are two of the five mistakes accepted on 2026-12-29, planted a second time by TestBench, in the same cells and no
+    larger. They are listed with their own sizes.
+  - No limit changes. The exceptions of 1.11 stay as they are.
+  - References: none changes.
+
+  **Why it is minor.** No client has to do anything it did not have to do under 1.11, and a client that declares `"1.10"` or
+  `"1.11"` still conforms.
 
 ## Appendix A. The shim binding for retail and the exact image
 
