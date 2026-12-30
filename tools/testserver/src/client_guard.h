@@ -1,7 +1,7 @@
 // One server, one client (#47): the game's datagrams and connections are taken only from the client the run started.
 // run.py names it over the control port ("client PID"); the owner of a loopback port is looked up in the system's
-// socket tables (Windows: iphlpapi; Linux: /proc; macOS: libproc). Another run's client (or one an earlier run left behind) is refused and named in testserver.out,
-// which no compare reads; the message log stays the run's own. Until a client is named, everything is taken (the
+// socket tables (Windows: iphlpapi; Linux: /proc; macOS: libproc). Another run's client (or one an earlier run left
+// behind) is refused and named in testserver.out, which no compare reads; the message log stays the run's own. Until a client is named, everything is taken (the
 // self-tests, which are their own client).
 #pragma once
 
@@ -16,7 +16,9 @@ public:
     [[nodiscard]] unsigned long client() const { return client_; }
 
     // False when another process than the client owns the peer's UDP port (a port nobody owns any more, the client's
-    // own closed socket, is let through; so is one whose owner the system does not tell: on macOS another user's). Each refusal is counted and reported.
+    // own closed socket, is let through). A port of another user's process: refused as PID 0 on Linux, whose table
+    // shows the socket but not its owner; let through on macOS, which shows neither. Each refusal is counted and
+    // reported.
     bool allows_udp(const std::string &service, std::uint32_t peer_address, std::uint16_t peer_port);
     // False when another process than the client made the TCP connection from the peer to this server. Addresses in
     // host order: parallel servers listen on the same ports, so the ports alone can name another run's connection.

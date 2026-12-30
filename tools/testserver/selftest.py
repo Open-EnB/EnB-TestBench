@@ -436,12 +436,15 @@ def panel_checks(addr, port, cfg, pairs, log_path):
                        ('GET /', ('/',))):
         status, body = http('127.0.0.1', panel, *args)
         check(status == 404 and not body, f'{what} on the panel listener: 404, nothing served')
-    try:
-        socket.create_connection((addr, panel), timeout=3).close()
-        refused = False
-    except OSError:
-        refused = True
-    check(refused, f'the panel listener is on 127.0.0.1 only: {addr}:<panel_port> is refused')
+    if addr == '127.0.0.1':     # macOS has no other loopback address: nowhere else to ask
+        print('  not checked here: the panel listener is on 127.0.0.1 only (the server itself is on 127.0.0.1)')
+    else:
+        try:
+            socket.create_connection((addr, panel), timeout=3).close()
+            refused = False
+        except OSError:
+            refused = True
+        check(refused, f'the panel listener is on 127.0.0.1 only: {addr}:<panel_port> is refused')
     log = open(log_path, encoding='utf-8', errors='replace').read().replace('\r\n', '\n').split('\n')
     start = next(l for l in log if 'listening on' in l)
     check(f', panel 127.0.0.1:{panel}' in start, 'the start-up line names the panel listener')

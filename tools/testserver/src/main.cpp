@@ -494,8 +494,9 @@ public:
                 return false;
             }
             SOCKET probe = open_listener(address, options_.auth_port, SOCK_STREAM); // free, or another listener would answer
-            const bool taken = probe == INVALID_SOCKET;
+            const bool bound = probe != INVALID_SOCKET;
             close_socket(probe);
+            const bool taken = !bound || is_answered(address, options_.auth_port);
             if (taken) {
                 if (!refuse_reported_) {
                     refuse_reported_ = true;

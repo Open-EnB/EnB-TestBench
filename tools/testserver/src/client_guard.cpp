@@ -8,6 +8,7 @@
 #include <libproc.h>
 #include <sys/proc_info.h>
 #else
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -215,7 +216,9 @@ bool holds(const std::filesystem::path &process, const std::vector<std::string> 
     return false;
 }
 
-Owner owner_of(const std::vector<std::string> &sockets, unsigned long client) {
+// read_table gives the matching sockets as /proc/net has them at the time it is called
+template <typename Read> Owner owner_of(Read read_table, unsigned long client) {
+    const std::vector<std::string> sockets = read_table();
     if (sockets.empty()) {
         return {};
     }
@@ -230,20 +233,30 @@ Owner owner_of(const std::vector<std::string> &sockets, unsigned long client) {
             return {true, std::stoul(name)};
         }
     }
-    return {true, 0}; // another user's: its files cannot be read
+    // Nobody holds it. Either it was closed after the table was read (the client's own short-lived socket: nobody's
+    // any more, as if the table had been read a moment later), or it is still there and another user's process holds
+    // it, whose files cannot be read
+    for (const auto &s : read_table()) {
+        if (std::find(sockets.begin(), sockets.end(), s) != sockets.end()) {
+            return {true, 0};
+        }
+    }
+    return {};
 }
 
 Owner udp_owner(End peer, unsigned long client) {
-    return owner_of(inodes("/proc/net/udp", [&](End from, End) {
-                        return from.port == peer.port && (from.address == 0 || from.address == peer.address);
-                    }), client);
+    const auto takes = [&](End from, End) {
+        return from.port == peer.port && (from.address == 0 || from.address == peer.address);
+    };
+    return owner_of([&] { return inodes("/proc/net/udp", takes); }, client);
 }
 
 Owner tcp_owner(End peer, End server, unsigned long client) {
-    return owner_of(inodes("/proc/net/tcp", [&](End from, End to) {
-                        return from.port == peer.port && from.address == peer.address && to.port == server.port &&
-                               to.address == server.address;
-                    }), client);
+    const auto takes = [&](End from, End to) {
+        return from.port == peer.port && from.address == peer.address && to.port == server.port &&
+               to.address == server.address;
+    };
+    return owner_of([&] { return inodes("/proc/net/tcp", takes); }, client);
 }
 
 std::string image_of(unsigned long pid) {

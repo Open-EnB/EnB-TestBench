@@ -49,6 +49,8 @@ inline void ignore_gone_peers(SOCKET s) {
     WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &no_reset, sizeof(no_reset), nullptr, 0, &returned,
              nullptr, nullptr);
 }
+// Never asked here: the exclusive bind has already failed beside any other listener, and a refused connect takes seconds
+inline bool is_answered(std::uint32_t /*address*/, std::uint16_t /*port*/) { return false; }
 inline void end_sending(SOCKET s) { shutdown(s, SD_SEND); }
 inline void send_at_once(SOCKET /*s*/) {} // left as it always was: the self-test's two logs agree without it
 // An fd_set holds a list of sockets here: any socket fits
@@ -64,12 +66,27 @@ inline void nonblocking(SOCKET s) { ::fcntl(s, F_SETFL, ::fcntl(s, F_GETFL, 0) |
 // A bound address and port is one socket's own unless both sockets ask otherwise. UDP therefore asks for nothing
 // (SO_REUSEADDR would let a second server share the port). TCP asks for SO_REUSEADDR: it lets a new run listen while
 // the last run's connections are in TIME_WAIT, and never beside another listener on the same address. The one gap: on
-// macOS a listener on 0.0.0.0 at the same port is not noticed (it no longer gets this address's connections).
+// macOS a listener on 0.0.0.0 at the same port is not noticed (it no longer gets this address's connections; where it
+// would matter, [AuthLogin] Answer=refuse, is_answered asks).
 inline void claim_address(SOCKET s, int type) {
     if (type == SOCK_STREAM) {
         const int on = 1;
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     }
+}
+// Does a listener take connections at this loopback address (host order) and port?
+inline bool is_answered(std::uint32_t address, std::uint16_t port) {
+    const SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        return false;
+    }
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(address);
+    a.sin_port = htons(port);
+    const bool answered = ::connect(s, reinterpret_cast<const sockaddr *>(&a), sizeof(a)) == 0;
+    ::close(s);
+    return answered;
 }
 inline void ignore_gone_peers(SOCKET /*s*/) {} // an unconnected UDP socket is not told
 inline void end_sending(SOCKET s) { shutdown(s, SHUT_WR); }

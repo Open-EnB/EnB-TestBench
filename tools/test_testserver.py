@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -375,6 +376,29 @@ class ClientGuardTest(unittest.TestCase):
         self.assertNotIn('connected', log)          # nothing of it in the message log the runs are compared by
         self.assertNotIn('datagram', log)
         self.assertRegex(address, r'^127\.0\.0\.1$' if sys.platform == 'darwin' else r'^127\.[12]\d\d\.[12]\d\d\.[12]\d\d$')
+
+    def test_the_clients_own_socket_closed_at_once_is_not_refused(self):
+        """The client's socket may close while its owner is looked up: it is nobody else's then (Linux reads the ports
+        and the owners one after the other)."""
+        import run as testserver
+        if not os.path.isfile(testserver.EXE):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        with tempfile.TemporaryDirectory() as out:
+            server, ready = testserver.start_server(out, 'jupiter_karen', expect_client=True)
+            try:
+                testserver.control(ready, f'client {os.getpid()}')
+                for i in range(3000):
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                        udp.sendto(bytes([5, 0, 1]) + bytes(13), (ready['address'], 3101))
+                        until = time.perf_counter() + (i % 50) * 4e-6       # open for 0 to 0.2 ms more
+                        while time.perf_counter() < until:
+                            pass
+                testserver.control(ready, 'sync 0')     # what has been received is served
+            finally:
+                server.kill()
+                server.wait()
+            with open(os.path.join(out, 'testserver.out')) as f:
+                self.assertNotIn('rejected', f.read())
 
     def test_nothing_is_served_before_the_client_is_named(self):
         """With --expect-client a connection made before "client PID" waits, and is judged once the client is known."""

@@ -189,8 +189,12 @@ the client's account login are two processes; the guard knows one), then `fn(rea
   `enb_net` (TcpStreamConnection), `enb_packets` (the session packets), `enb_rsa`, `enb_ini`; it opens no sockets
   and reads no clock, so the server owns both. Not edited here: a fix goes as a patch under `upstream/`.
 - Off Windows: `--bind auto` gives each server its own loopback address on Linux as on Windows; macOS has only
-  127.0.0.1, so one server at a time on the default ports. The one-client guard reads /proc on Linux and libproc on macOS, and
-  sees only processes of the same user. The self-test's default scenario (jupiter_karen) needs a world file made from a private recording
+  127.0.0.1, so one server at a time on the default ports. The one-client guard reads /proc
+  on Linux and libproc on macOS. A socket of another user's process is refused on Linux (named as PID 0: the table
+  shows it, its owner cannot be read) and let through on macOS (nothing shows it). macOS also lets a listener bind
+  beside one on 0.0.0.0 at the same port: `[AuthLogin] Answer=refuse` therefore asks the port too, by connecting. The
+  self-test cannot check there that the panel listener is on 127.0.0.1 only (the server is there itself) and says so.
+  The self-test's default scenario (jupiter_karen) needs a world file made from a private recording
   with a Windows program: copy `.work/testserver/world` from a Windows PC (private, never into a repository).
 - One thread: one `select` loop over every socket. Time is `TestClock` only (`advance(ms)`); the loop's pacing
   driver moves it by the host's elapsed time with `--pace wall`, only on the control port's `advance N` and `sync T`
