@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.11 (2026-12-30, proposed; 1.10 of 2026-12-29 with two remarks brought up to date and one corrected; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.11 (2026-12-30, proposed; 1.10 of 2026-12-29 with gate G6's rules under a version, its scene file of 779 cells, and three remarks corrected; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -689,7 +689,7 @@ A scene in which it happens can't meet O-PIX-4 (4).
 
 | ID | Rule |
 |---|---|
-| O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. So too between two backends of one build (1.10: what that means where no shipping build has two, O-PIX-4). **1.10, exception (*owner, 2026-12-29*):** between the 32-bit and the 64-bit transitional client the float fields and `mesh.hash` need not be equal; every draw that differs in one is reported, with its largest difference both as a value and in units in the last place, and attributed; no size is set above which it fails. `mesh.hash` covers a mesh's colours and texture coordinates too, so a difference in it is attributed from the vertices, not from the hash. A difference in any other field is a DIFF and passes only as a deviation the owner has accepted (O-0.6). Two reviewed exceptions of the device comparison apply **only where a log is derived by the shim**: the texture-matrix columns the device never reads (`drawmask.py`) and the skin block's order (rule #37), the second not for the log-only proxy's logs (C-DRW-4). Between two native logs there is no exception; `semdraw.py --exact` applies both only where one of the two logs is derived by the shim. |
+| O-DRW-1 | Run to run and between EnB-Next builds, the semantic log is exact: every field, every draw, in order. So too between two backends of one build (1.10: what that means where no shipping build has two, O-PIX-4). **1.10, exception (*owner, 2026-12-29*):** between the 32-bit and the 64-bit transitional client the float fields and `mesh.hash` need not be equal; every draw that differs in one is reported, with its largest difference both as a value and in units in the last place, and attributed; no size is set above which it fails. `mesh.hash` covers a mesh's colours and texture coordinates too, so a difference in it is attributed from the vertices, not from the hash. A difference in any other field is a DIFF and passes only as a deviation the owner has accepted (O-0.6). Two reviewed exceptions of the device comparison apply **only where a log is derived by the shim**: the texture-matrix columns the device never reads (`drawmask.py`) and the skin block's order (rule #37), the second not for the log-only proxy's logs (C-DRW-4). Between two native logs there is no exception; `semdraw.py --exact` applies the first only where one of the two logs is derived by the shim, the second only to draws that both logs mark as `skin`. |
 | O-DRW-2 | Withdrawn in 1.2; replaced by O-DRW-4. In 1.1: draws paired in order within a layer against retail, floats within reviewed reference data. |
 | O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form writes the bits beside its decimals (format 2, PR #18). |
 | O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching). Counts, order, states, layouts, materials and textures compare exactly, and so does how the two layers interleave (*proposed; to build:* #137's reader names it as an omission today). Float fields (matrices, texture matrices, fog and material floats) and the mesh hash are not compared (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. **1.9 removes 1.8's exception for depth-sorted draws**, with its `sort: depth` mark. One order is excepted (*owner, 2026-12-23*): within one block of skin draws (rule #37), under that rule's own preconditions, the draws may come in another order when they are the same draws, each equal in every field this row compares, with no required field null. A block is a run of consecutive skin draws, marked in both logs at the same places, under one view and projection. The verdict line says how many moved. The order of the blocks, and of every other draw, stays exact. Both logs must mark the block (`skin`, which only the full shim writes): a log without the mark, a native client's or the log-only proxy's, gets no exception. |
@@ -1464,12 +1464,17 @@ server); this document and the harness's readers do not need it.
 - 1.11 (2026-12-30, proposed): the picture test's rules (gate G6) come under a version. No obligation of a client is added, removed or changed.
   Paired with a revision of EnB-Next's decision record 0003.
   - **Gate G6, repaired in form** (test plan). TestBench #187 changed that row on 2026-12-29, after 1.10 was tagged, without
-    the pair that the lockstep rule asks for. The words are the ones merged then: the limits are the owner's although they were
+    the pair that the lockstep rule asks for. The words are the ones merged then, but for those on the file of 779 cells (next two points): the limits are the owner's although they were
     set with the results known and on one card, and five planted mistakes may pass, each named with its cell. The owner had
     agreed to both that day; this version is what was missing.
   - **Gate G6, the scene file with one cell more** (test plan; *owner, 2026-12-29*). The accepted limits now belong to
-    the file of 779 cells instead of 778. The new cell, `fog_wide` (fog over a wide distance), may differ by at most 1 step in each colour. The
-    other cells and their limits are unchanged, and so are the three skipped cells and the five exceptions.
+    the file of 779 cells instead of 778. The new cell, `fog_wide` (fog over a wide distance), may differ by at most 1 step in each colour.
+    That limit is calculated by the same rule as the others; its pictures already existed, on one card. The other cells, their
+    limits and the three skipped cells are unchanged. The program that draws the scene changed too: the 1,556 pictures
+    of the 778 older cells are the same to the byte before and after (EnB-Next `ddc9f87a4` and `d14eaa86d`).
+  - **Gate G6, the five accepted planted mistakes are carried over** (test plan). By the text merged with #187 they end with
+    the next cell file. 1.11 carries them over to the file of 779 cells: this needs the owner's yes. Evidence: on
+    `d14eaa86d` the same five pass, with the same pixels and steps, and no other. Another cell file or other limits end them.
   - **O-PIX-1**, a remark: the rectangles of `shot_mask.txt` also count where a run does not say which client it is of. #191 works that way; 1.10 did not say so.
   - **C-DRW-2, O-DRW-1**, status remarks: native draw logs exist, and `semdraw.py` applies the texture-matrix exception only
     where a log is derived by the shim. Both rows still said the opposite.

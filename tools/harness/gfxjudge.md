@@ -9,7 +9,8 @@ and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gat
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
 after the results were seen, on one card, and that 5 planted mistakes get through. That was for a file of 778 cells. The
-same day the owner accepted a limit of 1 step for one cell more, `fog_wide`; the other limits are unchanged (contract 1.11). `gfxlimits.txt` holds them, for one
+same day the owner accepted a limit of 1 step for one cell more, `fog_wide`, calculated by the same
+rule; its pictures already existed, on one card. The other limits are unchanged (contract 1.11). `gfxlimits.txt` holds them, for one
 cell file: per cell the limit and the sum of its calculated limits per pixel. Every run calculates them again. Limits
 that come out different are not judged (exit code 2), and another cell file gets `NO GATE VERDICT`. A change to
 `gfxlimits.txt` needs the owner's approval and an integrity review.
@@ -90,7 +91,8 @@ are refused clearly, by 16 pixels beyond twice the limit.
 
 ## State on 2026-12-29
 
-Pictures of EnB-Next `d14eaa86d` (the client frozen on 2026-12-29), 779 cells, one card (RTX 3060 Ti):
+Pictures of EnB-Next `d14eaa86d` (the client frozen on 2026-12-29), 779 cells, one card (RTX 3060 Ti). The program that
+draws them changed since `ddc9f87a4`; the 1,556 pictures of the 778 older cells are the same to the byte:
 
 - 776 cells are judged and all pass. Of these, 769 are equal and 7 differ by one step in one pixel.
   The owner looked at these 7 (`log003`, `log046`, `log073`, `log386`, `log411`, `log566`, `log577`) and passed them
@@ -126,7 +128,8 @@ Pictures of EnB-Next `d14eaa86d` (the client frozen on 2026-12-29), 779 cells, o
    the difference in row 1 and 2, but it's subtle. If that was hidden in a small 64x64 area on screen I likely would not
    notice". Asked whether the test plan may name exactly these 5 as known exceptions: "Yes". `SEEN` holds the pairs
    with these numbers. Any other mistake that passes, or one of these with more pixels or a larger step, fails. They
-   hold for these cells and limits only; the file of 779 cells leaves both as they were (contract 1.11).
+   hold for these cells and limits only, in the file of 778 cells and, carried over by contract 1.11, that of 779.
+   Another cell file ends them.
 2. **Five cells show one single colour** in Direct3D 8's picture: `alpha_x8r8g8b8`, `alpha_r5g6b5`, `alpha_x1r5g5b5`,
    `alpha_l8` and `unwritten_keyed`. Mistakes are still refused in them, but fewer kinds can show.
 3. **The spread between several known-good cards** that G6 asks for. There is one card.
@@ -135,7 +138,8 @@ Pictures of EnB-Next `d14eaa86d` (the client frozen on 2026-12-29), 779 cells, o
    calculation (which triangle's slope counts, who owns a pixel on an edge, how a compressed block is rounded). G6 asks
    for limits set before any result is seen. The owner accepted these limits knowing that.
 5. **`gfxlimits.txt` holds a sum per cell.** Limits that move between the pixels of a cell and keep the sum would not be
-   noticed. A checksum of all limits is better; it goes in with the next change of that file, which needs the owner.
+   noticed. A checksum of all limits is better. It was to go in with the next change of that file; contract 1.11 changes
+   the file by one cell and leaves it out. It goes in with the next change of the judge.
 6. **`log309` is a little too wide.** The error for a 5-bit colour also goes to the texture's alpha, which has none in
    three formats. Its sum would be 15875 instead of 17261. The owner accepted the present number.
 
