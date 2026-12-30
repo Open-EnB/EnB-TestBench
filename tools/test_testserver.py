@@ -13,10 +13,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'testserver'))
+sys.path.insert(0, os.path.join(HERE, 'harness'))
+import builds  # noqa: E402
 import logcmp  # noqa: E402
 
 LOG_A = ('t=0 #1 server -- scenario "s", listening on 127.0.0.2: auth 3800, global 3805, pace manual\n'
@@ -287,7 +290,7 @@ class ConversationScriptTest(unittest.TestCase):
     """The recorded conversation's script in C++ (testserver_conv_test: conversation.cpp's own checks), when built."""
 
     def test_conv_test_binary(self):
-        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_conv_test.exe')
+        exe = builds.testserver_program('testserver_conv_test')
         if not os.path.isfile(exe):
             self.skipTest('not built (python tools/testserver/run.py build)')
         r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
@@ -296,7 +299,7 @@ class ConversationScriptTest(unittest.TestCase):
     def test_stored_conversations_replay_as_recorded(self):
         """The masked-secret substitution leaves every stored conversation's GLOBAL_LOGIN, GLOBAL_TICKET and
         SERVER_HANDOFF byte for byte (the store's files, read-only)."""
-        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_conv_test.exe')
+        exe = builds.testserver_program('testserver_conv_test')
         if not os.path.isfile(exe):
             self.skipTest('not built (python tools/testserver/run.py build)')
         sys.path.insert(0, os.path.join(HERE, 'harness'))
@@ -319,7 +322,7 @@ class CreatorPathTest(unittest.TestCase):
     """The d3d8shot proxy's Creator path mapping (tools/harness/creator_path.h: testserver_creator_test), when built."""
 
     def test_creator_test_binary(self):
-        exe = os.path.join(HERE, 'testserver', 'build', 'Release', 'testserver_creator_test.exe')
+        exe = builds.testserver_program('testserver_creator_test')
         if not os.path.isfile(exe):
             self.skipTest('not built (python tools/testserver/run.py build)')
         r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
@@ -372,7 +375,32 @@ class ClientGuardTest(unittest.TestCase):
         self.assertRegex(console, rf'rejected: master: a datagram from port \d+ of PID {os.getpid()} ')
         self.assertNotIn('connected', log)          # nothing of it in the message log the runs are compared by
         self.assertNotIn('datagram', log)
-        self.assertRegex(address, r'^127\.[12]\d\d\.[12]\d\d\.[12]\d\d$')
+        self.assertRegex(address, r'^127\.0\.0\.1$' if sys.platform == 'darwin' else r'^127\.[12]\d\d\.[12]\d\d\.[12]\d\d$')
+
+    def test_the_clients_own_socket_closed_at_once_is_not_refused(self):
+        """The client's socket may close while its owner is looked up: it is nobody else's then (Linux reads the ports
+        and the owners one after the other)."""
+        import run as testserver
+        if not os.path.isfile(testserver.EXE):
+            self.skipTest('not built (python tools/testserver/run.py build)')
+        with tempfile.TemporaryDirectory() as out:
+            server, ready = testserver.start_server(out, 'jupiter_karen', expect_client=True)
+            try:
+                testserver.control(ready, f'client {os.getpid()}')
+                # macOS looks through every process for a socket that is gone, some 5 ms each (and reads a process's
+                # sockets in one step, so it has not this race)
+                for i in range(300 if sys.platform == 'darwin' else 3000):
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                        udp.sendto(bytes([5, 0, 1]) + bytes(13), (ready['address'], 3101))
+                        until = time.perf_counter() + (i % 50) * 4e-6       # open for 0 to 0.2 ms more
+                        while time.perf_counter() < until:
+                            pass
+                testserver.control(ready, 'sync 0')     # what has been received is served
+            finally:
+                server.kill()
+                server.wait()
+            with open(os.path.join(out, 'testserver.out')) as f:
+                self.assertNotIn('rejected', f.read())
 
     def test_nothing_is_served_before_the_client_is_named(self):
         """With --expect-client a connection made before "client PID" waits, and is judged once the client is known."""

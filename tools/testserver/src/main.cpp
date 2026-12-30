@@ -33,6 +33,7 @@
 #include "msglog.h"
 #include "playback.h"
 #include "scenario.h"
+#include "sockets.h"
 
 #include "assets/ini.h"
 #include "crypto/rsa.h"
@@ -40,10 +41,6 @@
 #include "packets/packet_codec.h"
 #include "packets/session_packets.h"
 #include "packets/world_packets.h"
-
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
 
 #include <algorithm>
 #include <charconv>
@@ -97,20 +94,14 @@ void close_socket(SOCKET &s) {
     }
 }
 
-void nonblocking(SOCKET s) {
-    u_long on = 1;
-    ioctlsocket(s, FIONBIO, &on);
-}
-
-// exclusive false (the panel listener, 127.0.0.1): no SO_EXCLUSIVEADDRUSE, so it never keeps another user of 127.0.0.1 away
+// exclusive false (the panel listener, 127.0.0.1): not claimed alone, so it never keeps another user of 127.0.0.1 away
 SOCKET open_listener(std::uint32_t address, std::uint16_t port, int type, bool exclusive = true) {
     SOCKET s = socket(AF_INET, type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
     if (s == INVALID_SOCKET) {
         return s;
     }
     if (exclusive) { // nobody else may take this address and port while we hold it
-        BOOL on = TRUE;
-        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&on), sizeof(on));
+        claim_address(s, type);
     }
     sockaddr_in a{};
     a.sin_family = AF_INET;
@@ -291,7 +282,7 @@ public:
         }
         const int sent = send(socket_, reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()), 0);
         if (sent == SOCKET_ERROR) {
-            if (WSAGetLastError() != WSAEWOULDBLOCK) {
+            if (!would_block()) {
                 dead_ = true;
             }
             return 0;
@@ -503,8 +494,9 @@ public:
                 return false;
             }
             SOCKET probe = open_listener(address, options_.auth_port, SOCK_STREAM); // free, or another listener would answer
-            const bool taken = probe == INVALID_SOCKET;
+            const bool bound = probe != INVALID_SOCKET;
             close_socket(probe);
+            const bool taken = !bound || is_answered(address, options_.auth_port);
             if (taken) {
                 if (!refuse_reported_) {
                     refuse_reported_ = true;
@@ -541,7 +533,7 @@ public:
         }
         panel_ = open_listener(0x7F000001u, 0, SOCK_STREAM, false);
         sockaddr_in a{};
-        int size = sizeof(a);
+        socklen_t size = sizeof(a);
         if (panel_ == INVALID_SOCKET || getsockname(panel_, reinterpret_cast<sockaddr *>(&a), &size) != 0) {
             close_socket(panel_);
             error = "[ServerInfo] @PANELHOST@: no listener on 127.0.0.1 (the panel listener)";
@@ -593,7 +585,7 @@ public:
             FD_SET(c.socket, &reads);
         }
         timeval tv{0, wait_ms * 1000};
-        const int ready = select(0, &reads, &writes, nullptr, &tv);
+        const int ready = select(FD_SETSIZE, &reads, &writes, nullptr, &tv);
         if (game) {
             timed_tick();
             if (use_replay()) {
@@ -748,8 +740,12 @@ private:
 
     SOCKET accept_one(SOCKET listener) {
         SOCKET s = accept(listener, nullptr, nullptr);
+        if (s != INVALID_SOCKET && !selectable(s)) {
+            close_socket(s);
+        }
         if (s != INVALID_SOCKET) {
             nonblocking(s);
+            send_at_once(s);
         }
         return s;
     }
@@ -757,16 +753,17 @@ private:
     // accept_one for the game's listeners: a connection another process than the client made is closed at once (#47)
     SOCKET accept_client(SOCKET listener, const char *service, std::uint16_t server_port) {
         sockaddr_in peer{};
-        int size = sizeof(peer);
+        socklen_t size = sizeof(peer);
         SOCKET s = accept(listener, reinterpret_cast<sockaddr *>(&peer), &size);
         if (s == INVALID_SOCKET) {
             return s;
         }
-        if (!guard_.allows_tcp(service, ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port), address_, server_port)) {
+        if (!selectable(s) || !guard_.allows_tcp(service, ntohl(peer.sin_addr.s_addr), ntohs(peer.sin_port), address_, server_port)) {
             closesocket(s);
             return INVALID_SOCKET;
         }
         nonblocking(s);
+        send_at_once(s);
         return s;
     }
 
@@ -811,7 +808,7 @@ private:
         if (h.late) { // [Late] Auth=: nothing goes out before release_late(); only the client's close is looked for
             char buffer[4096];
             const int got = recv(h.socket, buffer, sizeof(buffer), 0);
-            if (got == 0 || (got < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+            if (got == 0 || (got < 0 && !would_block())) {
                 h.late->dropped(log_, h.name);
                 close_socket(h.socket);
                 h.done = true;
@@ -821,7 +818,7 @@ private:
         if (h.hanging) { // read and never answered: the connection stays open until the client closes it
             char buffer[4096];
             const int got = recv(h.socket, buffer, sizeof(buffer), 0);
-            if (got == 0 || (got < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) {
+            if (got == 0 || (got < 0 && !would_block())) {
                 log_.event(h.name, "closed by the client after " + std::to_string(clock_.now_ms() - h.hang_from) +
                                        " ms of the server's clock, unanswered");
                 close_socket(h.socket);
@@ -833,7 +830,7 @@ private:
             char buffer[4096];
             const int got = recv(h.socket, buffer, sizeof(buffer), 0);
             if (got <= 0) {
-                if (got == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+                if (got == 0 || !would_block()) {
                     log_.event(h.name, "closed by the client before a request");
                     close_socket(h.socket);
                     h.done = true;
@@ -882,8 +879,8 @@ private:
         if (sent > 0) {
             h.sent += static_cast<std::size_t>(sent);
         }
-        if (h.sent >= h.reply.size() || (sent == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
-            shutdown(h.socket, SD_SEND);
+        if (h.sent >= h.reply.size() || (sent == SOCKET_ERROR && !would_block())) {
+            end_sending(h.socket);
             close_socket(h.socket);
             log_.event(h.name, "closed");
             h.done = true;
@@ -1150,7 +1147,7 @@ private:
         const std::string prefix = scenario_.replay_log_format ? "Global connection #" : "global#";
         auto g = std::make_unique<GlobalConnection>(s, prefix + std::to_string(++global_count_));
         sockaddr_in peer{};
-        int peer_size = sizeof(peer);
+        socklen_t peer_size = sizeof(peer);
         if (getpeername(s, reinterpret_cast<sockaddr *>(&peer), &peer_size) == 0) {
             g->sent_to_port = &tcp_sent_[ntohs(peer.sin_port)];
         }
@@ -1211,7 +1208,7 @@ private:
                                          " bytes sent", std::span<const std::uint8_t>(bytes).first(sent));
         if (f.close) {
             log_.event(g->name_, "keyfault: closed by the server");
-            shutdown(g->socket_, SD_SEND); // a FIN, so the client reads what was sent before it
+            end_sending(g->socket_); // a FIN, so the client reads what was sent before it
             return;                        // g's destructor closes the socket
         }
         keep_faulted(std::move(g), "keyfault");
@@ -1238,18 +1235,18 @@ private:
             }
         }
         if (!g.tcp) { // [KeyFault], [Silent]: only the client's end of the connection is left to see
-            if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
+            if (got == 0 || (got == SOCKET_ERROR && !would_block())) {
                 log_.event(g.name_, g.fault_ + ": " +
                                         (got == 0 ? std::string("closed by the client")
-                                                  : "socket error " + std::to_string(WSAGetLastError())) +
+                                                  : "socket error " + std::to_string(last_socket_error())) +
                                         " after " + std::to_string(clock_.now_ms() - g.fault_from_) + " ms, " +
                                         std::to_string(g.fault_received_) + " bytes received");
                 g.dead_ = true;
             }
             return;
         }
-        if (got == 0 || (got == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) {
-            log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(WSAGetLastError()));
+        if (got == 0 || (got == SOCKET_ERROR && !would_block())) {
+            log_.event(g.name_, got == 0 ? "closed by the client" : "socket error " + std::to_string(last_socket_error()));
             if (g.late) {
                 g.late->dropped(log_, g.name_);
             }
@@ -1337,7 +1334,7 @@ private:
         if (g.tcp) {
             g.tcp->flush(); // the reply to the message that triggered it goes out first
         }
-        shutdown(g.socket_, SD_SEND); // a FIN, not a reset, so the client reads what was sent before it
+        end_sending(g.socket_); // a FIN, not a reset, so the client reads what was sent before it
         g.dead_ = true;
     }
 
@@ -1725,7 +1722,7 @@ private:
         char buffer[512];
         const int got = recv(c.socket, buffer, sizeof(buffer), 0);
         if (got <= 0) {
-            if (got == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
+            if (got == 0 || !would_block()) {
                 close_socket(c.socket);
                 c.done = true;
             }
@@ -1914,8 +1911,7 @@ int run(int argc, char **argv) {
             return 1;
         }
     }
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    start_sockets();
     TestClock clock;
     MessageLog log(clock, o.log);
     Server server(o, clock, log, *scenario, *key);
@@ -1969,9 +1965,16 @@ int run(int argc, char **argv) {
         }
     }
     bool bound = false;
+#ifdef __APPLE__
+    // macOS has 127.0.0.1 alone on its loopback interface, not all of 127.x: one server at a time on the default ports
+    // (a second one needs ports of its own), and the address is no longer the run's own
+    if (o.bind == "auto") {
+        o.bind = "127.0.0.1";
+    }
+#endif
     if (o.bind == "auto") {
         // three digits an octet, so every run's address is as long as every other's
-        std::mt19937 random(std::random_device{}() ^ GetCurrentProcessId());
+        std::mt19937 random(std::random_device{}() ^ process_id());
         std::uniform_int_distribution<std::uint32_t> octet(100, 254);
         for (int i = 0; i < 200 && !bound; ++i) {
             const std::uint32_t a = octet(random);
@@ -2062,7 +2065,7 @@ int run(int argc, char **argv) {
         }
     }
     log.event("server", "quit");
-    WSACleanup();
+    stop_sockets();
     return 0;
 }
 } // namespace

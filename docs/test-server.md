@@ -182,10 +182,20 @@ the client's account login are two processes; the guard knows one), then `fn(rea
 
 ## 4. The server (`tools/testserver/`)
 
-- C++20, CMake, MSVC (`python tools/testserver/run.py build`: Visual Studio's own cmake, x64 Release). EnB-Next is a
+- C++20, CMake; Windows (MSVC: Visual Studio's own cmake, x64 Release), Linux (GCC) and macOS (Clang), all by
+  `python tools/testserver/run.py build` (off Windows CMake 3.21 or newer on PATH; `CMAKE_BUILD_PARALLEL_LEVEL` limits the compile jobs).
+  `src/sockets.h` is the one place where the systems' sockets differ. EnB-Next is a
   submodule at `external/EnB-Next`, pinned to origin/main 3a4d906 (2026-12-15), used through its CMake targets
   `enb_net` (TcpStreamConnection), `enb_packets` (the session packets), `enb_rsa`, `enb_ini`; it opens no sockets
   and reads no clock, so the server owns both. Not edited here: a fix goes as a patch under `upstream/`.
+- Off Windows: `--bind auto` gives each server its own loopback address on Linux as on Windows; macOS has only
+  127.0.0.1, so one server at a time on the default ports. The one-client guard reads /proc
+  on Linux and libproc on macOS. A socket of another user's process is refused on Linux (named as PID 0: the table
+  shows it, its owner cannot be read) and let through on macOS (nothing shows it). macOS also lets a listener bind
+  beside one on 0.0.0.0 at the same port: `[AuthLogin] Answer=refuse` therefore asks the port too, by connecting. The
+  self-test cannot check there that the panel listener is on 127.0.0.1 only (the server is there itself) and says so.
+  The self-test's default scenario (jupiter_karen) needs a world file made from a private recording
+  with a Windows program: copy `.work/testserver/world` from a Windows PC (private, never into a repository).
 - One thread: one `select` loop over every socket. Time is `TestClock` only (`advance(ms)`); the loop's pacing
   driver moves it by the host's elapsed time with `--pace wall`, only on the control port's `advance N` and `sync T`
   with `--pace manual`, or by the client's virtual clock with `--pace gate` (the network gate, §9).

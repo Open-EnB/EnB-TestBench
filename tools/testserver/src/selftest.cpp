@@ -13,6 +13,7 @@
 // repeated while its answer waits is answered once, and the log has each wait's two lines.
 // Prints one line per step; exit code 0 when every step passed.
 #include "clock.h"
+#include "sockets.h"
 
 #include "net/cord_connection.h"
 #include "net/tcp_stream.h"
@@ -21,10 +22,6 @@
 #include "packets/social_packets.h"
 #include "packets/world_packets.h"
 #include "protocol/message_time.h"
-
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
 
 #include <algorithm>
 #include <chrono>
@@ -69,6 +66,7 @@ SOCKET tcp_connect(std::uint16_t port) {
     if (connect(s, reinterpret_cast<const sockaddr *>(&a), sizeof(a)) != 0) {
         fail("connect to port " + std::to_string(port));
     }
+    testserver::send_at_once(s);
     return s;
 }
 
@@ -102,7 +100,7 @@ bool readable(SOCKET s) {
     FD_ZERO(&reads);
     FD_SET(s, &reads);
     timeval tv{0, 2000}; // host time: only how long a socket is polled, never what the protocol sees
-    return select(0, &reads, nullptr, nullptr, &tv) > 0;
+    return select(FD_SETSIZE, &reads, nullptr, nullptr, &tv) > 0;
 }
 
 std::string http_get(const std::string &path) {
@@ -172,7 +170,7 @@ struct CordClient {
         std::uint8_t buffer[2048];
         while (readable(sink.s)) {
             sockaddr_in from{};
-            int size = sizeof(from);
+            socklen_t size = sizeof(from);
             const int got = recvfrom(sink.s, reinterpret_cast<char *>(buffer), sizeof(buffer), 0,
                                      reinterpret_cast<sockaddr *>(&from), &size);
             if (got <= 0) {
@@ -404,8 +402,7 @@ int run(int argc, char **argv) {
         std::fprintf(stderr, "testserver_selftest --ready FILE [--step MS]\n");
         return 2;
     }
-    WSADATA wsa;
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    testserver::start_sockets();
     in_addr a{};
     inet_pton(AF_INET, g_ready["address"].c_str(), &a);
     g_address = ntohl(a.s_addr);
@@ -517,7 +514,7 @@ int run(int argc, char **argv) {
         const std::string quit = "quit\n";
         send(g_control, quit.data(), static_cast<int>(quit.size()), 0);
         closesocket(g_control);
-        WSACleanup();
+        testserver::stop_sockets();
         return 0;
     }
 
@@ -795,7 +792,7 @@ int run(int argc, char **argv) {
     const std::string quit = "quit\n";
     send(g_control, quit.data(), static_cast<int>(quit.size()), 0);
     closesocket(g_control);
-    WSACleanup();
+    testserver::stop_sockets();
     return 0;
 }
 } // namespace
