@@ -4,7 +4,7 @@
 draws against the one that SDL_GPU draws, on the same card.
 
 **The picture verdict passes: 786 of 786 judged cells. Gate G6 as a whole is not met:** contract 1.11 with ten of the limits
-is proposed; the coverage is judged only in part; conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
+is proposed; the coverage rests in part on a listed exception (Coverage, below); conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
 2026-12-29).
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
@@ -35,6 +35,37 @@ that come out different are not judged (exit code 2), and another cell file gets
   - `fog_step`: fog that starts and ends at the same distance is to be corrected in the scene configurations. EnB-Server
     refuses a planet with equal distances. Of our scenes only the old recording of sector 2409 still has them
     (`surface_2409`, `sp_land_pld_all`).
+
+## Coverage
+
+A cell fits a drawn state when 17 axes are equal. Two axes are not among them: the set of lights and the viewport's depth
+range. Most combinations of these two with the other axes have no cell of their own. **They are an exception, listed here
+axis by axis**, because the renderer handles the axis separately from all others. The code is that of the frozen client
+(EnB-Next `d14eaa86d`, `src/platform/sdl/`).
+
+| Axis | What the renderer does with it | Pairs that matter | Check |
+|---|---|---|---|
+| Set of lights | constants of the one vertex program (`gfx_sdl.cpp`, `lighting_block`); in no pipeline key and in no variant of the pixel program. The program adds each light to the vertex colours, nothing else | with the colour sources (material or vertex colour), as both make the vertex colours. The game draws lit surfaces without specular | 545 lit cells, each with the 6 sets the game draws (none; point; 1, 2 and 4 directional; point and 2 directional) |
+| Depth range | `min_depth` and `max_depth` of the viewport, nothing else. No program reads it. Fog comes from the distance, not from the depth | with the depth test, which both programs leave to the card, and with the **depth offset: not independent** (below) | the 673 cells without a setup of their own, each with the 9 ranges the game draws |
+
+**Check** (2026-12-30, EnB-Next `ca2165c00`, one card): these cells were drawn again by both renderers with the other
+values. The pictures are not evidence for the gate, only a test of the reasoning above.
+
+- Lights: no pair of pictures is over its cell's limit. The planted mistake `lights.missing` (the last light is lost)
+  shows in 519 of 545 cells for each of the 4 sets with a directional light, and is refused in 514 to 516. The colour sources
+  exchanged (`light.dif`, `light.amb`, `light.emi`) show in 125 cells, and are refused in 117 to 122; without any
+  light, `light.dif` shows in 42 and is refused in all.
+- Depth range: the only picture over its limit is `wireframe` in the range 1..1. The game draws no wireframe (none of
+  the draws of either recording). The planted mistake `setup.range` (the range is lost) shows in 557 of 673 cells in
+  each of the 8 ranges other than 0..1, and is refused in 554.
+- What shows and is not refused: the three skipped cells, and some cells where the mistake changes less than their limit.
+- Not redrawn: the cells with a setup of their own (other texture contents and sizes, render targets). The setup
+  changes neither axis's path.
+
+**No exception for the depth offset in a depth range.** The card adds the offset after the viewport: its constant part
+does not shrink with the range, its part from the slope does. In the redrawn cells both renderers agree, but there the
+planted mistake `depth.bias` shows only in the range 0..1, so this proves nothing. The game draws an offset of 1 in the
+range 0..0.95. That needs a cell.
 
 ## Colour
 
