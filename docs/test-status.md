@@ -105,9 +105,10 @@ pictures.
   TestBench's own measurement of 2026-12-30, on the test PC; so not a shift), and a name label in `aim_analyze` that is set to whole
   pixels and so stands one pixel further right. The owner accepted the recordings on 2026-12-30, told of the label,
   the room up to 0.6 pixel apart, single pixels at a station's edge, the 13 texture logs, and that not every
-  difference was traced one by one. The ice particles' 2.5 pixels and the hull's 1.05 were named to
-  the owner the same day, about 04:07 Pacific time and before that answer, says EnB-Next's coordinator. EnB-Next's written
-  list of what was named (`baseline-freeze.md`) does not have them yet, so this rests on the coordinator's word.
+  difference was traced one by one. The ice particles' 2.5 pixels and the hull's 1.05 are **not clearly
+  accepted**: EnB-Next's coordinator told the owner both sizes at 04:07 Pacific time that day, but the corrected list of 04:08,
+  which the owner's yes answers, has neither the particles nor a size for the hull's edge. They are asked again. The recordings
+  stay accepted; what waits is the exception for draws more than one pixel apart.
 - **`tex0.hash` differs in 14 logs. The owner has accepted all of them: the one of the star map on 2026-12-29 (EnB-Next's `docs/engineering/baseline-freeze.md`), the other 13 on 2026-12-30.** These are textures the client writes or draws itself: the ground of sectors
   2409 and 2295 (7 of 262,144 and 1 of 65,536 texels, one step); a hidden digit in `sp_gate`'s speed number (2 logs);
   the ship's picture in the star map (11 of 16,384 texels, at most 2 steps); and the ship's shadow in 9 logs, 1 to 5
