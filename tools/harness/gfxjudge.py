@@ -1,7 +1,7 @@
 """Gate G6's judge of the renderer's test scene (test-plan G6, RD-07): every cell's Direct3D 8 picture against its
 SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone and, where gfxpixel.py can calculate
 the cell, a smaller one per pixel. The owner accepted the limits on 2026-12-29; gfxlimits.txt holds them, for one cell file
-(eleven cells of 2026-12-30 are proposed with contract 1.11).
+(eleven cells came with contract 1.11, accepted on 2026-12-30).
 Another cell file gets no gate verdict, and limits that no longer come out as accepted are refused.
 
     python tools/harness/gfxjudge.py limits --cells CELLS                 the limit of every cell and what it is made of
@@ -69,7 +69,7 @@ KINDS = frozenset('''
     s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels setup.range
     setup.target setup.viewport world'''.split())
 # The only planted mistakes that may pass: these pairs of mistake and cell, no more than the pixels and the largest step
-# that the owner saw (owner, 2026-12-29). Contract 1.11 (proposed) carries them over once, to the
+# that the owner saw (owner, 2026-12-29). Contract 1.11 (owner, 2026-12-30) carries them over once, to the
 # file of 790 cells, which leaves these cells and their limits as they were. The next cell file or other limits end them.
 SEEN = {
     ('s1samp.min', 'log582'): (374, 5),

@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.11 (2026-12-30, proposed; 1.10 of 2026-12-29 with gate G6's rules under a version, its scene file of 790 cells, and three remarks corrected; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.11 (2026-12-30, accepted by the owner that day; 1.10 of 2026-12-29 with gate G6's rules under a version, its scene file of 790 cells, and three remarks corrected; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -1461,7 +1461,7 @@ server); this document and the harness's readers do not need it.
   - References: none changes. No stored run is of this client but the sound list, which carries no tag.
 
   **Why it is minor.** It adds a name, optional keys and conditions for a gate, and exceptions that ask less, each named above. Every client under test that conforms to 1.9 still conforms.
-- 1.11 (2026-12-30, proposed): the picture test's rules (gate G6) come under a version. No obligation of a client is added, removed or changed.
+- 1.11 (2026-12-30; accepted by the owner that day): the picture test's rules (gate G6) come under a version. No obligation of a client is added, removed or changed.
   Paired with a revision of EnB-Next's decision record 0003.
   - **Gate G6, repaired in form** (test plan). TestBench #187 changed that row on 2026-12-29, after 1.10 was tagged, without
     the pair that the lockstep rule asks for. The words are the ones merged then, but for those on the file of 790 cells (next three points): the limits are the owner's although they were
@@ -1473,11 +1473,11 @@ server); this document and the harness's readers do not need it.
     - `fog_wide` (fog over a wide distance) may differ by at most 1 step in each colour (*owner, 2026-12-29*). Its pictures
       already existed when the limit was calculated, on one card.
     - Eleven cells for states of the game that no cell had: `ship_base` 1, `recolored` 7, `recolored_smooth` 14, `recolored_add` 11, `lights_two` 1, `lights_point_two` 1, `lights_four` 1, `depth_near` 1, `depth_slice` 1, `depth_far` 3, `bias_range` 14 (most steps in each colour).
-      **The owner has not yet been asked about these eleven; they need the owner's yes.** They were calculated by the same
+      *Owner, 2026-12-30: accepted,* with the coverage exception and the one card named as weak spots. They were calculated by the same
       rule, unchanged, and written down before anything of these cells was drawn; later only `depth_far`'s background changed. The gate asks for that; for the older
       cells it was not so. The rule itself was made with the older cells' results known, and there is still one card.
   - **Gate G6, the five accepted planted mistakes are carried over** (test plan). By the text merged with #187 they end with
-    the next cell file. 1.11 carries them over once, to the file of 790 cells: this needs the owner's yes. Evidence: on
+    the next cell file. 1.11 carries them over once, to the file of 790 cells (*owner, 2026-12-30*). Evidence: on
     `3411dc3eb` the same five pass, with the same pixels and steps, and no other. Another cell file or other limits end them.
   - **Gate G6, five more kinds of planted mistake**: a light left out, a wrong depth range, a depth offset one step too large, a wrong target size, a
     viewport moved by one pixel. All are refused wherever they show. This asks more of a renderer, not less.

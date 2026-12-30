@@ -3,16 +3,16 @@
 `gfxjudge.py` judges the renderer's test scene (test plan G6, RD-07): for each of its cells, the picture that Direct3D 8
 draws against the one that SDL_GPU draws, on the same card.
 
-**The picture verdict passes: 787 of 787 judged cells. Gate G6 as a whole is not met:** contract 1.11 with eleven of the limits
-is proposed; the coverage rests in part on a listed exception (Coverage, below); conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
-2026-12-29).
+**The picture verdict passes: 787 of 787 judged cells. Gate G6 as a whole is not met:** the coverage
+rests in part on a listed exception (Coverage, below); conditions (4) and (5) of contract O-PIX-4 are open. 5 planted
+mistakes are not caught; the gate names these five as exceptions (owner, 2026-12-29).
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
 after the results were seen, on one card, and that 5 planted mistakes get through. That was for a file of 778 cells. The
 same day the owner accepted a limit of 1 step for one cell more, `fog_wide`, calculated by the same
 rule; its pictures already existed, on one card. Eleven more cells cover states of the game that
-no cell had (contract 1.11, proposed). Their limits were calculated by the same rule and written down before anything of
-them was drawn; **the owner has not yet been asked about them**. Afterwards only `depth_far`'s background changed, no cell line and no limit.
+no cell had. Their limits were calculated by the same rule and written down before anything of them was drawn; the owner
+accepted them with contract 1.11 on 2026-12-30. Afterwards only `depth_far`'s background changed, no cell line and no limit.
 The other limits are unchanged. `gfxlimits.txt` holds them, for one
 cell file: per cell the limit and the sum of its calculated limits per pixel. Every run calculates them again. Limits
 that come out different are not judged (exit code 2), and another cell file gets `NO GATE VERDICT`. A change to
@@ -190,7 +190,7 @@ only the test scene, its build and documents changed. The 1,558 pictures of the 
    the difference in row 1 and 2, but it's subtle. If that was hidden in a small 64x64 area on screen I likely would not
    notice". Asked whether the test plan may name exactly these 5 as known exceptions: "Yes". `SEEN` holds the pairs
    with these numbers. Any other mistake that passes, or one of these with more pixels or a larger step, fails. They
-   hold for these cells and limits only, in the file of 778 cells and, carried over once by contract 1.11 (proposed), that of 790.
+   hold for these cells and limits only, in the file of 778 cells and, carried over once by contract 1.11 (owner, 2026-12-30), that of 790.
    Another cell file ends them.
 2. **Five cells show one single colour** in Direct3D 8's picture: `alpha_x8r8g8b8`, `alpha_r5g6b5`, `alpha_x1r5g5b5`,
    `alpha_l8` and `unwritten_keyed`. Mistakes are still refused in them, but fewer kinds can show.
