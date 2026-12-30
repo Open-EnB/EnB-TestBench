@@ -492,5 +492,178 @@ class Planted(Folder):
         self.assertIn('no mistake is refused in 1 cells: copy', out)
 
 
+class Own(Folder):
+    """`own` on three mistakes: one that is refused, one that may pass in `lit`, one without effect."""
+    render = Planted.render
+    NAMES = frozenset(('seen', 'small', 'idle'))
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (('OWN_KINDS', self.NAMES), ('OWN_WITHOUT_EFFECT', frozenset(('idle',))),
+                            ('OWN_SEEN', {('small', 'lit'): (100, 1)}),
+                            ('OWN_SEEN_BEFORE', {})):
+            patch = unittest.mock.patch.object(gfxjudge, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def one(self, kind, pictures, **head):
+        return self.render(kind, pictures, **{**dict(fault=None, modified=True, revision='r2', runner_sha256='p'), **head})
+
+    def own(self, small=None, seen=None, idle=None, clean=None, more=(), **head):
+        self.judge()
+        folders = [self.one('none', clean or {}), self.one('seen', {'copy': moved(100, 40)} if seen is None else seen),
+                   self.one('small', {'lit': moved(100, 1), 'copy': moved(100, 40)} if small is None else small, **head),
+                   self.one('idle', idle or {}), *more]
+        return self.run_tool('own', '--jobs', '1', '--cells', self.cells, self.pictures, *folders)
+
+    def test_the_accepted_miss_passes_and_is_named(self):
+        code, out = self.own()
+        self.assertEqual(code, 0, out)
+        self.assertIn('NOT REFUSED small in lit: limit 1 to 3, the mistake changes 100 pixels by at most 1 (accepted', out)
+        self.assertIn('gfxjudge own: PASS 3 mistakes, 3 visible pictures, 2 refused, 1 not (1 of them accepted)', out)
+
+    def test_a_miss_outside_the_list_or_larger_fails(self):
+        caught = {'copy': moved(100, 40)}
+        for why, how in (('one pixel more', dict(small={**caught, 'lit': moved(101, 1)})),
+                         ('another cell', dict(small={**caught, 'blended': moved(100, 1)})),
+                         ('one more cell', dict(small={**caught, 'lit': moved(100, 1), 'blended': moved(1, 1)})),
+                         ('another mistake', dict(seen={**caught, 'lit': moved(1, 1)})),
+                         ('one without effect', dict(idle={**caught, 'lit': moved(1, 1)}))):
+            with self.subTest(why):
+                code, out = self.own(**how)
+                self.assertEqual(code, 1)
+                self.assertIn('gfxjudge own: FAIL', out)
+        with unittest.mock.patch.object(gfxjudge, 'OWN_SEEN', {('small', 'lit'): (100, 0)}):
+            self.assertEqual(self.own()[0], 1)                      # a larger step than listed
+
+    def test_every_mistake_is_refused_somewhere(self):
+        for how in (dict(small={'lit': moved(100, 1)}), dict(seen={})):
+            with self.subTest(how=list(how)):
+                code, out = self.own(**how)
+                self.assertEqual(code, 1)
+                self.assertIn(f'refused in no cell: {next(iter(how))}\n', out)
+
+    def test_one_render_does_not_stand_for_two_mistakes(self):
+        caught = {'copy': moved(100, 40)}
+        code, out = self.own(small=caught, seen=caught)
+        self.assertEqual(code, 2, out)
+        self.assertIn('different mistakes with the same pictures: seen, small', out)
+        with unittest.mock.patch.object(gfxjudge, 'OWN_WITHOUT_EFFECT', frozenset(('idle', 'small'))):
+            self.assertEqual(self.own(small={})[0], 0)              # two that change nothing are equal, and may be
+
+    def test_one_listed_as_without_effect_that_shows_fails(self):
+        for why, cell in (('in a judged cell', 'copy'), ('in a skipped cell', 'light_spot')):
+            with self.subTest(why):
+                code, out = self.own(idle={cell: moved(100, 41)})
+                self.assertEqual(code, 1, out)
+                self.assertIn('listed as without effect, but they change a picture: idle\n', out)
+                self.assertIn('gfxjudge own: FAIL', out)
+
+    def test_the_full_set(self):
+        self.judge()
+        code, out = self.run_tool('own', '--jobs', '1', '--cells', self.cells, self.pictures, self.one('none', {}),
+                                  self.one('seen', {'copy': moved(100, 40)}))
+        self.assertEqual(code, 1)
+        self.assertIn('mistakes that are missing: idle, small\n', out)
+        self.assertIn('NO GATE VERDICT, the mistakes are not the full set;', out)
+        code, out = self.own(more=[self.one('new', {'copy': moved(100, 42)})])
+        self.assertEqual(code, 1)
+        self.assertIn('mistakes that are not known: new\n', out)
+
+    def test_what_cannot_be_judged_as_ours(self):
+        for why, how in (('with a mistake of EnB-Next', dict(fault='cull')), ('from unchanged source', dict(modified=False)),
+                         ('not from the program', dict(runner_sha256='q')), ('not from the program', dict(revision='r3')),
+                         ('unnamed program', dict(runner_sha256=None)), ('not from the card', dict(device='b')),
+                         ('without a mistake 1 pictures differ: lit', dict(clean={'lit': moved(1, 1)}))):
+            with self.subTest(why, how=how):
+                code, out = self.own(**how)
+                self.assertEqual(code, 2)
+                self.assertIn(why, out)
+
+
+class Same(Folder):
+    """`same`: a renderer's pictures against its own earlier ones."""
+    render = Planted.render
+    stored = True
+
+    def same(self, pictures, before=None, **head):
+        old = self.render('before', before or {}, fault=None)
+        with open(os.path.join(old, 'manifest.json'), 'rb') as f:
+            stored = {hashlib.sha256(f.read()).hexdigest(): 'ours'} if self.stored else {}
+        with unittest.mock.patch.object(gfxjudge, 'REFERENCES', stored):
+            return self.run_tool('same', '--cells', self.cells, old,
+                                 self.render('now', pictures, **{'fault': None, **head}))
+
+    def test_equal(self):
+        code, out = self.same({}, revision='another')
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'gfxjudge same: SAME (\d+) of \1 pictures equal to the byte')
+
+    def test_one_step_in_one_pixel_is_different(self):
+        code, out = self.same({'lit': moved(1, 1)})             # far below the limit of `judge`
+        self.assertEqual(code, 1)
+        self.assertIn('DIFFERENT lit\n', out)
+        self.assertIn('gfxjudge same: DIFFERENT', out)
+
+    def test_the_reference_is_the_stored_one(self):
+        self.stored = False
+        code, out = self.same({})
+        self.assertEqual(code, 2, out)
+        self.assertIn('not a stored reference', out)
+        self.assertEqual(gfxjudge.REFERENCES, {
+            '0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d'})
+
+    def test_what_cannot_be_compared(self):
+        for why, head in (('with a planted mistake', dict(fault='cull')), ('uncommitted source', dict(modified=True)),
+                          ('not from the card', dict(device='b')), ('not from the card', dict(driver_version='9')),
+                          ('not SDL_GPU', dict(backend='null')), ('not SDL_GPU', dict(cells_sha256='0'))):
+            with self.subTest(why, head=head):
+                code, out = self.same({}, **head)
+                self.assertEqual(code, 2, out)
+                self.assertIn(why, out)
+
+
+class OwnPinned(unittest.TestCase):
+    def test_the_mistakes_are_those_of_the_source(self):
+        with open(os.path.join(HERE, 'gfxfaults.h'), encoding='utf-8') as f:
+            names = [line.split('"')[1] for line in f if line.startswith('{"')]
+        self.assertEqual(len(names), 87)
+        self.assertEqual(len(set(names)), 87)
+        self.assertEqual(gfxjudge.OWN_KINDS, set(names))
+        self.assertEqual(gfxjudge.OWN_WITHOUT_EFFECT, {'mat.color_write.reversed', 'mat.stage1.min_filter'})
+
+    def test_the_twenty_the_owner_accepted(self):
+        self.assertEqual(gfxjudge.OWN_SEEN, {
+            ('mat.stage0.alpha_op', 'bias_range'): (875, 5),
+            ('lights.diffuse', 'log022'): (1530, 3),
+            ('lights.diffuse', 'log104'): (1441, 7),
+            ('lights.diffuse', 'log287'): (907, 5),
+            ('lights.diffuse', 'log499'): (1001, 3),
+            ('lights.diffuse', 'log564'): (846, 3),
+            ('lights.diffuse', 'bias_range'): (631, 11),
+            ('lights.ambient', 'bias_range'): (836, 12),
+            ('lights.position', 'log341'): (21, 2),
+            ('material.diffuse', 'log022'): (1887, 3),
+            ('material.diffuse', 'log341'): (17, 2),
+            ('material.diffuse', 'log499'): (1299, 3),
+            ('material.diffuse', 'bias_range'): (759, 10),
+            ('material.diffuse_alpha', 'bias_range'): (875, 5),
+            ('material.ambient', 'log341'): (12, 2),
+            ('material.ambient', 'bias_range'): (849, 12),
+            ('material.emissive', 'bias_range'): (791, 13),
+            ('tex.bgr565', 'log341'): (3, 1),
+            ('mat.stage1.min_point', 'log341'): (9, 3),
+            ('mat.stage1.min_point', 'shadow_redrawn'): (63, 4),
+        })
+
+    def test_the_four_accepted_before_are_no_larger(self):
+        self.assertEqual(gfxjudge.OWN_SEEN_BEFORE, {
+            ('mat.other.specular', 'log341'): (2, 1), ('mat.other.specular', 'scaled_normals'): (29, 1),
+            ('mat.stage1.min_point', 'log582'): (374, 5), ('mat.stage1.min_point', 'log660'): (545, 3)})
+        same = {'mat.other.specular': 'misc.spec', 'mat.stage1.min_point': 's1samp.min'}
+        for (mistake, cell), size in gfxjudge.OWN_SEEN_BEFORE.items():
+            self.assertTrue(all(a <= b for a, b in zip(size, gfxjudge.SEEN[same[mistake], cell])))
+
+
 if __name__ == '__main__':
     unittest.main()

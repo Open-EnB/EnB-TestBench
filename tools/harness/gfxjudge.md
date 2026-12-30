@@ -5,7 +5,8 @@ draws against the one that SDL_GPU draws, on the same card.
 
 **The picture verdict passes: 787 of 787 judged cells. Gate G6 as a whole is not met:** the coverage
 rests in part on a listed exception (Coverage, below); conditions (4) and (5) of contract O-PIX-4 are open. 5 planted
-mistakes are not caught; the gate names these five as exceptions (owner, 2026-12-29).
+mistakes of EnB-Next's 72 kinds are not caught; the gate names these five as exceptions (owner, 2026-12-29). Of TestBench's own
+87 mistakes 24 pairs of mistake and cell are not caught, 20 of them new; the gate names these too (owner, 2026-12-30).
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
 after the results were seen, on one card, and that 5 planted mistakes get through. That was for a file of 778 cells. The
@@ -150,6 +151,77 @@ least one. It needs the full set: each of the 72 kinds (`KINDS`) once, drawn in 
 and driver as the pictures, and under the accepted limits. Otherwise there is no verdict. The output also says how many
 are refused clearly, by 16 pixels beyond twice the limit.
 
+## TestBench's own mistakes
+
+The kinds above are EnB-Next's. The gate asks for mistakes that TestBench chooses, at least one per field of `mat`, `texm`,
+`lights`, `material`, `bump`, `viewport` and `target` and per texture form, listed before their runs. They are the 87 of `gfxfaults.h`,
+which sits between the scene and the renderer and says how it is built in. `own` judges them by the same rule:
+
+- The program first draws every cell without a mistake. All 790 pictures must equal the stored ones to the byte.
+- Every mistake must be drawn, once, by that same program on the same card and driver. A folder's name says which mistake it has.
+  Two of different names with the same pictures are refused (exit code 2), unless they change nothing. An exchange of two whole
+  folders would not be noticed.
+- Every mistake must be refused in at least one cell, but the two in `OWN_WITHOUT_EFFECT`. These must change none of
+  the 790 pictures, the skipped cells' included; one that does fails.
+- A picture that shows a mistake and is not refused fails, unless the pair is listed here and is no larger.
+
+Result on 2026-12-30, drawn by the 64-bit client's renderer (EnB-Next `5c2c974cf`, whose scene files are those of `3411dc3eb`),
+all 87 by one program: 17,441 visible pictures of 85 mistakes, 17,417 refused, 24 not.
+
+**20 are new.** The owner saw a sheet with them on 2026-12-30: "The 20 new mistakes are accepted and pass."
+`OWN_SEEN` holds the pairs with these numbers:
+
+| Mistake | Cell | Pixels | Largest step |
+|---|---|---|---|
+| `mat.stage0.alpha_op`: stage 0 alpha: the first argument alone | `bias_range` | 875 | 5 |
+| `lights.diffuse`: diffuse colour with red and blue exchanged | `log022` | 1,530 | 3 |
+| the same | `log104` | 1,441 | 7 |
+| the same | `log287` | 907 | 5 |
+| the same | `log499` | 1,001 | 3 |
+| the same | `log564` | 846 | 3 |
+| the same | `bias_range` | 631 | 11 |
+| `lights.ambient`: the light's own ambient colour lost | `bias_range` | 836 | 12 |
+| `lights.position`: position with z negated | `log341` | 21 | 2 |
+| `material.diffuse`: diffuse colour with red and blue exchanged | `log022` | 1,887 | 3 |
+| the same | `log341` | 17 | 2 |
+| the same | `log499` | 1,299 | 3 |
+| the same | `bias_range` | 759 | 10 |
+| `material.diffuse_alpha`: opacity always 1 | `bias_range` | 875 | 5 |
+| `material.ambient`: the diffuse colour is used as ambient | `log341` | 12 | 2 |
+| the same | `bias_range` | 849 | 12 |
+| `material.emissive`: emissive colour lost | `bias_range` | 791 | 13 |
+| `tex.bgr565`: red and blue exchanged | `log341` | 3 | 1 |
+| `mat.stage1.min_point`: stage 1 is reduced by single points | `log341` | 9 | 3 |
+| the same | `shadow_redrawn` | 63 | 4 |
+
+**4 were accepted before** under EnB-Next's names (`misc.spec`, `s1samp.min`; State, 1). They are in the same cells and no larger. `OWN_SEEN_BEFORE`:
+
+| Mistake | Cell | Pixels | Largest step |
+|---|---|---|---|
+| `mat.other.specular`: the highlight is added always | `log341` | 2 | 1 |
+| the same | `scaled_normals` | 29 | 1 |
+| `mat.stage1.min_point`: stage 1 is reduced by single points | `log582` | 374 | 5 |
+| the same | `log660` | 545 | 3 |
+
+All 24 hold for these cells and limits only. Another cell file ends them.
+
+**The program opens the graphics device without SDL's validation,** as the client that ships does (EnB-Next `sdl_device.cpp:136`: only with
+`ENB_GPU_VALIDATE`). With it `target.frame` and `target.frame_fitted` stop the program: an SDL assertion finds the viewport larger than the
+target. A first run on 2026-12-30 was drawn that way, and had no pictures of these two; the other 85 gave the same counts.
+
+Without effect: `mat.color_write.reversed` (the one cell with a mask writes both red
+and blue) and `mat.stage1.min_filter` (no cell filters the second texture anisotropically). `mat.color_write.lost` and
+`mat.stage1.min_point` replace them, as the gate allows.
+
+## The same as before?
+
+`gfxjudge.py same --cells CELLS REFERENCE RENDER` compares two folders of SDL_GPU's pictures to the byte: a later build's
+with the stored ones of the frozen 64-bit client (contract 1.12). All 790 cells count, also those that the judge skips. Both
+must come from committed source, the same cell file, card and driver version, without a planted mistake; otherwise the exit
+code is 2. Only a stored reference is accepted: `REFERENCES` in `gfxjudge.py` holds the SHA-256 of its `manifest.json`, so any other clean
+render in its place is refused too. A difference (exit code 1) names its cells and needs a cause. It is no verdict of gate G6: pictures equal to the
+stored ones can be equally wrong, and `judge` against Direct3D 8's pictures decides that.
+
 ## State on 2026-12-30
 
 Pictures of EnB-Next `3411dc3eb`, 790 cells, one card (RTX 3060 Ti). Against `d14eaa86d` (the client frozen on 2026-12-29)
@@ -209,3 +281,4 @@ only the test scene, its build and documents changed. The 1,558 pictures of the 
     python tools/harness/gfxjudge.py limits --cells cells.txt [--store]
     python tools/harness/gfxjudge.py judge --cells cells.txt PICTURES
     python tools/harness/gfxjudge.py planted --cells cells.txt PICTURES RENDER...
+    python tools/harness/gfxjudge.py own --cells cells.txt PICTURES CLEAN RENDER...
