@@ -11,6 +11,7 @@ Another cell file gets no gate verdict, and limits that no longer come out as ac
                                                                          every planted mistake has to be refused
     python tools/harness/gfxjudge.py own --cells CELLS PICTURES CLEAN RENDER...
                                                                          the same for TestBench's own mistakes
+    python tools/harness/gfxjudge.py same --cells CELLS REFERENCE RENDER  two folders of SDL_GPU's pictures, to the byte
 
 CELLS is EnB-Next's tests/gfx/cells.txt ("enb-gfxcells 1"). PICTURES is the folder `enb_gfx_judge judge --out` writes
 ("enb-gfxjudge 1": index.json and ID.d3d8.bmp, ID.sdl.bmp); the verdicts in its index are EnB-Next's own and are not
@@ -24,10 +25,13 @@ no share of allowed misses, no pixel left out.
 `own` needs every mistake in OWN_KINDS once but those in OWN_STOPPED, each folder named after its mistake, and CLEAN:
 the same program's pictures without one, which must equal SDL_GPU's of PICTURES to the byte.
 
+`same` compares a build of a client with its own earlier pictures (REFERENCE, the store's), the skipped cells too.
+It says nothing about whether either is right: `judge` against Direct3D 8 does.
+
 The cells in SKIPPED are not judged. Each is printed with its reason; none counts as passed.
 
 Exit code: 0 every judged cell passes under the accepted limits (planted: every visible mistake but the five
-in SEEN is refused; own: but those in OWN_SEEN and OWN_SEEN_BEFORE), 1 not, 2 the input can't be judged.
+in SEEN is refused; own: but those in OWN_SEEN and OWN_SEEN_BEFORE; same: all are equal), 1 not, 2 the input can't be judged.
 """
 import argparse
 import collections
@@ -751,11 +755,40 @@ def command_own(args):
     return 0 if good and not without else 1
 
 
+def own_pictures(folder, cells, sha256):
+    """({id: the SHA-256 of its file}, (revision, card, driver version)) of a renderer's pictures without a mistake"""
+    index = _index(folder, 'manifest.json', RENDER_FORMAT)
+    if index.get('cells_sha256') != sha256 or index.get('backend') != 'sdl' or index.get('fault') is not None:
+        raise Unjudgeable(f'{folder}: not SDL_GPU\'s pictures of these cells, or with a planted mistake')
+    if index.get('modified') is not False:
+        raise Unjudgeable(f'{folder}: made from uncommitted source')
+    made = _made(folder, index.get('revision'), index)
+    _files(folder, index.get('cells'), cells, ('',))        # complete, and each file is the one its entry names
+    return {entry['id']: entry['sha256'] for entry in index['cells']}, made
+
+
+def command_same(args):
+    """Whether a renderer draws every cell as it once did, to the byte. No verdict of gate G6."""
+    cells, _, sha256 = read_cells(args.cells)
+    before, made = own_pictures(args.pictures, cells, sha256)
+    now, by = own_pictures(args.render, cells, sha256)
+    if by[1:] != made[1:]:
+        raise Unjudgeable(f'{args.render}: not from the card and driver of the reference')
+    print('reference: EnB-Next %s, %s, driver %s' % made)
+    print('compared:  EnB-Next %s, %s, driver %s' % by)
+    other = sorted(name for name in cells if now[name] != before[name])
+    for name in other:
+        print(f'DIFFERENT {name}')
+    print(f'gfxjudge same: {"DIFFERENT" if other else "SAME"} {len(cells) - len(other)} of {len(cells)} pictures equal '
+          'to the byte')
+    return 1 if other else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     for name, function in (('limits', command_limits), ('judge', command_judge), ('planted', command_planted),
-                           ('own', command_own)):
+                           ('own', command_own), ('same', command_same)):
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
         sub.add_argument('--cells', required=True)
@@ -765,6 +798,8 @@ def main(argv=None):
             sub.add_argument('--all', action='store_true', help='print the cells that pass, too')
         if name == 'own':
             sub.add_argument('clean')
+        if name == 'same':
+            sub.add_argument('render')
         if name in ('planted', 'own'):
             sub.add_argument('renders', nargs='+')
         if name == 'limits':

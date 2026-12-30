@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.12 (2026-12-30; 1.11 of the same day with 20 more named exceptions in gate G6, accepted by the owner; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.12 (2026-12-30; 1.11 of the same day with 20 more named exceptions in gate G6 and one more reference, both accepted by the owner; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -1491,7 +1491,7 @@ server); this document and the harness's readers do not need it.
 
   **Why it is minor.** No client has to do anything it did not have to do under 1.10. A client that declares `"1.10"` still
   conforms, so the frozen client of 2026-12-29 goes on declaring that.
-- 1.12 (2026-12-30): 20 more named exceptions in gate G6. No obligation of a client is added, removed or changed.
+- 1.12 (2026-12-30): 20 more named exceptions in gate G6, and one more reference. No obligation of a client is added, removed or changed.
   Paired with a revision of EnB-Next's decision record 0003.
   - **Gate G6, TestBench's own planted mistakes** (test plan). G6 asks TestBench to choose mistakes of its own. There are 87, in
     `tools/harness/gfxfaults.h`, listed before their runs and drawn by the 64-bit client's renderer in the 790 cells. 83 of them show, each
@@ -1505,7 +1505,10 @@ server); this document and the harness's readers do not need it.
   - **The other 4** are two of the five mistakes accepted on 2026-12-29, planted a second time by TestBench, in the same cells and no
     larger. They are listed with their own sizes.
   - No limit changes. The exceptions of 1.11 stay as they are.
-  - References: none changes.
+  - **References: one is added, none changes.** The frozen 64-bit client's own pictures of the 790 cells may be stored as an extra
+    reference, compared to the byte (`gfxjudge.py same`) with those of a later build on the same card and driver (*owner,
+    2026-12-30:* "You may store the 790 image reference."). It stands beside Direct3D 8's pictures, which stay and go on giving G6's
+    verdict. It shows that a build draws as before, not that it draws right.
 
   **Why it is minor.** No client has to do anything it did not have to do under 1.11, and a client that declares `"1.10"` or
   `"1.11"` still conforms.

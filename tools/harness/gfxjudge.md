@@ -207,6 +207,14 @@ refused in all 9 cells where it shows. Without effect: `mat.color_write.reversed
 and blue) and `mat.stage1.min_filter` (no cell filters the second texture anisotropically). `mat.color_write.lost` and
 `mat.stage1.min_point` replace them, as the gate allows.
 
+## The same as before?
+
+`gfxjudge.py same --cells CELLS REFERENCE RENDER` compares two folders of SDL_GPU's pictures to the byte: a later build's
+with the stored ones of the frozen 64-bit client (contract 1.12). All 790 cells count, also those that the judge skips. Both
+must come from committed source, the same cell file, card and driver version, without a planted mistake; otherwise the exit
+code is 2. A difference (exit code 1) names its cells and needs a cause. It is no verdict of gate G6: pictures equal to the
+stored ones can be equally wrong, and `judge` against Direct3D 8's pictures decides that.
+
 ## State on 2026-12-30
 
 Pictures of EnB-Next `3411dc3eb`, 790 cells, one card (RTX 3060 Ti). Against `d14eaa86d` (the client frozen on 2026-12-29)

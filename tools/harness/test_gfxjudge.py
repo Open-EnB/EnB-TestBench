@@ -566,6 +566,35 @@ class Own(Folder):
                 self.assertIn(why, out)
 
 
+class Same(Folder):
+    """`same`: a renderer's pictures against its own earlier ones."""
+    render = Planted.render
+
+    def same(self, pictures, before=None, **head):
+        old = self.render('before', before or {}, fault=None)
+        return self.run_tool('same', '--cells', self.cells, old, self.render('now', pictures, **{'fault': None, **head}))
+
+    def test_equal(self):
+        code, out = self.same({}, revision='another')
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'gfxjudge same: SAME (\d+) of \1 pictures equal to the byte')
+
+    def test_one_step_in_one_pixel_is_different(self):
+        code, out = self.same({'lit': moved(1, 1)})             # far below the limit of `judge`
+        self.assertEqual(code, 1)
+        self.assertIn('DIFFERENT lit\n', out)
+        self.assertIn('gfxjudge same: DIFFERENT', out)
+
+    def test_what_cannot_be_compared(self):
+        for why, head in (('with a planted mistake', dict(fault='cull')), ('uncommitted source', dict(modified=True)),
+                          ('not from the card', dict(device='b')), ('not from the card', dict(driver_version='9')),
+                          ('not SDL_GPU', dict(backend='null')), ('not SDL_GPU', dict(cells_sha256='0'))):
+            with self.subTest(why, head=head):
+                code, out = self.same({}, **head)
+                self.assertEqual(code, 2, out)
+                self.assertIn(why, out)
+
+
 class OwnPinned(unittest.TestCase):
     def test_the_mistakes_are_those_of_the_source(self):
         with open(os.path.join(HERE, 'gfxfaults.h'), encoding='utf-8') as f:
