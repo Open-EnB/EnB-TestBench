@@ -1,6 +1,6 @@
 """Starts the test server and a client pointed at it (docs/test-server.md): no antprox, no Net-7.
 
-    python tools/testserver/run.py build                     cmake configure + build (Release, x64)
+    python tools/testserver/run.py build                     cmake configure + build (Release; x64 on Windows)
     python tools/testserver/run.py selftest [--scenario S] [--python]
                                                              the server alone against a scripted client (no game):
                                                              testserver_selftest twice in lock-step (--pace manual),
@@ -11,7 +11,7 @@
 The scenario S is a file, or a name under tools/testserver/scenarios (S.ini). start() is what e2e.py --testserver
 calls in place of clientrun.start_antprox, with the same result: (the server's Popen, the client's PID, start time).
 The server picks its own loopback address (a random one of 127.100-254.x.y, so no finished run's client knows it)
-and writes it to <out>/testserver.ready, and takes the game's datagrams and connections from the client it was told
+and writes it to <out>/testserver.ready (macOS has 127.0.0.1 alone: that address, one server at a time), and takes the game's datagrams and connections from the client it was told
 of only (others are refused and named in testserver.out); the client gets it through the d3d8shot proxy's detnet layer
 (DETNET_SERVER and the ports in its environment; tools/harness/detnet.c), so nothing on disk is changed. The
 server's log of every message is <out>/testserver.log ('antprox' as e2e's event source), its console
@@ -29,8 +29,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'tools', 'harness'))
 sys.path.insert(0, HERE)
+import builds           # noqa: E402
 import conv_variant     # noqa: E402
-EXE = os.environ.get('TESTSERVER_EXE') or os.path.join(HERE, 'build', 'Release', 'testserver.exe')
+EXE = builds.testserver_exe()
 KEY = os.path.join(HERE, 'keys', 'test_rsa.ini')
 CMAKE_CANDIDATES = (
     r'C:\Program Files\Microsoft Visual Studio\18\Enterprise\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe',
@@ -323,13 +324,15 @@ def control(ready, line):
 def cmd_build(_a):
     cmake = shutil.which('cmake') or next((c for c in CMAKE_CANDIDATES if os.path.isfile(c)), None)
     if not cmake:
-        raise SystemExit('cmake not found (Visual Studio 2022+ carries one)')
+        raise SystemExit('cmake not found (Visual Studio 2022+ carries one; elsewhere put one on PATH)')
     build = os.path.join(HERE, 'build')
-    for argv in ([cmake, '-S', HERE, '-B', build, '-A', 'x64'], [cmake, '--build', build, '--config', 'Release', '--parallel']):
+    kind = ['-A', 'x64'] if os.name == 'nt' else ['-DCMAKE_BUILD_TYPE=Release']
+    # make takes a --parallel without a number as no limit at all
+    jobs = [] if os.name == 'nt' else [os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL') or str(os.cpu_count() or 1)]
+    for argv in ([cmake, '-S', HERE, '-B', build] + kind, [cmake, '--build', build, '--config', 'Release', '--parallel'] + jobs):
         r = subprocess.run(argv, capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(r.stdout[-3000:] + r.stderr[-3000:])
-    import builds
     builds.write_testserver_stamp()         # what this exe was built from (builds.py: a stale one is refused)
     print(EXE)
 
@@ -356,7 +359,7 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
                                + (['--late', str(late)] if late is not None else []))
             control(ready, 'quit')
         else:
-            exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
+            exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest' + os.path.splitext(EXE)[1])
             argv = [exe, '--ready', os.path.join(out, 'testserver.ready')] + (['--playback'] if playback else []) \
                 + (['--adv-expect', str(adv_expect)] if adv_expect is not None else []) \
                 + (['--drop', cpp_drop] if cpp_drop else []) \
@@ -897,7 +900,7 @@ def conv_adv_selftest():
         shutil.rmtree(out, ignore_errors=True)
         server, ready = start_server(out, path, pace='manual')
         try:
-            exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest.exe')
+            exe = os.path.join(os.path.dirname(EXE), 'testserver_selftest' + os.path.splitext(EXE)[1])
             r = subprocess.run([exe, '--ready', os.path.join(out, 'testserver.ready'), '--conv-adv', mode], timeout=120)
             if r.returncode == 0:
                 server.wait(10)

@@ -12,13 +12,8 @@ SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
     if (s == INVALID_SOCKET) {
         return s;
     }
-    BOOL exclusive = TRUE;
-    setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof(exclusive));
-    // a client port gone away must not end the socket's reads (WSAECONNRESET on the next recvfrom)
-    BOOL no_reset = FALSE;
-    DWORD returned = 0;
-    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &no_reset, sizeof(no_reset), nullptr, 0, &returned,
-             nullptr, nullptr);
+    claim_address(s, SOCK_DGRAM);
+    ignore_gone_peers(s);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(address);
@@ -27,8 +22,7 @@ SOCKET open_udp(std::uint32_t address, std::uint16_t port) {
         closesocket(s);
         return INVALID_SOCKET;
     }
-    u_long on = 1;
-    ioctlsocket(s, FIONBIO, &on);
+    nonblocking(s);
     return s;
 }
 
@@ -131,7 +125,7 @@ void CordService::receive(SOCKET s, bool handshake) {
     std::uint8_t buffer[2048];
     for (;;) {
         sockaddr_in from{};
-        int size = sizeof(from);
+        socklen_t size = sizeof(from);
         const int got = recvfrom(s, reinterpret_cast<char *>(buffer), sizeof(buffer), 0,
                                  reinterpret_cast<sockaddr *>(&from), &size);
         if (got <= 0) {

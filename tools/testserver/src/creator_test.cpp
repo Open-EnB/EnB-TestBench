@@ -1,6 +1,10 @@
 // The d3d8shot proxy's Creator path mapping (tools/harness/creator_path.h, D3D8SHOT_CREATOR_DIR): built here because
 // this is the C/C++ build the bench has on the host (the proxy itself is VC6's). Exit 0 when every check holds
 // (tools/test_testserver.py runs it when it is built).
+#ifndef _MSC_VER
+#include <cstdio>
+#define _snprintf snprintf // the header is the proxy's own source (VC6's C); it handles both ways of cutting off
+#endif
 #include "../../harness/creator_path.h"
 
 #include <cstdio>

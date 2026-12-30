@@ -124,8 +124,15 @@ def testserver_sources():
     return {'sources_sha256': files_hash(pairs), 'enb_next': commit}
 
 
+def testserver_program(name):
+    """A program of run.py build's: Visual Studio's Release folder on Windows, the build folder itself elsewhere."""
+    if os.name == 'nt':
+        return os.path.join(TESTSERVER, 'build', 'Release', name + '.exe')
+    return os.path.join(TESTSERVER, 'build', name)
+
+
 def testserver_exe():
-    return os.environ.get('TESTSERVER_EXE') or os.path.join(TESTSERVER, 'build', 'Release', 'testserver.exe')
+    return os.environ.get('TESTSERVER_EXE') or testserver_program('testserver')
 
 
 def write_testserver_stamp():

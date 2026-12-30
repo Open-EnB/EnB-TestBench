@@ -9,13 +9,11 @@
 #include "clock.h"
 #include "late.h"
 #include "msglog.h"
+#include "sockets.h"
 
 #include "crypto/rsa.h"
 #include "net/cord_connection.h"
 #include "packets/packet_codec.h"
-
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
 
 #include <cstdint>
 #include <functional>
