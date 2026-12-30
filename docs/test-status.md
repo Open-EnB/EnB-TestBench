@@ -169,7 +169,10 @@ two widths, two of them not explained (below).
 - **A player can see two whose visible effect we found in no paper of EnB-Next.** The job board: retail keeps an accepted job in the list, EnB-Next's
   client removes it and shows "Job Accepted". Net-7's reply has only 4 of its 12 bytes; EnB-Next's client reads what
   is missing as 0, which means accepted. Net-7 sends that reply before it decides whether the job is given (read in its source by
-  EnB-Next's coordinator), so a refused job also shows "Job Accepted", with "Job unavailable." in the chat. Why retail does not is probable (leftover memory), not shown. And a distant crystal,
+  EnB-Next's coordinator), so a refused job also shows "Job Accepted", with "Job unavailable." in the chat. Retail's own code reads the three fields from memory
+  it never cleared and acts on status 0 to 3 only; any other value shows nothing and deletes nothing (EnB-Next's coordinator, from
+  the disassembly; the value itself was not read out). EnB-Next's client zeroes that memory since `71c4c0da3`. **The owner
+  (2026-12-30) calls it "a major difference in behavior" and wants it examined: not accepted, and it may lead to a repair of the frozen client.** And a distant crystal,
   83 pixels in `w_faction`, that EnB-Next's client does not draw.
 - **Not explained:** that crystal; the order of 1 to 14 draws in ten pictures of the default set, in nine of them with no draw more or less (`w_faction` also
   lacks the crystal's four); a left-over address state of the second texture stage in `w_skills` (12 draws) and `w_entered` (2);
@@ -306,6 +309,4 @@ reference.", owner, 2026-12-30; contract 1.12, TestBench #197, not merged yet). 
 
 Open:
 
-- May the job board keep behaving as it does in EnB-Next's client? After a job is accepted, retail leaves it in the list with its
-  description; EnB-Next's client removes it and shows "Job Accepted" (section 2, "G2: the 64-bit baseline against retail").
 - May a distant crystal stay away in one picture of the default set (`w_faction`, 83 pixels)? Retail draws it.
