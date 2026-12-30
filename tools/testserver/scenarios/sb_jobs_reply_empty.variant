@@ -1,0 +1,12 @@
+; HAND-MADE from sb_jobs_fixed's recorded conversation (conv_variant.py; docs/test-server.md section 12, 'The replies to
+; Accept Job'). No server sent this. The reply is empty.
+[Variant]
+Base=sb_jobs_fixed
+
+[Message.reply]
+Session=antprox#1
+Ms=116283
+Name=JOB_ACCEPT_REPLY
+Opcode=0x0096
+Sha256=2f49908c840c1a8d071efa5d63134e9722173337e30b71d02ba964493b09cf4b
+Reply=empty

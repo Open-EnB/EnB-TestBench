@@ -131,7 +131,8 @@ LOGS = ('e2e.log', 'events.log', 'antprox.out', 'd3d8shot.log', 'camera.txt', 'c
 # The deterministic method (capture, gate G1). The test server scenario each e2e scenario runs against:
 DET_SERVER = 'replay'           # the default set and the _det_* controls
 DET_SERVERS = {'ts_charselect': 'charselect_two', 'ts_charcreate': 'charselect_two', 'ts_enter': 'charselect_two',
-               'ts_account': 'jupiter_karen', 'ts_world': 'jupiter_karen', 'ts_station': 'station_karen'}
+               'ts_account': 'jupiter_karen', 'ts_world': 'jupiter_karen', 'ts_station': 'station_karen',
+               'sb_jobs_reply_4': 'live/sb_jobs_fixed'}      # that recording's own reply has 4 bytes
 # what a --det run keeps besides LOGS: the server's messages (verify reads them), the frame each proxy line was logged
 # in, and the clock's and the network gate's records (the run's health)
 DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock.json', 'detclock_frames.txt',

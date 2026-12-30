@@ -231,8 +231,9 @@ ORDER = ['world_entry', 'starmap', 'options', 'pda_pages', 'cargo', 'chat']
 # use it: it then costs no extra client start). None today.
 LAST = []
 # The G3 scenarios (test-plan AUTH-01, AUTH-04, WB-01, WB-02) run only when named: tools/harness/README.md, "The G3 scenarios".
-# The formation scenarios too: each plays a conversation of its own (baseline.det_server_of).
-NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_', 'form_', 'gate_')
+# The formation scenarios too: each plays a conversation of its own (baseline.det_server_of). sb_jobs_reply_*: hand-made
+# replies, for EnB-Next's clients.
+NAMED_ONLY = ('ts_auth_', 'ts_lkey_', 'ts_panels_', 'form_', 'gate_', 'sb_jobs_reply_')
 # the same for one scenario by its whole name
 NAMED_ONLY_EXACT = ('sb_manufacture_visible',)
 STANDIN_HIT = 'stand-in hit:'
@@ -883,15 +884,18 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             st['dump'] = args[0]
         elif op == 'expect-ink':
             try:
-                if len(args) != 3 or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}(\+[A-Za-z0-9_-]{1,40})*', args[0]):
+                if len(args) not in (3, 4) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}(\+[A-Za-z0-9_-]{1,40})*', args[0]):
                     raise ValueError
                 box = [int(v) for v in args[1].split(',')]
                 if len(box) != 4 or box[2] <= 0 or box[3] <= 0:
                     raise ValueError
-                st.update(shot=args[0], box=box, min=int(args[2]))
+                st.update(shot=args[0], box=box, min=int(args[2]), max=int(args[3]) if len(args) == 4 else None)
+                if st['max'] is not None and not 0 <= st['min'] <= st['max']:
+                    raise ValueError
             except ValueError:
-                raise ScenarioError(f'{where}: expect-ink SHOT[+SHOT...] X,Y,W,H MIN (MIN bright pixels in the box '
-                                    f'of the shot taken last under that name; with +, of those shots together)')
+                raise ScenarioError(f'{where}: expect-ink SHOT[+SHOT...] X,Y,W,H MIN [MAX] (MIN, at most MAX, bright '
+                                    f'pixels in the box of the shot taken last under that name; with +, of those '
+                                    f'shots together)')
         else:
             raise ScenarioError(f'{where}: unknown step {op!r}')
         sc['steps'].append(st)
@@ -1018,7 +1022,7 @@ def scenario_names(live=False):
     create and delete characters, --db-snapshot schema) run only when named, and so do the G3 scenarios of the test
     server's own scripts and the formation ones (NAMED_ONLY: ts_auth_*, ts_lkey_*, ts_panels_*, form_*, gate_*: each needs a server scenario of its own, the
     ts_lkey_* ones an hour of virtual time), so that none joins the default set or a det capture's; and
-    sb_manufacture_visible, whose flags only its test server variant says (no --live default either)."""
+    sb_manufacture_visible and sb_jobs_reply_*, whose messages only a test server variant has (no --live default either)."""
     have = sorted(f[:-4] for f in os.listdir(SCN) if f.endswith('.scn') and not f.startswith(('_', 'sp_', 'ui_') + NAMED_ONLY)
                   and f[:-4] not in NAMED_ONLY_EXACT and f.startswith('sb_') == bool(live))
     return ([n for n in ORDER if n in have] + [n for n in have if n not in ORDER and n not in LAST]
@@ -1858,7 +1862,8 @@ class Session:
 
     def _ink(self, name, box, seconds=5.0):
         """(bright pixels, path) in BOX (x, y, w, h) of the newest shot_NAME_*.bmp: a pixel counts when its
-        brightest channel is at least INK_LEVEL (the UI's text is near white on the dark blue panels)."""
+        brightest channel is at least INK_LEVEL (the UI's text is near white on the dark blue panels). None pixels:
+        there is no readable picture."""
         end = time.time() + seconds          # the proxy saves the shot just after it takes the trigger: wait for
         size = -1                             # the file, and for its size to hold still
         while True:
@@ -1876,7 +1881,7 @@ class Session:
             if rows is not None:
                 break
             if time.time() >= end:
-                return 0, path
+                return None, path
             time.sleep(0.2)
         x0, y0, bw, bh = box
         count = 0
@@ -2723,14 +2728,18 @@ class Session:
                     if not fail:
                         fail = self._db_avatars(sc['name'], st)
                 elif op == 'expect-ink':
-                    n, path = 0, None
+                    n, path, missing = 0, None, None
                     for name in st['shot'].split('+'):      # SHOT+SHOT: the shots' boxes together (a list that
                         k, path = self._ink(name, st['box'])  # may be empty on any one tab, sb_jobs)
-                        n += k
-                    note(f'  ink {st["shot"]} {",".join(map(str, st["box"]))}: {n} bright pixels (min {st["min"]})')
-                    if n < st['min']:
-                        fail = (f'{sc["name"]}:{st["line"]}: expect-ink {st["shot"]}: {n} bright pixels in the box, '
-                                f'fewer than {st["min"]} ({path})')
+                        n += k or 0
+                        if k is None:                       # no picture counts as no ink, and must not pass a MAX
+                            missing = name
+                    most = st.get('max')
+                    note(f'  ink {st["shot"]} {",".join(map(str, st["box"]))}: {n} bright pixels (min {st["min"]}'
+                         + (f', max {most})' if most is not None else ')'))
+                    why = ink_fault(n, st['min'], most, missing)
+                    if why:
+                        fail = f'{sc["name"]}:{st["line"]}: expect-ink {st["shot"]}: {why} ({path})'
             if not fail and not exited:
                 fail = drain()
             if not fail and not exited and self.virtual and sched:     # the frames up to frame_end drawn before anything ends the client
@@ -3500,6 +3509,20 @@ def read_shot(path):
 
 
 INK_LEVEL = 200        # expect-ink: a pixel is ink when its brightest channel reaches this (0-255)
+
+
+def ink_fault(n, least, most=None, missing=None):
+    """What is wrong with N bright pixels (None: nothing). missing: a shot that has no readable picture, which counts as
+    0 pixels and must not pass as 'at most'."""
+    if n < least:
+        return f'{n} bright pixels in the box, fewer than {least}'
+    if most is not None and missing:
+        return f'no picture of {missing}'
+    if most is not None and n > most:
+        return f'{n} bright pixels in the box, more than {most}'
+    return None
+
+
 SHOT_GRID = 16          # the shot compare's cells: GRID x GRID
 SHOT_TOL = 16           # a cell differs when its mean |difference| per channel (0-255) is above this
 SHOT_STEP = 2           # every STEP-th pixel and row is compared

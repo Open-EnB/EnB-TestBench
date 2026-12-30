@@ -1,0 +1,13 @@
+; HAND-MADE from sb_jobs_fixed's recorded conversation (conv_variant.py; docs/test-server.md section 12, 'The replies to
+; Accept Job'). No server sent this. The reply carries AcceptStatus 0. The original's
+; handler, 0x5A3FB0: 0x5A4073 and 0x5A40AD: a text, and 0x5A41AB takes the job off the list.
+[Variant]
+Base=sb_jobs_fixed
+
+[Message.reply]
+Session=antprox#1
+Ms=116283
+Name=JOB_ACCEPT_REPLY
+Opcode=0x0096
+Sha256=2f49908c840c1a8d071efa5d63134e9722173337e30b71d02ba964493b09cf4b
+Reply=- > 0 0

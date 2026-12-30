@@ -85,6 +85,90 @@ class DecalTest(unittest.TestCase):
                     load(text)
 
 
+class JobReplyTest(unittest.TestCase):
+    """Reply (a JOB_ACCEPT_REPLY with the two fields Net-7 leaves out) and Instead (an AUX_DATA replaced or not sent)."""
+    TEXT = ('conv 1\nsource test\nsession antprox#1 0\n'
+            '20 s>c 0x0096 JOB_ACCEPT_REPLY a2bb0d00\n'
+            '20 s>c 0x001b AUX_DATA 0102\n'
+            '20 s>c 0x001b AUX_DATA 0304\n'
+            '30 s>c 0x0096 JOB_ACCEPT_REPLY -\n')
+
+    @staticmethod
+    def section(ident, name, opcode, payload, key):
+        return (f'[Message.{ident}]\nSession=antprox#1\nMs=20\nName={name}\nOpcode={opcode}\n'
+                f'Sha256={hashlib.sha256(bytes.fromhex(payload)).hexdigest()}\n{key}\n')
+
+    def load(self, *sections):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'x.variant')
+            with open(path, 'w') as f:
+                f.write('[Variant]\nBase=plain\n' + ''.join(sections))
+            return cv.load(path)
+
+    def reply(self, key):
+        return self.section('r', 'JOB_ACCEPT_REPLY', '0x0096', 'a2bb0d00', key)
+
+    def aux(self, payload, key):
+        return self.section('m' + payload, 'AUX_DATA', '0x001b', payload, key)
+
+    def test_reply_and_messages_left_out(self):
+        out = cv.apply(self.TEXT, self.load(self.reply('Reply=- > 3 45'), self.aux('0102', 'Instead=-'), self.aux('0304', 'Instead=-')))
+        self.assertEqual(out, 'conv 1\nsource test\nsession antprox#1 0\n'
+                              '20 s>c 0x0096 JOB_ACCEPT_REPLY a2bb0d00' '03000000' '2d000000\n'
+                              '30 s>c 0x0096 JOB_ACCEPT_REPLY -\n')
+
+    def test_a_chat_line_in_place_of_a_message(self):
+        out = cv.apply(self.TEXT, self.load(self.aux('0102', 'Instead=MESSAGE_STRING 17 Job unavailable.')))
+        line = '20 s>c 0x001d MESSAGE_STRING 1100' '11' + b'Job unavailable.\0'.hex()
+        self.assertEqual(out, self.TEXT.replace('20 s>c 0x001b AUX_DATA 0102', line))
+
+    def test_empty_reply_and_job_delete(self):
+        out = cv.apply(self.TEXT, self.load(self.reply('Reply=empty'), self.aux('0304', 'Then=JOB_DELETE 900002')))
+        self.assertEqual(out, self.TEXT.replace('JOB_ACCEPT_REPLY a2bb0d00', 'JOB_ACCEPT_REPLY -').replace(
+            'AUX_DATA 0304', 'AUX_DATA 0304\n20 s>c 0x0095 JOB_DELETE a2bb0d00'))
+        for section in (self.reply('Then=JOB_DELETE 900002'), self.aux('0102', 'Then=JOB_DELETE'), self.aux('0102', 'Then=JOB_DELETE -1'),
+                        self.aux('0102', 'Then=JOB_DELETE 5\nInstead=-')):
+            with self.assertRaises(cv.VariantError, msg=section):
+                self.load(section)
+
+    def test_refused(self):
+        for text in ('- > 3', '- > 3 45 6', '0 > 3 45', '3 45', '- > x 45', ''):
+            with self.assertRaises(cv.VariantError, msg=text):
+                self.load(self.reply('Reply=' + text))
+        for text in ('MESSAGE_STRING 17', 'MESSAGE_STRING 256 x', 'MESSAGE_STRING 17 \u00e9', 'DECAL 1 x', '', 'MESSAGE_STRING 17 ' + 'x' * 201):
+            with self.assertRaises(cv.VariantError, msg=text):
+                self.load(self.aux('0102', 'Instead=' + text))
+        for section in (self.aux('0102', 'Reply=- > 0 0'), self.reply('Instead=-'), self.aux('0102', 'Instead=-\nVisible.0.2=11111 > 00000')):
+            with self.assertRaises(cv.VariantError, msg=section):
+                self.load(section)
+
+    def test_only_a_reply_without_the_fields(self):
+        for payload in (b'', b'\1\0\0\0' * 3):
+            with self.assertRaisesRegex(cv.VariantError, 'not of a JobID alone'):
+                cv.patch_reply(payload, (0, 0))
+
+    def test_committed_ones_on_the_recording(self):
+        import machine
+        base = os.path.join(machine.get('baselines') or '', 'inputs', 'conversations', 'sb_jobs_fixed.conv')
+        if not os.path.isfile(base):
+            self.skipTest('no stored conversation (' + base + ')')
+        with open(base, encoding='ascii') as f:
+            text = f.read()
+        recorded = text.split('\n')
+        at = next(i for i, line in enumerate(recorded) if ' JOB_ACCEPT_REPLY a2bb0d00' in line)
+        reply, mission, rest = recorded[at], recorded[at + 1:at + 3], recorded[at + 3:]
+        want = {'4_refused': [reply, '116283 s>c 0x001d MESSAGE_STRING ' + cv.chat_line(17, 'Job unavailable.').hex()],
+                '0': [reply + '00000000' '00000000'] + mission, '1': [reply + '01000000' '00000000'],
+                'empty': [reply.replace('a2bb0d00', '-')] + mission,
+                '4_delete': [reply] + mission + ['116283 s>c 0x0095 JOB_DELETE a2bb0d00'],
+                '2': [reply + '02000000' '00000000'], '3': [reply + '03000000' '2d000000']}
+        for name, lines in want.items():
+            out = cv.apply(text, cv.load(cv.variant_path('sb_jobs_reply_' + name))).split('\n')
+            self.assertEqual(out[:at], recorded[:at], name)
+            self.assertEqual(out[at:at + len(lines)], lines, name)
+            self.assertEqual(out[at + len(lines):], rest, name)
+
+
 class VariantTest(unittest.TestCase):
     def test_applied_to_its_bytes_only(self):
         payload = flags_message([1] * 50)
@@ -186,7 +270,7 @@ class VariantTest(unittest.TestCase):
         self.assertEqual([i for i, (a, b) in enumerate(zip(payload, out)) if a != b], [47, 51, 53, 139])
 
     def test_named_only_is_one_scenario(self):
-        files = [n + '.scn' for n in ('sb_manufacture_visible', 'sb_manufacture_visible_x', 'sb_talk', 'ts_auth_x')]
+        files = [n + '.scn' for n in ('sb_manufacture_visible', 'sb_manufacture_visible_x', 'sb_talk', 'ts_auth_x', 'sb_jobs_reply_0')]
         with mock.patch.object(e2e.os, 'listdir', return_value=files):
             self.assertEqual(sorted(e2e.scenario_names(True)), ['sb_manufacture_visible_x', 'sb_talk'])
             self.assertEqual(e2e.scenario_names(False), [])

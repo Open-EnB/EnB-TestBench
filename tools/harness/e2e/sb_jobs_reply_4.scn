@@ -1,0 +1,11 @@
+# For EnB-Next's clients only, named only: --det --testserver live/sb_jobs_fixed. test-server.md section 12, 'The replies to Accept Job'.
+# The conversation is sb_jobs_fixed's recording as it is: Net-7 answers with the JobID alone, 4 bytes, and no status.
+# The original (0x5A3FB0) then shows nothing and takes no job off the list; only the button goes dark. Every stored run of it
+# has these numbers.
+name: a job accepted, the reply without a status: the job and its text stay
+timeout: 360
+include _job_reply
+expect-ink jobs_accepted 205,745,660,110 3700 4050
+expect-ink jobs_accepted 560,425,440,20 980 1140
+expect-ink jobs_accepted 560,452,440,20 600 700
+expect-ink jobs_accepted 980,785,120,30 270 300

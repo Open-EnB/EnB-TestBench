@@ -12,10 +12,16 @@ scenarios/NAME.variant, and `--testserver live/NAME` builds its conversation fro
     Sha256=...                          of its payload bytes: any other payload is refused
     Visible.P.C=11111 > 10100           PrimaryCategories.P.Categories.C.Subcategories.0-4.Visible, recorded > new
     Decal.K=-1 > 1000                   (a DECAL message, 0x0010) its K-th entry's decal index, recorded > new
+    Reply=- > 3 45                      (a JOB_ACCEPT_REPLY, 0x0096, of a JobID alone) the two fields the recorded one
+                                        lacks: AcceptStatus and SecondsRemaining
+    Reply=empty                         (the same) no JobID either: 0 bytes
+    Then=JOB_DELETE 900002              (an AUX_DATA) the message, and after it a JOB_DELETE (0x0095) of that JobID
+    Instead=-                           (an AUX_DATA) the message is not sent
+    Instead=MESSAGE_STRING 17 TEXT      (an AUX_DATA) a chat line of that colour is sent in its place
 
 A message is changed by one kind of key. Of AUX_DATA only the character's ManufacturingLab is decoded (the tree form).
-The changed bytes are the values of those fields, so the message keeps its length. Anything unexpected raises
-VariantError and no file is made.
+Visible and Decal change the values of those fields, so the message keeps its length; Reply makes it 8 bytes longer or empty.
+Anything unexpected raises VariantError and no file is made.
 """
 import configparser
 import hashlib
@@ -147,11 +153,43 @@ def patch_decals(payload, decals, where='message'):
     return bytes(out)
 
 
+# ---------------------------------------------------------------- JOB_ACCEPT_REPLY (0x0096) and a message replaced
+
+JOB_ACCEPT_REPLY = 0x0096
+JOB_DELETE = 0x0095
+AUX_DATA = 0x001B
+MESSAGE_STRING = 0x001D
+MAX_TEXT = 200          # of a chat line, bytes without the closing 0
+
+
+def patch_reply(payload, reply, where='message'):
+    """A reply of JobID alone (4 bytes, what Net-7 sends) with (AcceptStatus, SecondsRemaining) after it: 12 bytes,
+    what the client's constructor reads (0x896F60). 'empty': no bytes at all."""
+    if len(payload) != 4:
+        raise VariantError(f'{where}: a reply of {len(payload)} bytes, not of a JobID alone (4)')
+    return b'' if reply == 'empty' else payload + struct.pack('<ii', *reply)
+
+
+def chat_line(colour, text):
+    """MESSAGE_STRING's payload as Net-7 sends it: length with the closing 0 (u16), colour, text, 0."""
+    data = text.encode('ascii') + b'\0'
+    return struct.pack('<HB', len(data), colour) + data
+
+
+def _instead(text):
+    """'-' -> '-'; 'MESSAGE_STRING COLOUR TEXT' -> (COLOUR, TEXT); else None."""
+    if text == '-':
+        return text
+    m = re.fullmatch(r'MESSAGE_STRING ([0-9]{1,3}) ([ -~]{1,%d})' % MAX_TEXT, text)
+    return (int(m[1]), m[2]) if m and int(m[1]) < 256 else None
+
+
 # ---------------------------------------------------------------- the variant
 
 def load(path):
     """{'base': NAME, 'messages': [{'id', 'session', 'ms', 'name', 'opcode', 'sha256', 'visible': {(p, c):
-    (recorded, new)}, 'decal': {k: (recorded, new)}}]}. A malformed file is a VariantError. Base is a recording, never a variant (no chains, so no
+    (recorded, new)}, 'decal': {k: (recorded, new)}, 'reply': (status, seconds), 'empty' or None, 'instead': '-', (colour,
+    text) or None, 'then': JobID or None}]}. A malformed file is a VariantError. Base is a recording, never a variant (no chains, so no
     cycle)."""
     ini = configparser.ConfigParser(comment_prefixes=(';', '#'), interpolation=None)
     ini.optionxform = str
@@ -178,8 +216,28 @@ def load(path):
             keys = dict(ini.items(section))
             m = {'id': section[len('Message.'):], 'session': keys.pop('Session'), 'ms': int(keys.pop('Ms')),
                  'name': keys.pop('Name'), 'opcode': int(keys.pop('Opcode'), 16), 'sha256': keys.pop('Sha256').lower(),
-                 'visible': {}, 'decal': {}}
+                 'visible': {}, 'decal': {}, 'reply': None, 'instead': None, 'then': None}
             for key, text in keys.items():
+                if key == 'Reply':
+                    new = re.fullmatch(r'- > (-?[0-9]{1,9}) (-?[0-9]{1,9})', text)
+                    if m['opcode'] != JOB_ACCEPT_REPLY or not (new or text == 'empty'):
+                        raise VariantError(f'{path}: [{section}]: {key}={text}: Reply=- > STATUS SECONDS or empty, only '
+                                           'of a JOB_ACCEPT_REPLY (0x0096)')
+                    m['reply'] = (int(new[1]), int(new[2])) if new else text
+                    continue
+                if key == 'Then':
+                    job = re.fullmatch(r'JOB_DELETE ([1-9][0-9]{0,8})', text)
+                    if m['opcode'] != AUX_DATA or not job:
+                        raise VariantError(f'{path}: [{section}]: {key}={text}: Then=JOB_DELETE JOBID, only of an '
+                                           'AUX_DATA (0x001b)')
+                    m['then'] = int(job[1])
+                    continue
+                if key == 'Instead':
+                    m['instead'] = _instead(text)
+                    if m['opcode'] != AUX_DATA or m['instead'] is None:
+                        raise VariantError(f'{path}: [{section}]: {key}={text}: Instead=- or MESSAGE_STRING COLOUR '
+                                           'TEXT, only of an AUX_DATA (0x001b)')
+                    continue
                 entry = re.fullmatch(r'Decal\.(0|[1-9][0-9]?)', key)
                 if entry:
                     if m['opcode'] != DECAL:
@@ -197,9 +255,10 @@ def load(path):
                 if any(len(s) != 5 or set(s) - {'0', '1'} for s in (old, new)):
                     raise VariantError(f'{path}: {key}={text}: Visible.P.C=RECORDED > NEW, five 0 / 1 each')
                 m['visible'][int(which[1]), int(which[2])] = (old, new)
-            if m['visible'] and m['decal']:
-                raise VariantError(f'{path}: [{section}]: Visible and Decal keys in one message')
-            if not m['visible'] and not m['decal']:
+            kinds = [k for k in ('visible', 'decal', 'reply', 'instead', 'then') if m[k]]
+            if len(kinds) > 1:
+                raise VariantError(f'{path}: [{section}]: {" and ".join(k.capitalize() for k in kinds)} keys in one message')
+            if not kinds:
                 raise VariantError(f'{path}: [{section}] changes nothing')
             messages.append(m)
     except (configparser.Error, KeyError, ValueError) as e:     # ValueError: a bad encoding too
@@ -255,9 +314,21 @@ def apply(text, spec, where='conversation'):
         if i in changed:        # the second section would be applied to the recorded bytes, over the first's
             raise VariantError(f'{label}: [Message.{changed[i]}] already changes this message')
         changed[i] = m['id']
-        new = patch_decals(payload, m['decal'], label) if m.get('decal') else patch_payload(payload, m['visible'], label)
-        lines[i] = ' '.join(part[:4] + [new.hex()])
-    return '\n'.join(lines)
+        if m.get('instead'):
+            lines[i] = None if m['instead'] == '-' else ' '.join(
+                part[:2] + ['0x%04x' % MESSAGE_STRING, 'MESSAGE_STRING', chat_line(*m['instead']).hex()])
+            continue
+        if m.get('then'):
+            lines[i] += '\n' + ' '.join(part[:2] + ['0x%04x' % JOB_DELETE, 'JOB_DELETE', struct.pack('<i', m['then']).hex()])
+            continue
+        if m.get('reply'):
+            new = patch_reply(payload, m['reply'], label)
+        elif m.get('decal'):
+            new = patch_decals(payload, m['decal'], label)
+        else:
+            new = patch_payload(payload, m['visible'], label)
+        lines[i] = ' '.join(part[:4] + [new.hex() or '-'])
+    return '\n'.join(line for line in lines if line is not None)
 
 
 def build(path, base_file, out):

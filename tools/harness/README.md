@@ -771,7 +771,7 @@ L` line in d3d8shot.log. A leak is a kind whose created - released grows over cy
 `python tools/harness/texlife.py DIR [--kind WxH[:FORMAT]] [--all]` prints, shot by shot in frame order, the totals
 and each kind whose counts moved since the shot before (unit tests: `tools/harness/test_texlife.py`). Draw logs from
 an older proxy have no counts ('no counts'); `baseline.py`'s draw-log compare does not read the key.
-`expect-ink SHOT X,Y,W,H MIN` (2026-11-21) asserts on that shot: at least MIN pixels in the box whose brightest
+`expect-ink SHOT X,Y,W,H MIN [MAX]` (2026-11-21; MAX 2026-12-30, a missing picture fails it) asserts on that shot: at least MIN and at most MAX pixels in the box whose brightest
 channel reaches 200 (`INK_LEVEL`; the UI's text is near white on the dark blue panels), so a scenario checks that a list
 was filled, not only that its packets went (sb_refinery's ore rows, sb_manufacture's second category level). `expect-ink
 A+B+C BOX MIN` (2026-12-14) counts the box in each of those shots together: sb_jobs' three tabs, any of which the

@@ -1,0 +1,21 @@
+; HAND-MADE from sb_jobs_fixed's recorded conversation (conv_variant.py; docs/test-server.md section 12, 'The replies to
+; Accept Job'). No server sent this. The reply stays as recorded; in place of the mission comes the
+; chat line that Net-7 sends when a job is gone (PlayerConnection.cpp, case 8).
+[Variant]
+Base=sb_jobs_fixed
+
+[Message.mission_a]
+Session=antprox#1
+Ms=116283
+Name=AUX_DATA
+Opcode=0x001b
+Sha256=89ff84316eeef6ee2514cc8445b67b99e05ff5a4aa20f824ab62ab54ba3663c8
+Instead=MESSAGE_STRING 17 Job unavailable.
+
+[Message.mission_b]
+Session=antprox#1
+Ms=116283
+Name=AUX_DATA
+Opcode=0x001b
+Sha256=24d0bb19c5fb37861f91fc9a01631d44c23dd8dc889ade4f6bf883e5491a264e
+Instead=-

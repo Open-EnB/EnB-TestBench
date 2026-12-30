@@ -1,0 +1,11 @@
+# For EnB-Next's clients only, named only: --det --testserver live/sb_jobs_reply_4_refused. test-server.md section 12, 'The replies to Accept Job'.
+# Hand-made. Net-7's refusal: the same 4 bytes, then "Job unavailable." in the chat and no mission. The window is as in
+# sb_jobs_reply_4.
+name: a job refused, the reply without a status: the job and its text stay
+timeout: 360
+include _job_reply
+expect-event antprox 'sent MESSAGE_STRING' within 10
+expect-ink jobs_accepted 205,745,660,110 3700 4050
+expect-ink jobs_accepted 560,425,440,20 980 1140
+expect-ink jobs_accepted 560,452,440,20 600 700
+expect-ink jobs_accepted 980,785,120,30 270 300

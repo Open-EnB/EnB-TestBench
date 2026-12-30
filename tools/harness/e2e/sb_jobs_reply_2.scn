@@ -1,0 +1,8 @@
+# For EnB-Next's clients only, named only: --det --testserver live/sb_jobs_reply_2. test-server.md section 12, 'The replies to Accept Job'.
+# Hand-made. No server that we have sends a status; the original reads one (0x896F60).
+name: a job's reply of 12 bytes with status 2: "Cannot Accept another mission", the job stays
+timeout: 360
+include _job_reply
+expect-ink jobs_accepted 205,745,660,110 5505 5660
+expect-ink jobs_accepted 560,425,440,20 980 1140
+expect-ink jobs_accepted 560,452,440,20 600 700
