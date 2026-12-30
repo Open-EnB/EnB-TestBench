@@ -38,29 +38,51 @@ that come out different are not judged (exit code 2), and another cell file gets
 
 ## Coverage
 
-A cell fits a drawn state when 17 axes are equal. Two axes are not among them: the set of lights and the viewport's depth
-range. Most combinations of these two with the other axes have no cell of their own. **They are an exception, listed here
-axis by axis**, because the renderer handles the axis separately from all others. The code is that of the frozen client
-(EnB-Next `d14eaa86d`, `src/platform/sdl/`).
+A cell fits a drawn state when 17 axes are equal. Not among them are the set of lights, the viewport's depth range, the
+world matrix's scale, the fog's two distances, the bump values and the cell's setup. Most combinations of the first four
+with the other axes have no cell of their own. **These four are an exception, listed here axis by axis**, because the
+renderer handles the axis separately from all others, or only together with the axes named. The code is that of the
+frozen client (EnB-Next `d14eaa86d`, `src/platform/sdl/`).
 
 | Axis | What the renderer does with it | Pairs that matter | Check |
 |---|---|---|---|
-| Set of lights | constants of the one vertex program (`gfx_sdl.cpp`, `lighting_block`); in no pipeline key and in no variant of the pixel program. The program adds each light to the vertex colours, nothing else | with the colour sources (material or vertex colour), as both make the vertex colours. The game draws lit surfaces without specular | 545 lit cells, each with the 6 sets the game draws (none; point; 1, 2 and 4 directional; point and 2 directional) |
-| Depth range | `min_depth` and `max_depth` of the viewport, nothing else. No program reads it. Fog comes from the distance, not from the depth | with the depth test, which both programs leave to the card, and with the **depth offset: not independent** (below) | the 673 cells without a setup of their own, each with the 9 ranges the game draws |
+| Set of lights | constants of the one vertex program (`gfx_sdl.cpp`, `lighting_block`); in no pipeline key and in no variant of the pixel program. The program adds each light to the vertex colours, nothing else | with the world's scale (its row) and with the colour sources (material or vertex colour), as both make the vertex colours. The game draws lit surfaces without specular | 545 lit cells, each with the 6 sets the game draws (none; point; 1, 2 and 4 directional; point and 2 directional) |
+| Depth range | `min_depth` and `max_depth` of the viewport, nothing else; for vertices that are already transformed the renderer uses 0..1 (the game draws 7 such draws, all in 0..1 without a depth test). No program reads it. Fog comes from the distance, not from the depth | with the depth test, which both programs leave to the card, and with the **depth offset: not independent** (below) | the 673 cells without a setup of their own, each with the 9 ranges the game draws |
+| World scale | part of the matrices of the one vertex program (`object_block`); in no pipeline key | with the **lights: not independent**. The program does not normalize the normal, so the scale changes the light. The game draws 1,069 lit draws with an even scale from 0.5 to below 1, all other 55,471 lit draws with 1. The cell is `scaled_normals` (scale 2) | the 544 lit cells with the usual world, each at scale 2 |
+| Fog distances | two constants of the vertex program, which makes one factor from them; in no pipeline key | with the kind of fog, which has its cells. Equal distances are a case of their own: `fog_step`, skipped | the 119 cells with fog and the usual distances, each with those of `fog_wide` |
 
-**Check** (2026-12-30, EnB-Next `ca2165c00`, one card): these cells were drawn again by both renderers with the other
-values. The pictures are not evidence for the gate, only a test of the reasoning above.
+Bump values need no exception: none of the 76,709 draws of the 64-bit recording uses a bump operation. A setup is not a
+state of the game but the cell's own surface, texture or target; 117 cells have one. 38 of the recording's 633 drawn
+states have only such cells, and 29 of these are drawn in a range other than 0..1. For them the exception rests on the
+code alone.
+
+**Check** (2026-12-30, one card): these cells were drawn again by both renderers with the other values. The cell file is
+that of EnB-Next `ca2165c00` (SHA256 `c4903fd26e939bd68422791115b22a28b5b00bfbcb122424a970d44f9240d085`), changed in
+the one axis. The scripts and pictures are on the test PC only (`.work/cross`: `make.py`, `make2.py`, `cmp2.py`,
+`cmp3.py`, `cmp4.py`, `seen.py`, `seenf.py`). The pictures are not evidence for the gate, only a test of the reasoning
+above. **Its limits:** one axis was changed at a time, never two together, and not for the cells
+with a setup.
 
 - Lights: no pair of pictures is over its cell's limit. The planted mistake `lights.missing` (the last light is lost)
   shows in 519 of 545 cells for each of the 4 sets with a directional light, and is refused in 514 to 516. The colour sources
   exchanged (`light.dif`, `light.amb`, `light.emi`) show in 125 cells, and are refused in 117 to 122; without any
   light, `light.dif` shows in 42 and is refused in all.
+- No planted mistake loses a **point light**: `lights.missing` takes the last light of a set, and that is always a
+  directional one; for a point light alone the mistake is another kind of light (`lights`). The game draws with a point
+  light alone 6,403 times and with a point and two directional lights 4,963 times. The reviewer therefore compared
+  Direct3D 8's own pictures with and without the point light: it changes 516 of the cells that have a limit, and all 516
+  go over it, alone and beside two directional lights. So the limits would refuse a lost point light in these cells.
+- World scale: no pair of pictures is over its cell's limit at scale 2; 539 of 544 are equal. Not drawn: the game's scales
+  below 1, and scale 2 with other sets of lights than the usual one.
+- Fog distances: no pair of pictures is over its cell's limit with the distances of `fog_wide`; 107 of 119 are equal, 12
+  differ by one step. The limits were calculated before drawing. The planted mistakes `fog`, `fog.range` and `fogdist`
+  each show in all 119 and are refused in all.
 - Depth range: the only picture over its limit is `wireframe` in the range 1..1. The game draws no wireframe (none of
   the draws of either recording). The planted mistake `setup.range` (the range is lost) shows in 557 of 673 cells in
   each of the 8 ranges other than 0..1, and is refused in 554.
 - What shows and is not refused: the three skipped cells, and some cells where the mistake changes less than their limit.
-- Not redrawn: the cells with a setup of their own (other texture contents and sizes, render targets). The setup
-  changes neither axis's path.
+- Not redrawn: the cells with a setup of their own (other texture contents and sizes, render targets, and some with their
+  own depth range or viewport).
 
 **No exception for the depth offset in a depth range; it has a cell, `bias_range`.** The card adds the offset after the viewport: its constant part
 does not shrink with the range, its part from the slope does. In the redrawn cells both renderers agree, but there the
