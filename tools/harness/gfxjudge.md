@@ -158,12 +158,15 @@ The kinds above are EnB-Next's. The gate asks for mistakes that TestBench choose
 which sits between the scene and the renderer and says how it is built in. `own` judges them by the same rule:
 
 - The program first draws every cell without a mistake. All 790 pictures must equal the stored ones to the byte.
-- Every mistake must be drawn, once, by that same program on the same card and driver, but the two in `OWN_STOPPED`.
-- Every mistake must be refused in at least one cell, but the two in `OWN_WITHOUT_EFFECT`, which change no picture.
+- Every mistake must be drawn, once, by that same program on the same card and driver. A folder's name says which mistake it has.
+  Two of different names with the same pictures are refused (exit code 2), unless they change nothing. An exchange of two whole
+  folders would not be noticed.
+- Every mistake must be refused in at least one cell, but the two in `OWN_WITHOUT_EFFECT`. These must change none of
+  the 790 pictures, the skipped cells' included; one that does fails.
 - A picture that shows a mistake and is not refused fails, unless the pair is listed here and is no larger.
 
 Result on 2026-12-30, drawn by the 64-bit client's renderer (EnB-Next `5c2c974cf`, whose scene files are those of `3411dc3eb`),
-all 87 by one program: 17,427 visible pictures of 83 mistakes, 17,403 refused, 24 not.
+all 87 by one program: 17,441 visible pictures of 85 mistakes, 17,417 refused, 24 not.
 
 **20 are new.** The owner saw a sheet with them on 2026-12-30: "The 20 new mistakes are accepted and pass."
 `OWN_SEEN` holds the pairs with these numbers:
@@ -202,8 +205,11 @@ all 87 by one program: 17,427 visible pictures of 83 mistakes, 17,403 refused, 2
 
 All 24 hold for these cells and limits only. Another cell file ends them.
 
-Without pictures: `target.frame` and `target.frame_fitted`, because SDL's assertion stops the program. The field `target` has `target.lost`,
-refused in all 9 cells where it shows. Without effect: `mat.color_write.reversed` (the one cell with a mask writes both red
+**The program opens the graphics device without SDL's validation,** as the client that ships does (EnB-Next `sdl_device.cpp:136`: only with
+`ENB_GPU_VALIDATE`). With it `target.frame` and `target.frame_fitted` stop the program: an SDL assertion finds the viewport larger than the
+target. A first run on 2026-12-30 was drawn that way, and had no pictures of these two; the other 85 gave the same counts.
+
+Without effect: `mat.color_write.reversed` (the one cell with a mask writes both red
 and blue) and `mat.stage1.min_filter` (no cell filters the second texture anisotropically). `mat.color_write.lost` and
 `mat.stage1.min_point` replace them, as the gate allows.
 
@@ -212,7 +218,8 @@ and blue) and `mat.stage1.min_filter` (no cell filters the second texture anisot
 `gfxjudge.py same --cells CELLS REFERENCE RENDER` compares two folders of SDL_GPU's pictures to the byte: a later build's
 with the stored ones of the frozen 64-bit client (contract 1.12). All 790 cells count, also those that the judge skips. Both
 must come from committed source, the same cell file, card and driver version, without a planted mistake; otherwise the exit
-code is 2. A difference (exit code 1) names its cells and needs a cause. It is no verdict of gate G6: pictures equal to the
+code is 2. Only a stored reference is accepted: `REFERENCES` in `gfxjudge.py` holds the SHA-256 of its `manifest.json`, so any other clean
+render in its place is refused too. A difference (exit code 1) names its cells and needs a cause. It is no verdict of gate G6: pictures equal to the
 stored ones can be equally wrong, and `judge` against Direct3D 8's pictures decides that.
 
 ## State on 2026-12-30

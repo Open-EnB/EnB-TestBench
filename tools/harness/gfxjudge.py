@@ -22,7 +22,7 @@ no share of allowed misses, no pixel left out.
 
 `planted` needs every kind of mistake in KINDS once, drawn in every cell from the source and on the card of PICTURES.
 
-`own` needs every mistake in OWN_KINDS once but those in OWN_STOPPED, each folder named after its mistake, and CLEAN:
+`own` needs every mistake in OWN_KINDS once, each folder named after its mistake, and CLEAN:
 the same program's pictures without one, which must equal SDL_GPU's of PICTURES to the byte.
 
 `same` compares a build of a client with its own earlier pictures (REFERENCE, the store's), the skipped cells too.
@@ -105,8 +105,6 @@ OWN_KINDS = frozenset('''
     viewport.size viewport.min_z viewport.max_z target.frame target.frame_fitted target.lost tex.bgra8 tex.bgrx8
     tex.bgr565 tex.bgra5551 tex.bgrx5551 tex.bgra4444 tex.l8 tex.a8 tex.u8v8 tex.bc1 tex.bc2 tex.bc3 tex.mips
     tex.yuv'''.split())
-# SDL's assertion stops the program, so there are no pictures. `target.lost` stands for the field.
-OWN_STOPPED = frozenset(('target.frame', 'target.frame_fitted'))
 # They change nothing in any cell, and each has a replacement: mat.color_write.lost and mat.stage1.min_point.
 OWN_WITHOUT_EFFECT = frozenset(('mat.color_write.reversed', 'mat.stage1.min_filter'))
 # The only ones of them that may pass, like SEEN: "The 20 new mistakes are accepted and pass." (owner, 2026-12-30).
@@ -139,6 +137,9 @@ OWN_SEEN_BEFORE = {
     ('mat.stage1.min_point', 'log582'): (374, 5),
     ('mat.stage1.min_point', 'log660'): (545, 3),
 }
+# `same`: the SHA-256 of a stored reference's manifest.json, which names every picture and the cell file, and its folder in
+# the store's inputs/gfx-refs. Another one needs the owner's approval (test plan 7.2).
+REFERENCES = {'0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d'}
 SIZE = 64
 VISIBLE_PIXELS = 16             # a mistake is caught well when this many pixels are beyond twice the limit
 ROUNDING = 1.2                  # Direct3D 12 allows each side 0.6 of a step when it rounds to 8 bits
@@ -689,6 +690,14 @@ def own_index(folder, sha256, made):
     return index, program
 
 
+def own_drawing(folder, index):
+    """What a manifest says was drawn, in any order, the skipped cells too. `own_in` checks it against the files."""
+    entries = index.get('cells')
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise Unjudgeable(f'{folder}: manifest.json has no list of cells')
+    return frozenset((str(e.get('id')), str(e.get('sha256')).lower()) for e in entries)
+
+
 def own_in(work):
     folder, cells, expected, sha256, pictures, limits, made, program = work
     index, by = own_index(folder, sha256, made)
@@ -718,24 +727,34 @@ def command_own(args):
         raise Unjudgeable(f'the same mistake twice: {", ".join(twice)}')
     print('pictures of EnB-Next %s, %s, driver %s' % made)
     print('mistakes drawn by EnB-Next %s with gfxfaults.h, program %s' % program)
-    wanted = OWN_KINDS - OWN_STOPPED
-    for what, kinds in (('missing', wanted - set(names)), ('not known', set(names) - wanted)):
+    for what, kinds in (('missing', OWN_KINDS - set(names)), ('not known', set(names) - OWN_KINDS)):
         if kinds:
             print(f'mistakes that are {what}: {", ".join(sorted(kinds))}')
             without = without or 'the mistakes are not the full set'
     work = [(folder, cells, expected, sha256, pictures, limits, made, program) for folder in args.renders]
+    unchanged = own_drawing(args.clean, index)
+    drawn = collections.defaultdict(list)       # only a folder's name says which mistake it has: no two may be one render
+    for folder, name in zip(args.renders, names):
+        drawn[own_drawing(folder, own_index(folder, sha256, made)[0])].append(name)
+    idle = drawn.pop(unchanged, [])
+    copies = sorted(', '.join(sorted(same)) for same in drawn.values() if len(same) > 1)
+    if copies:
+        raise Unjudgeable(f'different mistakes with the same pictures: {"; ".join(copies)}')
     if args.jobs > 1:
         with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
             results = list(pool.map(own_in, work))
     else:
         results = [own_in(w) for w in work]
-    seen, caught, known, open_, bad = 0, 0, 0, 0, []
+    seen, caught, known, open_, bad, shown = 0, 0, 0, 0, [], []
     for fault, visible, well, refused, missed in results:
         seen += visible
         caught += len(refused)
         print(f'{fault}: visible in {visible} cells, refused in {len(refused)}, '
               f'{well} of them with {VISIBLE_PIXELS} pixels beyond twice the limit')
-        if not refused and (visible or fault not in OWN_WITHOUT_EFFECT):
+        if fault in OWN_WITHOUT_EFFECT:
+            if fault not in idle:
+                shown.append(fault)             # the gate lets it go uncaught because it changes nothing
+        elif not refused:
             bad.append(fault)
         for name, limit, pixels_, step in missed:
             most, largest = {**OWN_SEEN, **OWN_SEEN_BEFORE}.get((fault, name), (0, 0))
@@ -744,11 +763,11 @@ def command_own(args):
             open_ += not good
             print(f'NOT REFUSED {fault} in {name}: limit {limit}, the mistake changes {pixels_} pixels by at most {step}'
                   + (' (accepted by the owner)' if good else ''))
-    for fault in sorted(OWN_STOPPED):
-        print(f'NO PICTURES {fault}: SDL\'s assertion stops the program')
     if bad:
         print(f'refused in no cell: {", ".join(sorted(bad))}')
-    good = seen > 0 and not open_ and not bad
+    if shown:
+        print(f'listed as without effect, but they change a picture: {", ".join(sorted(shown))}')
+    good = seen > 0 and not open_ and not bad and not shown
     word = f'NO GATE VERDICT, {without};' if without else 'PASS' if good else 'FAIL'
     print(f'gfxjudge own: {word} {len(results)} mistakes, {seen} visible pictures, {caught} refused, '
           f'{known + open_} not ({known} of them accepted); {len(skipped)} cells skipped')
@@ -771,10 +790,14 @@ def command_same(args):
     """Whether a renderer draws every cell as it once did, to the byte. No verdict of gate G6."""
     cells, _, sha256 = read_cells(args.cells)
     before, made = own_pictures(args.pictures, cells, sha256)
+    with open(os.path.join(args.pictures, 'manifest.json'), 'rb') as f:
+        stored = REFERENCES.get(hashlib.sha256(f.read()).hexdigest())
+    if not stored:
+        raise Unjudgeable(f'{args.pictures}: not a stored reference')
     now, by = own_pictures(args.render, cells, sha256)
     if by[1:] != made[1:]:
         raise Unjudgeable(f'{args.render}: not from the card and driver of the reference')
-    print('reference: EnB-Next %s, %s, driver %s' % made)
+    print(f'reference {stored}: ' + 'EnB-Next %s, %s, driver %s' % made)
     print('compared:  EnB-Next %s, %s, driver %s' % by)
     other = sorted(name for name in cells if now[name] != before[name])
     for name in other:

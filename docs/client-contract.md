@@ -1494,9 +1494,9 @@ server); this document and the harness's readers do not need it.
 - 1.12 (2026-12-30): 20 more named exceptions in gate G6, and one more reference. No obligation of a client is added, removed or changed.
   Paired with a revision of EnB-Next's decision record 0003.
   - **Gate G6, TestBench's own planted mistakes** (test plan). G6 asks TestBench to choose mistakes of its own. There are 87, in
-    `tools/harness/gfxfaults.h`, listed before their runs and drawn by the 64-bit client's renderer in the 790 cells. 83 of them show, each
-    refused in at least one cell: 17,427 visible pictures, 17,403 refused, 24 not. 2 change nothing and have a
-    replacement, 2 stop the program, so that there are no pictures.
+    `tools/harness/gfxfaults.h`, listed before their runs and drawn by the 64-bit client's renderer in the 790 cells. 85 of them show, each
+    refused in at least one cell: 17,441 visible pictures, 17,417 refused, 24 not. 2 change nothing and have a
+    replacement.
   - **20 of the 24 were new, and may pass** (*owner, 2026-12-30:* "The 20 new mistakes are accepted and pass."). The owner
     had seen a sheet with the 20. Each exception is one pair of mistake and cell, up to the
     number of pixels and the largest step on that sheet. The list is in `tools/harness/gfxjudge.md`, and the judge

@@ -493,14 +493,14 @@ class Planted(Folder):
 
 
 class Own(Folder):
-    """`own` on three mistakes: one that is refused, one that may pass in `lit`, one without effect. A fourth has no pictures."""
+    """`own` on three mistakes: one that is refused, one that may pass in `lit`, one without effect."""
     render = Planted.render
-    NAMES = frozenset(('seen', 'small', 'idle', 'stops'))
+    NAMES = frozenset(('seen', 'small', 'idle'))
 
     def setUp(self):
         super().setUp()
-        for name, value in (('OWN_KINDS', self.NAMES), ('OWN_STOPPED', frozenset(('stops',))),
-                            ('OWN_WITHOUT_EFFECT', frozenset(('idle',))), ('OWN_SEEN', {('small', 'lit'): (100, 1)}),
+        for name, value in (('OWN_KINDS', self.NAMES), ('OWN_WITHOUT_EFFECT', frozenset(('idle',))),
+                            ('OWN_SEEN', {('small', 'lit'): (100, 1)}),
                             ('OWN_SEEN_BEFORE', {})):
             patch = unittest.mock.patch.object(gfxjudge, name, value)
             patch.start()
@@ -520,7 +520,6 @@ class Own(Folder):
         code, out = self.own()
         self.assertEqual(code, 0, out)
         self.assertIn('NOT REFUSED small in lit: limit 1 to 3, the mistake changes 100 pixels by at most 1 (accepted', out)
-        self.assertIn('NO PICTURES stops', out)
         self.assertIn('gfxjudge own: PASS 3 mistakes, 3 visible pictures, 2 refused, 1 not (1 of them accepted)', out)
 
     def test_a_miss_outside_the_list_or_larger_fails(self):
@@ -544,6 +543,22 @@ class Own(Folder):
                 self.assertEqual(code, 1)
                 self.assertIn(f'refused in no cell: {next(iter(how))}\n', out)
 
+    def test_one_render_does_not_stand_for_two_mistakes(self):
+        caught = {'copy': moved(100, 40)}
+        code, out = self.own(small=caught, seen=caught)
+        self.assertEqual(code, 2, out)
+        self.assertIn('different mistakes with the same pictures: seen, small', out)
+        with unittest.mock.patch.object(gfxjudge, 'OWN_WITHOUT_EFFECT', frozenset(('idle', 'small'))):
+            self.assertEqual(self.own(small={})[0], 0)              # two that change nothing are equal, and may be
+
+    def test_one_listed_as_without_effect_that_shows_fails(self):
+        for why, cell in (('in a judged cell', 'copy'), ('in a skipped cell', 'light_spot')):
+            with self.subTest(why):
+                code, out = self.own(idle={cell: moved(100, 41)})
+                self.assertEqual(code, 1, out)
+                self.assertIn('listed as without effect, but they change a picture: idle\n', out)
+                self.assertIn('gfxjudge own: FAIL', out)
+
     def test_the_full_set(self):
         self.judge()
         code, out = self.run_tool('own', '--jobs', '1', '--cells', self.cells, self.pictures, self.one('none', {}),
@@ -551,7 +566,7 @@ class Own(Folder):
         self.assertEqual(code, 1)
         self.assertIn('mistakes that are missing: idle, small\n', out)
         self.assertIn('NO GATE VERDICT, the mistakes are not the full set;', out)
-        code, out = self.own(more=[self.one('new', {'copy': moved(100, 40)})])
+        code, out = self.own(more=[self.one('new', {'copy': moved(100, 42)})])
         self.assertEqual(code, 1)
         self.assertIn('mistakes that are not known: new\n', out)
 
@@ -569,10 +584,15 @@ class Own(Folder):
 class Same(Folder):
     """`same`: a renderer's pictures against its own earlier ones."""
     render = Planted.render
+    stored = True
 
     def same(self, pictures, before=None, **head):
         old = self.render('before', before or {}, fault=None)
-        return self.run_tool('same', '--cells', self.cells, old, self.render('now', pictures, **{'fault': None, **head}))
+        with open(os.path.join(old, 'manifest.json'), 'rb') as f:
+            stored = {hashlib.sha256(f.read()).hexdigest(): 'ours'} if self.stored else {}
+        with unittest.mock.patch.object(gfxjudge, 'REFERENCES', stored):
+            return self.run_tool('same', '--cells', self.cells, old,
+                                 self.render('now', pictures, **{'fault': None, **head}))
 
     def test_equal(self):
         code, out = self.same({}, revision='another')
@@ -584,6 +604,14 @@ class Same(Folder):
         self.assertEqual(code, 1)
         self.assertIn('DIFFERENT lit\n', out)
         self.assertIn('gfxjudge same: DIFFERENT', out)
+
+    def test_the_reference_is_the_stored_one(self):
+        self.stored = False
+        code, out = self.same({})
+        self.assertEqual(code, 2, out)
+        self.assertIn('not a stored reference', out)
+        self.assertEqual(gfxjudge.REFERENCES, {
+            '0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d'})
 
     def test_what_cannot_be_compared(self):
         for why, head in (('with a planted mistake', dict(fault='cull')), ('uncommitted source', dict(modified=True)),
@@ -602,7 +630,6 @@ class OwnPinned(unittest.TestCase):
         self.assertEqual(len(names), 87)
         self.assertEqual(len(set(names)), 87)
         self.assertEqual(gfxjudge.OWN_KINDS, set(names))
-        self.assertEqual(gfxjudge.OWN_STOPPED, {'target.frame', 'target.frame_fitted'})
         self.assertEqual(gfxjudge.OWN_WITHOUT_EFFECT, {'mat.color_write.reversed', 'mat.stage1.min_filter'})
 
     def test_the_twenty_the_owner_accepted(self):

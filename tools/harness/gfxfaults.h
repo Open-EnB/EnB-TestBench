@@ -8,6 +8,8 @@
 //     const char *const planted = std::getenv("TB_FAULT");
 //     tb::Faulty faulty(*backend, planted != nullptr ? planted : "none");
 //     SemanticLog log(faulty);
+// and in the function that opens the SDL device leave out `options.validate = true`: the client that ships opens it without,
+// and with it SDL's assertion stops the program at target.frame and target.frame_fitted.
 #ifndef TB_FAULTS_H
 #define TB_FAULTS_H
 #include "gfx/backend.h"
