@@ -65,7 +65,7 @@ contract's text beside each rule says what they show.
 | G3 network and authentication | met for EnB-Next's transitional client b3-83a8804e8 (2026-12-20). Driven, both clients: AUTH-01 8/8 on ours (`ts_auth_*`, #116, #118); retail's shim-only path recorded on all 8 answers (`_auth_probe*`: 'Cannot contact EA.com' 300, 'EA.com is temporarily unavailable' 301, and 'Unknown Error' with an uninitialised code for no Valid key and every Valid=FALSE, since retail does not read interface 0.1); ours shows the design's texts (3.3), code 0 on transport failures (deviation: the code is only the server's Code; INV-300/301 are in the text). AUTH-02 3/3, identical to retail step for step at the handshake drop points (`_ts_drop_*`, #115, #119). AUTH-03: the scenario (login screen first, no registration UI) and the code evidence (EnB-Next A3 deleted registration; B3's absence check and `nolegacy.py` 6/6); the server-log item dropped (owner, 2026-12-20). AUTH-04 4/4 on both clients (`ts_lkey_*`, `touchcheck.py`; soft brackets provisional). O-NET-1: `verify --exact --split-at GLOBAL_CONNECT` of b3gate3 against retail-249f8524: GLOBAL_CONNECT at frame 587 in both, no network-layer difference from it in 26/26, the sign-in's fields identical (POST against GET, the extra ServerInfo and no network.ini/auth.ini by design). WB-01 5/5 and content 5/5 against the owner-accepted crops (baselines-det#3), WB-02 5/5 (`panelrect.py check`, #123; thresholds provisional), EnB-Next's panel suites 40/40 and 17/17. Owner-accepted limits: SUPPORT's refusal is shown as no route, not separately evidenced (contract 1.8: ENB_DIAG_LOG); the panel pages are served on 127.0.0.1 (#120) | in-play drops (a world-serving scenario with `[Drop]`); calibrate the provisional windows and thresholds; PIT (no trigger gadget); per-resolution WB-02 (RD-04); `uilookup` from the `.map` for EnB-Next's client |
 | G4 native core layer | the runs are there: EnB-Next's Phase 4 build 213d8a610 ran natively, 78 of 78 scenario runs, and `verify --exact` was 26/26 in each of three runs against the shim's reference; every gate since is native. The parity by layer is not recorded in this file | record the T-CORE and T-NET results of that build here |
 | G5 per-layer oracles | (a) partly: draw-log floats as their exact bits (format 2, PR #18); the semantic draw log (`semdraw.py`, format in `tools/harness/semdraw.md`), the `rgba8` hash and the log-only proxy (#151) are merged, and EnB-Next's Phase 6 was judged with them: 28 of 28 draw sets equal (p6-next-f717e43e9, 2026-12-23). The fields named under G6 are written by the native client (EnB-Next, `ENB_SEMDRAW=2`) and compared since #185 (2026-12-28). First use, for information (2026-12-29, 102 pictures of 13 scenes, test builds of EnB-Next's `87f6b1374`, each run twice): Direct3D 8 against SDL_GPU, both 32 bit, 102 of 102 logs equal; 32 bit against 64 bit 1 of 102. (b) met for retail, client-exact and the transitional client through the shim (#73, #64, #75, #76; EnB-Next #82); natively the state log was equal in the default-set gate of every accepted build since Phase 4 (the first M5 gate failed on `ship.rot`). **(c) run passed 2026-12-26, acceptance pending. (d) (i) not met: one clause fails. (d) (ii) pictures and schedule met, the sound (O-MOV-5) not checked here:** [below](#g5-c-and-d-the-verdict) | (c) the owner's word on the passive guard; (d) the owner's word on (i) |
-| G6 pixel evidence for another renderer | **not met; one part waits for the owner.** The 64-bit client's own renderer draws all 787 judged cells within the accepted limits. Every planted mistake of TestBench's own choice that shows in a picture is refused in at least one cell, but 20 single pairs of mistake and cell are not, and under the test plan any miss without the owner's word fails. The five conditions of contract O-PIX-4, one by one: [below](#g6-the-conditions-of-o-pix-4) | the owner's word on the 20 pairs; then self-exact baselines on lavapipe and WARP (both repeat to the byte on all 790 cells, 2026-12-30: WARP three runs, lavapipe four. Against the card's Direct3D 8 pictures 461 (WARP) and 593 (lavapipe) of 787 cells go beyond the cells' limits; cause not examined; G6 asks them only to equal themselves) |
+| G6 pixel evidence for another renderer | **not met: the baselines on lavapipe and WARP are not stored.** The 64-bit client's own renderer draws all 787 judged cells within the accepted limits. Every planted mistake of TestBench's own choice that shows in a picture is refused in at least one cell, but 24 single pairs of mistake and cell are not. The owner accepted all of them, 4 on 2026-12-29 and 20 on 2026-12-30; contract 1.12 (TestBench #197) names the 20. The five conditions of contract O-PIX-4, one by one: [below](#g6-the-conditions-of-o-pix-4) | #197 merged with EnB-Next's pin; then self-exact baselines on lavapipe and WARP (both repeat to the byte on all 790 cells, 2026-12-30: WARP three runs, lavapipe four. Against the card's Direct3D 8 pictures 461 (WARP) and 593 (lavapipe) of 787 cells go beyond the cells' limits; cause not examined; G6 asks them only to equal themselves) |
 | G7 cross-platform harness and CI | hosted CI for the harness's unit tests in place; no self-hosted runner (the user, 2026-12-17): the `--det` suite runs by hand on the machine with the retail install | the test server's self-test and T-CORE in hosted CI; conformance on Linux and macOS (C18) |
 | G8 freeze | not started | the P0 cases' baselines and the behaviour rows (test plan G8) |
 
@@ -85,7 +85,7 @@ pictures.
 | (2) the client under test writes them | met | the 64-bit client's logs were read here (2026-12-29); its recording is stored (`baselines-det` #11) |
 | (3) the reader compares them | met | #185; clears, copies and drawing that is not logged: #186 |
 | (4) the gameplay scenes' logs | met, with the owner's word on what differs; two weak spots | [the logs](#the-logs-condition-4) |
-| (5) the 64-bit client's renderer draws the cells, planted mistakes included | cells met; planted mistakes: **20 pairs wait for the owner** | [the cells](#the-cells-condition-5) |
+| (5) the 64-bit client's renderer draws the cells, planted mistakes included | met; the 24 planted mistakes that a cell does not refuse are accepted by the owner, each up to its size | [the cells](#the-cells-condition-5) |
 
 #### The logs, condition (4)
 
@@ -149,12 +149,34 @@ pictures.
   - 2 have no pictures, because SDL's assertion stops the program: drawing into the frame instead of a texture, and
     the same with a smaller viewport, added so that it could be drawn. The field `target` has one that is refused in 9
     of 9 cells.
-  - Of the 24, 4 are pairs the owner accepted on 2026-12-29, no larger. **20 are new and open:** 7 in `bias_range`
+  - Of the 24, 4 are pairs the owner accepted on 2026-12-29, no larger. **20 are new; the owner, 2026-12-30: "The 20 new mistakes are accepted and pass."** (passed on by EnB-Next's
+    coordinator), each only for its mistake and cell and up to its size (contract 1.12, TestBench #197): 7 in `bias_range`
     (limit 14 in every pixel; up to 875 pixels, at most 13 steps), 5 in `log341` (up to 21 pixels, 3 steps), 2 each in
     `log022` and `log499` (up to 1,887 pixels, 3 steps), one each in `log104` (1,441 pixels, 7 steps), `log287` (907,
     5), `log564` (846, 3) and `shadow_redrawn` (63, 4). The client would pass tighter limits that catch them all,
     since its picture equals Direct3D 8's in these eight cells; but such limits would be set after the result and on
     one card's output.
+
+### G2: the 64-bit baseline against retail
+
+Of 2026-12-30, from the stored recordings only: `next-transitional-x64-b052ad3d` against `retail-249f8524`. 43 of retail's 44
+units have a counterpart (`ui_chardecal_secret` has none); 413 pictures' logs were paired, 319 of them at the same frame. Discrete
+fields only; no tolerance for floats or pixels. The 32-bit baseline shows the same but for known differences between the
+two widths.
+
+- **Not compared:** the state log, because retail's stored runs have none, so O-STA-2 has no evidence here; and
+  texture hashes where retail's log holds only the raw form (27,062 uses of the first texture, 9,371 of the second).
+- **A player can see two that no paper of EnB-Next named before.** The job board: retail keeps an accepted job in the list, EnB-Next's
+  client removes it and shows "Job Accepted". Net-7's reply has only 4 of its 12 bytes; EnB-Next's client reads what
+  is missing as 0, which means accepted. Why retail does not is probable (leftover memory), not shown. And a distant crystal,
+  83 pixels in `w_faction`, that EnB-Next's client does not draw.
+- **Not explained:** that crystal; the order of 1 to 14 draws in nine pictures of the default set, with no draw more or less;
+  57 instead of 62 starts of one shield sound in the default set; one sound's start that differs between the two widths in three units.
+- **Stays a DIFF:** the floats in the avatar's position messages, mostly up to 0.007 units, because no rule under O-NET-4
+  exists.
+- **The other differences** have a named cause, or a probable one that is marked so: changes EnB-Next made on purpose, declared deviations, and script steps that come at another
+  frame because the harness also counts retail's file openings as traffic. The full table (31 rows) is on the test PC; the rows for
+  EnB-Next's migration ledger are EnB-Next's to write.
 
 ### G5 (c) and (d): the verdict
 
@@ -265,6 +287,7 @@ yet) are marked *EnB log*.
 | **The limit of the cell `fog_wide`** in the picture test's scene file, at most 1 step in each colour: "yes" (passed on by EnB-Next's coordinator). The file itself, now of 790 cells, comes with contract 1.11 | 2026-12-29 |
 | **Contract 1.11 accepted** as a whole: "Yes to both" (passed on by EnB-Next's coordinator): the limits of the eleven new cells, the five planted mistakes carried over to the file of 790 cells, with the coverage exception and "one graphics card" named to the owner as weak spots. The other half of the answer: **the recording of the frozen 64-bit client** (EnB-Next `d14eaa86d`) **is the reference for the 64-bit client, the 32-bit recording is kept beside it**, both stored (`baselines-det` #11), with their small rounding differences: 13 logs with a differing texture (three clearly brighter or darker points in two shadows named), a name label one pixel further right in a room up to 0.6 pixel apart, single pixels at a station's edge | 2026-12-30 |
 | **Four more differences between the two recordings may stay**: "Yes, all four may stay" (passed on by EnB-Next's coordinator): in `sb_rooms` a loop's pitch rises 168 frames later on 64 bits; `sb_refinery` draws another count of random numbers in two frames (not traced), the default set in 417; in `sp_dock` the ship stands up to 0.45 units further along for about 430 frames (looks like rounding that adds up, not proven). For this recording and at these sizes; anything new or larger is not covered | 2026-12-30 |
+| **20 more planted mistakes may pass**, each only for its mistake and cell and up to its size: "The 20 new mistakes are accepted and pass." (passed on by EnB-Next's coordinator; the owner had seen a sheet with them). In contract 1.12, TestBench #197 | 2026-12-30 |
 | **The graphics options page** may differ in the comparison of the two renderers' draw logs as well; the quote is under G6, condition (4) | 2026-12-30 |
 | **The baseline store** is private, cloned beside the tree (its path from the machine config). It holds observations of running the client (frames, logs, manifests) and the run inputs (recordings, conversations, database snapshots), never the game's files. Not encrypted: the repository is private and stays private. *EnB log* | 2026-11-24 |
 | **Baselines are not duplicated per account**: a multi-client case's baseline is the admin account's client; supporting accounts have none. *EnB log* | 2026-11-25 |
@@ -276,4 +299,8 @@ yet) are marked *EnB log*.
 
 The questions on contract 1.10 were answered in TestBench #184. Contract 1.11 and the logs with a differing texture were accepted on 2026-12-30 (section 7).
 
-Open: may the 20 pairs of planted mistake and cell stand, each only up to its size (G6, condition (5))?
+Open:
+
+- May the job board keep behaving as it does in EnB-Next's client? After a job is accepted, retail leaves it in the list with its
+  description; EnB-Next's client removes it and shows "Job Accepted" (section 2, "G2: the 64-bit baseline against retail").
+- May a distant crystal stay away in one picture of the default set (`w_faction`, 83 pixels)? Retail draws it.
