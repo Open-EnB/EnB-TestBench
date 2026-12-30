@@ -48,7 +48,7 @@ frozen client (EnB-Next `d14eaa86d`, `src/platform/sdl/`).
 |---|---|---|---|
 | Set of lights | constants of the one vertex program (`gfx_sdl.cpp`, `lighting_block`); in no pipeline key and in no variant of the pixel program. The program adds each light to the vertex colours, nothing else | with the world's scale (its row) and with the colour sources (material or vertex colour), as both make the vertex colours. The game draws lit surfaces without specular | 545 lit cells, each with the 6 sets the game draws (none; point; 1, 2 and 4 directional; point and 2 directional) |
 | Depth range | `min_depth` and `max_depth` of the viewport, nothing else; for vertices that are already transformed the renderer uses 0..1 (the game draws 7 such draws, all in 0..1 without a depth test). No program reads it. Fog comes from the distance, not from the depth | with the depth test, which both programs leave to the card, and with the **depth offset: not independent** (below) | the 673 cells without a setup of their own, each with the 9 ranges the game draws |
-| World scale | part of the matrices of the one vertex program (`object_block`); in no pipeline key | with the **lights: not independent**. The program does not normalize the normal, so the scale changes the light. The game draws 1,069 lit draws with an even scale from 0.5 to below 1, all other 55,471 lit draws with 1. The cell is `scaled_normals` (scale 2) | the 544 lit cells with the usual world, each at scale 2 and at the game's 0.5 and 0.783 |
+| World scale | part of the matrices of the one vertex program (`object_block`); in no pipeline key | with the **lights: not independent**. The program does not normalize the normal, so the scale changes the light. The game draws 1,069 lit draws with an even scale from 0.5 to below 1, all other 55,471 lit draws with 1. All 1,069 have no light switched on, so in them the scale changes no light. A further 1,231 draws without lighting have an uneven scale (0.12 to 244), all with fog: no cell and no check covers them, so for them the exception rests on reading the code alone. The normal also makes the camera texture coordinates; no scaled draw uses these. The cell is `scaled_normals` (scale 2) | the 544 lit cells with the usual world, each at scale 2 and at the game's 0.5 and 0.783 |
 | Fog distances | two constants of the vertex program, which makes one factor from them; in no pipeline key | with the kind of fog, which has its cells. Equal distances are a case of their own: `fog_step`, skipped | the 119 cells with fog and the usual distances, each with those of `fog_wide` |
 
 Bump values need no exception: none of the 76,709 draws of the 64-bit recording uses a bump operation. A setup is not a
@@ -73,11 +73,11 @@ with a setup.
   Direct3D 8's own pictures with and without the point light: it changes 516 of the cells that have a limit, and all 516
   go over it, alone and beside two directional lights. So the limits would refuse a lost point light in these cells.
 - World scale: no pair of pictures is over its cell's limit at scale 2, 0.5 or 0.783; 539, 538 and 534 of 544 are
-  equal. The three skipped cells are among the others, and the rest differ by one step. The game draws 876 of its 1,069
+  equal. The rest differ by one step, but for skipped cells (all three at 0.5 and 0.783; at scale 2 `cube_map` is equal). The game draws 876 of its 1,069
   scaled lit draws at 0.5, and 0.783 is the middle one of the others. The limits are the usual cells' own, unchanged. At
   0.5 and at 0.783 the planted mistake `light.dif` shows in 123 cells and is refused in 119 (not in the three skipped
   ones and `log341`); `lights.missing` shows in 5 and is refused in all. Not drawn: these scales with other sets of
-  lights than the cell's own.
+  lights than the cell's own, no light at all among them, though that is how the game draws them; and uneven scales.
 - Fog distances: no pair of pictures is over its cell's limit with the distances of `fog_wide`; 107 of 119 are equal, 12
   differ by one step. The limits were calculated before drawing. The planted mistakes `fog`, `fog.range` and `fogdist`
   each show in all 119 and are refused in all.

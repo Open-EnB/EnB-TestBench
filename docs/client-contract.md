@@ -1480,7 +1480,10 @@ server); this document and the harness's readers do not need it.
     the next cell file. 1.11 carries them over once, to the file of 790 cells (*owner, 2026-12-30*). Evidence: on
     `3411dc3eb` the same five pass, with the same pixels and steps, and no other. Another cell file or other limits end them.
   - **Gate G6, five more kinds of planted mistake**: a light left out, a wrong depth range, a depth offset one step too large, a wrong target size, a
-    viewport moved by one pixel. All are refused wherever they show. This asks more of a renderer, not less.
+    viewport moved by one pixel. In the 790 cells all are refused wherever they show. This asks more of a renderer, not less.
+  - **Gate G6, the coverage exception**: not every combination of draw states the game uses has a cell. Four axes are the
+    listed exception: the set of lights, the depth range, the world's scale and the fog's distances. Reasons, checks and what
+    is not checked are in TestBench's `tools/harness/gfxjudge.md` (Coverage); *owner, 2026-12-30*, told of it as a weak spot.
   - **O-PIX-1**, a remark: the rectangles of `shot_mask.txt` also count where a run does not say which client it is of. #191 works that way; 1.10 did not say so.
   - **C-DRW-2, O-DRW-1**, status remarks: native draw logs exist, and `semdraw.py` applies the texture-matrix exception only
     where a log is derived by the shim. Both rows still said the opposite.
