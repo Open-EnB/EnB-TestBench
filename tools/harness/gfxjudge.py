@@ -67,7 +67,8 @@ KINDS = frozenset('''
     s1 s1.alpha.arg1 s1.alpha.arg2 s1.alpha.op s1.color.arg1 s1.color.arg2 s1.color.op s1coord.matrix s1coord.source
     s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels world'''.split())
 # The only planted mistakes that may pass: these pairs of mistake and cell, no more than the pixels and the largest step
-# that the owner saw (owner, 2026-12-29). The next cell file or other limits end them, as they end the accepted limits.
+# that the owner saw (owner, 2026-12-29). Contract 1.11 keeps them for the file of 779 cells, which
+# leaves these cells and their limits as they were. Other limits end them.
 SEEN = {
     ('s1samp.min', 'log582'): (374, 5),
     ('s1samp.min', 'log660'): (545, 3),
