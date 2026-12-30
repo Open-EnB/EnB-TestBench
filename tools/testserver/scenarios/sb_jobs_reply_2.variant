@@ -1,0 +1,30 @@
+; HAND-MADE from sb_jobs_fixed's recorded conversation (conv_variant.py; docs/test-server.md section 12, 'The replies to
+; Accept Job'). No server sent this. The reply carries AcceptStatus 2. The original's
+; handler, 0x5A3FB0: 0x5A410F: a text; the job stays (0x5A419B).
+; The new mission's two messages are left out.
+[Variant]
+Base=sb_jobs_fixed
+
+[Message.reply]
+Session=antprox#1
+Ms=116283
+Name=JOB_ACCEPT_REPLY
+Opcode=0x0096
+Sha256=2f49908c840c1a8d071efa5d63134e9722173337e30b71d02ba964493b09cf4b
+Reply=- > 2 0
+
+[Message.mission_a]
+Session=antprox#1
+Ms=116283
+Name=AUX_DATA
+Opcode=0x001b
+Sha256=89ff84316eeef6ee2514cc8445b67b99e05ff5a4aa20f824ab62ab54ba3663c8
+Instead=-
+
+[Message.mission_b]
+Session=antprox#1
+Ms=116283
+Name=AUX_DATA
+Opcode=0x001b
+Sha256=24d0bb19c5fb37861f91fc9a01631d44c23dd8dc889ade4f6bf883e5491a264e
+Instead=-

@@ -771,7 +771,7 @@ L` line in d3d8shot.log. A leak is a kind whose created - released grows over cy
 `python tools/harness/texlife.py DIR [--kind WxH[:FORMAT]] [--all]` prints, shot by shot in frame order, the totals
 and each kind whose counts moved since the shot before (unit tests: `tools/harness/test_texlife.py`). Draw logs from
 an older proxy have no counts ('no counts'); `baseline.py`'s draw-log compare does not read the key.
-`expect-ink SHOT X,Y,W,H MIN` (2026-11-21) asserts on that shot: at least MIN pixels in the box whose brightest
+`expect-ink SHOT X,Y,W,H MIN [MAX]` (2026-11-21; MAX 2026-12-30, a missing picture fails it) asserts on that shot: at least MIN and at most MAX pixels in the box whose brightest
 channel reaches 200 (`INK_LEVEL`; the UI's text is near white on the dark blue panels), so a scenario checks that a list
 was filled, not only that its packets went (sb_refinery's ore rows, sb_manufacture's second category level). `expect-ink
 A+B+C BOX MIN` (2026-12-14) counts the box in each of those shots together: sb_jobs' three tabs, any of which the
@@ -1086,7 +1086,7 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   then the PDA's missions (U): the new third mission, its Forfeit (603,356), Yes on 'Are you sure you want to
   forfeit this mission?' (500,405): MISSION_FORFEIT. A board without an Explore job fails it: rerun after the next
   refresh. Leftover: the Deploy Satellite job's item stays in the cargo (a stack, column 2 row 4) after the forfeit.
-  JOB_DELETE is never sent (the server's notes). `sb_manufacture_make`: the Vesta 4P's three components by GM
+  The local Net-7 never sends JOB_DELETE (the server's notes). `sb_manufacture_make`: the Vesta 4P's three components by GM
   (`/createitem 1381 1`, `1399 1`, `1435 1`: BlackBox CoreCage, Evolver PowR-Prison, Vortex Dielectric
   Micro-Plates; net7 item_base), the tree to the Vesta 4P, Manufacture (MANUFACTURE_ACTION; about 3 s later the
   server's PRIORITY_MESSAGE 'NAME manufactured a 200% Vesta 4P', 'Attempt Succeeded', the Vesta in cargo column 2

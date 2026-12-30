@@ -1,0 +1,10 @@
+# For EnB-Next's clients only, named only: --det --testserver live/sb_jobs_reply_empty. test-server.md section 12, 'The replies to Accept Job'.
+# Hand-made. A reply of 0 bytes. Net-7 sends one when the player leaves the terminal; here it answers Accept Job, where its
+# effect can be seen. Without a status it must do what sb_jobs_reply_4's does.
+name: a job accepted, an empty reply: the job and its text stay
+timeout: 360
+include _job_reply
+expect-ink jobs_accepted 205,745,660,110 3700 4050
+expect-ink jobs_accepted 560,425,440,20 980 1140
+expect-ink jobs_accepted 560,452,440,20 600 700
+expect-ink jobs_accepted 980,785,120,30 270 300

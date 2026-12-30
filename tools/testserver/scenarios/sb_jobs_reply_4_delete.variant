@@ -1,0 +1,13 @@
+; HAND-MADE from sb_jobs_fixed's recorded conversation (conv_variant.py; docs/test-server.md section 12, 'The replies to
+; Accept Job'). No server sent this. The reply and the mission stay as recorded;
+; JOB_DELETE for the job follows (JobID 900002), as in a recorded Net-7 session of 2026-10-19.
+[Variant]
+Base=sb_jobs_fixed
+
+[Message.mission_b]
+Session=antprox#1
+Ms=116283
+Name=AUX_DATA
+Opcode=0x001b
+Sha256=24d0bb19c5fb37861f91fc9a01631d44c23dd8dc889ade4f6bf883e5491a264e
+Then=JOB_DELETE 900002

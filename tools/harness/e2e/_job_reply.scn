@@ -1,0 +1,54 @@
+# Shared by the sb_jobs_reply_* scenarios: sb_jobs_fixed's steps up to the picture after Accept Job, and what the window
+# shows before it. Not run on its own. The boxes, in client pixels: the text of the job (205,745,660,110), the numbers and the
+# sponsor of the list's first and second row (560,425,440,20 and 560,452,440,20), the reward (980,785,120,30).
+include _sb_home
+key 0x0D
+wait-quiet proxy 0.5 within 10
+text '/testjobs'
+key 0x0D
+expect-event antprox 'received CLIENT_CHAT\b' within 10
+wait-quiet proxy 1.0 within 20
+# room 1: the door to room 3 at -44,80
+walk-to -47,40
+walk-to -44.5,62
+face 90 tol 5
+hold 0x41 until msg 'Changing room from 1 to 3' within 15
+# room 3: from the door (0,-90) straight in clear of its frame, then round to the job terminal at -43,29
+walk-to -0.8,-68
+walk-to -6.8,-52.7
+walk-to -33.4,-39.1
+walk-to -40.9,-6.5
+walk-to -43,28
+face 93
+click 638,654 until antprox 'sent JOB_LIST' every 2 within 20
+wait-quiet proxy 1.0 within 20
+# the tabs: Combat, Trade, Explore, each with its first row clicked (STARBASE_REQUEST 7, the server's
+# JOB_DESCRIPTION): on the fixed board every tab has a job, so each one asserts
+click 100,380
+wait-quiet proxy 0.5 within 20
+click 400,436
+expect-event antprox 'sent JOB_DESCRIPTION' within 10
+wait-quiet proxy 1.0 within 20
+shot jobs_combat
+click 100,418
+wait-quiet proxy 0.5 within 20
+click 400,436
+expect-event antprox 'sent JOB_DESCRIPTION' within 10
+wait-quiet proxy 1.0 within 20
+shot jobs_trade
+click 100,456
+wait-quiet proxy 0.5 within 20
+click 400,436
+expect-event antprox 'sent JOB_DESCRIPTION' within 10
+wait-quiet proxy 1.0 within 20
+shot jobs_explore
+expect-ink jobs_explore 210,785,640,60 500
+# before the reply: Deploy Satellite's text and reward (3867 and 286 in every stored run), Survey Scan in the second row (649)
+expect-ink jobs_explore 205,745,660,110 3700 4050
+expect-ink jobs_explore 560,452,440,20 600 700
+expect-ink jobs_explore 980,785,120,30 270 300
+# Accept Job on the Explore tab's first job (Deploy Satellite)
+click 1070,941
+expect-event antprox 'sent JOB_ACCEPT_REPLY' within 10
+wait-quiet proxy 2.0 within 20
+shot jobs_accepted

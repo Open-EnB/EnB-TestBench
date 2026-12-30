@@ -1,0 +1,10 @@
+# For EnB-Next's clients only, named only: --det --testserver live/sb_jobs_reply_4_delete. test-server.md section 12, 'The replies to Accept Job'.
+# Hand-made, in the order of a recorded Net-7 session (2026-10-19): the 4 bytes, the mission, then JOB_DELETE for the job. The
+# reply takes nothing away; JOB_DELETE takes the job off the list (0x5A4430) and leaves its text and reward.
+name: a job accepted, the reply without a status, then JOB_DELETE: the job goes, its text stays
+timeout: 360
+include _job_reply
+expect-ink jobs_accepted 205,745,660,110 3700 4050
+expect-ink jobs_accepted 560,425,440,20 600 700
+expect-ink jobs_accepted 560,452,440,20 0 0
+expect-ink jobs_accepted 980,785,120,30 270 300
