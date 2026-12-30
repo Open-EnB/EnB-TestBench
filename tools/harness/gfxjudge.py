@@ -1,6 +1,7 @@
 """Gate G6's judge of the renderer's test scene (test-plan G6, RD-07): every cell's Direct3D 8 picture against its
 SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone and, where gfxpixel.py can calculate
-the cell, a smaller one per pixel. The owner accepted the limits on 2026-12-29 for one cell file; gfxlimits.txt holds them.
+the cell, a smaller one per pixel. The owner accepted the limits on 2026-12-29; gfxlimits.txt holds them, for one cell file
+(eleven cells came with contract 1.11, accepted on 2026-12-30).
 Another cell file gets no gate verdict, and limits that no longer come out as accepted are refused.
 
     python tools/harness/gfxjudge.py limits --cells CELLS                 the limit of every cell and what it is made of
@@ -59,15 +60,17 @@ SKIPPED = {
 OUTSIDE = {'log187': 2, 'log377': 2, 'log405': 2}
 # The mistakes of EnB-Next's tests/gfx/cells.cpp (faults_of) that the cell file with the accepted limits has.
 KINDS = frozenset('''
-    atest atest.func atest.ref blend blend.dst blend.src bump.matrix bump.offset bump.scale cull depth depth.bias
+    atest atest.func atest.ref blend blend.dst blend.src bump.matrix bump.offset bump.scale cull depth depth.bias depth.bias_more
     depth.func depth.write fog fog.range fogdist layout.diffuse layout.nrm layout.specular layout.uv0 layout.uv1
-    layout.uv2 light light.amb light.dif light.emi lights misc.fill misc.mask misc.spec prim
+    layout.uv2 light light.amb light.dif light.emi lights lights.missing misc.fill misc.mask misc.spec prim
     s0.alpha.arg1 s0.alpha.arg2 s0.alpha.op s0.color.arg1 s0.color.arg2 s0.color.op s0coord.divide s0coord.matrix
     s0coord.source s0samp.mag s0samp.min s0samp.mip s0samp.u s0samp.v s0tex.bound s0tex.format s0tex.levels
     s1 s1.alpha.arg1 s1.alpha.arg2 s1.alpha.op s1.color.arg1 s1.color.arg2 s1.color.op s1coord.matrix s1coord.source
-    s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels world'''.split())
+    s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels setup.range
+    setup.target setup.viewport world'''.split())
 # The only planted mistakes that may pass: these pairs of mistake and cell, no more than the pixels and the largest step
-# that the owner saw (owner, 2026-12-29). The next cell file or other limits end them, as they end the accepted limits.
+# that the owner saw (owner, 2026-12-29). Contract 1.11 (owner, 2026-12-30) carries them over once, to the
+# file of 790 cells, which leaves these cells and their limits as they were. The next cell file or other limits end them.
 SEEN = {
     ('s1samp.min', 'log582'): (374, 5),
     ('s1samp.min', 'log660'): (545, 3),

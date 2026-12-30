@@ -1,4 +1,4 @@
-enb-gfxlimits 1 178254bf6421b33f815c9f495967a9ab7ace8bfaafaa75d3eec2091d402f1ffc
+enb-gfxlimits 1 8dd61793b97a79055f6ca1d38a264da1610c2ea7ac33e0abecabda82eee5fa0d
 log000 5,5,5 16436
 log001 5,5,5 18873
 log002 5,5,5 22634
@@ -713,6 +713,7 @@ scaled_normals 3,3,3 17549
 corner 3,3,3 -
 fan 3,3,3 -
 fog_depth 4,4,4 18000
+fog_wide 1,1,1 -
 light_point 3,3,3 16773
 shadow_enlarged 6,6,6 21038
 shadow_reduced 6,6,6 21038
@@ -774,3 +775,14 @@ level_4x1_linear 4,4,4 -
 level_4x1_aniso 4,4,4 -
 level_1x4_aniso 4,4,4 -
 level_4x4_aniso 4,4,4 -
+ship_base 1,1,1 -
+recolored 7,7,7 21020
+recolored_smooth 14,14,14 36349
+recolored_add 11,11,11 31738
+lights_two 1,1,1 -
+lights_point_two 1,1,1 -
+lights_four 1,1,1 -
+depth_near 1,1,1 -
+depth_slice 1,1,1 -
+depth_far 3,3,3 -
+bias_range 14,14,14 -
