@@ -3,14 +3,16 @@
 `gfxjudge.py` judges the renderer's test scene (test plan G6, RD-07): for each of its cells, the picture that Direct3D 8
 draws against the one that SDL_GPU draws, on the same card.
 
-**The picture verdict passes: 776 of 776 judged cells. Gate G6 as a whole is not met:** the coverage and conditions (4)
-and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
+**The picture verdict passes: 786 of 786 judged cells. Gate G6 as a whole is not met:** contract 1.11 with ten of the limits
+is proposed, and conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
 2026-12-29).
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
 after the results were seen, on one card, and that 5 planted mistakes get through. That was for a file of 778 cells. The
 same day the owner accepted a limit of 1 step for one cell more, `fog_wide`, calculated by the same
-rule; its pictures already existed, on one card. The other limits are unchanged (contract 1.11). `gfxlimits.txt` holds them, for one
+rule; its pictures already existed, on one card. Ten more cells cover states of the game that
+no cell had (contract 1.11, proposed). Their limits were calculated by the same rule and written down before anything of
+them was drawn; **the owner has not yet been asked about them**. The other limits are unchanged. `gfxlimits.txt` holds them, for one
 cell file: per cell the limit and the sum of its calculated limits per pixel. Every run calculates them again. Limits
 that come out different are not judged (exit code 2), and another cell file gets `NO GATE VERDICT`. A change to
 `gfxlimits.txt` needs the owner's approval and an integrity review.
@@ -61,7 +63,7 @@ by a doubling step.
 
 ## A smaller limit per pixel
 
-One number for a cell has to hold for its worst pixel. `gfxpixel.py` calculates 694 of the 779 cells from the scene's
+One number for a cell has to hold for its worst pixel. `gfxpixel.py` calculates 697 of the 789 cells from the scene's
 geometry, textures, lights and states: for every pixel the lowest and the highest value each colour can have. The errors
 above then count only as far as they can matter there:
 
@@ -78,23 +80,23 @@ mixed a quarter with the pink of the probe drawn last. A pixel outside keeps the
 more of them than on 2026-12-29 (`OUTSIDE`: two each in `log187`, `log377` and `log405`, else none) fails: its picture is not the cell's
 drawing. SDL_GPU's picture has no influence.
 
-**Not calculated,** so the cell's limit holds in every pixel: 85 cells, among them those with an exact answer, the
+**Not calculated,** so the cell's limit holds in every pixel: 92 cells (3 of them skipped), among them those with an exact answer, the
 receding plane, cube and bump maps, specular light, the spot light and the dot product. `judge` lists them by reason.
 
 ## Is a limit too wide?
 
 `planted` answers it with the mistakes that `enb_gfx_scene render --fault` draws, one part of the state changed to the
 nearest wrong value. Every mistake that changes SDL_GPU's picture at all must be refused, except the five named below, and every cell must refuse at
-least one. It needs the full set: each of the 67 kinds (`KINDS`) once, drawn in every cell, from the same source, card
+least one. It needs the full set: each of the 71 kinds (`KINDS`) once, drawn in every cell, from the same source, card
 and driver as the pictures, and under the accepted limits. Otherwise there is no verdict. The output also says how many
 are refused clearly, by 16 pixels beyond twice the limit.
 
-## State on 2026-12-29
+## State on 2026-12-30
 
-Pictures of EnB-Next `d14eaa86d` (the client frozen on 2026-12-29), 779 cells, one card (RTX 3060 Ti). The program that
-draws them changed since `ddc9f87a4`; the 1,556 pictures of the 778 older cells are the same to the byte:
+Pictures of EnB-Next `ca2165c00`, 789 cells, one card (RTX 3060 Ti). Against `d14eaa86d` (the client frozen on 2026-12-29)
+only the test scene, its build and documents changed. The 1,558 pictures of the 779 older cells are the same to the byte:
 
-- 776 cells are judged and all pass. Of these, 769 are equal and 7 differ by one step in one pixel.
+- 786 cells are judged and all pass. Of these, 779 are equal, the ten new ones among them, and 7 differ by one step in one pixel.
   The owner looked at these 7 (`log003`, `log046`, `log073`, `log386`, `log411`, `log566`, `log577`) and passed them
   (2026-12-29).
 - The three skipped cells did not pass before the owner's decision, and no limit was widened for them (rows B3, B2 and A5
@@ -105,11 +107,12 @@ draws them changed since `ddc9f87a4`; the 1,556 pictures of the 778 older cells 
     cone, the card lets the falloff run on there (1.28 times the light by the formula), and Direct3D 8 is the brighter
     one in every differing value.
   - `fog_step` was open: its fog starts and ends at the same distance.
-- The calculation fits: in 691 of its 694 cells no pixel of Direct3D 8's picture lies outside the range, in the other
+- The calculation fits: in 694 of its 697 cells no pixel of Direct3D 8's picture lies outside the range, in the other
   three (`log187`, `log377`, `log405`) two pixels each do.
 - The limits per pixel are on average about half of the cell's limit.
-- Planted mistakes: 67 kinds, 23,342 visible in the judged cells, 23,337 refused, 5 not. Every judged cell refuses at least
-  one. With one limit per cell 46 were not refused. One kind, `fogdist`, shows in one judged cell only,
+- Planted mistakes: 71 kinds, 24,308 visible in the judged cells, 24,303 refused, 5 not. Every judged cell refuses at least
+  one. With one limit per cell 46 were not refused (counted with the 67 kinds and 779 cells of 2026-12-29). The four kinds
+  new since then: `setup.viewport` is refused in 741 cells, `setup.target` in 7, `lights.missing` in 5, `setup.range` in 3. One kind, `fogdist`, shows in one judged cell only,
   `fog_wide`, and is refused there.
 
 **What is missing, or was accepted as it is:**
@@ -128,7 +131,7 @@ draws them changed since `ddc9f87a4`; the 1,556 pictures of the 778 older cells 
    the difference in row 1 and 2, but it's subtle. If that was hidden in a small 64x64 area on screen I likely would not
    notice". Asked whether the test plan may name exactly these 5 as known exceptions: "Yes". `SEEN` holds the pairs
    with these numbers. Any other mistake that passes, or one of these with more pixels or a larger step, fails. They
-   hold for these cells and limits only, in the file of 778 cells and, carried over by contract 1.11, that of 779.
+   hold for these cells and limits only, in the file of 778 cells and, carried over once by contract 1.11 (proposed), that of 789.
    Another cell file ends them.
 2. **Five cells show one single colour** in Direct3D 8's picture: `alpha_x8r8g8b8`, `alpha_r5g6b5`, `alpha_x1r5g5b5`,
    `alpha_l8` and `unwritten_keyed`. Mistakes are still refused in them, but fewer kinds can show.
@@ -136,10 +139,11 @@ draws them changed since `ddc9f87a4`; the 1,556 pictures of the 778 older cells 
 4. **The results were known** when this was written, also when the limits per pixel were. No number was fitted to them,
    and where two sets existed the smaller number was taken. Direct3D 8's pictures did help to find faults in the
    calculation (which triangle's slope counts, who owns a pixel on an edge, how a compressed block is rounded). G6 asks
-   for limits set before any result is seen. The owner accepted these limits knowing that.
+   for limits set before any result is seen. The owner accepted these limits knowing that. For the ten cells of
+   2026-12-30 the limits came first; the rule was made before, with the older cells' results known.
 5. **`gfxlimits.txt` holds a sum per cell.** Limits that move between the pixels of a cell and keep the sum would not be
-   noticed. A checksum of all limits is better. It was to go in with the next change of that file; contract 1.11 changes
-   the file by one cell and leaves it out. It goes in with the next change of the judge.
+   noticed. A checksum of all limits is better. It was to go in with the next change of that file; contract 1.11 only
+   adds cells to the file and leaves it out. It goes in with the next change of the judge.
 6. **`log309` is a little too wide.** The error for a 5-bit colour also goes to the texture's alpha, which has none in
    three formats. Its sum would be 15875 instead of 17261. The owner accepted the present number.
 

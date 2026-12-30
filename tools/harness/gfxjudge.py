@@ -1,6 +1,7 @@
 """Gate G6's judge of the renderer's test scene (test-plan G6, RD-07): every cell's Direct3D 8 picture against its
 SDL_GPU picture, under a limit per cell that comes from the cell's draw state alone and, where gfxpixel.py can calculate
-the cell, a smaller one per pixel. The owner accepted the limits on 2026-12-29 for one cell file; gfxlimits.txt holds them.
+the cell, a smaller one per pixel. The owner accepted the limits on 2026-12-29; gfxlimits.txt holds them, for one cell file
+(ten cells of 2026-12-30 are proposed with contract 1.11).
 Another cell file gets no gate verdict, and limits that no longer come out as accepted are refused.
 
     python tools/harness/gfxjudge.py limits --cells CELLS                 the limit of every cell and what it is made of
@@ -65,10 +66,11 @@ KINDS = frozenset('''
     s0.alpha.arg1 s0.alpha.arg2 s0.alpha.op s0.color.arg1 s0.color.arg2 s0.color.op s0coord.divide s0coord.matrix
     s0coord.source s0samp.mag s0samp.min s0samp.mip s0samp.u s0samp.v s0tex.bound s0tex.format s0tex.levels
     s1 s1.alpha.arg1 s1.alpha.arg2 s1.alpha.op s1.color.arg1 s1.color.arg2 s1.color.op s1coord.matrix s1coord.source
-    s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels setup.range setup.target setup.viewport world'''.split())
+    s1samp.mag s1samp.min s1samp.mip s1samp.u s1samp.v s1tex.bound s1tex.format s1tex.levels setup.range
+    setup.target setup.viewport world'''.split())
 # The only planted mistakes that may pass: these pairs of mistake and cell, no more than the pixels and the largest step
-# that the owner saw (owner, 2026-12-29). Contract 1.11 carries them over to the file of 779
-# cells, which leaves these cells and their limits as they were. The next cell file or other limits end them.
+# that the owner saw (owner, 2026-12-29). Contract 1.11 (proposed) carries them over once, to the
+# file of 789 cells, which leaves these cells and their limits as they were. The next cell file or other limits end them.
 SEEN = {
     ('s1samp.min', 'log582'): (374, 5),
     ('s1samp.min', 'log660'): (545, 3),
