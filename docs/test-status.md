@@ -104,7 +104,7 @@ pictures.
   measurement paired the wrong corners: it is the same trail with its corners in another order, equal within 0.02 units, so not a shift), and a name label in `aim_analyze` that is set to whole
   pixels and so stands one pixel further right. The owner accepted the recordings on 2026-12-30, told of the label,
   the room up to 0.6 pixel apart, single pixels at a station's edge, the 13 texture logs, and that not every
-  difference was traced one by one. The ice particles' 2.5 pixels were named to
+  difference was traced one by one. The ice particles' 2.5 pixels and the hull's 1.05 were named to
   the owner the same day, before that answer (EnB-Next's coordinator).
 - **`tex0.hash` differs in 14 logs. The owner has accepted all of them: the one of the star map on 2026-12-29 (EnB-Next's `docs/engineering/baseline-freeze.md`), the other 13 on 2026-12-30.** These are textures the client writes or draws itself: the ground of sectors
   2409 and 2295 (7 of 262,144 and 1 of 65,536 texels, one step); a hidden digit in `sp_gate`'s speed number (2 logs);
