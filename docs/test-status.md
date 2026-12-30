@@ -83,7 +83,7 @@ pictures.
 | (1) every field is defined | met | contract 1.9 and 1.10, section 13.3 |
 | (2) the client under test writes them | met | the 64-bit client's logs were read here (2026-12-29); its recording is stored (`baselines-det` #11) |
 | (3) the reader compares them | met | #185; clears, copies and drawing that is not logged: #186 |
-| (4) the gameplay scenes' logs | discrete fields: met, with the owner's word on what differs. Attribution: **partly** (by the size of the shift; 2,082 draws have no measure, two differences were not named to the owner). Coverage: by a listed exception | [the logs](#the-logs-condition-4) |
+| (4) the gameplay scenes' logs | discrete fields: met, with the owner's word on what differs. Attribution: **partly** (by the size of the shift; 2,082 draws have no measure). Coverage: by a listed exception | [the logs](#the-logs-condition-4) |
 | (5) the 64-bit client's renderer draws the cells, planted mistakes included | cells: met. Planted mistakes: met once contract 1.12 (#197) is merged; until then 20 of the 24 pairs that pass still fail by the test plan's text. The owner has accepted all 24, each up to its size | [the cells](#the-cells-condition-5) |
 
 #### The logs, condition (4)
@@ -100,11 +100,14 @@ pictures.
   the exceptions are named below. With both sides' own matrices, 34,499 draws differ; of the 32,417 with a corner on
   the screen half move by less than 0.001 pixel, 61 by more than 0.5 and 11 by more than one: six of the wormhole's
   sparks (49 to 2,530 pixels: at other moments and places, the cause not traced; accepted by the owner, 2026-12-29),
-  three at the arrival in a station (ice particles 2.5, the station's hull 1.05), one engine trail (1.7: the same
-  trail with its corners in another order, so not a shift), and a name label in `aim_analyze` that is set to whole
+  three at the arrival in a station (ice particles 2.5, the station's hull 1.05), one engine trail (1.7 only because the
+  measurement paired the wrong corners: it is the same trail with its corners in another order, equal within 0.02 units in
+  TestBench's own measurement of 2026-12-30, on the test PC; so not a shift), and a name label in `aim_analyze` that is set to whole
   pixels and so stands one pixel further right. The owner accepted the recordings on 2026-12-30, told of the label,
   the room up to 0.6 pixel apart, single pixels at a station's edge, the 13 texture logs, and that not every
-  difference was traced one by one. The ice particles' 2.5 pixels and the engine trail were not named to the owner.
+  difference was traced one by one. The ice particles' 2.5 pixels and the hull's 1.05 were named to
+  the owner the same day, about 04:07 Pacific time and before that answer, says EnB-Next's coordinator. EnB-Next's written
+  list of what was named (`baseline-freeze.md`) does not have them yet, so this rests on the coordinator's word.
 - **`tex0.hash` differs in 14 logs. The owner has accepted all of them: the one of the star map on 2026-12-29 (EnB-Next's `docs/engineering/baseline-freeze.md`), the other 13 on 2026-12-30.** These are textures the client writes or draws itself: the ground of sectors
   2409 and 2295 (7 of 262,144 and 1 of 65,536 texels, one step); a hidden digit in `sp_gate`'s speed number (2 logs);
   the ship's picture in the star map (11 of 16,384 texels, at most 2 steps); and the ship's shadow in 9 logs, 1 to 5
@@ -167,7 +170,11 @@ two widths, two of them not explained (below).
   names and hashes and texture sources; `ui_chardecal_refused`, which retail's store lacks.
 - **A player can see two whose visible effect we found in no paper of EnB-Next.** The job board: retail keeps an accepted job in the list, EnB-Next's
   client removes it and shows "Job Accepted". Net-7's reply has only 4 of its 12 bytes; EnB-Next's client reads what
-  is missing as 0, which means accepted. Why retail does not is probable (leftover memory), not shown. And a distant crystal,
+  is missing as 0, which means accepted. Net-7 sends that reply before it decides whether the job is given (read in its source by
+  EnB-Next's coordinator, not played), so a refused job should also show "Job Accepted", with "Job unavailable." in the chat. Retail's own code reads the three fields from memory
+  it never cleared and acts on status 0 to 3 only; any other value shows nothing and deletes nothing (EnB-Next's coordinator, from
+  the disassembly; the value itself was not read out). EnB-Next's client zeroes that memory since `71c4c0da3`. **The owner
+  (2026-12-30) calls it "a major difference in behavior" and wants it examined: not accepted, and it may lead to a repair of the frozen client.** And a distant crystal,
   83 pixels in `w_faction`, that EnB-Next's client does not draw.
 - **Not explained:** that crystal; the order of 1 to 14 draws in ten pictures of the default set, in nine of them with no draw more or less (`w_faction` also
   lacks the crystal's four); a left-over address state of the second texture stage in `w_skills` (12 draws) and `w_entered` (2);
@@ -289,6 +296,7 @@ yet) are marked *EnB log*.
 | **Contract 1.11 accepted** as a whole: "Yes to both" (passed on by EnB-Next's coordinator): the limits of the eleven new cells, the five planted mistakes carried over to the file of 790 cells, with the coverage exception and "one graphics card" named to the owner as weak spots. The other half of the answer: **the recording of the frozen 64-bit client** (EnB-Next `d14eaa86d`) **is the reference for the 64-bit client, the 32-bit recording is kept beside it**, both stored (`baselines-det` #11), with their small rounding differences: 13 logs with a differing texture (three clearly brighter or darker points in two shadows named), a name label one pixel further right in a room up to 0.6 pixel apart, single pixels at a station's edge | 2026-12-30 |
 | **Four more differences between the two recordings may stay**: "Yes, all four may stay" (passed on by EnB-Next's coordinator): in `sb_rooms` a loop's pitch rises 168 frames later on 64 bits; `sb_refinery` draws another count of random numbers in two frames (not traced), the default set in 417; in `sp_dock` the ship stands up to 0.45 units further along for about 430 frames (looks like rounding that adds up, not proven). For this recording and at these sizes; anything new or larger is not covered | 2026-12-30 |
 | **20 more planted mistakes may pass**, each only for its mistake and cell and up to its size: "The 20 new mistakes are accepted and pass." (passed on by EnB-Next's coordinator; the owner had seen a sheet with them). In contract 1.12, TestBench #197 | 2026-12-30 |
+| **One more reference for the picture test:** the frozen 64-bit client's own pictures of the 790 cells: "You may store the 790 image reference." (passed on by EnB-Next's coordinator). Beside Direct3D 8's pictures, which stay and give G6's verdict. In contract 1.12, TestBench #197 | 2026-12-30 |
 | **The graphics options page** may differ in the comparison of the two renderers' draw logs as well; the quote is under G6, condition (4) | 2026-12-30 |
 | **The baseline store** is private, cloned beside the tree (its path from the machine config). It holds observations of running the client (frames, logs, manifests) and the run inputs (recordings, conversations, database snapshots), never the game's files. Not encrypted: the repository is private and stays private. *EnB log* | 2026-11-24 |
 | **Baselines are not duplicated per account**: a multi-client case's baseline is the admin account's client; supporting accounts have none. *EnB log* | 2026-11-25 |
@@ -302,8 +310,4 @@ The questions on contract 1.10 were answered in TestBench #184. Contract 1.11 an
 
 Open:
 
-- May the job board keep behaving as it does in EnB-Next's client? After a job is accepted, retail leaves it in the list with its
-  description; EnB-Next's client removes it and shows "Job Accepted" (section 2, "G2: the 64-bit baseline against retail").
-- May two differences between the 32-bit and the 64-bit client stay that were not named to the owner before: ice
-  particles 2.5 pixels apart at the arrival in a station, and an engine trail 1.7 pixels apart (G6, condition (4))?
 - May a distant crystal stay away in one picture of the default set (`w_faction`, 83 pixels)? Retail draws it.
