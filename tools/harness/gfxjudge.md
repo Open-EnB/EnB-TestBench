@@ -4,7 +4,7 @@
 draws against the one that SDL_GPU draws, on the same card.
 
 **The picture verdict passes: 786 of 786 judged cells. Gate G6 as a whole is not met:** contract 1.11 with ten of the limits
-is proposed, and conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
+is proposed; the coverage is judged only in part; conditions (4) and (5) of contract O-PIX-4 are open. 5 planted mistakes are not caught; the gate names these five as exceptions (owner,
 2026-12-29).
 
 The owner accepted the limits on 2026-12-29 ("Yes, and I accept the limits you proposed"), knowing that they were set
@@ -12,7 +12,8 @@ after the results were seen, on one card, and that 5 planted mistakes get throug
 same day the owner accepted a limit of 1 step for one cell more, `fog_wide`, calculated by the same
 rule; its pictures already existed, on one card. Ten more cells cover states of the game that
 no cell had (contract 1.11, proposed). Their limits were calculated by the same rule and written down before anything of
-them was drawn; **the owner has not yet been asked about them**. The other limits are unchanged. `gfxlimits.txt` holds them, for one
+them was drawn; **the owner has not yet been asked about them**. Afterwards only `depth_far`'s background changed, no cell line and no limit.
+The other limits are unchanged. `gfxlimits.txt` holds them, for one
 cell file: per cell the limit and the sum of its calculated limits per pixel. Every run calculates them again. Limits
 that come out different are not judged (exit code 2), and another cell file gets `NO GATE VERDICT`. A change to
 `gfxlimits.txt` needs the owner's approval and an integrity review.

@@ -1474,7 +1474,7 @@ server); this document and the harness's readers do not need it.
       already existed when the limit was calculated, on one card.
     - Ten cells for states of the game that no cell had: `ship_base` 1, `recolored` 7, `recolored_smooth` 14, `recolored_add` 11, `lights_two` 1, `lights_point_two` 1, `lights_four` 1, `depth_near` 1, `depth_slice` 1, `depth_far` 3 (most steps in each colour).
       **The owner has not yet been asked about these ten; they need the owner's yes.** They were calculated by the same
-      rule, unchanged, and written down before anything of these cells was drawn. The gate asks for that; for the older
+      rule, unchanged, and written down before anything of these cells was drawn; later only `depth_far`'s background changed. The gate asks for that; for the older
       cells it was not so. The rule itself was made with the older cells' results known, and there is still one card.
   - **Gate G6, the five accepted planted mistakes are carried over** (test plan). By the text merged with #187 they end with
     the next cell file. 1.11 carries them over once, to the file of 789 cells: this needs the owner's yes. Evidence: on
