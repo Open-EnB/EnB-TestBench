@@ -16,13 +16,13 @@
    "others": [ 29907, 35780, 28970 ],
    "beside": 31488,
    "centre": 31040.0,
-   "rest": 0.5365269397368688
+   "rest": 0.5365269597240548
   },
   "seam": {
    "others": [ 29068 ],
    "beside": 31232,
    "centre": 30976.0,
-   "rest": 0.5483622686263242
+   "rest": 0.5483622558587702
   }
  },
  "lights": [
@@ -359,6 +359,7 @@
  ],
  "clients": {
   "x64": {
+   "single_product": true,
    "hashes": [
     [ 0, "162591a3dcead86b" ],
     [ 30929, "e982919d7afc9118" ],
@@ -378,6 +379,7 @@
    "table_rest_sha256": "9561a15b23c7d41e61486b15a0e0b0cdbd60bbca1035aa29e134dfa52dc94441"
   },
   "x86": {
+   "single_product": false,
    "hashes": [
     [ 0, "8ff25d9bb15a2d70" ],
     [ 30929, "1151dda487461743" ],

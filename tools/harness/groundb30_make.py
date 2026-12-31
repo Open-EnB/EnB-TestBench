@@ -8,11 +8,12 @@ horizon table of river4 itself. This goes through all 65,536 values of it, with 
 TEXTURE (512 x 512 RGBA8, the rows as hashed) are one run's own table and ground texture. They and the game's files
 stay on the PC: the list holds sums of them and results, never their bytes. Without --write it says whether the list in
 the repository is the calculated one. Needs numpy; the calculation follows the client's LandClass source, in its order
-and in binary32.
+and roundings (binary32, or double precision where a 32-bit client keeps it).
 
 What is taken from the run and what is calculated: the sun's share of a texel's light comes from the west horizon, which
 does not depend on the value. It is read from the other texels with the same normal, and has to be ONE number for all of
-them. The six cells' tables and texels are calculated; the run's own six have to come back for one value."""
+them. Every other byte of the table and
+the texture is the run's. The six cells' tables and texels are calculated; the run's own six have to come back for one value."""
 import argparse
 import hashlib
 import json
@@ -29,6 +30,7 @@ import groundb30  # noqa: E402
 
 f = np.float32
 SKY = (121, 90, 41)         # the sky light's colour, read from the texture: client_list() refuses a wrong one
+BYTE = struct.unpack('<f', bytes.fromhex('8080803b'))[0]     # the client's 1/255, rounded down
 LIT = 35500                 # below this west angle a cell has the whole sun
 DX = [f(v) for v in (.70710677, .29289323, -.29289323, -.70710677, -.70710677, -.29289323, .29289323, .70710677)]
 DY = [f(v) for v in (.29289323, .70710677, .70710677, .29289323, -.29289323, -.70710677, -.70710677, -.29289323)]
@@ -102,15 +104,18 @@ class Land:
         j = (x + 1) & self.last
         return self.h[r1 + j] + self.h[r0 + j] + self.h[r1 + x] + self.h[r0 + x]
 
-    def east(self, y, x, behind):
-        """The 16-bit slope to the east; BEHIND is heights[Count]."""
+    def east(self, y, x, behind, single=False):
+        """The 16-bit slope to the east; BEHIND is heights[Count]. SINGLE: every product in binary32 (x64), else in double
+        precision (the 32-bit clients). The first step, the only one that reads BEHIND, is one product: the same in both."""
         r0, r1 = self.rows(y)
         n = self.side * self.side
         c, sc = self.total(y, x) * .25, float(self.scale)
         rise, best, d, k, x = (self.top - c) * sc, .05, 1., 1, x + 1
         while k < self.steps and d * best < rise:
             a, b = (behind if i == n else self.h[i] for i in (x + r1, x + r0))
-            best = max(best, ((a + b) * .5 - c) / k * sc)
+            rise_here = f((a + b) * .5 - c)
+            best = max(best, float(f(rise_here * self.rec[k - 1]) * self.scale) if single
+                       else float(rise_here) * float(self.rec[k - 1]) * sc)
             x, d, k = (x + 1) & self.last, d + 2, k + 2
         return groundb30.slope16(best)
 
@@ -176,14 +181,18 @@ def east_of(land):
         rest, x = .05, 1
         c = land.total(*cell) * .25
         for k in range(3, land.steps, 2):
-            rest = max(rest, ((land.h[x + r1] + land.h[x + r0]) * .5 - c) / k * float(land.scale))
+            rest = max(rest, ((land.h[x + r1] + land.h[x + r0]) * .5 - c) * float(land.rec[k - 1]) * float(land.scale))
             x = (x + 1) & m
-        out[name] = {'others': [land.east(*o, 0) for o in others], 'beside': beside, 'centre': c, 'rest': rest}
+        fixed = [land.east(*o, 0) for o in others]
+        if fixed != [land.east(*o, 0, True) for o in others]:
+            raise SystemExit(f'{name}: the slopes beside it depend on the client\'s precision')
+        out[name] = {'others': fixed, 'beside': beside, 'centre': c, 'rest': rest}
     for g in range(65536):
-        want = [(sum(out['corner']['others']) + land.east(m, m, g)) >> 2,
-                (out['seam']['others'][0] + land.east(m - 1, m, g)) >> 1]
-        if list(groundb30.slopes(out, g)) != want:
-            raise SystemExit(f'heights[Count] {g}: the short form gives {groundb30.slopes(out, g)}, the walk {want}')
+        for single in (False, True):
+            want = [(sum(out['corner']['others']) + land.east(m, m, g, single)) >> 2,
+                    (out['seam']['others'][0] + land.east(m - 1, m, g, single)) >> 1]
+            if list(groundb30.slopes(out, g)) != want:
+                raise SystemExit(f'heights[Count] {g}: the short form gives {groundb30.slopes(out, g)}, the walk {want}')
     return out
 
 
@@ -201,7 +210,7 @@ def fnv(texture, changes):
     return ['%016x' % int(v) for v in h]
 
 
-def client_list(land, east, colour, table_raw, texture):
+def client_list(name, land, east, colour, table_raw, texture):
     """(lights, the client's entry) from one run's table and texture."""
     side, m = land.side, land.last
     t = groundb30.table_of(table_raw)
@@ -234,7 +243,7 @@ def client_list(land, east, colour, table_raw, texture):
         for i, (_, kind) in zip(six, groundb30.CELLS):
             horizon = list(around[kind])
             horizon[1] = s[kind] >> 8
-            col = [f(int(v)) * f(1 / 255) for v in ground[i]]
+            col = [f(int(v)) * f(BYTE) for v in ground[i]]
             out.append(land.sky(horizon, normals[index[i]], col))
         return out
 
@@ -263,7 +272,7 @@ def client_list(land, east, colour, table_raw, texture):
             out.append([g, h])
     if len({h for _, h in out}) != len(out):
         raise SystemExit('one hash has two ranges of values')
-    entry = {'hashes': out, 'table_rest_sha256': groundb30.rest_sha256(t)}
+    entry = {'single_product': name == 'x64', 'hashes': out, 'table_rest_sha256': groundb30.rest_sha256(t)}
     sums = {'table': sha(table_raw), 'texture': sha(texture)}
     own, = fnv(texture, [{}])
     if own not in hashes:
@@ -296,7 +305,7 @@ def main(argv=None):
     out = {'about': 'B-30: calculated by groundb30_make.py; do not edit by hand', 'client_revision': a.revision,
            'inputs_sha256': {k: sha(v) for k, v in raw.items()}, 'east': east_of(land), 'lights': None, 'clients': {}}
     for name, table, texture in a.client:
-        lights, entry, sums = client_list(land, out['east'], colour, read(table), read(texture))
+        lights, entry, sums = client_list(name, land, out['east'], colour, read(table), read(texture))
         if out['lights'] not in (None, lights):
             raise SystemExit(f'{name}: other light values than the first client')
         out['lights'], out['clients'][name] = lights, entry

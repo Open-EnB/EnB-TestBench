@@ -1158,13 +1158,28 @@ def exact_pairs(runs):
     return out
 
 
+def listed_in(text):
+    """The calculated-list notes (LISTED) of a compare's text."""
+    return [x for x in text.split(', ') if x.startswith(LISTED)]
+
+
+def stored_line(unit, runs, pairs):
+    """capture's line of a stored unit; PAIRS as exact_pairs gives them, none of which differs."""
+    by_list = sum(bool(listed_in(t)) for _a, _b, res in pairs for _s, t in res.values())
+    return f'{unit}: {runs} runs, every pair exact' + (f', {by_list} {LISTED}' if by_list else '')
+
+
 def print_diffs(unit, pairs):
+    """Prints each pair that differs, and each that is SAME only by the calculated list. -> how many differ."""
     n = 0
     for a, b, res in pairs:
         for name, (same, text) in res.items():
             if not same:
                 print(f'baseline: DIFF {unit} {a} vs {b}: {name}: {text}', flush=True)
                 n += 1
+            else:
+                for note in listed_in(text):
+                    print(f'baseline: {unit} {a} vs {b}: {name}: {note}', flush=True)
     return n
 
 
@@ -1174,7 +1189,8 @@ def write_exact(folder):
     write_json(os.path.join(folder, EXACT_FILE), {
         'schema': SCHEMA, 'rule': 'every pair of stored runs compared with zero tolerance (baseline.py compare-runs; '
                                   'pktmask.py masks the bytes retail never wrote, drawmask.py the draw-log values the '
-                                  'device never reads; each pair\'s line counts what they masked)',
+                                  'device never reads; each pair\'s line counts what they masked; groundb30.py lets one '
+                                  f'texture hash pass by a calculated list, and the pair\'s line says "{LISTED}")',
         'runs': stored_runs(folder),
         'pairs': [{'a': a, 'b': b, 'scenarios': {n: {'same': s, 'what': t} for n, (s, t) in res.items()}}
                   for a, b, res in pairs]})
@@ -1383,7 +1399,8 @@ def capture(args):
                                    run_common, j['ini'], None, lambda m: print(m, flush=True),
                                    set_scens=results if is_set else None, secs=j['secs'], extra=extra))
         folder = os.path.dirname(dests[0])
-        if print_diffs(unit, write_exact(folder)):
+        pairs = write_exact(folder)
+        if print_diffs(unit, pairs):
             for d in dests:
                 shutil.rmtree(d)
             if stored_runs(folder):
@@ -1392,7 +1409,7 @@ def capture(args):
                 shutil.rmtree(folder)
             not_stored.append(f'{unit}: the stored copies differ (removed again; runs kept in {staging})')
             continue
-        stored.append(f'{unit}: {len(dests)} runs, every pair exact')
+        stored.append(stored_line(unit, len(dests), pairs))
     for line in rejected:
         print('baseline: rejected run ' + line)
     for line in stored:
@@ -1555,7 +1572,7 @@ def semlog_exact_diff(a, b, scenario=None, notes=None):
         two = one if b == a else semdraw.load(b)
         diff = semlog_diff_of(one, two)
         if diff and notes is not None:
-            note, why = groundb30.settle(scenario, one, two, [os.path.dirname(p) for p in (a, b)])
+            note, why = groundb30.settle(scenario, one, two, (a, b))
             if note:
                 notes.append(note)
                 return None
@@ -5254,6 +5271,7 @@ def verify_exact_run(args):
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
                            ([f'missed={missed}'] if missed else [])
                            + ([f'masked-pixels={len(pixels_masked)}'] if pixels_masked else [])
+                           + ([f'listed-b30={len(by_list)}'] if by_list else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
                            + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
@@ -5595,7 +5613,7 @@ def check_recapture_cmd(args):
                for r in stored_runs(new_units[unit])]
         old = [(r, _load_run_exact(os.path.join(old_units[unit], r, 'manifest.json')))
                for r in stored_runs(old_units[unit])]
-        unit_problems = []
+        unit_problems, unit_said = [], set()
         images = {_image(run['man']) for _, run in new + old}
         if len(images) > 1:
             unit_problems.append('the client images differ (exe or DLLs): a re-capture is the same image')
@@ -5604,6 +5622,7 @@ def check_recapture_cmd(args):
                 for n, (same, text) in res.items():
                     if not same:
                         unit_problems.append(f'the re-capture\'s runs {ra} vs {rb} differ: {n}: {text}')
+                    unit_said.update((n, f'the re-capture\'s runs {ra} vs {rb}: {x}') for x in listed_in(text))
         raw_old, raw_bad = {}, {}
         for r, run in old:
             pairs, why = resummarized(os.path.join(old_units[unit], r), run['man'])
@@ -5626,7 +5645,8 @@ def check_recapture_cmd(args):
             bad += 1
             continue
         for name in names:
-            problems, words, said, compared = list(unit_problems), set(), set(), 0
+            problems, words, compared = list(unit_problems), set(), 0
+            said = {x for n, x in unit_said if n == name}
             for rn, a in new:
                 sa = a['scenarios'].get(name)
                 if sa is None:
@@ -5688,8 +5708,10 @@ def list_store(args):
         if is_det_folder(d):
             exp = os.path.join(d, EXACT_FILE)
             x = read_json(exp) if os.path.exists(exp) else None
-            summ = ('no exact.json' if x is None else 'det, every pair exact'
-                    if all(v['same'] for p in x['pairs'] for v in p['scenarios'].values()) else 'det, RUNS DIFFER')
+            cells = [v for p in x['pairs'] for v in p['scenarios'].values()] if x else []
+            by_list = sum(bool(listed_in(v['what'])) for v in cells)
+            summ = ('no exact.json' if x is None else 'det, RUNS DIFFER' if not all(v['same'] for v in cells)
+                    else 'det, every pair exact' + (f', {by_list} {LISTED}' if by_list else ''))
         else:
             summ = noise_summary(read_json(nzp)) if os.path.exists(nzp) else 'no noise.json'
         print(f'{c}  {e}  {s}: {len(runs)} runs ({runs[0]} .. {runs[-1]}); {summ}' if runs else f'{c} {e} {s}: 0 runs')
