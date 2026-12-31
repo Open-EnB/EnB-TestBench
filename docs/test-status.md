@@ -206,6 +206,10 @@ two widths, two of them not explained (below).
   cause (the last bits of a position); between the two widths, a door sound one frame later in `sb_rooms` and one start less in `sb_emote_dock`.
 - **Stays a DIFF:** the floats in the avatar's position messages, mostly up to 0.007 units, because no rule under O-NET-4
   exists.
+- **Small ones the owner was not asked about singly:** the shortcut bar stays filled where retail's is empty (EnB-Next #435; so "shortcut created" and "weapon
+  activated" are not played there, 3 to 0 each, and "weapon in range" plays 8 times instead of 20, that cause probable); two settings files are read
+  earlier (EnB-Next #420); the scanner's tooltip has the same text on a smaller texture; the game's own mouse cursor stands over web panels (EnB-Next #159); one skin
+  draw stands at another place in the order (rule #37); `co0102nw.dds` is opened by retail only (cause probable, not proven).
 - **The other differences** have a named cause, or a probable one that is marked so: changes EnB-Next made on purpose, declared deviations, and script steps that come at another
   frame because the harness also counts retail's file openings as traffic. The full table (31 rows) is on the test PC; the rows for
   EnB-Next's migration ledger are EnB-Next's to write.
