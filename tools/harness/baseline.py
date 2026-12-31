@@ -1540,9 +1540,11 @@ def semlogs_of(shots):
     return {k: p for k, p in ((k, semlog_path(s)) for k, s in shots.items()) if p}
 
 
-def semlog_exact_diff(a, b):
+def semlog_exact_diff(a, b, scenario=None, notes=None):
     """What differs between two semantic draw logs (paths), exactly (O-DRW-1), or None. Only SAME passes: one that cannot be
-    read, holds no draw or lacks a field on both sides is a difference here."""
+    read, holds no draw or lacks a field on both sides is a difference here. With NOTES, the ground texture of
+    groundb30.py passes by its calculated list, and NOTES gets the line that says so."""
+    import groundb30
     import semdraw
     for p in (a, b):
         plain = p.removesuffix('.gz')
@@ -1550,7 +1552,15 @@ def semlog_exact_diff(a, b):
             return f'NOT COMPARABLE ({plain}: there with and without .gz)'
     try:
         one = semdraw.load(a)
-        return semlog_diff_of(one, one if b == a else semdraw.load(b))
+        two = one if b == a else semdraw.load(b)
+        diff = semlog_diff_of(one, two)
+        if diff and notes is not None:
+            note, why = groundb30.settle(scenario, one, two, [os.path.dirname(p) for p in (a, b)])
+            if note:
+                notes.append(note)
+                return None
+            diff += f' ({why})' if why else ''
+        return diff
     except semdraw.Bad as e:
         return f'NOT COMPARABLE ({e})'
 
@@ -4431,6 +4441,7 @@ def compare_state_logs(path_a, path_b, e2e_a=None, e2e_b=None):
     return 'SAME', note
 
 
+LISTED = 'SAME by the calculated list (B-30)'      # groundb30.py: named wherever it lets a hash pass
 MASKED_PIXELS = 'masked pixels differ'
 
 
@@ -4575,13 +4586,16 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         if (a['drawlogs'] and not sem_a) or (b['drawlogs'] and not sem_b):
             diffs.append('draw: NOT COMPARED (a semantic draw log against the shim\'s: semdraw.py derive, compare)')
         else:
+            listed = []             # what passed by groundb30's list
             for key in sorted(set(a['shots']) | set(b['shots'])):
                 lost = [side for side, logs in (('first', sem_a), ('second', sem_b)) if key not in logs]
-                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key])
+                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key],
+                                                                                          a.get('name'), listed)
                 if d:
                     dl_diffs.append(f'draw log {key}: {d}')
             if dl_diffs:
                 diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
+            notes.extend(listed)
     if dec_draw and (not use_sem or a['drawlogs'] or b['drawlogs']):
         dl_diffs = []
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
@@ -4767,12 +4781,12 @@ def file_layers(a, b):
 
 
 def masked_against(shown, outcomes):
-    """verify --exact: the masked-pixel notes of the stored runs whose compare is not the one SHOWN (a summary), each
+    """verify --exact: the masked-pixel and calculated-list notes of the stored runs whose compare is not the one SHOWN (a summary), each
     with its run; one SHOWN already says is not repeated."""
     out = ''
     for o in outcomes:
         for part in o[3].split(', '):
-            if part.startswith(MASKED_PIXELS) and part not in shown + out:
+            if part.startswith((MASKED_PIXELS, LISTED)) and part not in shown + out:
                 out += f', against {o[0].get("run", "another stored run")}: {part}'
     return out
 
@@ -5063,7 +5077,8 @@ def verify_exact_run(args):
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     split = getattr(args, 'split_at', None)
-    sp, split_pre, noncomp, listed, pixels_masked = (SplitRuns() if split else None), 0, 0, set(), []
+    sp, split_pre, noncomp, listed, pixels_masked, by_list = ((SplitRuns() if split else None), 0, 0,
+                                                              set(), [], [])
     stores = [store]
     try:
         stores.append(os.path.abspath(machine.get('baselines')))
@@ -5192,6 +5207,7 @@ def verify_exact_run(args):
             line = same_line(most, outcomes)
             print(f'{name}: {same_word(most[4], line)} {line}{tag}')
             pixels_masked += [name] if MASKED_PIXELS in line else []
+            by_list += [name] if LISTED in line else []
             has_nd = bool(not_declared_layers(line))
             with_declared += bool(most[4])
             values_nothing += VALUES_NOTHING in line and not most[4]
@@ -5204,6 +5220,7 @@ def verify_exact_run(args):
             notes = (best[3] + masked_against(best[3], outcomes) + shots_against(best, failing)).removeprefix(', ')
             masked = f' ({notes})' if notes else ''
             pixels_masked += [name] if MASKED_PIXELS in notes else []
+            by_list += [name] if LISTED in notes else []
             if any('NOT COMPARABLE' in d for d in best[2]):
                 noncomp += 1
                 print(f'{name}: NOT COMPARABLE {prefix}{"; ".join(best[2])}{masked}{tag}')
@@ -5216,6 +5233,8 @@ def verify_exact_run(args):
     if pixels_masked:
         print(f'baseline verify --exact --run: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
               f'{", ".join(pixels_masked)}')
+    if by_list:
+        print(f'baseline verify --exact --run: {LISTED} in {len(by_list)} scenario(s): {", ".join(by_list)}')
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
     print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing - with_not_declared} of {len(names)} '
@@ -5274,7 +5293,7 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad, noncomp, masked, draw_masked, pixels_masked = 0, 0, {}, {}, []
+    bad, noncomp, masked, draw_masked, pixels_masked, by_list = 0, 0, {}, {}, [], []
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
     dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
@@ -5300,6 +5319,7 @@ def compare_runs_cmd(args):
                                                       draw_masked=draw_masked)
         deviations.add(total_declared, declared)
         pixels_masked += [name] if MASKED_PIXELS in summary else []
+        by_list += [name] if LISTED in summary else []
         if same:
             print(f'{name}: {same_word(declared, summary)} {summary}')
             has_nd = bool(not_declared_layers(summary))
@@ -5319,6 +5339,8 @@ def compare_runs_cmd(args):
     if pixels_masked:
         print(f'baseline compare-runs: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
               f'{", ".join(pixels_masked)}')
+    if by_list:
+        print(f'baseline compare-runs: {LISTED} in {len(by_list)} scenario(s): {", ".join(by_list)}')
     if drawmask.report_text(draw_masked):
         print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
@@ -5637,7 +5659,7 @@ def check_recapture_cmd(args):
                                         ': a re-capture is the same image')
                     if same:
                         words.add(same_word({}, summary))
-                        said.update(x for x in summary.split(', ') if x.startswith(MASKED_PIXELS))
+                        said.update(x for x in summary.split(', ') if x.startswith((MASKED_PIXELS, LISTED)))
                     else:
                         problems.append(f'{rn} vs {ro}: ' + '; '.join(diffs))
             lines += 1
