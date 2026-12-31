@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.13 (2026-12-30; 1.12 of the same day with one named exception for rounding, one calculated list for a ground texture, both accepted by the owner, and new recordings of two scenes; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.13 (2026-12-30; 1.12 of the same day with one named exception for small differences, of which part (c) is not yet accepted, one calculated list for a ground texture, accepted by the owner, and new recordings of two scenes; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -701,10 +701,13 @@ table itself. The client then reads one 16-bit value that is never written, a de
 six points on the edge of the ground texture, by at most one step of 256 in each colour.
 
 - The list holds the result for each of the 65,536 values, with every other input unchanged: 14 hashes for the 64-bit client and 14 others for
-  the 32-bit clients (`tools/harness/groundb30.json`). It was calculated for EnB-Next `d14eaa86d` and holds for `76a03f7ad`, whose height and light code is the same.
+  the 32-bit clients. It is the file `tools/harness/groundb30.json` with the SHA-256
+  `618aaf2fa69d8d0ba9d3126ace8c6eb7ba9df0a7bf0340f8ccc20dafc02a6998` and no other; the file comes with TestBench #204. It was calculated for
+  EnB-Next `d14eaa86d` and holds for `76a03f7ad`, whose height and light code is the same.
 - The texture passes if both hashes are on the list of the same client. The verdict then names both and says that it is SAME by the
   list. Every other field of the log and the picture are compared as before.
-- Where a run kept the table it worked out, the table must fit one value, and that value must give the hash in the log. Otherwise the run fails.
+- A new run must have the table it worked out. The table must fit one value, and that value must give the hash in the log. Otherwise the run
+  fails. Only a stored run whose folder keeps no table is excused from this.
 - *How far it is proven:* all 14 hashes of the 64-bit client came out of a running client, one found and 13 with the value set by a debugger. Of
   the 32-bit list one was seen; 13 are calculated only.
 
@@ -734,29 +737,59 @@ code and registration pages, which P3b lacks.
 | O-PIX-1 | Shots are compared exact to the pixel, run to run and between clients of one build (`baseline.py:shot_exact_diff`, with `shot_mask.txt`'s rectangles only). **1.10, proposed (stricter):** two runs of one client (the same name, whatever the build) are compared without the rectangles; these count only between two different clients, and where a run does not say which client it is of (TestBench #191, merged). |
 | O-PIX-2 | Withdrawn in 1.2; replaced by O-PIX-3. In 1.1: against retail, the store's spread metrics (`noise.json`, `ssim.py`) learned from retail's own runs. |
 | O-PIX-3 | Against retail, a client whose renderer or arithmetic is its own differs in pixels by design (O-0.7). Its shots are judged only once its draw log's discrete fields are exact against the same reference, with per-scene tolerances that are reviewed, attributed (rasterization rules, filtering, gamma) and kept as reference data in the store, never fitted to make a scene pass (test plan G6). The old method's metrics (`noise.json`, `ssim.py`) may serve as such reference data only under that review. **1.9:** unchanged for a client that draws through D3D8 with arithmetic of its own. For a client with a renderer of its own it holds until O-PIX-4's conditions are met. **1.10, in plain words (no change of meaning):** until then the game pictures of such a client, `next-transitional-x64` included, **are judged** by this row. No tolerance is stored for them, so today none can pass. A table of picture differences is information, never a pass. |
-| O-PIX-4 | (The scene as the main pixel comparison, Q4, and that game pictures are then never judged, Q6: *owner, 2026-12-23*.) A client with a renderer of its own is compared in pixels with the D3D8 renderer of the same client on a controlled test scene, cell by cell (test plan G6 and RD-07 have the rules). It takes O-PIX-3's place only once the semantic draw log carries `mesh.hash`, `lights`, `material`, `bump`, `viewport` and `target`, and they are compared. That is met only when a later contract version defines each field; null in a native log keeps the verdict from SAME; coverage uses the native logs too. From then on that client's gameplay shots are compared exactly with its own runs (O-PIX-1) and, against retail, through the draw log (O-DRW-4); their pixels against retail are reported, not judged. **1.10 (proposed): the conditions one by one.** (1) Each field is defined: `mesh.hash` in 1.9, the others in section 13.3. (2) The client under test writes them. (3) `semdraw.py` compares them. (4) The gameplay scenes' logs are SAME between the two renderers, the 64-bit client's own logs of the same scenes agree with them under O-DRW-1 (its exception included), the verdict line says the all-state keys were in both, what the log does not hold is accounted for (section 13.3), and gate G6's coverage was judged from such logs. **1.13 (*owner, 2026-12-30*):** for the two recordings of the frozen client, rounding may be named by its size, under the named exception below this table. (5) The 64-bit client's own renderer, as it ships, has drawn every cell of the scene, and its captures pass G6's thresholds against the D3D8 captures, seeded faults included. The log cannot replace (5), because a fault inside the renderer leaves it unchanged. All five must be met and recorded in test-status.md; this text meets only (1). **The two renderers of one build (*owner, 2026-12-29*):** EnB-Next's 32-bit client has only D3D8 and its 64-bit client only SDL_GPU. So the pair is two 32-bit builds of one revision, with one compiler and the same options, that differ in the renderer alone: the client as it ships, and a test build with SDL_GPU, linked from the same object files but for the renderer's, made for this comparison and never shipped or stored as a reference. That build must first show that it runs and writes the log; until then condition (4) cannot be met. The 64-bit client is compared with that test build, as part of (4): the discrete fields exact; the float fields and `mesh.hash` reported, and each draw that differs in them attributed (O-DRW-1's exception). The owner's word of 2026-12-25, that the 32-bit client gets no new renderer, stands: this test build is a tool, never a client for players. It ends with the 32-bit client and D3D8. Later renderer changes are then judged by the client's own exact baselines and by the stored D3D8 captures of the cells. |
+| O-PIX-4 | (The scene as the main pixel comparison, Q4, and that game pictures are then never judged, Q6: *owner, 2026-12-23*.) A client with a renderer of its own is compared in pixels with the D3D8 renderer of the same client on a controlled test scene, cell by cell (test plan G6 and RD-07 have the rules). It takes O-PIX-3's place only once the semantic draw log carries `mesh.hash`, `lights`, `material`, `bump`, `viewport` and `target`, and they are compared. That is met only when a later contract version defines each field; null in a native log keeps the verdict from SAME; coverage uses the native logs too. From then on that client's gameplay shots are compared exactly with its own runs (O-PIX-1) and, against retail, through the draw log (O-DRW-4); their pixels against retail are reported, not judged. **1.10 (proposed): the conditions one by one.** (1) Each field is defined: `mesh.hash` in 1.9, the others in section 13.3. (2) The client under test writes them. (3) `semdraw.py` compares them. (4) The gameplay scenes' logs are SAME between the two renderers, the 64-bit client's own logs of the same scenes agree with them under O-DRW-1 (its exception included), the verdict line says the all-state keys were in both, what the log does not hold is accounted for (section 13.3), and gate G6's coverage was judged from such logs. **1.13 (*owner, 2026-12-30*):** for the two recordings of the frozen client, small differences may be named by their size, under the named exception below this table; its part (c) is not yet accepted. (5) The 64-bit client's own renderer, as it ships, has drawn every cell of the scene, and its captures pass G6's thresholds against the D3D8 captures, seeded faults included. The log cannot replace (5), because a fault inside the renderer leaves it unchanged. All five must be met and recorded in test-status.md; this text meets only (1). **The two renderers of one build (*owner, 2026-12-29*):** EnB-Next's 32-bit client has only D3D8 and its 64-bit client only SDL_GPU. So the pair is two 32-bit builds of one revision, with one compiler and the same options, that differ in the renderer alone: the client as it ships, and a test build with SDL_GPU, linked from the same object files but for the renderer's, made for this comparison and never shipped or stored as a reference. That build must first show that it runs and writes the log; until then condition (4) cannot be met. The 64-bit client is compared with that test build, as part of (4): the discrete fields exact; the float fields and `mesh.hash` reported, and each draw that differs in them attributed (O-DRW-1's exception). The owner's word of 2026-12-25, that the 32-bit client gets no new renderer, stands: this test build is a tool, never a client for players. It ends with the 32-bit client and D3D8. Later renderer changes are then judged by the client's own exact baselines and by the stored D3D8 captures of the cells. |
 | O-AUD-1 | The C-AUD-4 items are compared exact, with their frames, in every comparison. |
 | O-AUD-2 | The C-AUD-4 values are compared exact, with their frames, within one client: run to run and against its own earlier baseline (O-0.2). Against retail, the integer settings and an item's position and length are discrete results of the client's arithmetic, so a difference is fixed or attributed (O-0.8); the 3D floats are not compared exactly against retail (O-0.7). Built: the store's audio summary schema 2 (PR #81); a declaring build (`next-transitional`, `next-portable`) against retail or client-exact has its 3D floats left out and said so (`baseline.py:floats_across_clients`), while client-exact against retail, and a client against itself, compare them. The stored references `next-transitional-c70ae740` and `retail-249f8524` hold the values (re-captured, `baselines-det` 51dbc67). |
 | O-AUD-3 | **Intended audio differences (1.9; proposed).** Sounds that a client plays differently from retail on purpose once it no longer plays through Miles. Each is an entry in a reviewed table (O-0.6, 4), under the rules and groups below. A covered difference is reported, never plain SAME. Every other difference stays a DIFF. |
 
-**1.13, named exception to O-PIX-4 (4): rounding named by its size (*owner, 2026-12-30:* "Yes to all six small differences").** O-DRW-1
-asks for a cause for each draw whose float fields or `mesh.hash` differ. For one pair of recordings, the 32-bit SDL_GPU test build and
-the 64-bit client, both of EnB-Next `d14eaa86d`, the cause "rounding" may be given by size instead of by tracing. It covers:
+**1.13, named exception to O-PIX-4 (4): small differences named by their size.** O-DRW-1 asks for a cause for each draw whose float fields
+or `mesh.hash` differ. The exception is for one pair of recordings, the 32-bit SDL_GPU test build and the 64-bit client, both of EnB-Next
+`d14eaa86d`. Of their 76,709 draws 38,568 differ, and every discrete field is equal. In 34,499 of these the matrices or the mesh differ, in the
+other 4,069 only light, texture matrix or material. "Shift" is the distance on the screen between the two clients' corners of the same number.
 
-- (a) the draws whose corners on the screen move by at most one pixel;
-- (b) the draws above that, named one by one: six of the wormhole's sparks (*owner, 2026-12-29*); on arrival at a station the ice particles (2.5
-  pixels) and two draws of the station's hull (1.05 pixels); one name label set to whole pixels, one pixel further right; and one engine
-  trail, measured at 1.7 pixels only because its corners come in another order, so not shifted.
+- (a) *Up to one pixel* (*owner, 2026-12-30:* "Yes to all six small differences"). Draws whose corners shift by at most one pixel may be given
+  the cause "rounding" by that size instead of by tracing: 32,406 draws. Half of the measured draws shift by less than 0.001 pixel, 61 by more than 0.5.
+- (b) *Above one pixel,* these eleven draws and no other:
 
-*What was measured.* Of 34,499 differing draws 32,417 have a corner on the screen: half move by less than 0.001 pixel, 61 by more than 0.5,
-and 11 were measured above one pixel, the ones in (b). *What stays unknown.* 2,082 differing draws have no corner on the screen and so no
-measure: nothing is known about the size of their difference, only that every discrete field is equal. The exception covers them as untraced,
-not as rounding. And a real fault that moves a draw by less than one pixel would not be noticed by (a).
+  | Scene, log | Draws | What | Shift | Cause | Owner |
+  |---|---|---|---|---|---|
+  | `sp_dock`, `at_station_03678` | 101 | one draw of ice particles; 14 of its corners shift by more than one pixel | 2.5 px | taken as rounding, not traced | 2026-12-30, the same answer |
+  | `sp_dock`, `at_station_03678` | 62, 64 | the station's hull; 6 corners each | 1.05 px | taken as rounding, not traced | the same answer |
+  | `sb_rooms`, `aim_analyze_07950` | 133 | a name label, set to whole pixels | 1 px (1.000003) | rounding | told before "Yes to both", 2026-12-30 |
+  | `default`, `w_symbolchat_closed_29496` | 176 | an engine trail whose corners come in another order | measured 1.7 px; 0.85 px to the nearest corner | the order; not shifted | told as "not shifted" before "Yes to both" |
+  | `default`, `play6_s2_p27_36194` | 121, 122, 123, 124, 126, 128 | the wormhole's sparks | 49, 209, 72, 359, 997, 2,530 px | **not traced, and not called rounding**: they stand at other moments and places | 2026-12-29: "Yes, the wormhole sparks may stay"; these sizes not yet told |
+
+  The sparks' numbers are no visible way of a spark. A corner is compared with the corner of the same number, also when that one is
+  outside the picture (draw 128 has one corner on the screen).
+- (c) *What the shift does not measure* (***not yet accepted by the owner***). It says nothing about light, texture matrix, material and the
+  colours, directions and texture coordinates of a mesh, neither in the 4,069 draws nor in the others. Differences in them may be given the cause
+  "rounding" up to the largest that was measured:
+
+  | Field | In the 4,069 draws | In the 34,499 draws |
+  |---|---|---|
+  | light, direction | 8.9e-8 | 0.0002 |
+  | light, position (game units) | 0.016 | 0.016 |
+  | light, colour (1 = full) | equal | 0.0002 |
+  | texture matrix | 7.4e-6 | 0.00024; one draw 0.999999, a coordinate that wraps at 1 (`sb_rooms`, `launched_30614`, draw 89) |
+  | material, colour (1 = full) | 6.0e-8 | 8.9e-8 |
+  | mesh, colour of a corner | equal | 3 steps of 255 (147 draws: ice particles and water) |
+  | mesh, direction of a corner | equal | 0.00043; in 25 draws up to 1, all with lighting off, so it has no effect |
+  | mesh, texture coordinate | equal | 1.9e-6; the name label of (b) 0.0078 |
+
+*What stays unknown.* 2,082 of the 34,499 draws have no corner on the screen, so their shift on the screen is unknown. The exception covers
+them as untraced, not as rounding (*owner, 2026-12-30, the same answer*). And a real fault that moves a draw by less than one pixel would
+not be noticed by (a).
+
+*The logs.* The 64-bit logs are those of `next-transitional-x64-b052ad3d`, but for `sp_flight`: its steering follows the frames, so the
+64-bit client ran it again on the input times of the 32-bit run. That run and the logs of the SDL_GPU test build are not in the store. They
+are kept on the test PC in `C:\EnBDevelopment\baselines-kept\o-drw-1-d14eaa86d`, with the list of all differing draws. Its checksum list
+`SHA256SUMS-logs.txt` has the SHA-256 `b902173e85e15deb62de2067b13958708ab08feecdeafd8ae7bf462918082ab3`.
 
 *Later builds.* The exception also holds for a later build of the same client if both the 64-bit client and the 32-bit SDL_GPU test build of
 that revision give, in every scene, logs equal to these in every field. The ground texture of `sp_land_pld_all`'s `surface_2409` counts as
-equal here if it is on O-DRW-1's calculated list for that client. The two scenes recorded again because of the job board's repair
-(`sb_jobs_accept` and `sb_jobs_fixed`, EnB-Next `76a03f7ad`) are the one other exception to this: there (a), up to one pixel, applies as well.
+equal here if it is on O-DRW-1's calculated list for that client. For the two scenes recorded again because of the job board's repair
+(`sb_jobs_accept` and `sb_jobs_fixed`), "these" are the logs of EnB-Next `76a03f7ad`, kept in the same folder. In them only the log
+`jobs_accepted` is new. One of its draws differs between the two clients, in the last bit of two depth numbers, and no corner shifts.
 
 It covers no other recording, build or scene, and no discrete field. A new recording needs its causes traced, or the owner's word again.
 
@@ -1549,12 +1582,14 @@ server); this document and the harness's readers do not need it.
 
   **Why it is minor.** No client has to do anything it did not have to do under 1.11, and a client that declares `"1.10"` or
   `"1.11"` still conforms.
-- 1.13 (2026-12-30): one named exception for rounding between the 64-bit and the 32-bit client, one calculated list for a ground texture, and
+- 1.13 (2026-12-30): one named exception for small differences between the 64-bit and the 32-bit client, one calculated list for a ground texture, and
   new recordings of two scenes. No obligation of a client is added, removed or changed. Paired with a revision of EnB-Next's decision record 0003.
   - **O-PIX-4, condition (4)** (*owner, 2026-12-30:* "Yes to all six small differences"; passed on by EnB-Next's coordinator). Between the two recordings of
-    the frozen client, 32-bit SDL_GPU and 64-bit, shifts of up to one pixel may be named rounding by their size; the larger ones are named one by
-    one. The owner was told the ice particles' 2.5 pixels and the hull's 1.05 (501 pixels over 8 steps in the picture, the largest step 105), that an error
-    below one pixel goes unnoticed, and that 2,082 draws have no measure.
+    the frozen client, 32-bit SDL_GPU and 64-bit, shifts of up to one pixel may be named rounding by their size; the larger ones are named draw by
+    draw. The owner was told the ice particles' 2.5 pixels and the hull's 1.05 (501 pixels over 8 steps in the picture, the largest step 105), that an error
+    below one pixel goes unnoticed, and that 2,082 draws have no measure. **Not yet accepted:** part (c), the limits for light, texture matrix,
+    material and mesh colours, which a shift does not measure; and the owner has not been told the sparks' sizes. The exception carries over to a
+    later build only if its logs are equal to the kept ones.
   - **O-DRW-1** (*owner, the same answer*). The ground texture of sector 2409 may have one of 14 calculated hashes per client. The owner was told that
     13 of the 32-bit ones are calculated only. The checker is `tools/harness/groundb30.py` (TestBench #204).
   - **References: two scenes are recorded again, nothing else changes** (*owner, 2026-12-30:* "Yes, the job board repair may go ahead"). Net-7
