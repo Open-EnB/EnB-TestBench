@@ -36,7 +36,9 @@ that come out different are not judged (exit code 2), and another cell file gets
   - `fog_step`: fog that starts and ends at the same distance is to be corrected in the scene configurations. EnB-Server
     refuses a planet with equal distances. Of our scenes the old recordings still have them in 139 draws of 8 pictures:
     `sp_land_pld_all` `surface_2409` 120 and `surface_1493` 1; `sp_land` `launchpad_target` 3 and `surface` 3; `sp_land_cam7` `pland_1s` 3,
-    `pland_2s5` 3 and `surface` 3; `sp_land_pld` `surface` 3. (Until 2026-12-31 this note named `surface_2409` only.)
+    `pland_2s5` 3 and `surface` 3; `sp_land_pld` `surface` 3. (A correction of a fact, made 2026-12-31: this note
+    named `surface_2409` only. It is none of contract 1.14's three changes. The owner was told, "eight landing pictures have those wrong
+    fog values, not one", and let the skipped cells stay: "The 10 items you listed may stay too", 2026-12-31.)
 
 ## Coverage
 
