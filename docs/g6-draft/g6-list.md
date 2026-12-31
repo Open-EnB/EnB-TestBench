@@ -1,76 +1,81 @@
-# G6: every difference from the original, and everything not compared (draft for review, 2026-12-31)
+# G6: every difference from the original, and everything not compared (draft 2, 2026-12-31)
 
-**G6 is not met yet.** This list is what stands between the comparison and "met". Nothing in it is accepted by being listed.
+**G6 is not met yet.** Being on this list accepts nothing.
 
-- **Our side:** EnB-Next's frozen 64-bit client `d14eaa86d` (`next-transitional-x64-b052ad3d`); the job board scenes from `76a03f7ad`. "32-bit" is the frozen 32-bit client on Direct3D 8 (`next-transitional-910d9713`).
-- **The original:** `retail-249f8524`. Its own two runs were compared in the six pictures of row 13 and in the nine of row 14: equal to the byte.
-- **How:** stored recordings only, no new run of the original. All 434 pairs of draw logs, by script; the [appendix](g6-appendix.md) gives each pair its row. A pair without a row stops the script; there is none.
-- **Result:** 285 pairs show no difference in the draw fields that were compared (227 at the same frame, 58 at another), 149 differ. In 13 of the 285 a texture could not be compared from the stored files: rows 9, 10 and 12.
-- **Pixels** are given as: pixels that differ / largest step of 255 / pixels off by more than 8. A picture has 1,310,720.
-- "Unknown (probable: ...)" means that the cause fits but was not proven.
-- The owner's words marked * were read in the owner's own message; the others were passed on by EnB-Next's coordinator. **"Closing answer"** is the owner's "Yes, Phases 6 and 7 may be closed, with these differences"* (2026-12-31 08:44 UTC). It answered for the phases and for the nine rows shown then; it did not name G6.
+**How it was made.** The stored pictures and draw recordings of the frozen 64-bit client were compared with those of the original game. A draw recording lists everything the client asks the graphics card to draw in one picture. Nothing was run again on the original.
 
-## A. No yes from the owner for this difference
+- 434 pairs. In 285 the compared draw fields agree (227 taken at the same frame, 58 at another), in 149 they do not. In 13 of the 285 a texture could not be compared from the stored files (rows 2, 9, 11, 15).
+- The [appendix](g6-appendix.md) gives the rows of each pair. There is no row 7.
+- **Pixels:** "off" means by more than 8 of 255 steps, in one of three colours. A picture has 1,310,720 pixels.
+- **Cause:** "unknown (probable: ...)" means that it fits and was not proven.
+- **The owner's words:** those marked * were read in the owner's own message; the others were passed on by EnB-Next's coordinator. **"Closing answer"** is "Yes, Phases 6 and 7 may be closed, with these differences"* (2026-12-31 08:44 UTC). It was given for nine named rows and for the phases, not for G6.
 
-| # | What | Where | Size | Cause | What the owner has said |
+## A. No yes from the owner
+
+| # | What | Would a player see it? | Where and how large | Cause | What the owner has said |
 |---|---|---|---|---|---|
-| 1 | **A line of text under the opening movie is missing** (a trademark notice) | `_det_idle`, frames 30, 60, 100, 200 | 4 draws; 1,925 / up to 255 / 1,925 | Unknown (probable: subtitles were removed as unused, EnB-Next D4) | Not asked. On 22 December the owner said that legal notices are never removed |
-| 2 | **Galaxy map** | `sp_galaxymap`, `dump_galaxymap_open` | 64-bit 16,480 / 132 / 170; 32-bit 11,443 / 104 / 77. The draws are equal at the same frame. The map's own texture (256x256) differs; how much is **not measured** | **Unknown** | **The difference from the original was not named to the owner and is not accepted.** The owner's yes of 2026-12-30 was about 0.017 % of the pixels between the 32-bit and the 64-bit client |
-| 3 | **A gas cloud at a destroyed enemy** looks a little different. New today | `sp_combat` and `sp_nexttarget`, nine pictures from `fighting` on | 64-bit up to 117,562 / 198 / 11,482, 32-bit up to 101,115 / 159 / 11,304 (`loot_window`). Average change of these pixels -3 to +7 steps | **Unknown** (probable: other chance numbers for the particles). Draws and textures agree, the matrices to the last digits in the three pictures checked; the original's logs do not hold a draw's corners | Not named |
-| 4 | Ground texture of sector 3679 | `sp_land_pld_all`, `surface_3679` | 137 of 65,536 texels, at most 2 of 255. Whole picture on 32 bits 39,996 / 181 / 130 | The 137 texels have another stored light direction; why is unknown (probable: ties, as in row 5) | Not named |
-| 5 | Ground texture of sector 2409 against the original | `surface_2409` | 5,353 of 262,144 texels, at most 20 of 255. Seen on 32 bits: 8 pixels by one step | 5,351 have another stored light direction: two directions are exactly equally near and rounding decides. 66 edge cells were not calculated | Accepted 64 against 32 bits only (the 14 results, 2026-12-30) |
-| 6 | Ground of sector 2295 and of `launchpad_target` | `sp_land_pld_all`, `sp_land` | 1 texel, and 20 texels, by one step | Unknown (probable: rounding) | Not named against the original |
-| 7 | The ship's shadow against the original | five pictures: `surface_1493`, `surface_3595`, `sp_land_pld` surface, `sp_land_cam7` surface and `pland_2s5` | 1 to 3 of 4,096 texels, one step, once 2 of 63 | Unknown (probable: rounding) | Accepted 64 against 32 bits only (2026-12-30) |
+| 1 | The line "EA GAMES™ is an Electronic Arts™ brand." under the opening movie is missing | Yes, in the first seconds | `_det_idle`, frames 30, 60, 100, 200: 4 draws, 1,925 pixels off | Unknown (probable: the movie's subtitles were removed as unused) | **Never asked about this line.** Related words, all theirs: the font code "used by the binkmovie subtitles" was agreed to go* (2026-12-22); "We can remove references to EA or EA.com"* and later "Leave the EA references."* (both 2026-12-23 UTC) |
+| 2 | **The galaxy map** | Not known | One picture. 64-bit: 16,480 pixels differ, 170 off; 32-bit: 11,443 and 77. The draws agree. The map's texture differs from the original's; how much is **not measured** | **Unknown** | **Never asked; the difference from the original was not named to the owner and is not accepted.** (The yes to "0.017 %" was for the ship's picture in the star map, row 30) |
+| 3 | A gas cloud in combat looks a little different | Hardly; faint side by side | Nine pictures of `sp_combat` and `sp_nexttarget`, from `fighting` on. 64-bit up to 11,482 pixels off, 32-bit up to 11,304. Our two clients are close to each other | **Unknown** (probable: other chance numbers for the particles; an effect's delay was repaired in this scene before, EnB-Next #444). Draws, textures and positions agree | Never asked |
+| 4 | Order and number of flat and world draws in the default set | Not known; no pixel outside the shortcut bar was found in nine of them | Eleven pictures. In nine, 1 to 14 draws stand in another order (without `w_faction`, row 22). In `play6_home` and `quit_menu` the original has 6 draws ours lacks, and ours 4 it lacks; `play6_s1_p35` 4 and 4, `play6_s2_p27` 3 and 4 | **Unknown.** The filled shortcut bar (row 21) explains draws that are added, not those that are missing | Never asked. "any order is fine"* (2026-12-24) answered a question about the parts of characters in stations only |
+| 5 | The whole ground and the own ship in one flat colour in the original, not in ours | Yes, side by side | `surface_2409`, 64-bit: 489,428 pixels off; 32-bit: none | Proven by EnB-Next: this recording sends the same start and end distance for the fog. Real servers send others | "The fog issue should be corrected in our scene configurations - we need not build exceptions ..." (2026-12-29). The picture itself is **not judged** (EnB-Next A5) |
+| 6 | Pixels differ although the draws agree, same frame | No, by eye in the two station pictures looked at | 202 pictures, 64-bit. Most in stations: 18 pictures with 4,044 to 4,892 pixels off (0.31 to 0.37 %) and `aim_analyze` with 15,172 (1.16 %); 32-bit at most 16. In space at most 2,335 (`sp_warp`) | Unknown (probable: shifts of less than a pixel from last digits) | Shifts up to one pixel were accepted **between our two clients** ("Yes to all six small differences", 2026-12-30). EnB-Next's row B4 told the owner "0.00 to 0.03 %" for a station; **that is too low for these pictures** |
+| 8 | Ground texture of sector 3679 | No, by its size | 137 of 65,536 points of the texture, at most 2 of 255 steps | Unknown (probable: ties, as in row 9) | Never asked |
+| 9 | Ground texture of sector 2409 | No: 8 pixels by one step on 32 bits. On 64 bits row 5 hides it | 5,353 of 262,144 points, at most 20 steps | For 5,351 points two light directions are exactly equally near, and rounding decides. 66 edge points were not calculated | Accepted between our two clients only (2026-12-30) |
+| 10 | Ground of sector 2295 and at `launchpad_target` | No | 1 point and 20 points, one step | Unknown (probable: rounding) | Never asked |
+| 11 | The ship's shadow on the ground, five pictures | No | 1 to 3 of 4,096 points, one step, once 2 of 63 | Unknown (probable: rounding) | Accepted between our two clients only (2026-12-30) |
+| 12 | **A rule of the contract:** a picture with a texture the client draws itself cannot count for condition (4) | No difference by itself | The ship's shadow, 14 landing pictures. Equal between the two renderers in all 14 | The rule, contract 13.3 | Never asked. Needs a yes and [new text](g6-texts.md), or G6 stays unmet |
 
-Rows 4 to 7 were measured with our reconstruction of the original, whose texture has the same hash as the original's in each of them.
+Rows 8 to 11 were measured with our reconstruction of the original. Its texture has the same checksum as the original's in each.
 
 ## B. Not compared
 
-| # | What | Where | What is known |
-|---|---|---|---|
-| 8 | Skipped test cells `cube_map`, `light_spot`, `fog_step` | test scene | Neither passed nor accepted; the owner skipped them on 2026-12-29. No stored log holds a spot light: 2,654 logs hold 394,294 directional and 86,784 point lights. **`fog_step`:** the paper behind the skip says that only sector 2409 still has equal fog distances. That is wrong: 139 draws in 8 pictures have them, 120 in 2409 and 19 in seven other landing pictures |
-| 9 | The map's texture | row 2 | Not measured |
-| 10 | Six pictures with a text texture (128x128) of another hash | `sp_warp` `nav_target`, `warping_3s`, `warping_8s`, `warped`; `sp_flight` `warping_8s`, `warped` | Unknown (probable: the scanner's text, as in row 20). Whether the text is the same was not checked |
-| 11 | Mesh names and hashes, texture sources, a draw's corners, state logs | all | The original's recordings do not hold them |
-| 12 | Three planted faults: `falloff`, `theta`, `phi` | test scene | Fields of a spot light only; no fault was planted in them |
-| 13 | **Six pictures at another frame** | below | No comparison at the same moment exists |
+| # | What | What is known |
+|---|---|---|
+| 13 | **Six pictures at another frame, with other draws** | The table below |
+| 14 | 85 pictures at another frame | 58 of them have no draw difference. They still show another moment: 25 have more than a tenth of the picture off, at most 1,142,925 pixels (`ts_account` `back_avatar_to_class`). Of the 58, at least 33 have something standing elsewhere by more than 0.01 units, at most 31. The frames differ because the harness also counts the original's file openings while it waits. The other 27 are in rows 24 and 28 |
+| 15 | A small texture with text in nine pictures of `sp_warp` (`nav_target`, `warping_3s`, `warping_8s`, `warped`) and `sp_flight` (the same but `nav_next1` too) | It differs; probably the scanner's text. Whether the text is the same was not checked |
+| 16 | Test cells `cube_map`, `light_spot`, `fog_step` | Skipped by the owner on 2026-12-29: neither passed nor accepted. **The paper behind the skip of `fog_step` was wrong:** it says that only sector 2409 still has equal fog distances. 139 draws in 8 landing pictures have them, 19 of them in the seven others |
+| 17 | Three planted faults in the settings of a spot light | None was planted. The game uses no spot light: none in 2,654 recordings |
+| 18 | What the original's recordings do not hold | Model names and checksums, where a texture came from, the corners of a draw, lights, material, viewport, render target, the program used, clears, the game's state |
+| 19 | What both hold but the tool does not judge | Positions and fog distances. Positions were measured apart for the 227 pictures at the same frame without a draw difference: positions agree to 0.5 units, in a world of some 100,000 |
+| 20 | Pictures without a partner | One of the original's, `ui_chardecal_secret` (it crashes there by its own fault; ours refuses on purpose), and three of ours, `ui_chardecal_refused` |
 
 ### Row 13: what is known without a new run
 
-The frames differ because the harness also counts the original's file openings while it waits, not because of the client's speed. Our two clients took each picture at the same frame. Both of the original's runs give the same picture to the byte.
+Our two clients took each picture at the same frame. Both runs of the original give the same picture to the byte. "Other pictures" are those of the same scene.
 
-| Picture | Frame ours / original | Draws ours / original | Picture, 64-bit | Picture, 32-bit | Other pictures of the same scene | Cause of the difference |
+| Picture | Frame ours / original | Draws ours / original | Pixels off, 64-bit | 32-bit | Other pictures | Cause |
 |---|---|---|---|---|---|---|
-| `_sb_manufacture_exit` `manu_closed` | 6489 / 6608 | 3D 107 / 99 | 319,508 / 255 / 50,424 | 259,159 / 255 / 50,270 | the other three have equal draws | Unknown (probable: another moment of the room's animation) |
-| `sb_manufacture` `manu_item` | 5906 / 5966 | 2D 219 / 218 | 1,159 / 13 / 376 | 1,159 / 13 / 376 | the other three have equal draws | The wait cursor is the draw more; the moment |
-| `sb_rooms` `aim_manufacture` | 9938 / 9998 | 3D 103 / 93 | 317,901 / 255 / 13,966 | 114,536 / 246 / 10,441 | equal but for rows 19 and 21 | Unknown (probable: another moment) |
-| `sb_rooms` `docked` | 31870 / 32200 | 3D 101 / 105 | 1,264,989 / 254 / 853,739 | 1,264,988 / 254 / 853,738 | as above | Unknown (probable: another arrival place). The whole view is another one |
-| `sb_talk` `talk_first` | 5048 / 5198 | one 2D draw 6 / 8 triangles | 391,305 / 254 / 88,975 | 215,003 / 254 / 88,786 | `talk_second` has equal draws | Unknown (probable: another moment) |
-| `ui_account` `quit_menu_docked` | 13644 / 13743 | 3D 110 / 103 | 1,109,924 / 228 / 631,037 | 1,109,923 / 228 / 631,037 | sign-in pages, row 17 | The arrival place is drawn by lot |
+| `_sb_manufacture_exit` `manu_closed` | 6489 / 6608 | 107 / 99 | 50,424 | 50,270 | three, no draw difference | Unknown (probable: another moment) |
+| `sb_manufacture` `manu_item` | 5906 / 5966 | 219 / 218 | 376 | 376 | three, no draw difference | The wait cursor is still shown in ours |
+| `sb_rooms` `aim_manufacture` | 9938 / 9998 | 103 / 93 | 13,966 | 10,441 | no draw difference but for rows 26 and 28 | Unknown (probable: another moment) |
+| `sb_rooms` `docked` | 31870 / 32200 | 101 / 105 | 853,739 | 853,738 | the same | Unknown (probable: another arrival place). The whole view is another one |
+| `sb_talk` `talk_first` | 5048 / 5198 | one draw, 6 / 8 triangles | 88,975 | 88,786 | one, no draw difference | Unknown (probable: another moment) |
+| `ui_account` `quit_menu_docked` | 13644 / 13743 | 110 / 103 | 631,037 | 631,037 | sign-in pages, row 24 | The arrival place is drawn by lot |
 
-The seventh, `sp_flight` `steered`, is **closed**: the 32-bit client and a kept 64-bit run with the original's input times took it at the original's frame, 9792, and have no difference in the draws.
-The same run closes `nav_nearest`, `nav_next1`, `nav_target` and `warping_3s`: the stored 64-bit recording steered a little differently there.
+A seventh, `sp_flight` `steered`, is closed: a kept 64-bit run with the original's input times took it at the original's frame, 9792, without a draw difference. That run also shows none in `nav_nearest`, `nav_next1`, `nav_target` and `warping_3s`, where the stored 64-bit recording had steered a little differently; the text texture of the last three stays in row 15.
 
-## C. Differences with an earlier yes
+## C. The owner has said yes
 
-| # | What | Pictures | Size | Cause | The owner's words |
+| # | What | Would a player see it? | Where and how large | Cause | The owner's words |
 |---|---|---|---|---|---|
-| 14 | Pixels differ although the draws agree | 244 of the 285 pairs; 25 of the 227 at the same frame are equal to the byte | Same frame, 64-bit: `surface_2409` 547,806 / 165 / 489,428 (32-bit 8 / 1 / 0); then `aim_analyze` 467,122 / 254 / 15,172 and about 4,800 pixels off by more than 8 in station pictures (32-bit: under 20) | 2409: its fog starts and ends at the same distance. Stations: shifts under a pixel, by their size, not traced draw by draw. The nine combat pictures are row 3 | 2409: "The fog issue should be corrected in our scene configurations - we need not build exceptions ..." (2026-12-29); the picture itself is **not judged** (EnB-Next A5). Shifts: "Yes to all six small differences" (2026-12-30). **EnB-Next's row B4 told the owner "0.00 to 0.03 %" for stations; here it is up to 0.37 %, and 1.16 % in `aim_analyze`** |
-| 15 | The shortcut bar stays filled | 20 pictures of `default` | 4 more 2D draws; in ten pictures also 1 to 14 draws in another order, and in two a left-over setting of an unused texture stage (14 draws) | Bar: EnB-Next #435. Order and setting: **unknown** | Closing answer. Order: "any order is fine."* (2026-12-24) |
-| 16 | A distant crystal and a seam in the faction list | `w_faction` | 83 pixels; 557 pixels, at most 7 steps | Crystal: the triangle limit, proven. Seam: **unknown** | "Yes to all six small differences" (2026-12-30) |
-| 17 | Sign-in and account pages | 69 pairs | whole pages | Redesign, EnB-Next A2 and A3 | Decided earlier; the words are in EnB-Next's papers |
-| 18 | Option pages | 4 | whole pages | #159, #195, #239 | "a known accepted change" (graphics page, 2026-12-30); the others earlier |
-| 19 | Mouse cursor over web panels | 7 | 2 to 5 more 2D draws | #159 | Closing answer |
-| 20 | Scanner's text on a smaller texture | 9 | 64x64 instead of 128x128 | Repair of a wrong read | Closing answer |
-| 21 | One skin part drawn at another place in the order | 11 | no draw more or less | Rule #37. The log has no mark for it, so the tool reports DIFF | Closing answer; "any order is fine."* |
-| 22 | Recoloured textures without compression | 4 here, 2,086 draws in all | form only | EnB-Next D3 | Owner's decision, 2026-12-18 |
-| 23 | Small textures the client draws or writes itself, on 64 bits only; the 32-bit client's equal the original's here | own ship's picture: `default` `starmap_open`; a hidden digit of the speed number: `sp_gate` two; the ship's shadow: `sp_land` two, `sp_land_pld_all` `surface_2290` and `surface_4195` | ship: 11 of 16,384 texels, at most 2 steps; shadow: 1 to 5 of 4,096 texels, in 4195 one or two of them by up to 17 of 63. Digit: no size stored | Last digits, by size; not traced | "Yes to all, start the recording tonight"* (star map) and the other textures on 2026-12-30, both asked for 64 against 32 bits |
+| 21 | The shortcut bar stays filled where the original's is empty | Yes | 20 pictures of the default set, 4 more draws where only this differs; mostly 10,000 to 25,000 pixels off. In two also a left-over setting of an unused texture stage, 14 draws | Bar: EnB-Next #435. Setting: **unknown** | Closing answer (both named) |
+| 22 | A distant crystal is missing, and a faint seam | Barely | `w_faction`: 83 pixels; 557 pixels, at most 7 steps | Crystal: the limit of triangles, proven. Seam: **unknown** | "Yes to all six small differences" (2026-12-30) |
+| 23 | Sparks of a wormhole at other places | Yes, side by side | `play6_s2_p27`: 524,644 pixels off, 32-bit 985,576 | Not traced | "Yes, the wormhole sparks may stay" (2026-12-29); they saw this moment in the original and both clients |
+| 24 | Sign-in and account pages | Yes | 70 pictures, whole pages, up to 1,202,929 off | Redesigned | Decided earlier; words in EnB-Next's papers, not checked here |
+| 25 | Option pages | Yes | 4 pictures, up to 65,488 off | Our own settings | "a known accepted change" (graphics page, 2026-12-30); the others earlier |
+| 26 | The game's mouse cursor over web panels | Yes | 7 pictures, 2 to 5 more draws. The panel itself also looks different: 571,828 to 887,038 off | Cursor: repair, #159. The panel: unknown (probable: another browser draws the page) | Closing answer, which named the cursor only. **For the panel's look no words were checked here** |
+| 27 | The scanner's text on a smaller texture | No | 9 pictures, 64x64 for 128x128; up to 225 off | Repair of a wrong read | Closing answer |
+| 28 | One part of a character drawn at another place in the order | No | 11 pictures. Nine stand at another frame (row 14), up to 453,084 off; the two others at most 133 | The original varies too. Our log lacks the mark, so the tool reports DIFF | "any order is fine"* (2026-12-24); closing answer |
+| 29 | Recoloured textures are not compressed | No, by the owner's decision | 4 pictures here, 2,086 draws in all | EnB-Next's decision D3 | Decided 2026-12-18; words not checked here |
+| 30 | Small textures that differ on 64 bits only | No, by size | Ship's picture in the star map: 11 of 16,384 points, 2 steps. Shadow in four pictures: 1 to 5 of 4,096 points, in sector 4195 by up to 17 of 63 steps. A hidden digit of the speed number, two pictures | Unknown (probable: last digits) | Star map: yes on 2026-12-29 (PT). The others 2026-12-30. Asked for 64 against 32 bits; the 32-bit client's equal the original's here |
 
-The job board (`jobs_accepted`, two pairs) is not a difference any more: repaired in `76a03f7ad`, and the picture equals the original's in every pixel.
+The job board is no difference any more: repaired in `76a03f7ad`, and `jobs_accepted` equals the original's in every pixel.
 
-## D. Only text, no answer needed
+## D. Only our papers, no answer needed
 
-- The tool cannot say "equal" against the original for a 64-bit log, because ours holds fields the original's does not. The appendix was made with a script that leaves those out; a reviewed option of the tool is due.
-- The repaired client: its 32-bit test build ran all 44 scenes, equal but for `jobs_accepted`; all 790 test pictures are equal to the byte.
-- The two 32-bit builds share 1,729 object files; 6 are only in the Direct3D 8 one, 20 only in the other. Same object files, not the same machine code everywhere: 133 small functions come from another library's copy, their behaviour not compared.
-- `ui_chardecal_secret`: the original crashes there by its own fault, ours refuses on purpose (B-42).
+- **Not written down yet for G6:** that the pictures were taken without HDR and before the brightness setting. To be shown from the harness before the verdict.
+- The tool cannot say "equal" for a 64-bit recording against the original, because ours holds more fields (row 18). This list used a script that leaves them out; a reviewed option of the tool is due.
+- The repaired client: its 32-bit test build ran all 44 scenes, the same but for `jobs_accepted`; all 790 test pictures are the same to the byte.
+- The two 32-bit builds share 1,729 object files; 6 are only in the Direct3D 8 one, 20 only in the other. 133 small functions come from another library's copy; their behaviour was not compared.

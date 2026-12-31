@@ -16,20 +16,21 @@ New:
 > shadow that differs between the two renderers, ends it for that scene.
 
 Checked 2026-12-31: `sp_land` launchpad_target, surface; `sp_land_cam7` pland_1s, pland_2s5, surface; `sp_land_pld` surface; `sp_land_pld_all` surface_ 1309, 1493, 2290, 2295, 2409, 3595, 3679, 4195.
-The exception covers our clients among themselves. Against the original the shadow is rows 7 and 23 of the list.
+The exception covers our clients among themselves. Against the original the shadow is rows 11 and 30 of the list, the rule itself row 12.
 
-## Point 3. Test plan, row G6, one sentence at the end
+## Point 3. Against the original: contract and test plan together
 
-> **Against retail** (1.14; [owner, date, words]). O-DRW-4 asks for equal draws, and EnB-Next's frozen client `d14eaa86d`, with the job board
-> scenes from `76a03f7ad`, does not have them everywhere. For this one client the comparison counts for the gate when every difference stands in the table
-> `docs/g6-differences.md`: scene and picture, what differs, its size, its cause or the word "unknown", and the owner's
-> acceptance of that row. A difference that is not in the table, or is larger than its row says, fails the gate. A thing that was not compared is a
-> row of its own, "not compared". The table is closed with this verdict: no later build may use it, and a later build is compared with
-> the frozen client's own recordings (O-DRW-1).
+The test plan alone is not enough: O-DRW-4 asks for equal draws and O-DRW-5 says that INCOMPLETE "never counts". Both stay as they are for every other client.
 
-Notes
-- It changes no comparator, no tolerance and no deviation: the tools go on saying DIFF.
-- The table is made from the comparison itself, not by hand from papers. A row without a size is not allowed. A row whose cause is only probable says "unknown (probable: ...)".
+**Contract, one sentence under O-DRW-5:**
+
+> **1.14, for one client only** ([owner, date, words]): for gate G6 the comparison of EnB-Next's `d14eaa86d` (the job board scenes: `76a03f7ad`) with the original counts by the closed table `docs/g6-differences.md`, not by this verdict. The tools go on saying DIFF and INCOMPLETE.
+
+**Test plan, row G6, at the end:**
+
+> **Against the original** (1.14; [owner, date, words]). The gate counts when every difference and everything not compared between that one client and the original has a row in `docs/g6-differences.md`: where, how large, its cause or "unknown", and the owner's acceptance of that row. The size is the row's own measure (pixels off, texture points, draws, or the named pictures). A difference in those stored recordings without a row, or larger than its row, fails the gate. The table is closed with the verdict. No later build may use it: a later build is compared with the frozen client's own recordings (O-DRW-1), and an intended change there is a new baseline under section 7.2.
+
+It changes no comparator, no tolerance and no deviation.
 
 ## Point 4. Test plan, row G6, after "One that is not caught fails the gate ..."
 
