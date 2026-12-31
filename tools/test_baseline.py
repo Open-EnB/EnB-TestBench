@@ -2140,6 +2140,40 @@ class ExactMode(unittest.TestCase):
             self.assertIn('against 20261211-000002: masked pixels differ (shot_mask.txt; not judged): shot one 1 px', out)
             self.assertRegex(out, r'(?m)^RES .* masked-pixels=1$')
 
+    def test_a_replaced_reference(self):
+        """A folder marked replaced.json is never compared with, whatever the run; without the mark the same run is SAME."""
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        a = self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', stored=True)
+        mark = os.path.join(unit, baseline.REPLACED_FILE)
+        mine = self._run_dir(self.tmp.name, 'mine')
+
+        def verify(run):
+            return self._run_cli('verify', '--exact', '--store', store, '--run', run, '--client', 'retail-00000000')
+        rc, out = verify(mine)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('replaced', self._run_cli('list', '--store', store)[1])
+        baseline.write_json(mark, {'by': 'x-11111111', 'why': 'a repair'})
+        for run in (mine, a):
+            rc, out = verify(run)
+            self.assertEqual(rc, 2, out)
+            self.assertIn('scn: NOT COMPARABLE no reference any more: replaced by x-11111111 (a repair)  '
+                          '[retail-00000000/box-64x64/scn]', out)
+            self.assertNotIn('SAME', out)
+            self.assertIn('0 of 1 scenarios the same', out)
+            self.assertRegex(out, r'(?m)^RES .* 0/1 exit=2 fail=\[scn:NOT-COMPARABLE\]')
+        self.assertIn('; replaced by x-11111111 (a repair)', self._run_cli('list', '--store', store)[1])
+        self.assertEqual(self._run_cli('compare-runs', '--exact', a, mine)[0], 0)       # the history stays readable
+        for bad in ('', '[]', '{}', '{"by": "x-11111111"}', '{"by": "", "why": "a"}', '{"by": 1, "why": "a"}',
+                    '{"by": "x", "why": null}'):
+            with self.subTest(bad):
+                with open(mark, 'w', encoding='utf-8') as f:
+                    f.write(bad)
+                rc, out = verify(mine)
+                self.assertEqual(rc, 2, out)
+                self.assertIn('replaced.json cannot be read', out)
+
     def test_the_audio_entry_does_not_move_the_reported_run(self):
         """verify reports the stored run with the fewest differences: an item and a value difference count as one, so
         naming both cannot turn a DIFF (exit 1) into another run's NOT COMPARABLE (exit 2)."""
