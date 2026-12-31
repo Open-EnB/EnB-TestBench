@@ -231,7 +231,7 @@ on lavapipe and WARP"):
 | `next-linux-3411dc3eb-lavapipe` | lavapipe (Linux, Mesa 25.2.8), built from `3411dc3eb`, whose renderer source is the frozen client's | 4 runs, one reversed, one with one thread: 790 of 790 equal |
 
 Each is compared only with pictures of the same software renderer in the same version. **They say nothing about right or wrong:** against
-Direct3D 8's pictures from the card 461 (WARP) and 593 (lavapipe) of 787 judged cells go beyond the limits, cause not
+Direct3D 8's pictures from the card 461 (WARP) and 593 (lavapipe) of 787 judged cells go beyond the cells' own limits, 671 and 705 beyond the judge's limits per pixel, cause not
 examined. `judge`, `planted` and `own` refuse their pictures.
 
 ## State on 2026-12-30
