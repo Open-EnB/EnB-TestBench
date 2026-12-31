@@ -312,7 +312,9 @@ class Pilot:
     COAST = 4.5         # units the avatar still walks after the button or key is let go
     STRIDE = 0.85       # units it walks in a frame at 30 frames a second: COAST holds up to there
     WALK = 26.0         # units a second it walks: a longer way in a frame's time is the client's fault, not a slow frame's
-    LATE = 2.0          # frames it still walks on when frames are slower, until the client acts on the release
+    LATE = 2.0          # frames it still walks on when frames are slower, until the client acts on the release: one for the
+                        # camera (in the file every 2nd frame), one for the message (taken by the next frame); of 1, 1.5,
+                        # 2 and 2.5 the least with which over 85 of 100 of test_pilot_walk.py's routes arrive at 47 to 100 ms
     CX, CY = 640, 512
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
 
@@ -536,7 +538,8 @@ class Pilot:
     def walk_to(self, x, y, tol=2.0, within=30.0):
         """Walks with the right button held, steering by the cursor's offset; lets go a coast's length before the
         point and closes the rest in short pulses of the walk key. With slow frames it lets go earlier, by the way
-        the avatar is seen to go in a frame (STRIDE, LATE): else it stops past the point, turns round and does so again."""
+        the avatar is seen to go in a frame (STRIDE, LATE): else it stops past the point, turns round and does so again.
+        A frame's time is the average since the button went down, and the lead never shrinks again within a walk."""
         end = time.time() + within
         holding, pulses = False, 0
         early, seen, first, more = 0.0, None, None, 0.0
@@ -551,7 +554,7 @@ class Pilot:
                 d = math.hypot(x - p['x'], y - p['y'])
                 err = _wrap(math.degrees(math.atan2(y - p['y'], x - p['x'])) - p['yaw'])
                 if holding:
-                    if seen is None or p['frame'] != seen['frame']:
+                    if seen is None or p['frame'] > seen['frame']:
                         if seen:
                             stride = math.hypot(p['x'] - seen['x'], p['y'] - seen['y']) / (p['frame'] - seen['frame'])
                             frame = min(0.125, (time.time() - first[0]) / (p['frame'] - first[1]))
