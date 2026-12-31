@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.13 (2026-12-30; 1.12 of the same day with one named exception for small differences, its part (c) **[not yet accepted by the owner]**, one calculated list for a ground texture, and new recordings of two scenes; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.13 (2026-12-30; 1.12 of the same day with one named exception for small differences, its part (c) [not yet accepted by the owner], one calculated list for a ground texture, and new recordings of two scenes; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
