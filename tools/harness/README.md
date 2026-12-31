@@ -904,7 +904,11 @@ the last name. Live antprox logs opcode numbers; e2e appends the names (`... = s
   pixels on, less in proportion nearer to it, however short the press, and nothing in a frame over 0.25 s. From 384
   pixels on it turns in place, which `face` does; with slow frames its last fine turns are short presses nearer in, which
   walk a little. A client that turns at under 0.8 of that rate in two presses in a row fails the step (one can be a hitch) (the `--det` pilot, `framepilot.py`, keeps its older pulses and rate:
-  its inputs belong to the stored references); turning is ignored during the hangar's entry
+  its inputs belong to the stored references). With frames slower than 33 ms (the average since the button went down)
+  `walk-to` lets go of the button earlier, by how far it sees the avatar go in a frame, and makes a short press longer when
+  the avatar moved too little (live pilot only; the tolerance and the time limit stay). So a passed `walk-to` at frames slower
+  than 33 ms does not show that the walking speed is right: a client at half the speed or a little too fast passes more
+  often than before. Uneven frames (2/77/2 ms) gain nothing. Turning is ignored during the hangar's entry
   camera move. A wall stops a walk: give a waypoint. `_sb_home.scn` logs in (`_login_live.scn`) and walks from
   any pad to room 1's middle; every `sb_*` scenario starts and ends there.
 - **Recording a person's session:** `e2e.py record --live --retail --instance NAME` starts the same session with
