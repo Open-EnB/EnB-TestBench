@@ -1,0 +1,130 @@
+"""The live pilot's walk_to(): it must also reach a point when the client's frames are slow. The client here is a model of
+the avatar's own rule (EnB-Next avatar.cpp): by whole frames, 75 units a second faster or slower each second up to 25, 2
+radians a second of turn; it reads the input and shows its camera once a frame. No game needed."""
+import math
+import random
+import unittest
+from unittest import mock
+
+import e2e
+from test_pilot_face import Clock
+
+
+class Walker(e2e.Pilot):
+    START = 0.15        # s from the first frame with the button down to the first step (the start of the walk's animation)
+    SHOWN = 0.5          # of a frame, until a frame's camera is in the file
+
+    def __init__(self, clock, frame, x, y, yaw, seed, fast=1.0):
+        self.fast = fast
+        self.clock, self.rnd, self.mean = clock, random.Random(seed), frame
+        self.px, self.py, self.heading, self.speed, self.since = x, y, yaw, 0.0, None      # the point it turns about
+        self.button, self.vk, self.dx, self.inbox = False, False, 0.0, []
+        self.short, self.held, self.notes, self.turns = [], set(), [], 0
+        self.frames, self.at, self.next = 0, clock.t, clock.t + self.length()
+        self.shown = self.drawn = self.look()
+
+    def length(self):
+        return self.mean * self.rnd.uniform(0.8, 1.25)
+
+    def look(self):
+        a = math.radians(self.heading)
+        return {'yaw': self.heading, 'pitch': 0.0, 'x': self.px - self.PIVOT * math.cos(a),
+                'y': self.py - self.PIVOT * math.sin(a), 'z': 0.0, 'frame': self.frames}
+
+    def run(self):
+        """The frames up to now; each takes the messages posted before it began."""
+        while self.next <= self.clock.t:
+            dt, began = self.next - self.at, self.at
+            while self.inbox and self.inbox[0][0] <= began:
+                _, name, value = self.inbox.pop(0)
+                setattr(self, name, value)
+            if self.button and self.dx:
+                self.heading = e2e._wrap(self.heading - math.copysign(114.6 * min(1.0, abs(self.dx) / 320) * dt, self.dx))
+            forward = self.vk or self.button and abs(self.dx) < self.IN_PLACE
+            self.since = (began if self.since is None else self.since) if forward else None
+            if forward and began - self.since >= self.START or not forward:
+                self.speed = min(25.0 * self.fast, self.speed + 75 * dt) if forward else max(0.0, self.speed - 75 * dt)
+                self.px += math.cos(math.radians(self.heading)) * self.speed * dt
+                self.py += math.sin(math.radians(self.heading)) * self.speed * dt
+            self.frames += 1
+            self.shown, self.drawn = self.drawn, self.look()
+            self.at, self.next = self.next, self.next + self.length()
+
+    def _mouse(self, msg, keys, x, y):
+        self.run()
+        self.inbox.append((self.clock.t, 'dx', x - self.CX))
+        if msg in (0x204, 0x205):
+            self.inbox.append((self.clock.t, 'button', msg == 0x204))
+            self.turns += msg == 0x204 and abs(x - self.CX) >= self.IN_PLACE
+
+    def key(self, vk, down):
+        self.run()
+        self.inbox.append((self.clock.t, 'vk', down))
+
+    def pose(self, tries=50):
+        self.run()
+        late = self.clock.t < self.at + self.SHOWN * (self.next - self.at)
+        return dict(self.shown if late else self.drawn)
+
+    def tick(self):
+        return None
+
+    def note(self, text):
+        self.notes.append(text)
+
+
+LEGS = ((60, 3), (60, -1), (50, -5))        # _whole_route's three walks in the station
+
+
+def walks(frame, n=60, legs=LEGS, fast=1.0):
+    """N times the walks one after the other from random places of the room's entry: (walks that failed, seconds of each)."""
+    failed, took, models = 0, [], []
+    for seed in range(n):
+        clock, rnd = Clock(), random.Random(-seed - 1)
+        with mock.patch.object(e2e, 'time', clock):
+            w = Walker(clock, frame, rnd.uniform(0, 45), rnd.uniform(-15, 15), 0.0, seed, fast)
+            for x, y in legs:
+                began = clock.t
+                fail = w.walk_to(x, y)
+                took.append(clock.t - began)
+                if fail:
+                    failed += 1
+                    break
+        models.append(w)
+    return failed, took, models
+
+
+class WalkTest(unittest.TestCase):
+    def test_every_walk_arrives(self):
+        """However late a frame's camera is in the file. Before: at 0.5 of a frame 90, 76 and 65 % of the routes failed at
+        62, 78 and 94 ms."""
+        for shown in (0.3, 0.5, 0.9):
+            for frame in (1 / 60, 0.031, 0.047, 0.062, 0.078, 0.094):
+                with self.subTest(shown=shown, frame=frame), mock.patch.object(Walker, 'SHOWN', shown):
+                    self.assertEqual(walks(frame)[0], 0)
+
+    def test_it_stands_inside_the_tolerance(self):
+        for seed in range(60):
+            clock = Clock()
+            with mock.patch.object(e2e, 'time', clock):
+                w = Walker(clock, 0.078, 0.0, 0.0, 0.0, seed)
+                self.assertIsNone(w.walk_to(60, 3))
+                p = w.still()
+            self.assertLess(math.hypot(p['x'] - 60, p['y'] - 3), 2.0)
+
+    def test_normal_frames_are_steered_as_before(self):
+        """LATE changes nothing at 60 frames a second."""
+        now = walks(1 / 60)[1]
+        with mock.patch.object(e2e.Pilot, 'LATE', 0.0):
+            self.assertEqual(walks(1 / 60)[1], now)
+
+    def test_a_client_that_walks_too_fast_gets_no_help(self):
+        """At normal frames its longer way in a frame is no slow frame's."""
+        now = walks(1 / 60, fast=2.5)
+        with mock.patch.object(e2e.Pilot, 'LATE', 0.0):
+            before = walks(1 / 60, fast=2.5)
+        self.assertEqual(now[:2], before[:2])
+
+
+if __name__ == '__main__':
+    unittest.main()

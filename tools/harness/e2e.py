@@ -310,6 +310,9 @@ class Pilot:
     REACH = 560         # the largest offset used (pixels from the window's middle)
     PIVOT = 4.6         # the avatar turns about a point this far ahead of the place pose() gives (169 turns in place: 4.55-4.64)
     COAST = 4.5         # units the avatar still walks after the button or key is let go
+    STRIDE = 0.85       # units it walks in a frame at 30 frames a second: COAST holds up to there
+    WALK = 26.0         # units a second it walks: a longer way in a frame's time is the client's fault, not a slow frame's
+    LATE = 2.0          # frames it still walks on when frames are slower, until the client acts on the release
     CX, CY = 640, 512
     REPEAT = 0.05       # hold VK for S: a key-down every 50 ms
 
@@ -532,9 +535,11 @@ class Pilot:
 
     def walk_to(self, x, y, tol=2.0, within=30.0):
         """Walks with the right button held, steering by the cursor's offset; lets go a coast's length before the
-        point and closes the rest in short pulses of the walk key."""
+        point and closes the rest in short pulses of the walk key. With slow frames it lets go earlier, by the way
+        the avatar is seen to go in a frame (STRIDE, LATE): else it stops past the point, turns round and does so again."""
         end = time.time() + within
         holding, pulses = False, 0
+        early, seen, first, more = 0.0, None, None, 0.0
         moved_at, moved_from = time.time(), None
         fail = None
         self.still()
@@ -546,7 +551,15 @@ class Pilot:
                 d = math.hypot(x - p['x'], y - p['y'])
                 err = _wrap(math.degrees(math.atan2(y - p['y'], x - p['x'])) - p['yaw'])
                 if holding:
-                    if d < self.COAST or (abs(err) > 60 and d < 16):     # arriving, or the point is inside the turn
+                    if seen is None or p['frame'] != seen['frame']:
+                        if seen:
+                            stride = math.hypot(p['x'] - seen['x'], p['y'] - seen['y']) / (p['frame'] - seen['frame'])
+                            frame = min(0.125, (time.time() - first[0]) / (p['frame'] - first[1]))
+                            early = max(early, self.LATE * (min(stride, self.WALK * frame) - self.STRIDE))
+                        else:
+                            first = time.time(), p['frame']
+                        seen = p
+                    if d < self.COAST + early or (abs(err) > 60 and d < 16):     # arriving, or the point is inside the turn
                         self._rup()
                         holding = False
                         self.still(3.0)
@@ -562,21 +575,24 @@ class Pilot:
                     return None
                 elif abs(self.aim(p, x, y, tol)) > (8 if d > 6 else 20):
                     fail = self.face(p['yaw'] + self.aim(p, x, y, tol), 4.0, max(1.0, end - time.time()))
-                elif d >= self.COAST + 2:
+                elif d >= self.COAST + early + 2:
                     self._rdown()
-                    holding = True
+                    holding, seen = True, None
                     moved_at, moved_from = time.time(), None
                 else:
                     pulses += 1
                     if pulses > 12:
                         fail = f'walk-to {x:g},{y:g}: {d:.1f} away at {self.say(p)} after 12 pulses'
                     else:
-                        t_end = time.time() + max(0.1, min(0.3, 0.1 + d / 40.0))
+                        secs = max(0.1, min(0.3, 0.1 + d / 40.0))
+                        t_end = time.time() + secs + more
                         while time.time() < t_end:
                             self.key(WALK_KEY, True)
                             time.sleep(0.03)
                         self.key(WALK_KEY, False)
-                        self.still(3.0)
+                        q = self.still(3.0)
+                        if early and q and math.hypot(q['x'] - p['x'], q['y'] - p['y']) < d / 2:
+                            more += frame       # too few of the slow frames saw the key: one more the next time
                 fail = fail or self.tick()
                 if not fail and time.time() > end:
                     fail = f'walk-to {x:g},{y:g}: at {self.say(p)} after {within:g} s'
