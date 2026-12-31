@@ -34,8 +34,9 @@ that come out different are not judged (exit code 2), and another cell file gets
   - `light_spot`: not used by the client's code or the 2004 art. The code creates only point and directional lights, and
     none of the art's 6,371 `.w3d` files holds a light (EnB-Next's check).
   - `fog_step`: fog that starts and ends at the same distance is to be corrected in the scene configurations. EnB-Server
-    refuses a planet with equal distances. Of our scenes only the old recording of sector 2409 still has them
-    (`surface_2409`, `sp_land_pld_all`).
+    refuses a planet with equal distances. Of our scenes the old recordings still have them in 139 draws of 8 pictures:
+    `sp_land_pld_all` `surface_2409` 120 and `surface_1493` 1; `sp_land` `launchpad_target` 3 and `surface` 3; `sp_land_cam7` `pland_1s` 3,
+    `pland_2s5` 3 and `surface` 3; `sp_land_pld` `surface` 3. (Until 2026-12-31 this note named `surface_2409` only.)
 
 ## Coverage
 

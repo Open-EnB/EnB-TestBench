@@ -1,6 +1,6 @@
 # The harness-client contract
 
-**Version 1.13 (2026-12-30; 1.12 of the same day with one named exception for small differences, one calculated list for a ground texture, and new recordings of two scenes, all accepted by the owner; changes in section 15's changelog).** Owned by EnB-TestBench,
+**Version 1.14 (2026-12-31, proposed; 1.13 with one named exception for the ship's shadow and a closed list of differences from the original for one frozen client; changes in section 15's changelog).** Owned by EnB-TestBench,
 changed only by a TestBench PR paired with EnB-Next's (section 15). Normative: MUST, MUST NOT, SHOULD and MAY as in RFC 2119. EnB-Next's side
 is governed by its charter, `EnB-Next/docs/port-plan.md`.
 
@@ -89,7 +89,7 @@ implemented, by the gate request that asks for its state layer to be compared, r
 
 | ID | Obligation | Shim |
 |---|---|---|
-| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.13", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
+| C-DCL-1 | At activation, before its first frame, the client writes `contract.json` to the run folder: `{"contract": "1.14", "binding": "native" or "shim", "client": <title tag>, "build": <its version or commit>, "profiles": [...]}`, with the optional `"deviations"` (C-DCL-5) and the optional `"file_events"` (`"probes"` or `"load"`: C-EVT-6's binding (a) or (b); absent, `"probes"`). `contract` is the version it implements, as `MAJOR.MINOR`. | proposed |
 | C-DCL-2 | It writes one event-log line before its first frame: `contract: 1.9 profiles core,network,...`. | proposed |
 | C-DCL-3 | A client declares a profile only when it meets every obligation in it. core is a precondition of every other profile. Exception for the shim (appendix A): until its obligations marked proposed are implemented (among them C-DCL-1/2), it declares its profiles minus those obligations, as appendix A lists them; a native client gets no such exception. | - |
 | C-DCL-4 | (Harness) A layer the client did not declare is reported **NOT DECLARED**, never SAME. A declared layer with nothing on disk is reported NOTHING COMPARED, as `baseline.py` does today for files it did not read (`unread_files`). The harness refuses a declared major version it does not know; any minor version of a known major is accepted. | built (harness: TestBench #132) |
@@ -685,7 +685,12 @@ without is INCOMPLETE. The reader is TestBench #186; the writer is to build.
 not uploaded, its hash is that renderer's output and may differ between two renderers by rounding. Such a texture gets
 the mark `"drawn": true` in the table. The mark excepts
 nothing: a different hash stays a DIFF, and the verdict line counts these textures and how many differ.
-A scene in which it happens can't meet O-PIX-4 (4).
+A scene in which it happens can't meet O-PIX-4 (4). **1.14, one named exception** (*owner, 2026-12-31:* "2. Approved."): the ship's shadow, one
+64x64 texture, in 14 pictures: `sp_land` `launchpad_target` and `surface`; `sp_land_cam7` `pland_1s`, `pland_2s5` and
+`surface`; `sp_land_pld` `surface`; `sp_land_pld_all` `surface_1309`, `_1493`, `_2290`, `_2295`, `_2409`, `_3595`, `_3679` and `_4195`. It counts there
+because its hash is equal in all 14 between the two renderers of one build. In 9 of them the 64-bit client's hash differs, at the sizes in test-status.md, which the
+owner accepted on 2026-12-30. It holds for the recordings of the frozen client
+only (EnB-Next `d14eaa86d`). Another drawn texture, another picture, or a shadow that differs between the two renderers, ends it for that scene.
 
 | ID | Rule |
 |---|---|
@@ -693,7 +698,7 @@ A scene in which it happens can't meet O-PIX-4 (4).
 | O-DRW-2 | Withdrawn in 1.2; replaced by O-DRW-4. In 1.1: draws paired in order within a layer against retail, floats within reviewed reference data. |
 | O-DRW-3 | Floats are compared as bits. The device form's `%.7g` gives 7 significant digits, while a binary32 needs 9 to round-trip: two floats one ulp apart can print the same (one of play1's differences was a stage-1 offset of 0.90000093 against 0.9). So the device form writes the bits beside its decimals (format 2, PR #18). |
 | O-DRW-4 | Against retail, draws are paired in submission order within a layer (the semantic log is emitted at the scene layer before any batching). Counts, order, states, layouts, materials and textures compare exactly, and so does how the two layers interleave (*proposed; to build:* #137's reader names it as an omission today). Float fields (matrices, texture matrices, fog and material floats) and the mesh hash are not compared (O-0.7). A multiset per layer is a diagnostic fallback that says where an ordered pairing first parts; it never turns a DIFF into SAME. **1.9 removes 1.8's exception for depth-sorted draws**, with its `sort: depth` mark. One order is excepted (*owner, 2026-12-23*): within one block of skin draws (rule #37), under that rule's own preconditions, the draws may come in another order when they are the same draws, each equal in every field this row compares, with no required field null. A block is a run of consecutive skin draws, marked in both logs at the same places, under one view and projection. The verdict line says how many moved. The order of the blocks, and of every other draw, stays exact. Both logs must mark the block (`skin`, which only the full shim writes): a log without the mark, a native client's or the log-only proxy's, gets no exception. |
-| O-DRW-5 | **Verdicts (1.9; proposed).** `SAME` (exit 0): everything compared and equal. `DIFF` (1): something differs. `NOT COMPARABLE` (2): a log is missing, malformed or foreign, or holds no draw; 1.10, proposed: or its `errors` has an entry. `INCOMPLETE` (2): nothing differs, but a required field (`layout`; a texture's `w`, `h`, `form` or `hash`; 1.10: the all-state keys, when one log alone has them) was null; 1.10, proposed: or `unlogged` is above 0, or one log alone has `unlogged`, `ops` and `errors`. `PARTIAL` (3): nothing differs, and only expected omissions were not compared; the last line names each. **Between two native logs:** a `mesh.name` or a texture's `src` that is null on both sides counts as equal when that mesh's or texture's hash is present and equal on both sides, because the hash identifies the content and the name is a label (to build). Null against a value is a DIFF. A mesh hash null on both sides gives PARTIAL. **Against a log the shim derived** the expected omissions are `mesh.name`, `mesh.hash` and `src`, and against retail also the floats; such a comparison never reads SAME. The verdict line prints how many names were null on both sides (to build). Only SAME passes a gate, with the one exception below for a log a proxy derived. The log-only proxy's log (C-DRW-4) is such a log. PARTIAL against such a log (retail's, P3b's or the log-only proxy's) counts (Q1: *owner, 2026-12-23*), but only with exactly the omissions listed here for that log, shown as `PARTIAL` with their list, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts, except a shot whose only null fields are ones the proxy cannot read and whose draws the owner has accepted, listed by shot and draw (gate G5 (a); *owner, 2026-12-23*). No proxy computes a mesh hash yet, so a native one is checked only between native logs (to build: the hash in the log-only proxy). |
+| O-DRW-5 | **Verdicts (1.9; proposed).** `SAME` (exit 0): everything compared and equal. `DIFF` (1): something differs. `NOT COMPARABLE` (2): a log is missing, malformed or foreign, or holds no draw; 1.10, proposed: or its `errors` has an entry. `INCOMPLETE` (2): nothing differs, but a required field (`layout`; a texture's `w`, `h`, `form` or `hash`; 1.10: the all-state keys, when one log alone has them) was null; 1.10, proposed: or `unlogged` is above 0, or one log alone has `unlogged`, `ops` and `errors`. `PARTIAL` (3): nothing differs, and only expected omissions were not compared; the last line names each. **Between two native logs:** a `mesh.name` or a texture's `src` that is null on both sides counts as equal when that mesh's or texture's hash is present and equal on both sides, because the hash identifies the content and the name is a label (to build). Null against a value is a DIFF. A mesh hash null on both sides gives PARTIAL. **Against a log the shim derived** the expected omissions are `mesh.name`, `mesh.hash` and `src`, and against retail also the floats; such a comparison never reads SAME. The verdict line prints how many names were null on both sides (to build). Only SAME passes a gate, with the one exception below for a log a proxy derived. The log-only proxy's log (C-DRW-4) is such a log. PARTIAL against such a log (retail's, P3b's or the log-only proxy's) counts (Q1: *owner, 2026-12-23*), but only with exactly the omissions listed here for that log, shown as `PARTIAL` with their list, and only while the client's own runs are exact (O-DRW-1). INCOMPLETE never counts, except a shot whose only null fields are ones the proxy cannot read and whose draws the owner has accepted, listed by shot and draw (gate G5 (a); *owner, 2026-12-23*). **1.14, for one client only** (*owner, 2026-12-31:* "2. Approved."): for gate G6 the comparison of EnB-Next's `d14eaa86d` (the job board scenes: `76a03f7ad`) with the original counts by the closed table `docs/g6-differences.md`, in place of O-DRW-4's demand for equal draws and of this rule's verdict. The tools go on saying DIFF and INCOMPLETE. For every other client both rules hold unchanged. No proxy computes a mesh hash yet, so a native one is checked only between native logs (to build: the hash in the log-only proxy). |
 
 **1.13, one calculated list in O-DRW-1 (*owner, 2026-12-30:* "Yes to all six small differences").** One texture is compared with a calculated
 list instead of one hash: the ground of sector 2409 (scenario `sp_land_pld_all`, picture `surface_2409`), when the client works out its horizon
@@ -1028,8 +1033,8 @@ parity across bindings:
 
 ## 15. Versioning
 
-- **The version** is `MAJOR.MINOR`. This document is 1.13, and the declaration's `contract` field is the version as
-  a string (`"1.13"`, C-DCL-1; a client that declares `"1.9"`, `"1.10"`, `"1.11"` or `"1.12"` still conforms). The two parts are whole numbers: 1.10 is the
+- **The version** is `MAJOR.MINOR`. This document is 1.14, and the declaration's `contract` field is the version as
+  a string (`"1.14"`, C-DCL-1; a client that declares `"1.9"`, `"1.10"`, `"1.11"`, `"1.12"` or `"1.13"` still conforms). The two parts are whole numbers: 1.10 is the
   minor version after 1.9.
 - **A change** is made by a TestBench PR that edits this document and its changelog below, in lockstep with EnB-Next
   (below). IDs are never reused. A changed meaning gets a new ID, and the old ID
@@ -1611,6 +1616,15 @@ server); this document and the harness's readers do not need it.
 
   **Why it is minor.** No client has to do anything it did not have to do under 1.12, and a client that declares `"1.10"`, `"1.11"` or `"1.12"`
   still conforms.
+- 1.14 (2026-12-31, proposed): one named exception for the ship's shadow, and a closed list of differences from the original for one frozen client. No
+  obligation of a client is added, removed or changed. Paired with a revision of EnB-Next's decision record 0003.
+  - **Section 13.3, drawn textures** (*owner, 2026-12-31:* "2. Approved."). The owner was asked whether "14 landing pictures count even though the game
+    draws the ship's shadow itself". The 14 are named, for the frozen client's recordings only.
+  - **O-DRW-5** (the same answer; asked: "For this frozen client only, the list of differences you accept replaces 'must be identical to the original'").
+    For gate G6 the comparison with the original counts by `docs/g6-differences.md`. No comparator, tolerance or deviation changes.
+  - **Test plan G6** (the same answer; asked: "Three spotlight settings stay untested, because no spotlight appears in any of our 2,654 recordings").
+
+  **Why it is minor.** No client has to do anything it did not have to do under 1.13, and a client that declares `"1.13"` still conforms.
 
 ## Appendix A. The shim binding for retail and the exact image
 
