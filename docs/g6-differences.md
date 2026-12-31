@@ -3,7 +3,7 @@
 **Proposed with contract 1.14, not in force.** Gate G6 can't be met while one of these is open:
 
 - **No yes yet:** the galaxy map (row 2) and five pictures of `sp_flight` steered a little differently (row 32).
-- **The owner is still to be asked** on points of rows 11, 13, 22, 24, 29, 30 and 31, listed under [what neither question named](#d-what-neither-question-named), and whether an acceptance may stand in place of a proven cause.
+- **The owner is still to be asked** on points of rows 11, 13, 22, 23, 24, 25 (`combo_interface`), 29, 30 and 31, listed under [what neither question named](#d-what-neither-question-named), and whether an acceptance may stand in place of a proven cause.
 - **Text in review:** rows 12 and 17.
 
 The table is closed only with the
@@ -43,7 +43,7 @@ second answer named them; they say what nobody has checked, not that it is equal
 | # | What | Would a player see it? | Where and how large | Cause | What the owner has said |
 |---|---|---|---|---|---|
 | 2 | **The galaxy map** | Not known | One picture. 64-bit: 16,480 pixels differ, 170 off; 32-bit: 11,443 and 77. The draws agree. The map's texture differs from the original's; how much is **not measured** | **Unknown** | **Never asked; the difference from the original was not named to the owner and is not accepted.** (The yes to "0.017 %" was for the ship's picture in the star map, row 30) |
-| 32 | `sp_flight`: the ship was steered a little differently, so what it sees stands a little elsewhere | Yes, side by side | Five pictures, 64-bit recording. `steered` (frame 9790, the original 9792): 30,566 pixels off; `nav_nearest` 8,975, `nav_next1` 8,913, `nav_target` 7,488, `warping_3s` 409,962. The numbers of triangles and corners differ. 32-bit: 1,684, 1,644, 1,764, 1,850 and 5 | The input fell on other frames. Shown by a kept run of the same 64-bit client with the 32-bit recording's input: `steered` at the original's frame 9792, no draw difference in the five pictures but for the text of row 15, and 178 pixels off in `steered` | **Never asked.** The stored recording counts, not the kept run (next lines) |
+| 32 | `sp_flight`: the ship was steered a little differently, so what it sees stands a little elsewhere | Yes, side by side | Five pictures, 64-bit recording. `steered` (frame 9790, the original 9792): 30,566 pixels off; `nav_nearest` 8,975, `nav_next1` 8,913, `nav_target` 7,488, `warping_3s` 409,962. The numbers of triangles and corners differ. In `nav_nearest` and `nav_target` a texture differs too: in `nav_target` the text of row 15; in `nav_nearest` it was not identified. 32-bit: 1,684, 1,644, 1,764, 1,850 and 5 | The input fell on other frames. Shown by a kept run of the same 64-bit client with the 32-bit recording's input: `steered` at the original's frame 9792, no draw difference in the five pictures but for the text of row 15 (so the texture of `nav_nearest` agrees there; why it differs in the stored recording: **unknown**, probable: the same steering), and 178 pixels off in `steered` | **Never asked.** The stored recording counts, not the kept run (next lines) |
 
 **Row 32, why the stored recording counts.** The kept run is not in the store, was made to find the cause, and had its input handed to it. Choosing it instead would be choosing the
 better of two recordings. It lies on the test PC (`sem2/x64fed`), SHA-256 of its logs: `steered` `7200662248423b8f4eb21a4c362fd756b8ed95264ec58d1754eea7e972bbb644`,
@@ -124,7 +124,7 @@ Stated here instead of being counted as covered.
 - **Row 24:** 3 of the 70 pictures were looked at. For the others, that they show the button or the menu behind it follows from their names and sizes. The sign-in pages at another frame count under row 14.
 - **Row 29:** the exact words of the owner's choice were not found.
 - **Row 11, size:** the question said "five ship shadows", hard or impossible to see. That two points of `surface_1493` differ by up to 17 of 63 steps was not said there; the same size between our two clients was accepted on 2026-12-30.
-- **Causes.** The second question said "most with no proven cause" for rows 3, 4 and 6 to 11. For rows 13, 22 (the seam), 30 and the five panels of row 31, no question that I know of said that the cause is not proven.
+- **Causes.** The second question said "most with no proven cause" for rows 3, 4 and 6 to 11. For rows 13, 22 (the seam), 23 (the sparks), 30 and the five panels of row 31, no question that I know of said that the cause is not proven.
 
 ## Appendix: all 434 pairs of draw recordings
 
