@@ -3,8 +3,8 @@
 `gfxjudge.py` judges the renderer's test scene (test plan G6, RD-07): for each of its cells, the picture that Direct3D 8
 draws against the one that SDL_GPU draws, on the same card.
 
-**The picture verdict passes: 787 of 787 judged cells. Gate G6 as a whole is not met:** the coverage
-rests in part on a listed exception (Coverage, below); conditions (4) and (5) of contract O-PIX-4 are open. 5 planted
+**The picture verdict passes: 787 of 787 judged cells.** Whether gate G6 is met stands in `docs/test-status.md`. The coverage
+rests in part on a listed exception (Coverage, below). 5 planted
 mistakes of EnB-Next's 72 kinds are not caught; the gate names these five as exceptions (owner, 2026-12-29). Of TestBench's own
 87 mistakes 24 pairs of mistake and cell are not caught, 20 of them new; the gate names these too (owner, 2026-12-30).
 
