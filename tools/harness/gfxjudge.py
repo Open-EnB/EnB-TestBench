@@ -139,7 +139,11 @@ OWN_SEEN_BEFORE = {
 }
 # `same`: the SHA-256 of a stored reference's manifest.json, which names every picture and the cell file, and its folder in
 # the store's inputs/gfx-refs. Another one needs the owner's approval (test plan 7.2).
-REFERENCES = {'0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d'}
+REFERENCES = {
+    '0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d',
+    '570c2c5f178a3946c0e0bc825c92e6d31aafca7c61ae94f3d2e6fa4a342c9322': 'next-x64-d14eaa86d-warp',
+    '419faced3236fb248ae5464ded25f4af5d2d1ffb8032440cdfac8eddf6e47708': 'next-linux-3411dc3eb-lavapipe',
+}
 SIZE = 64
 VISIBLE_PIXELS = 16             # a mistake is caught well when this many pixels are beyond twice the limit
 ROUNDING = 1.2                  # Direct3D 12 allows each side 0.6 of a step when it rounds to 8 bits
@@ -386,11 +390,14 @@ def _files(folder, entries, cells, kinds):
     return out
 
 
-def _made(folder, revision, side):
-    """(revision, card, driver version) of SDL_GPU's pictures: Direct3D 12, on a card"""
+def _made(folder, revision, side, card=True):
+    """(revision, card, driver version) of SDL_GPU's pictures: Direct3D 12, on a card. With card=False also from Vulkan
+    or a software renderer, for a comparison with a renderer's own pictures; never for a verdict."""
     made = revision, side.get('device'), side.get('driver_version')
     if not all(made):
         raise Unjudgeable(f'{folder}: revision, card or driver version is not in its index')
+    if not card:
+        return made
     if side.get('driver') != 'direct3d12':
         raise Unjudgeable(f'{folder}: SDL_GPU\'s pictures are not from Direct3D 12')
     if 'Microsoft Basic Render' in made[1]:
@@ -775,27 +782,28 @@ def command_own(args):
 
 
 def own_pictures(folder, cells, sha256):
-    """({id: the SHA-256 of its file}, (revision, card, driver version)) of a renderer's pictures without a mistake"""
+    """({id: the SHA-256 of its file}, (revision, card, driver version), the graphics interface) of a renderer's pictures
+    without a mistake, from a card or a software renderer"""
     index = _index(folder, 'manifest.json', RENDER_FORMAT)
     if index.get('cells_sha256') != sha256 or index.get('backend') != 'sdl' or index.get('fault') is not None:
         raise Unjudgeable(f'{folder}: not SDL_GPU\'s pictures of these cells, or with a planted mistake')
     if index.get('modified') is not False:
         raise Unjudgeable(f'{folder}: made from uncommitted source')
-    made = _made(folder, index.get('revision'), index)
+    made = _made(folder, index.get('revision'), index, card=False)
     _files(folder, index.get('cells'), cells, ('',))        # complete, and each file is the one its entry names
-    return {entry['id']: entry['sha256'] for entry in index['cells']}, made
+    return {entry['id']: entry['sha256'] for entry in index['cells']}, made, index.get('driver')
 
 
 def command_same(args):
     """Whether a renderer draws every cell as it once did, to the byte. No verdict of gate G6."""
     cells, _, sha256 = read_cells(args.cells)
-    before, made = own_pictures(args.pictures, cells, sha256)
+    before, made, api = own_pictures(args.pictures, cells, sha256)
     with open(os.path.join(args.pictures, 'manifest.json'), 'rb') as f:
         stored = REFERENCES.get(hashlib.sha256(f.read()).hexdigest())
     if not stored:
         raise Unjudgeable(f'{args.pictures}: not a stored reference')
-    now, by = own_pictures(args.render, cells, sha256)
-    if by[1:] != made[1:]:
+    now, by, now_api = own_pictures(args.render, cells, sha256)
+    if by[1:] != made[1:] or now_api != api:
         raise Unjudgeable(f'{args.render}: not from the card and driver of the reference')
     print(f'reference {stored}: ' + 'EnB-Next %s, %s, driver %s' % made)
     print('compared:  EnB-Next %s, %s, driver %s' % by)

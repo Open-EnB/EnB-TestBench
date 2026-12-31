@@ -585,9 +585,10 @@ class Same(Folder):
     """`same`: a renderer's pictures against its own earlier ones."""
     render = Planted.render
     stored = True
+    head = {}                   # what drew the reference
 
     def same(self, pictures, before=None, **head):
-        old = self.render('before', before or {}, fault=None)
+        old = self.render('before', before or {}, **{'fault': None, **self.head})
         with open(os.path.join(old, 'manifest.json'), 'rb') as f:
             stored = {hashlib.sha256(f.read()).hexdigest(): 'ours'} if self.stored else {}
         with unittest.mock.patch.object(gfxjudge, 'REFERENCES', stored):
@@ -611,7 +612,22 @@ class Same(Folder):
         self.assertEqual(code, 2, out)
         self.assertIn('not a stored reference', out)
         self.assertEqual(gfxjudge.REFERENCES, {
-            '0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d'})
+            '0ff84036c900b5a939734ab54f85dc95ab2fa3916f51755ef546bf3bb7994aa0': 'next-x64-d14eaa86d',
+            '570c2c5f178a3946c0e0bc825c92e6d31aafca7c61ae94f3d2e6fa4a342c9322': 'next-x64-d14eaa86d-warp',
+            '419faced3236fb248ae5464ded25f4af5d2d1ffb8032440cdfac8eddf6e47708': 'next-linux-3411dc3eb-lavapipe'})
+
+    def test_a_software_renderer_against_itself_only(self):
+        warp = dict(device='Microsoft Basic Render Driver', driver_version='10.0.1')
+        lavapipe = dict(device='llvmpipe', driver='vulkan', driver_version='Mesa 1')
+        for name, head in (('warp', warp), ('lavapipe', lavapipe)):
+            with self.subTest(name):
+                self.head = head
+                self.assertEqual(self.same({}, **head)[0], 0)
+                self.assertEqual(self.same({'lit': moved(1, 1)}, **head)[0], 1)
+                for other in ({}, {**head, 'driver_version': 'newer'}, {**head, 'driver': 'metal'}):
+                    code, out = self.same({}, **other)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn('not from the card and driver of the reference', out)
 
     def test_what_cannot_be_compared(self):
         for why, head in (('with a planted mistake', dict(fault='cull')), ('uncommitted source', dict(modified=True)),

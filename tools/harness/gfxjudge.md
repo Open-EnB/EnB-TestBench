@@ -216,11 +216,23 @@ and blue) and `mat.stage1.min_filter` (no cell filters the second texture anisot
 ## The same as before?
 
 `gfxjudge.py same --cells CELLS REFERENCE RENDER` compares two folders of SDL_GPU's pictures to the byte: a later build's
-with the stored ones of the frozen 64-bit client (contract 1.12). All 790 cells count, also those that the judge skips. Both
+with stored ones of the frozen client (contract 1.12). All 790 cells count, also those that the judge skips. Both
 must come from committed source, the same cell file, card and driver version, without a planted mistake; otherwise the exit
 code is 2. Only a stored reference is accepted: `REFERENCES` in `gfxjudge.py` holds the SHA-256 of its `manifest.json`, so any other clean
 render in its place is refused too. A difference (exit code 1) names its cells and needs a cause. It is no verdict of gate G6: pictures equal to the
 stored ones can be equally wrong, and `judge` against Direct3D 8's pictures decides that.
+
+Two of the stored references come from software renderers, so a computer without a graphics card can use them (test plan, gate G6: "self-exact baselines
+on lavapipe and WARP"):
+
+| Folder in `inputs/gfx-refs` | Drawn by | Repeats |
+|---|---|---|
+| `next-x64-d14eaa86d-warp` | WARP (Windows), the frozen 64-bit client's own renderer libraries | 3 runs, one in reversed order: 790 of 790 equal |
+| `next-linux-3411dc3eb-lavapipe` | lavapipe (Linux, Mesa 25.2.8), built from `3411dc3eb`, whose renderer source is the frozen client's | 4 runs, one reversed, one with one thread: 790 of 790 equal |
+
+Each is compared only with pictures of the same software renderer in the same version. **They say nothing about right or wrong:** against
+Direct3D 8's pictures from the card 461 (WARP) and 593 (lavapipe) of 787 judged cells go beyond the cells' own limits, 671 and 705 beyond the judge's limits per pixel, cause not
+examined. `judge`, `planted` and `own` refuse their pictures.
 
 ## State on 2026-12-30
 
