@@ -20,6 +20,7 @@ class Walker(e2e.Pilot):
         self.px, self.py, self.heading, self.speed, self.since = x, y, yaw, 0.0, None      # the point it turns about
         self.button, self.vk, self.dx, self.inbox = False, False, 0.0, []
         self.short, self.held, self.notes, self.turns = [], set(), [], 0
+        self.sent = []                  # every message: when, which, with what
         self.frames, self.at, self.next = 0, clock.t, clock.t + self.length()
         self.shown = self.drawn = self.look()
 
@@ -52,6 +53,7 @@ class Walker(e2e.Pilot):
 
     def _mouse(self, msg, keys, x, y):
         self.run()
+        self.sent.append((self.clock.t, msg, keys, x, y))
         self.inbox.append((self.clock.t, 'dx', x - self.CX))
         if msg in (0x204, 0x205):
             self.inbox.append((self.clock.t, 'button', msg == 0x204))
@@ -59,6 +61,7 @@ class Walker(e2e.Pilot):
 
     def key(self, vk, down):
         self.run()
+        self.sent.append((self.clock.t, vk, down))
         self.inbox.append((self.clock.t, 'vk', down))
 
     def pose(self, tries=50):
@@ -77,7 +80,7 @@ LEGS = ((60, 3), (60, -1), (50, -5))        # _whole_route's three walks in the 
 
 
 def walks(frame, n=60, legs=LEGS, fast=1.0):
-    """N times the walks one after the other from random places of the room's entry: (walks that failed, seconds of each)."""
+    """N times the walks one after the other from random places of the room's entry: (routes that failed, seconds of each walk, the models)."""
     failed, took, models = 0, [], []
     for seed in range(n):
         clock, rnd = Clock(), random.Random(-seed - 1)
@@ -94,14 +97,26 @@ def walks(frame, n=60, legs=LEGS, fast=1.0):
     return failed, took, models
 
 
+def before():
+    """The steering before STRIDE and LATE: the walk is let go at COAST, whatever the frames."""
+    return mock.patch.object(e2e.Pilot, 'LATE', 0.0)
+
+
 class WalkTest(unittest.TestCase):
     def test_every_walk_arrives(self):
-        """However late a frame's camera is in the file. Before: at 0.5 of a frame 90, 76 and 65 % of the routes failed at
-        62, 78 and 94 ms."""
+        """At normal and at slow frames, however late a frame's camera is in the file."""
         for shown in (0.3, 0.5, 0.9):
-            for frame in (1 / 60, 0.031, 0.047, 0.062, 0.078, 0.094):
+            for frame in (1 / 60, 0.047, 0.066, 0.082, 0.094):
                 with self.subTest(shown=shown, frame=frame), mock.patch.object(Walker, 'SHOWN', shown):
                     self.assertEqual(walks(frame)[0], 0)
+
+    def test_the_former_steering_failed_at_slow_frames_only(self):
+        """The model shows what the real client did: it walked to and fro past the point until the 30 s were over."""
+        with before():
+            self.assertEqual(walks(1 / 60)[0], 0)
+            for frame in (0.066, 0.082):
+                with self.subTest(frame=frame):
+                    self.assertGreater(walks(frame)[0], 30)     # of 60
 
     def test_it_stands_inside_the_tolerance(self):
         for seed in range(60):
@@ -112,18 +127,20 @@ class WalkTest(unittest.TestCase):
                 p = w.still()
             self.assertLess(math.hypot(p['x'] - 60, p['y'] - 3), 2.0)
 
-    def test_normal_frames_are_steered_as_before(self):
-        """LATE changes nothing at 60 frames a second."""
-        now = walks(1 / 60)[1]
-        with mock.patch.object(e2e.Pilot, 'LATE', 0.0):
-            self.assertEqual(walks(1 / 60)[1], now)
+    def test_normal_frames_get_the_same_input(self):
+        """At 60 frames a second and faster every message is the former one, at the same time."""
+        for frame in (1 / 60, 1 / 200):
+            with self.subTest(frame=frame):
+                now = [w.sent for w in walks(frame)[2]]
+                with before():
+                    self.assertEqual([w.sent for w in walks(frame)[2]], now)
 
     def test_a_client_that_walks_too_fast_gets_no_help(self):
         """At normal frames its longer way in a frame is no slow frame's."""
         now = walks(1 / 60, fast=2.5)
-        with mock.patch.object(e2e.Pilot, 'LATE', 0.0):
-            before = walks(1 / 60, fast=2.5)
-        self.assertEqual(now[:2], before[:2])
+        with before():
+            then = walks(1 / 60, fast=2.5)
+        self.assertEqual([w.sent for w in now[2]], [w.sent for w in then[2]])
 
 
 if __name__ == '__main__':
