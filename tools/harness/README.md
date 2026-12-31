@@ -1372,7 +1372,8 @@ that was not taken under `--det` reads NOT COMPARABLE.
 **Recordings that are no reference any more.** When a store PR replaces some scenarios of a client under another client name, the
 old folder keeps its runs and gets a `replaced.json`: `{"by": "<client>", "why": "<cause>"}`. `verify --run` then refuses that
 folder for every run (NOT COMPARABLE, exit 2, naming the new client), so a build that lost the change cannot pass against
-the old recording. `list` shows the mark, `compare-runs` still reads the runs. A mark that cannot be read refuses too.
+the old recording; `ssim.py compare` and `audio3d.py compare` refuse it too. A mark in a set's folder refuses the whole set. `verify`
+without `--run` checks that the store holds the folder named in `by`. `list` shows the mark, `compare-runs` still reads the runs. A mark that cannot be read refuses too.
 
 **The split comparison (`verify --exact --run RUN --split-at GLOBAL_CONNECT`).** An opt-in for a change that only touches what
 comes before the client's GLOBAL_CONNECT (EnB-Next phase 3 A2: the sign-in is a POST and a ServerInfo request, two `load:`

@@ -964,8 +964,8 @@ def verify_client(named, man):
     return named or (own if own.startswith('retail-') else None)
 
 
-def replaced_by(folder):
-    """Why the runs of a stored scenario folder are no reference any more, or None. REPLACED_FILE is written by hand in the
+def replaced_mark(folder):
+    """(the client named, or None; why the runs of a stored scenario folder are no reference any more), or None. REPLACED_FILE is written by hand in the
     store PR that replaces them: {"by": the client whose folder holds the reference now, "why": the cause}. The runs stay
     for compare-runs; verify refuses them. A mark that cannot be read refuses too."""
     path = os.path.join(folder, REPLACED_FILE)
@@ -977,8 +977,14 @@ def replaced_by(folder):
         if not (isinstance(by, str) and by.strip() and isinstance(why, str) and why.strip()):
             raise ValueError('"by" and "why" must be text')
     except (OSError, ValueError, KeyError, TypeError) as e:
-        return f'{REPLACED_FILE} cannot be read ({e!r})'
-    return f'replaced by {by} ({why})'
+        return None, f'{REPLACED_FILE} cannot be read ({e!r})'
+    return by, f'replaced by {by} ({why})'
+
+
+def replaced_by(folder):
+    """The text of replaced_mark, or None."""
+    mark = replaced_mark(folder)
+    return mark and mark[1]
 
 
 def no_baseline(client):
@@ -3690,6 +3696,11 @@ def verify_store(args):
             nz = read_json(os.path.join(d, 'noise.json'))
             if nz.get('runs') != runs:
                 probs.append(f'noise.json covers {nz.get("runs")}, the stored runs are {runs}')
+        mark = replaced_mark(d)
+        if mark and mark[0] is None:
+            probs.append(mark[1])
+        elif mark and not any((c2, e2, s2) == (mark[0], e, s) and c2 != c for c2, e2, s2, _d in scenario_dirs(store)):
+            probs.append(f'{REPLACED_FILE}: this store has no {mark[0]}/{e}/{s}')
         print(f'{c}/{e}/{s}: {len(runs)} runs ' + ('ok' if not probs else f'{len(probs)} problems'))
         for p in probs[:20]:
             print('    ' + p)
@@ -3922,6 +3933,12 @@ def verify_run(args):
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
+            continue
+        replaced = replaced_by(cands[0][3])
+        if replaced:
+            print(f'{name}: NOT COMPARABLE no reference any more: {replaced}  [{"/".join(cands[0][:3])}]')
+            bad += 1
+            used.add(cands[0][:3])
             continue
         c, e, s, d, held = cands[0]
         superseded = []
