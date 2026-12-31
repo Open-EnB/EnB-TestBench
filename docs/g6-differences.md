@@ -1,6 +1,12 @@
 # The original against the frozen client: every difference, and everything not compared
 
-**Proposed with contract 1.14, not in force. One row is open: the galaxy map (row 2).** Gate G6 can't be met while a row is open. The table is closed only with the
+**Proposed with contract 1.14, not in force.** Gate G6 can't be met while one of these is open:
+
+- **No yes yet:** the galaxy map (row 2) and five pictures of `sp_flight` steered a little differently (row 32).
+- **The owner is still to be asked** on points of rows 11, 13, 22, 24, 29, 30 and 31, listed under [what neither question named](#d-what-neither-question-named), and whether an acceptance may stand in place of a proven cause.
+- **Text in review:** rows 12 and 17.
+
+The table is closed only with the
 gate's verdict in [test-status.md](test-status.md), and nothing may be added after that.
 
 **Which client.** EnB-Next's 64-bit client frozen at `d14eaa86d`; for the job board scenes (`sb_jobs_accept`, `sb_jobs_fixed`) the same client with one repair, `76a03f7ad`.
@@ -15,7 +21,7 @@ No other client and no later build may use this table. The rules are in the [con
 | 32-bit client, for information | `next-transitional-910d9713` | `next-transitional-be06b189` |
 
 **What is accepted.** A row holds for its pictures, up to its size. A cause "unknown" or "probable" is not an attribution. The rows under "not compared" are here because the owner's
-second answer named them; they say what nobody has checked, not that it is equal.
+second answer named them; they say what nobody has checked, not that it is equal. Row 16 is no comparison with the original: it rests on the owner's own words about the test cells, not on the rule change.
 
 **The two last questions and their answers.** EnB-Next's coordinator asked, the first time with pictures, the owner answered (all 2026-12-31, UTC):
 
@@ -25,7 +31,7 @@ second answer named them; they say what nobody has checked, not that it is equal
 
 **How it was made.** The stored pictures and draw recordings of the frozen 64-bit client were compared with those of the original game. A draw recording lists everything the client asks the graphics card to draw in one picture. Nothing was run again on the original.
 
-- 434 pairs. In 285 the compared draw fields agree (227 taken at the same frame, 58 at another), in 149 they do not. In 13 of the 285 a texture could not be compared from the stored files (rows 2, 9, 11, 15).
+- 434 pairs. In 287 the compared draw fields agree (228 taken at the same frame, 59 at another), in 147 they do not. (Before the repair of the job board 285 and 149.) In 13 of the 287 a texture could not be compared from the stored files (rows 2, 9, 11, 15).
 - The [appendix](#appendix-all-434-pairs-of-draw-recordings) gives the rows of each pair. Numbers are kept when a row moves.
 - **Pixels:** "off" means by more than 8 of 255 steps, in one of three colours. A picture has 1,310,720 pixels.
 - **Which client a size is for:** the frozen 64-bit client, unless the row says 32-bit. Rows 8 to 11 give the texture points for both clients.
@@ -37,6 +43,12 @@ second answer named them; they say what nobody has checked, not that it is equal
 | # | What | Would a player see it? | Where and how large | Cause | What the owner has said |
 |---|---|---|---|---|---|
 | 2 | **The galaxy map** | Not known | One picture. 64-bit: 16,480 pixels differ, 170 off; 32-bit: 11,443 and 77. The draws agree. The map's texture differs from the original's; how much is **not measured** | **Unknown** | **Never asked; the difference from the original was not named to the owner and is not accepted.** (The yes to "0.017 %" was for the ship's picture in the star map, row 30) |
+| 32 | `sp_flight`: the ship was steered a little differently, so what it sees stands a little elsewhere | Yes, side by side | Five pictures, 64-bit recording. `steered` (frame 9790, the original 9792): 30,566 pixels off; `nav_nearest` 8,975, `nav_next1` 8,913, `nav_target` 7,488, `warping_3s` 409,962. The numbers of triangles and corners differ. 32-bit: 1,684, 1,644, 1,764, 1,850 and 5 | The input fell on other frames. Shown by a kept run of the same 64-bit client with the 32-bit recording's input: `steered` at the original's frame 9792, no draw difference in the five pictures but for the text of row 15, and 178 pixels off in `steered` | **Never asked.** The stored recording counts, not the kept run (next lines) |
+
+**Row 32, why the stored recording counts.** The kept run is not in the store, was made to find the cause, and had its input handed to it. Choosing it instead would be choosing the
+better of two recordings. It lies on the test PC (`sem2/x64fed`), SHA-256 of its logs: `steered` `7200662248423b8f4eb21a4c362fd756b8ed95264ec58d1754eea7e972bbb644`,
+`nav_nearest` `8e329fca0d96b60bdc48e3dee5bf27c48478040c3ba7745cd5612b8addd3bf4b`, `nav_next1` `233c8a1c8000fd8d57ab9acac87e38e759fa9f6dd8c52417201c3117c345b01c`,
+`nav_target` `574eb24915862be3892b90a359fce268b92b1c68d0d9432cfa1675f80ec3cd22`, `warping_3s` `0db173d757acd4b220097f64aa30eef96ebb993f7fe84d9b1dbd416efe442f93`.
 
 **Approved in substance, text in review:** row 12 here, row 17 in part B.
 
@@ -49,12 +61,12 @@ second answer named them; they say what nobody has checked, not that it is equal
 | # | What | What is known |
 |---|---|---|
 | 13 | **Six pictures at another frame, with other draws** | The table below. **Accepted:** "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "92 pictures taken at a different moment" |
-| 14 | 86 pictures at another frame | 58 of them have no draw difference. They still show another moment: 25 have more than a tenth of the picture off, at most 1,142,925 pixels (`ts_account` `back_avatar_to_class`). Of the 58, at least 33 have something standing elsewhere by more than 0.01 units, at most 31. The frames differ because the harness also counts the original's file openings while it waits. The other 28 are in rows 24, 26 and 28. **Accepted** with row 13: 6 and 86 make the 92 |
+| 14 | 87 pictures at another frame | 59 of them have no draw difference; one, `sb_jobs_accept` `jobs_accepted`, joined them with the repair and equals the original in every pixel. For the 58 others: they still show another moment: 25 have more than a tenth of the picture off, at most 1,142,925 pixels (`ts_account` `back_avatar_to_class`). Of the 58, at least 33 have something standing elsewhere by more than 0.01 units, at most 31. The frames differ because the harness also counts the original's file openings while it waits. The other 28 are in rows 24, 26 and 28. **Accepted** with row 13: 6 and 86 made the 92; the 87th is the repaired one, equal in every pixel |
 | 15 | A small texture with text in nine pictures of `sp_warp` (`nav_target`, `warping_3s`, `warping_8s`, `warped`) and `sp_flight` (the same but `nav_next1` too) | It differs; probably the scanner's text. Whether the text is the same was not checked. **Accepted:** "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "the scanner's text in nine pictures" |
-| 16 | Test cells `cube_map`, `light_spot`, `fog_step` | Skipped by the owner on 2026-12-29: not passed, and that stays so. **The paper behind the skip of `fog_step` was wrong:** it says that only sector 2409 still has equal fog distances. 139 draws in 8 landing pictures have them, 19 of them in the seven others. The owner was told so ("eight landing pictures have those wrong fog values, not one") and let the skips stay: "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "the three skipped graphics tests" |
+| 16 | Test cells `cube_map`, `light_spot`, `fog_step` | No comparison with the original. Skipped by the owner on 2026-12-29 ("The other types that are never used in the current client or art can be skipped"; for `fog_step` "The fog issue should be corrected in our scene configurations"): not passed, and that stays so. **The paper behind the skip of `fog_step` was wrong:** it says that only sector 2409 still has equal fog distances. 139 draws in 8 landing pictures have them, 19 of them in the seven others. The owner was told so ("eight landing pictures have those wrong fog values, not one") and let the skips stay: "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "the three skipped graphics tests" |
 | 17 | Three planted faults in the settings of a spot light | None was planted. The game uses no spot light: none in 2,654 recordings. Leaving them out: "2. Approved."* (2026-12-31 20:08 UTC), once the text is reviewed and merged |
 | 18 | What the original's recordings do not hold | Model names and checksums, where a texture came from, the corners of a draw, lights, material, viewport, render target, the program used, clears, the game's state. **Accepted:** "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "details that the original's recordings don't contain, or that our tool doesn't judge" |
-| 19 | What both hold but the tool does not judge | Positions, texture positions and fog distances. Measured apart for the 285 pairs without a draw difference: fog distances never differ. At the same frame positions agree to 0.5 units, in a world of some 100,000, and texture positions to 0.00015. **Accepted:** the same item as row 18 |
+| 19 | What both hold but the tool does not judge | Positions, texture positions and fog distances. Measured apart for the 285 pairs without a draw difference (without the two repaired ones): fog distances never differ. At the same frame positions agree to 0.5 units, in a world of some 100,000, and texture positions to 0.00015. **Accepted:** the same item as row 18 |
 | 20 | Pictures without a partner | One of the original's, `ui_chardecal_secret` (it crashes there by its own fault; ours refuses on purpose), and three of ours, `ui_chardecal_refused`. **Accepted:** "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "four pictures with no matching partner" |
 
 ### Row 13: what is known without a new run
@@ -70,7 +82,7 @@ Our two clients took each picture at the same frame. Both runs of the original g
 | `sb_talk` `talk_first` | 5048 / 5198 | one draw, 6 / 8 triangles (a line of text) | 88,975 | 88,786 | one, no draw difference | Another moment: ours 1.0 s after the message, the original 3.6 s. The game lets a line of talk run in from the left (`FA_WIPE_ON_RIGHT_FAST`), so ours still lacks the last words. An older build of ours, taken as late as the original, shows them all |
 | `ui_account` `quit_menu_docked` | 13644 / 13743 | 110 / 103 | 631,037 | 631,037 | sign-in pages, row 24 | The arrival place is drawn by lot |
 
-A seventh, `sp_flight` `steered`, is closed: a kept 64-bit run with the original's input times took it at the original's frame, 9792, without a draw difference. That run also shows none in `nav_nearest`, `nav_next1`, `nav_target` and `warping_3s`, where the stored 64-bit recording had steered a little differently; the text texture of the last three stays in row 15.
+A seventh, `sp_flight` `steered`, has its own row, 32.
 
 ## C. The owner has said yes
 
@@ -88,7 +100,7 @@ A seventh, `sp_flight` `steered`, is closed: a kept 64-bit run with the original
 | 11 | The ship's shadow on the ground, five pictures | No | 64-bit: **three pictures.** `sp_land_cam7` `surface` 2 of 4,096 points, one step; `sp_land_pld` `surface` 4, one step; `sp_land_pld_all` `surface_1493` 4, of which two by one step and **two by up to 17 of 63**. `sp_land_cam7` `pland_2s5` and `surface_3595` equal the original's. 32-bit: all five, 1 to 3 points, one step, once 2 of 63 | Unknown (probable: rounding) | Accepted between our two clients only (2026-12-30). "The 10 items you listed may stay too"* (2026-12-31 20:18 UTC), asked as "four ground textures and five ship shadows" |
 | 21 | The shortcut bar stays filled where the original's is empty | Yes | 20 pictures of the default set, 4 more draws where only this differs; about 10,000 to 20,000 pixels off inside the bar. The rest of these pictures is rows 4, 7, 22 and 23. In two also a left-over setting of an unused texture stage, 14 draws | Bar: EnB-Next #435. Setting: **unknown** | Closing answer (both named) |
 | 22 | A distant crystal is missing, and a faint seam | Barely | `w_faction`: 83 pixels; 557 pixels, at most 7 steps | Crystal: the limit of triangles, proven. Seam: **unknown** | "Yes to all six small differences" (2026-12-30) |
-| 23 | Sparks of a wormhole at other places | Yes, side by side | `play6_s2_p27`: 524,644 pixels off, 32-bit 985,576 | Not traced | "Yes, the wormhole sparks may stay" (2026-12-29); they saw this moment in the original and both clients |
+| 23 | Sparks of a wormhole at other places | Yes, side by side | `play6_s2_p27`: 524,644 pixels off, 32-bit 985,576 | **Unknown** (not traced) | "Yes, the wormhole sparks may stay" (2026-12-29); they saw this moment in the original and both clients |
 | 24 | Sign-in and account pages | Yes. In the three looked at (`login_typed`, `acct_menu`, `code_page`): the sign-in page looks the same but for one thing: **the button "Account Management" is missing.** Its menu (edit account, register account, add game time code) and the pages behind it are not there; ours stays on the sign-in page | 70 pictures, up to 1,202,929 pixels off | Changed on purpose, by EnB-Next's papers; not checked here | "Yes, i am aware of and have approved the first three you listed."* (2026-12-31 20:08 UTC). Asked as the button removed "along with the menu behind it", with the picture of the sign-in page. Other changes of these pages were not named: the menu's own pages count as "behind it", anything else does not |
 | 25 | Option pages | Yes | 4 pictures, up to 65,488 off | Our own settings | `options_graphics`: "a known accepted change" (2026-12-30). `options_interface`: "Yes, save that reference picture for the interface options." (2026-12-24 06:09 UTC), asked as "the new Interface Options page, with its added Start-up button"; `combo_interface` is that page with a list open and differs by the same 6,456 pixels. `options_sound`: the owner's own design, "Consolidate all of this on to the single original retail page, replacing the retail options." (2026-12-24 06:44 UTC). Of the option pages, after seeing them: "The options look good." (2026-12-24 18:34 UTC) |
 | 26 | The game's mouse cursor over web panels | Yes | 7 pictures, 2 to 5 more draws. The panel's look is row 31 | Repair, #159 | Closing answer |
@@ -106,6 +118,7 @@ The job board is no difference any more: repaired in `76a03f7ad`, and `jobs_acce
 
 Stated here instead of being counted as covered.
 
+- **Row 32:** no question named it. It was called closed in the drafts because of the kept run; the stored recording differs all the same.
 - **Row 25, one point:** no question named `combo_interface` by itself; it is counted with its page, `options_interface`.
 - **Row 31, five of the seven web panels** were not looked at: `browser_credits`, `browser_petition_billing`, `browser_petition_bug`, `browser_petition_faq`, `browser_selfhelp`. They have nearly the same size as `browser_manual` (571,771 to 572,189 pixels), so probably the same two pages.
 - **Row 24:** 3 of the 70 pictures were looked at. For the others, that they show the button or the menu behind it follows from their names and sizes. The sign-in pages at another frame count under row 14.
@@ -115,7 +128,7 @@ Stated here instead of being counted as covered.
 
 ## Appendix: all 434 pairs of draw recordings
 
-Made by a script. "Rows" are the rows of the tables above that hold for the picture; "none" means that neither the compared draw fields nor the pixels differ. "Fields" counts the draw fields that differ. Pixels: that differ / largest step of 255 / off by more than 8, original against the stored client. The two lines `jobs_accepted` show the client before its repair; `76a03f7ad` equals the original there in every pixel.
+Made by a script. "Rows" are the rows of the tables above that hold for the picture; "none" means that neither the compared draw fields nor the pixels differ. "Fields" counts the draw fields that differ. Pixels: that differ / largest step of 255 / off by more than 8, original against the stored client. The two lines `jobs_accepted` show the repaired client `76a03f7ad`; before the repair 11 fields differed there, and 19,934 and 17,692 pixels were off.
 
 | Scene | Picture | Frame ours / original | Rows | Fields that differ | Pixels, 64-bit | Pixels, 32-bit |
 |---|---|---|---|---|---|---|
@@ -241,7 +254,7 @@ Made by a script. "Rows" are the rows of the tables above that hold for the pict
 | sb_jobs | login_typed | 967 / 967 | 24 | 21 | 14133 / 251 / 13409 | 14073 / 251 / 13409 |
 | sb_jobs_accept | forfeit_ask | 8574 / 8634 | 14, 28 | 8 | 290203 / 254 / 11318 | 66115 / 254 / 7920 |
 | sb_jobs_accept | forfeited | 8733 / 8793 | 14, 28 | 8 | 338295 / 254 / 22585 | 88724 / 254 / 17400 |
-| sb_jobs_accept | jobs_accepted | 7952 / 8012 | repaired in 76a03f7ad | 11 | 20206 / 254 / 19934 | 20206 / 254 / 19934 |
+| sb_jobs_accept | jobs_accepted | 7952 / 8012 | 14 | 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 | sb_jobs_accept | jobs_combat | 7178 / 7232 | 14 | 0 | 9369 / 70 / 8007 | 9369 / 70 / 8007 |
 | sb_jobs_accept | jobs_explore | 7754 / 7814 | 14 | 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 | sb_jobs_accept | jobs_trade | 7466 / 7526 | 14 | 0 | 4138 / 82 / 4117 | 4138 / 82 / 4117 |
@@ -249,7 +262,7 @@ Made by a script. "Rows" are the rows of the tables above that hold for the pict
 | sb_jobs_accept | mission_selected | 8445 / 8505 | 14, 28 | 8 | 335204 / 254 / 38531 | 97748 / 254 / 34431 |
 | sb_jobs_fixed | forfeit_ask | 8974 / 8974 | 6 | 0 | 108596 / 251 / 415 | 4335 / 106 / 9 |
 | sb_jobs_fixed | forfeited | 9133 / 9133 | 6 | 0 | 124860 / 251 / 648 | 5508 / 126 / 13 |
-| sb_jobs_fixed | jobs_accepted | 8306 / 8306 | repaired in 76a03f7ad | 11 | 17933 / 254 / 17692 | 17933 / 254 / 17692 |
+| sb_jobs_fixed | jobs_accepted | 8306 / 8306 | none | 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 | sb_jobs_fixed | jobs_combat | 7520 / 7520 | none | 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 | sb_jobs_fixed | jobs_explore | 8102 / 8102 | none | 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 | sb_jobs_fixed | jobs_trade | 7814 / 7814 | none | 0 | 0 / 0 / 0 | 0 / 0 / 0 |
@@ -347,13 +360,13 @@ Made by a script. "Rows" are the rows of the tables above that hold for the pict
 | sp_flight | gadget_forward | 2610 / 2610 | 6 | 0 | 12245 / 192 / 257 | 4357 / 42 / 5 |
 | sp_flight | gadget_reverse | 3690 / 3690 | 6 | 0 | 15716 / 127 / 734 | 4658 / 84 / 47 |
 | sp_flight | login_typed | 967 / 967 | 24 | 21 | 14133 / 251 / 13409 | 14073 / 251 / 13409 |
-| sp_flight | nav_nearest | 9902 / 9902 | no difference in the kept run with the original's input times | prims, tex0.hash, verts | 199583 / 255 / 8975 | 65990 / 255 / 1644 |
-| sp_flight | nav_next1 | 10017 / 10017 | 15; the same run: only the text texture is open | prims, verts | 199159 / 255 / 8913 | 64927 / 255 / 1764 |
-| sp_flight | nav_target | 10131 / 10131 | 15; the same run: only the text texture is open | prims, tex0.hash, verts | 197691 / 255 / 7488 | 65124 / 255 / 1850 |
+| sp_flight | nav_nearest | 9902 / 9902 | 32 | prims, tex0.hash, verts | 199583 / 255 / 8975 | 65990 / 255 / 1644 |
+| sp_flight | nav_next1 | 10017 / 10017 | 15, 32 | prims, verts | 199159 / 255 / 8913 | 64927 / 255 / 1764 |
+| sp_flight | nav_target | 10131 / 10131 | 15, 32 | prims, tex0.hash, verts | 197691 / 255 / 7488 | 65124 / 255 / 1850 |
 | sp_flight | space_entered | 1963 / 1963 | 6 | 0 | 27926 / 159 / 221 | 18717 / 163 / 87 |
-| sp_flight | steered | 9790 / 9792 | no difference in the kept run with the original's input times | prims, verts | 227093 / 255 / 30566 | 65881 / 236 / 1684 |
+| sp_flight | steered | 9790 / 9792 | 32 | prims, verts | 227093 / 255 / 30566 | 65881 / 236 / 1684 |
 | sp_flight | warped | 11610 / 11610 | 6, 15 | 0 | 38554 / 240 / 687 | 19094 / 240 / 356 |
-| sp_flight | warping_3s | 10536 / 10536 | 15; the same run: only the text texture is open | prims, verts | 1174305 / 253 / 409962 | 6045 / 235 / 5 |
+| sp_flight | warping_3s | 10536 / 10536 | 15, 32 | prims, verts | 1174305 / 253 / 409962 | 6045 / 235 / 5 |
 | sp_flight | warping_8s | 10896 / 10896 | 6, 15 | 0 | 233726 / 234 / 2025 | 59195 / 217 / 49 |
 | sp_galaxymap | dump_galaxymap_open | 2269 / 2269 | 2, 6 | 0 | 16480 / 132 / 170 | 11443 / 104 / 77 |
 | sp_galaxymap | galaxymap_closed | 2575 / 2575 | 6 | 0 | 27589 / 159 / 221 | 17480 / 163 / 82 |
