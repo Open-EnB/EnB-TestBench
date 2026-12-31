@@ -105,10 +105,10 @@ pictures.
   TestBench's own measurement of 2026-12-30, on the test PC; so not a shift), and a name label in `aim_analyze` that is set to whole
   pixels and so stands one pixel further right. The owner accepted the recordings on 2026-12-30, told of the label,
   the room up to 0.6 pixel apart, single pixels at a station's edge, the 13 texture logs, and that not every
-  difference was traced one by one. The ice particles' 2.5 pixels and the hull's 1.05 are **not clearly
-  accepted**: EnB-Next's coordinator told the owner both sizes at 04:07 Pacific time that day, but the corrected list of 04:08,
-  which the owner's yes answers, has neither the particles nor a size for the hull's edge. They are asked again. The recordings
-  stay accepted; what waits is the exception for draws more than one pixel apart.
+  difference was traced one by one. The ice particles' 2.5 pixels and the hull's 1.05 were
+  asked again, with their size in the picture (501 pixels over 8 steps, the largest 105), and accepted: "Yes to all six small differences"
+  (2026-12-30, [section 7](#7-decisions)). The same answer accepts that shifts of up to one pixel are named rounding by their size, with the
+  2,082 draws below as untraced. That rule is in contract 1.13 (#207), which is not in force before the owner has approved its text.
 - **`tex0.hash` differs in 14 logs. The owner has accepted all of them: the one of the star map on 2026-12-29 (EnB-Next's `docs/engineering/baseline-freeze.md`), the other 13 on 2026-12-30.** These are textures the client writes or draws itself: the ground of sectors
   2409 and 2295 (1 of 262,144 and 1 of 65,536 texels, one step; the 7 written here before came from a traced run in
   which the never-written value of B-30, below, was not the stored runs'); a hidden digit in `sp_gate`'s speed number (2 logs);
@@ -122,7 +122,7 @@ pictures.
   of the frozen client and 2 of 16 of the one with the job board repair another one. Six texels move by at most one step; the
   picture is byte-identical. All 65,536 values give 14 hashes (calculated), and all 14 came out of a running 64-bit client: one found, 13
   with the value set by a debugger. The 32-bit clients have 14 others; one was seen, 13 are calculated only. A checker for exactly
-  these lists is built and reviewed (#204, not merged). It needs the owner's yes and contract 1.13; until then such a run is a DIFF. The
+  these lists is built and reviewed (#204, not merged). The owner has said yes to the 14 (2026-12-30); the rule is in contract 1.13 (#207). Until that is in force such a run is a DIFF. The
   2002 client has the same defect (SP-12); its own hash there is not explained by it.
 - **Weak spots:** the report gives "rounding" as the cause by the size of the shift, not by tracing each draw; and
   2,082 differing draws have no corner on the screen and no measure. The report O-DRW-1 asks for, one line per draw
@@ -196,8 +196,8 @@ two widths, two of them not explained (below).
   EnB-Next #435 the shortcut bar stays filled, which is 4 more flat draws or 8 triangles; the world gets the triangle limit
   (`PolyBudget`, 30,000) minus what the interface draws, and this crystal was the last model to fit. The frozen 64-bit client
   with the limit at 30,008 draws it, and the lane found the other pictures equal. The 2002 source has the same rule; retail itself was not run with a
-  filled bar. The owner has not been asked yet.
-- **Not explained:** the order of 1 to 14 draws in ten pictures of the default set, in nine of them with no draw more or less (`w_faction` also
+  filled bar. The owner accepts it (2026-12-30), told that nobody measured whether such an object can flicker.
+- **Not explained** (the owner accepts the seam in `w_faction` and the two sound counts, 2026-12-30): the order of 1 to 14 draws in ten pictures of the default set, in nine of them with no draw more or less (`w_faction` also
   lacks the crystal's four); a left-over address state of the second texture stage in `w_skills` (12 draws) and `w_entered` (2)
   (the triangle limit is excluded: at 30,008 the order stays the same. EnB-Next's search is stopped, the commit unknown: the change came between `f717e43e9` and
   `c6a74d769`, the upper end from a short scene that was not checked on the older build. Nine of the ten pictures have no differing pixel
@@ -322,6 +322,7 @@ yet) are marked *EnB log*.
 | **20 more planted mistakes may pass**, each only for its mistake and cell and up to its size: "The 20 new mistakes are accepted and pass." (passed on by EnB-Next's coordinator; the owner had seen a sheet with them). In contract 1.12, TestBench #197 | 2026-12-30 |
 | **One more reference for the picture test:** the frozen 64-bit client's own pictures of the 790 cells: "You may store the 790 image reference." (passed on by EnB-Next's coordinator). Beside Direct3D 8's pictures, which stay and give G6's verdict. In contract 1.12, TestBench #197; stored in `inputs/gfx-refs/next-x64-d14eaa86d` (`baselines-det` #14, 567fff7). Direct3D 8's own pictures are not in the store but in EnB-Next's repository (`tests/gfx/d3d8_pictures`, 790 PNG) | 2026-12-30 |
 | **The job board repair and its recordings**: "Yes, the job board repair may go ahead" (passed on by EnB-Next's coordinator). The frozen client gets this one repair, and `sb_jobs_accept` and `sb_jobs_fixed` are recorded again (`baselines-det` #15). It covers nothing else | 2026-12-30 |
+| **Six small differences may stay**: "Yes to all six small differences" (passed on by EnB-Next's coordinator): the distant crystal in `w_faction` (83 pixels); on arrival at a station the ice particles (2.5 pixels) and the hull (about one pixel in two places); a seam in the faction list (557 pixels, at most 7 of 255); the shield sound 59 against 62 times and one station sound 8 against 9, causes unknown; the 14 calculated values of one ground texture; shifts of up to one pixel between the frozen client's 64-bit and 32-bit recordings, the larger ones named. The last two are rules and come with contract 1.13 (#207) | 2026-12-30 |
 | **The graphics options page** may differ in the comparison of the two renderers' draw logs as well; the quote is under G6, condition (4) | 2026-12-30 |
 | **The baseline store** is private, cloned beside the tree (its path from the machine config). It holds observations of running the client (frames, logs, manifests) and the run inputs (recordings, conversations, database snapshots), never the game's files. Not encrypted: the repository is private and stays private. *EnB log* | 2026-11-24 |
 | **Baselines are not duplicated per account**: a multi-client case's baseline is the admin account's client; supporting accounts have none. *EnB log* | 2026-11-25 |
@@ -335,13 +336,6 @@ The questions on contract 1.10 were answered in TestBench #184. Contract 1.11 an
 
 Open:
 
-- May a distant crystal stay away in one picture of the default set (`w_faction`, 83 pixels)? Retail draws it; the cause is
-  known ([G2](#g2-the-64-bit-baseline-against-retail)).
-- May the ice particles (2.5 pixels) and the station hull's edge (1.05 pixels) stay shifted? The sizes were told once and
-  are missing from the list that the owner accepted ([the logs](#the-logs-condition-4)).
-- May rounding of up to one pixel between the 32-bit and the 64-bit client be named by its size, without tracing each draw? It includes the
-  2,082 draws without a measure, as untraced and not as rounding (contract 1.13, a draft, not in force).
-- May the ground of sector 2409 have one of exactly 14 calculated hashes (B-30; the same draft)?
-- May the seam between two entries of the faction list stay (`w_faction`, 557 pixels, at most 7 of 255)?
-- May two sounds stay that start a different number of times: a shield sound (62 times in retail, 59 and 57 in EnB-Next's clients) and
-  one in `sb_emote_dock` (9 in retail, 8 on 64 bits)? The difference is not fully explained.
+- May the text of contract 1.13 go in ([#207](https://github.com/Open-EnB/EnB-TestBench/pull/207))? The owner has accepted the differences it covers, not yet the wording.
+- May the 790 test pictures also be stored from two software renderers, WARP and lavapipe (gate G6; #209)?
+- The owner's written acceptance of the reported differences as a whole, for gate G6.
