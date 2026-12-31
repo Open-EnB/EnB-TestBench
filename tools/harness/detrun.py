@@ -234,6 +234,12 @@ def build_table_rows(scenarios, retail_labels, ours_labels, pair_results):
     return rows
 
 
+def listed_rows(rows):
+    """How many comparisons passed or were named by the calculated list (groundb30.py)."""
+    import baseline
+    return sum(baseline.LISTED in r[3] for r in rows)
+
+
 def format_table(scenarios, retail_labels, ours_labels, pair_results):
     """Format the comparison table and summary line."""
     rows = build_table_rows(scenarios, retail_labels, ours_labels, pair_results)
@@ -280,6 +286,7 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
                  + (f', {not_declared} more SAME with undeclared layers (NOT DECLARED)' if not_declared else '')
                  + (f'; the audio values NOTHING COMPARED in {nothing_all} SAME comparison(s) in all, '
                     f'{nothing_all - nothing} of them among the declared ones' if nothing_all > nothing else '')
+                 + (f'; {listed} by the calculated list (B-30)' if (listed := listed_rows(rows)) else '')
                  + (f' ({"; ".join(parts)})' if parts else ''))
     return '\n'.join(lines)
 
@@ -736,6 +743,9 @@ def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=()
         notes.append(f'draw-proxy={draw_proxy[:8]}')
     if ramp:                # a note: rampcheck.py is the check
         notes.append(f'ramp-written={",".join(ramp)}')
+    listed = listed_rows(rows)
+    if listed:
+        notes.append(f'listed-b30={listed}')
     return resline.res_line(rc, sum(1 for r in rows if is_same(r[2])), len(rows), fails, out_dir, notes,
                             experiment=experiment)
 
