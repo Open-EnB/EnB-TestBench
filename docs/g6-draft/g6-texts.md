@@ -24,13 +24,13 @@ The test plan alone is not enough: O-DRW-4 asks for equal draws and O-DRW-5 says
 
 **Contract, one sentence under O-DRW-5:**
 
-> **1.14, for one client only** ([owner, date, words]): for gate G6 the comparison of EnB-Next's `d14eaa86d` (the job board scenes: `76a03f7ad`) with the original counts by the closed table `docs/g6-differences.md`, not by this verdict. The tools go on saying DIFF and INCOMPLETE.
+> **1.14, for one client only** ([owner, date, words]): for gate G6 the comparison of EnB-Next's `d14eaa86d` (the job board scenes: `76a03f7ad`) with the original counts by the closed table `docs/g6-differences.md`, in place of O-DRW-4's demand for equal draws and of this rule's verdict. The tools go on saying DIFF and INCOMPLETE. For every other client both rules hold unchanged.
 
 **Test plan, row G6, at the end:**
 
-> **Against the original** (1.14; [owner, date, words]). The gate counts when every difference and everything not compared between that one client and the original has a row in `docs/g6-differences.md`: where, how large, its cause or "unknown", and the owner's acceptance of that row. The size is the row's own measure (pixels off, texture points, draws, or the named pictures). A difference in those stored recordings without a row, or larger than its row, fails the gate. The table is closed with the verdict. No later build may use it: a later build is compared with the frozen client's own recordings (O-DRW-1), and an intended change there is a new baseline under section 7.2.
+> **Against the original** (1.14; [owner, date, words]). The gate counts when every difference and everything not compared between that one client and the original has a row in `docs/g6-differences.md`: where, how large, its cause or "unknown", and the owner's acceptance of that row. The size is the row's own measure (pixels off, texture points, draws, or the named pictures); a row "not measured" or "not compared" holds only for the stored files it names, by their checksum. A difference in those stored recordings without a row, or larger than its row, fails the gate. The table is closed with the verdict. No later build may use it: a later build is compared with the frozen client's own recordings (O-DRW-1), and an intended change there is a new baseline under section 7.2. If a later build is compared with the original, O-DRW-4 holds in full.
 
-It changes no comparator, no tolerance and no deviation.
+It changes no comparator, no tolerance and no deviation. `docs/g6-differences.md` comes in the same pull request.
 
 ## Point 4. Test plan, row G6, after "One that is not caught fails the gate ..."
 
