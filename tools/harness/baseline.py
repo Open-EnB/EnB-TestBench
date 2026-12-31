@@ -140,6 +140,7 @@ DET_LOGS = ('testserver.log', 'testserver.out', 'd3d8shot_stamps.log', 'detclock
             'contract.json')   # a native client's own declarations (deviations.py): a stored run keeps them
 DET_DRAWLOG = 'd3d8shot-drawlog 2'          # floats as bits (client contract C-DRW-3)
 SEM_DRAWLOG = 'enb-semdraw 1'               # a native client's own (contract section 13.3; semdraw.py)
+REPLACED_FILE = 'replaced.json'      # in a scenario's folder: its runs are no reference any more (replaced_by)
 EXACT_FILE = 'exact.json'
 STATE_LOG, STATE_GZ = 'state.jsonl', 'state.jsonl.gz'       # a stored native run keeps its declared state log gzipped
 # messages.log (the client's -ENABLE_MESSAGES stream) is stored as it is only up to MESSAGES_RAW_MAX; a larger one (a
@@ -961,6 +962,29 @@ def verify_client(named, man):
     ours names none, so oracle_only gives it retail: never its own sibling runs unasked."""
     own = ((man or {}).get('client') or {}).get('name') or ''
     return named or (own if own.startswith('retail-') else None)
+
+
+def replaced_mark(folder):
+    """(the client named, or None; why the runs of a stored scenario folder are no reference any more), or None. REPLACED_FILE is written by hand in the
+    store PR that replaces them: {"by": the client whose folder holds the reference now, "why": the cause}. The runs stay
+    for compare-runs; verify refuses them. A mark that cannot be read refuses too."""
+    path = os.path.join(folder, REPLACED_FILE)
+    if not os.path.lexists(path):
+        return None
+    try:
+        mark = read_json(path)
+        by, why = mark['by'], mark['why']
+        if not (isinstance(by, str) and by.strip() and isinstance(why, str) and why.strip()):
+            raise ValueError('"by" and "why" must be text')
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, f'{REPLACED_FILE} cannot be read ({e!r})'
+    return by, f'replaced by {by} ({why})'
+
+
+def replaced_by(folder):
+    """The text of replaced_mark, or None."""
+    mark = replaced_mark(folder)
+    return mark and mark[1]
 
 
 def no_baseline(client):
@@ -3699,6 +3723,11 @@ def verify_store(args):
             nz = read_json(os.path.join(d, 'noise.json'))
             if nz.get('runs') != runs:
                 probs.append(f'noise.json covers {nz.get("runs")}, the stored runs are {runs}')
+        mark = replaced_mark(d)
+        if mark and mark[0] is None:
+            probs.append(mark[1])
+        elif mark and not any((c2, e2, s2) == (mark[0], e, s) and c2 != c for c2, e2, s2, _d in scenario_dirs(store)):
+            probs.append(f'{REPLACED_FILE}: this store has no {mark[0]}/{e}/{s}')
         print(f'{c}/{e}/{s}: {len(runs)} runs ' + ('ok' if not probs else f'{len(probs)} problems'))
         for p in probs[:20]:
             print('    ' + p)
@@ -3931,6 +3960,12 @@ def verify_run(args):
                                       f'{len(cands)} baselines ({", ".join(h[0] + "/" + h[1] + "/" + h[2] for h in cands)})'
                                       ': give --client, --env or --set'))
             bad += 1
+            continue
+        replaced = replaced_by(cands[0][3])
+        if replaced:
+            print(f'{name}: NOT COMPARABLE no reference any more: {replaced}  [{"/".join(cands[0][:3])}]')
+            bad += 1
+            used.add(cands[0][:3])
             continue
         c, e, s, d, held = cands[0]
         superseded = []
@@ -5116,6 +5151,14 @@ def verify_exact_run(args):
             failed.append(name)
             continue
         c, e, s, d, held = cands[0]
+        replaced = replaced_by(d)
+        if replaced:
+            print(f'{name}: NOT COMPARABLE no reference any more: {replaced}  [{c}/{e}/{s}]')
+            bad += 1
+            noncomp += 1
+            failed.append(f'{name}:NOT-COMPARABLE')
+            used.add((c, e, s))
+            continue
         if c not in dll_told:
             stored = stored_client_dlls(d)
             dll_told[c] = dlls_key(stored) != dlls_key(run_dlls)
@@ -5714,6 +5757,8 @@ def list_store(args):
                     else 'det, every pair exact' + (f', {by_list} {LISTED}' if by_list else ''))
         else:
             summ = noise_summary(read_json(nzp)) if os.path.exists(nzp) else 'no noise.json'
+        replaced = replaced_by(d)
+        summ += f'; {replaced}' if replaced else ''
         print(f'{c}  {e}  {s}: {len(runs)} runs ({runs[0]} .. {runs[-1]}); {summ}' if runs else f'{c} {e} {s}: 0 runs')
     return 0
 

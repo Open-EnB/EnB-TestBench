@@ -46,6 +46,8 @@ python tools/harness/detrun.py <set> --det --retail 0 --ours 3 --exe <exe> --tes
 python tools/harness/baseline.py verify --exact --run <out>/ours-K --set default --client <ref>     # K = 1..3, last line each
 ```
 
+"NOT COMPARABLE no reference any more: replaced by <client>": verify that scenario with `--client <client>` as well and report both lines.
+
 **Self-exactness with the sign-in split (only when the brief says `--split-at`, e.g. EnB-Next A2):** the same runs, each
 verified with the split at the client's GLOBAL_CONNECT. The network layer is judged from it on, every other layer whole; the
 network lines before it, the `network.ini` / `auth.ini` load events and every `auth#N` (sign-in HTTP) line, after the GLOBAL_CONNECT too (wherever they fall), are listed in
