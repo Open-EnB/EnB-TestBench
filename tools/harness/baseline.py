@@ -1182,13 +1182,28 @@ def exact_pairs(runs):
     return out
 
 
+def listed_in(text):
+    """The calculated-list notes (LISTED) of a compare's text."""
+    return [x for x in text.split(', ') if x.startswith(LISTED)]
+
+
+def stored_line(unit, runs, pairs):
+    """capture's line of a stored unit; PAIRS as exact_pairs gives them, none of which differs."""
+    by_list = sum(bool(listed_in(t)) for _a, _b, res in pairs for _s, t in res.values())
+    return f'{unit}: {runs} runs, every pair exact' + (f', {by_list} {LISTED}' if by_list else '')
+
+
 def print_diffs(unit, pairs):
+    """Prints each pair that differs, and each that is SAME only by the calculated list. -> how many differ."""
     n = 0
     for a, b, res in pairs:
         for name, (same, text) in res.items():
             if not same:
                 print(f'baseline: DIFF {unit} {a} vs {b}: {name}: {text}', flush=True)
                 n += 1
+            else:
+                for note in listed_in(text):
+                    print(f'baseline: {unit} {a} vs {b}: {name}: {note}', flush=True)
     return n
 
 
@@ -1198,7 +1213,8 @@ def write_exact(folder):
     write_json(os.path.join(folder, EXACT_FILE), {
         'schema': SCHEMA, 'rule': 'every pair of stored runs compared with zero tolerance (baseline.py compare-runs; '
                                   'pktmask.py masks the bytes retail never wrote, drawmask.py the draw-log values the '
-                                  'device never reads; each pair\'s line counts what they masked)',
+                                  'device never reads; each pair\'s line counts what they masked; groundb30.py lets one '
+                                  f'texture hash pass by a calculated list, and the pair\'s line says "{LISTED}")',
         'runs': stored_runs(folder),
         'pairs': [{'a': a, 'b': b, 'scenarios': {n: {'same': s, 'what': t} for n, (s, t) in res.items()}}
                   for a, b, res in pairs]})
@@ -1407,7 +1423,8 @@ def capture(args):
                                    run_common, j['ini'], None, lambda m: print(m, flush=True),
                                    set_scens=results if is_set else None, secs=j['secs'], extra=extra))
         folder = os.path.dirname(dests[0])
-        if print_diffs(unit, write_exact(folder)):
+        pairs = write_exact(folder)
+        if print_diffs(unit, pairs):
             for d in dests:
                 shutil.rmtree(d)
             if stored_runs(folder):
@@ -1416,7 +1433,7 @@ def capture(args):
                 shutil.rmtree(folder)
             not_stored.append(f'{unit}: the stored copies differ (removed again; runs kept in {staging})')
             continue
-        stored.append(f'{unit}: {len(dests)} runs, every pair exact')
+        stored.append(stored_line(unit, len(dests), pairs))
     for line in rejected:
         print('baseline: rejected run ' + line)
     for line in stored:
@@ -1564,9 +1581,11 @@ def semlogs_of(shots):
     return {k: p for k, p in ((k, semlog_path(s)) for k, s in shots.items()) if p}
 
 
-def semlog_exact_diff(a, b):
+def semlog_exact_diff(a, b, scenario=None, notes=None):
     """What differs between two semantic draw logs (paths), exactly (O-DRW-1), or None. Only SAME passes: one that cannot be
-    read, holds no draw or lacks a field on both sides is a difference here."""
+    read, holds no draw or lacks a field on both sides is a difference here. With NOTES, the ground texture of
+    groundb30.py passes by its calculated list, and NOTES gets the line that says so."""
+    import groundb30
     import semdraw
     for p in (a, b):
         plain = p.removesuffix('.gz')
@@ -1574,7 +1593,15 @@ def semlog_exact_diff(a, b):
             return f'NOT COMPARABLE ({plain}: there with and without .gz)'
     try:
         one = semdraw.load(a)
-        return semlog_diff_of(one, one if b == a else semdraw.load(b))
+        two = one if b == a else semdraw.load(b)
+        diff = semlog_diff_of(one, two)
+        if diff and notes is not None:
+            note, why = groundb30.settle(scenario, one, two, (a, b))
+            if note:
+                notes.append(note)
+                return None
+            diff += f' ({why})' if why else ''
+        return diff
     except semdraw.Bad as e:
         return f'NOT COMPARABLE ({e})'
 
@@ -4466,6 +4493,7 @@ def compare_state_logs(path_a, path_b, e2e_a=None, e2e_b=None):
     return 'SAME', note
 
 
+LISTED = 'SAME by the calculated list (B-30)'      # groundb30.py: named wherever it lets a hash pass
 MASKED_PIXELS = 'masked pixels differ'
 
 
@@ -4610,13 +4638,16 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
         if (a['drawlogs'] and not sem_a) or (b['drawlogs'] and not sem_b):
             diffs.append('draw: NOT COMPARED (a semantic draw log against the shim\'s: semdraw.py derive, compare)')
         else:
+            listed = []             # what passed by groundb30's list
             for key in sorted(set(a['shots']) | set(b['shots'])):
                 lost = [side for side, logs in (('first', sem_a), ('second', sem_b)) if key not in logs]
-                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key])
+                d = f'missing in {" and ".join(lost)} run' if lost else semlog_exact_diff(sem_a[key], sem_b[key],
+                                                                                          a.get('name'), listed)
                 if d:
                     dl_diffs.append(f'draw log {key}: {d}')
             if dl_diffs:
                 diffs.append(dl_diffs[0] + others_text(dl_diffs, 'draw log'))
+            notes.extend(listed)
     if dec_draw and (not use_sem or a['drawlogs'] or b['drawlogs']):
         dl_diffs = []
         if has_contract and not a['drawlogs'] and not b['drawlogs']:
@@ -4802,12 +4833,12 @@ def file_layers(a, b):
 
 
 def masked_against(shown, outcomes):
-    """verify --exact: the masked-pixel notes of the stored runs whose compare is not the one SHOWN (a summary), each
+    """verify --exact: the masked-pixel and calculated-list notes of the stored runs whose compare is not the one SHOWN (a summary), each
     with its run; one SHOWN already says is not repeated."""
     out = ''
     for o in outcomes:
         for part in o[3].split(', '):
-            if part.startswith(MASKED_PIXELS) and part not in shown + out:
+            if part.startswith((MASKED_PIXELS, LISTED)) and part not in shown + out:
                 out += f', against {o[0].get("run", "another stored run")}: {part}'
     return out
 
@@ -5098,7 +5129,8 @@ def verify_exact_run(args):
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     told = set()                                # the stored runs' declaration problems, printed once
     split = getattr(args, 'split_at', None)
-    sp, split_pre, noncomp, listed, pixels_masked = (SplitRuns() if split else None), 0, 0, set(), []
+    sp, split_pre, noncomp, listed, pixels_masked, by_list = ((SplitRuns() if split else None), 0, 0,
+                                                              set(), [], [])
     stores = [store]
     try:
         stores.append(os.path.abspath(machine.get('baselines')))
@@ -5235,6 +5267,7 @@ def verify_exact_run(args):
             line = same_line(most, outcomes)
             print(f'{name}: {same_word(most[4], line)} {line}{tag}')
             pixels_masked += [name] if MASKED_PIXELS in line else []
+            by_list += [name] if LISTED in line else []
             has_nd = bool(not_declared_layers(line))
             with_declared += bool(most[4])
             values_nothing += VALUES_NOTHING in line and not most[4]
@@ -5247,6 +5280,7 @@ def verify_exact_run(args):
             notes = (best[3] + masked_against(best[3], outcomes) + shots_against(best, failing)).removeprefix(', ')
             masked = f' ({notes})' if notes else ''
             pixels_masked += [name] if MASKED_PIXELS in notes else []
+            by_list += [name] if LISTED in notes else []
             if any('NOT COMPARABLE' in d for d in best[2]):
                 noncomp += 1
                 print(f'{name}: NOT COMPARABLE {prefix}{"; ".join(best[2])}{masked}{tag}')
@@ -5259,6 +5293,8 @@ def verify_exact_run(args):
     if pixels_masked:
         print(f'baseline verify --exact --run: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
               f'{", ".join(pixels_masked)}')
+    if by_list:
+        print(f'baseline verify --exact --run: {LISTED} in {len(by_list)} scenario(s): {", ".join(by_list)}')
     if total_declared:
         print(f'baseline verify --exact --run: all SAME scenarios: {deviations.report_text(total_declared)}')
     print(f'baseline verify --exact --run: {len(names) - bad - with_declared - values_nothing - with_not_declared} of {len(names)} '
@@ -5278,6 +5314,7 @@ def verify_exact_run(args):
     print(resline.res_line(rc, len(names) - bad, len(names), failed, args.run,
                            ([f'missed={missed}'] if missed else [])
                            + ([f'masked-pixels={len(pixels_masked)}'] if pixels_masked else [])
+                           + ([f'listed-b30={len(by_list)}'] if by_list else [])
                            + (['DLLS-DIFFER'] if any(dll_told.values()) else [])
                            + ([SPLIT_WORD, f'pre={split_pre}'] if split else [])
                            + ([f'front=antprox-{(front_rec.get("sha256") or "unknown")[:8]}'] if front_rec else [])
@@ -5317,7 +5354,7 @@ def compare_runs_cmd(args):
         cut = 'input' if la['audio_cut'] == 'input' and lb['audio_cut'] == 'input' else 'end'
     mask = e2e.load_shot_mask()
     names = list(la['results']) + [n for n in lb['results'] if n not in la['results']]
-    bad, noncomp, masked, draw_masked, pixels_masked = 0, 0, {}, {}, []
+    bad, noncomp, masked, draw_masked, pixels_masked, by_list = 0, 0, {}, {}, [], []
     with_declared, total_declared, values_nothing, nothing_all, with_not_declared = 0, {}, 0, 0, 0
     dll_a, dll_b = run_dlls_of(la['dirs'], la['man']), run_dlls_of(lb['dirs'], lb['man'])
     dlls_differ = dlls_key(dll_a) != dlls_key(dll_b)
@@ -5343,6 +5380,7 @@ def compare_runs_cmd(args):
                                                       draw_masked=draw_masked)
         deviations.add(total_declared, declared)
         pixels_masked += [name] if MASKED_PIXELS in summary else []
+        by_list += [name] if LISTED in summary else []
         if same:
             print(f'{name}: {same_word(declared, summary)} {summary}')
             has_nd = bool(not_declared_layers(summary))
@@ -5362,6 +5400,8 @@ def compare_runs_cmd(args):
     if pixels_masked:
         print(f'baseline compare-runs: {MASKED_PIXELS}, not judged, in {len(pixels_masked)} scenario(s): '
               f'{", ".join(pixels_masked)}')
+    if by_list:
+        print(f'baseline compare-runs: {LISTED} in {len(by_list)} scenario(s): {", ".join(by_list)}')
     if drawmask.report_text(draw_masked):
         print(f'baseline compare-runs: unread draw-log values, all scenarios: {drawmask.report_text(draw_masked)}')
     if total_declared:
@@ -5616,7 +5656,7 @@ def check_recapture_cmd(args):
                for r in stored_runs(new_units[unit])]
         old = [(r, _load_run_exact(os.path.join(old_units[unit], r, 'manifest.json')))
                for r in stored_runs(old_units[unit])]
-        unit_problems = []
+        unit_problems, unit_said = [], set()
         images = {_image(run['man']) for _, run in new + old}
         if len(images) > 1:
             unit_problems.append('the client images differ (exe or DLLs): a re-capture is the same image')
@@ -5625,6 +5665,7 @@ def check_recapture_cmd(args):
                 for n, (same, text) in res.items():
                     if not same:
                         unit_problems.append(f'the re-capture\'s runs {ra} vs {rb} differ: {n}: {text}')
+                    unit_said.update((n, f'the re-capture\'s runs {ra} vs {rb}: {x}') for x in listed_in(text))
         raw_old, raw_bad = {}, {}
         for r, run in old:
             pairs, why = resummarized(os.path.join(old_units[unit], r), run['man'])
@@ -5647,7 +5688,8 @@ def check_recapture_cmd(args):
             bad += 1
             continue
         for name in names:
-            problems, words, said, compared = list(unit_problems), set(), set(), 0
+            problems, words, compared = list(unit_problems), set(), 0
+            said = {x for n, x in unit_said if n == name}
             for rn, a in new:
                 sa = a['scenarios'].get(name)
                 if sa is None:
@@ -5680,7 +5722,7 @@ def check_recapture_cmd(args):
                                         ': a re-capture is the same image')
                     if same:
                         words.add(same_word({}, summary))
-                        said.update(x for x in summary.split(', ') if x.startswith(MASKED_PIXELS))
+                        said.update(x for x in summary.split(', ') if x.startswith((MASKED_PIXELS, LISTED)))
                     else:
                         problems.append(f'{rn} vs {ro}: ' + '; '.join(diffs))
             lines += 1
@@ -5709,8 +5751,10 @@ def list_store(args):
         if is_det_folder(d):
             exp = os.path.join(d, EXACT_FILE)
             x = read_json(exp) if os.path.exists(exp) else None
-            summ = ('no exact.json' if x is None else 'det, every pair exact'
-                    if all(v['same'] for p in x['pairs'] for v in p['scenarios'].values()) else 'det, RUNS DIFFER')
+            cells = [v for p in x['pairs'] for v in p['scenarios'].values()] if x else []
+            by_list = sum(bool(listed_in(v['what'])) for v in cells)
+            summ = ('no exact.json' if x is None else 'det, RUNS DIFFER' if not all(v['same'] for v in cells)
+                    else 'det, every pair exact' + (f', {by_list} {LISTED}' if by_list else ''))
         else:
             summ = noise_summary(read_json(nzp)) if os.path.exists(nzp) else 'no noise.json'
         replaced = replaced_by(d)
