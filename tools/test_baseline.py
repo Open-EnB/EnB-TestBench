@@ -279,6 +279,14 @@ class Store(unittest.TestCase):
         self.assertIn('scn: DIFF', out)
         self.assertIn('packets', out)
 
+    def test_verify_run_against_a_replaced_folder(self):
+        same = make_run(os.path.join(self.tmp.name, 'other'), 'a', box=(0, 0, 4, 4))
+        baseline.write_json(os.path.join(self.scen, baseline.REPLACED_FILE), {'by': 'x-11111111', 'why': 'a repair'})
+        rc, out = self.verify('--run', same, '--client', 'retail-00000000', '--env', 'box-64x64')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('scn: NOT COMPARABLE no reference any more: replaced by x-11111111 (a repair)', out)
+        self.assertNotIn('scn: SAME', out)
+
     def test_verify_stored_run_leaves_itself_out(self):
         # retail against retail from the store: a stored run given by its manifest.json is compared with the other
         # stored runs and their own noise, not with itself (it would be its own best match, 0 cells); its nearest other
@@ -2139,6 +2147,71 @@ class ExactMode(unittest.TestCase):
             self.assertEqual(rc, rc_want, out)
             self.assertIn('against 20261211-000002: masked pixels differ (shot_mask.txt; not judged): shot one 1 px', out)
             self.assertRegex(out, r'(?m)^RES .* masked-pixels=1$')
+
+    def test_a_replaced_reference(self):
+        """A folder marked replaced.json is never compared with, whatever the run; without the mark the same run is SAME."""
+        store = os.path.join(self.tmp.name, 'store')
+        unit = os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'scn')
+        a = self._run_dir(unit, '20261211-000001', stored=True)
+        self._run_dir(unit, '20261211-000002', stored=True)
+        mark = os.path.join(unit, baseline.REPLACED_FILE)
+        mine = self._run_dir(self.tmp.name, 'mine')
+
+        def verify(run):
+            return self._run_cli('verify', '--exact', '--store', store, '--run', run, '--client', 'retail-00000000')
+        rc, out = verify(mine)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('replaced', self._run_cli('list', '--store', store)[1])
+        baseline.write_json(mark, {'by': 'x-11111111', 'why': 'a repair'})
+        for run in (mine, a):
+            rc, out = verify(run)
+            self.assertEqual(rc, 2, out)
+            self.assertIn('scn: NOT COMPARABLE no reference any more: replaced by x-11111111 (a repair)  '
+                          '[retail-00000000/box-64x64/scn]', out)
+            self.assertNotIn('SAME', out)
+            self.assertIn('0 of 1 scenarios the same', out)
+            self.assertRegex(out, r'(?m)^RES .* 0/1 exit=2 fail=\[scn:NOT-COMPARABLE\]')
+        self.assertIn('; replaced by x-11111111 (a repair)', self._run_cli('list', '--store', store)[1])
+        self.assertEqual(self._run_cli('compare-runs', '--exact', a, mine)[0], 0)       # the history stays readable
+        import audio3d
+        import ssim
+        for tool in (ssim, audio3d):
+            said = []
+            self.assertEqual(tool.compare(mine, store, names=['scn'], out=said.append), ([], 1))
+            self.assertEqual(said, ['scn: NOT COMPARABLE no reference any more: replaced by x-11111111 (a repair)  '
+                                    '[retail-00000000/box-64x64/scn]'])
+        baseline.write_exact(unit)
+        rc, out = self._run_cli('verify', '--store', store)     # the store's own check: the name must lead somewhere
+        self.assertEqual(rc, 1, out)
+        self.assertIn('replaced.json: this store has no x-11111111/box-64x64/scn', out)
+        new = os.path.join(store, 'runs', 'x-11111111', 'box-64x64', 'scn')
+        self._run_dir(new, '20261212-000001', stored=True)
+        baseline.write_exact(new)
+        self.assertNotIn('replaced.json', self._run_cli('verify', '--store', store)[1])
+        for bad in ('', '[]', '{}', '{"by": "x-11111111"}', '{"by": "", "why": "a"}', '{"by": 1, "why": "a"}',
+                    '{"by": "x", "why": null}'):
+            with self.subTest(bad):
+                with open(mark, 'w', encoding='utf-8') as f:
+                    f.write(bad)
+                rc, out = verify(mine)
+                self.assertEqual(rc, 2, out)
+                self.assertIn('replaced.json cannot be read', out)
+                self.assertIn('replaced.json cannot be read', self._run_cli('verify', '--store', store)[1])
+
+    def test_one_replaced_scenario_of_two(self):
+        """The other scenario of the run is still compared and named, and the run does not pass."""
+        store = os.path.join(self.tmp.name, 'store')
+        run = os.path.join(self.tmp.name, 'out')
+        for n in ('one_scn', 'two_scn'):
+            self._run_dir(os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', n), '20261211-000001', n, stored=True)
+            self._run_dir(run, '20261212-00000' + str(len(n)) + n, n)
+        baseline.write_json(os.path.join(store, 'runs', 'retail-00000000', 'box-64x64', 'one_scn', baseline.REPLACED_FILE),
+                            {'by': 'x-11111111', 'why': 'a repair'})
+        rc, out = self._run_cli('verify', '--exact', '--store', store, '--run', run, '--client', 'retail-00000000')
+        self.assertEqual(rc, 2, out)
+        self.assertIn('one_scn: NOT COMPARABLE no reference any more', out)
+        self.assertRegex(out, r'(?m)^two_scn: SAME')
+        self.assertRegex(out, r'(?m)^RES .* 1/2 exit=2 fail=\[one_scn:NOT-COMPARABLE\]')
 
     def test_the_audio_entry_does_not_move_the_reported_run(self):
         """verify reports the stored run with the fewest differences: an item and a value difference count as one, so

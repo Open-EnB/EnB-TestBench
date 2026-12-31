@@ -211,6 +211,11 @@ def compare(run, store, names=None, want_set=None, step=STEP, win=WIN, out=print
             out(f'{name}: no single stored folder (give --set)')
             bad += 1
             continue
+        replaced = baseline.replaced_by(h[3])
+        if replaced:
+            out(f'{name}: NOT COMPARABLE no reference any more: {replaced}  [{"/".join(h[:3])}]')
+            bad += 1
+            continue
         ents = [e for e in baseline.run_entries(h[3], name) if os.path.abspath(e['dir']) != self_dir]
         ref = {e['run']: dict((k, os.path.join(e['dir'], f)) for k, f in e['shots']) for e in ents}
         keys = [k for k, _ in shots]
