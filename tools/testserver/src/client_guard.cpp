@@ -30,6 +30,7 @@ struct End {
 struct Owner {
     bool found = false;
     unsigned long pid = 0;
+    std::uint64_t socket = 0; // a UDP socket's own name (ClientGuard::udp_socket)
 };
 
 #ifdef _WIN32
@@ -54,20 +55,20 @@ template <typename Get> std::vector<std::uint8_t> read_table(Get get) {
 // The client when it is one of several.
 Owner udp_owner(End peer, unsigned long client) {
     const auto table = read_table([](void *data, DWORD *size) {
-        return GetExtendedUdpTable(data, size, FALSE, AF_INET, UDP_TABLE_OWNER_PID, 0);
+        return GetExtendedUdpTable(data, size, FALSE, AF_INET, UDP_TABLE_OWNER_MODULE, 0);
     });
     Owner owner;
     if (table.empty()) {
         return owner;
     }
-    const auto *rows = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID *>(table.data());
+    const auto *rows = reinterpret_cast<const MIB_UDPTABLE_OWNER_MODULE *>(table.data());
     for (DWORD i = 0; i < rows->dwNumEntries; ++i) {
         const auto &row = rows->table[i];
         if (ntohs(static_cast<std::uint16_t>(row.dwLocalPort)) != peer.port ||
             (row.dwLocalAddr != 0 && ntohl(row.dwLocalAddr) != peer.address)) {
             continue;
         }
-        owner = {row.dwOwningPid != 0, row.dwOwningPid};
+        owner = {row.dwOwningPid != 0, row.dwOwningPid, static_cast<std::uint64_t>(row.liCreateTimestamp.QuadPart)};
         if (row.dwOwningPid == client) {
             break;
         }
@@ -92,7 +93,7 @@ Owner tcp_owner(End peer, End server, unsigned long client) {
             ntohl(row.dwLocalAddr) != peer.address || ntohl(row.dwRemoteAddr) != server.address) {
             continue;
         }
-        owner = {row.dwOwningPid != 0, row.dwOwningPid};
+        owner = {row.dwOwningPid != 0, row.dwOwningPid, 0};
         if (row.dwOwningPid == client) {
             break;
         }
@@ -112,11 +113,12 @@ std::string image_of(unsigned long pid) {
     return ok ? std::string(path) : std::string("?");
 }
 #elif defined(__APPLE__)
-// Does the process hold an IPv4 socket of this protocol with these ends? (udp: server is not looked at)
-bool holds(int pid, int protocol, End peer, End server) {
+// The kernel's name for the IPv4 socket of this protocol with these ends that the process holds, 0 when it holds none
+// (udp: server is not looked at)
+std::uint64_t holds(int pid, int protocol, End peer, End server) {
     const int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
     if (bytes <= 0) {
-        return false;
+        return 0;
     }
     std::vector<proc_fdinfo> fds(static_cast<std::size_t>(bytes) / sizeof(proc_fdinfo) + 32);
     const int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.data(), static_cast<int>(fds.size() * sizeof(proc_fdinfo)));
@@ -140,23 +142,23 @@ bool holds(int pid, int protocol, End peer, End server) {
         }
         if (!tcp || (ntohs(static_cast<std::uint16_t>(in.insi_fport)) == server.port &&
                      ntohl(in.insi_faddr.ina_46.i46a_addr4.s_addr) == server.address)) {
-            return true;
+            return info.psi.soi_so ? info.psi.soi_so : 1;
         }
     }
-    return false;
+    return 0;
 }
 
 Owner owner_of(int protocol, End peer, End server, unsigned long client) {
-    if (holds(static_cast<int>(client), protocol, peer, server)) {
-        return {true, client};
+    if (const auto socket = holds(static_cast<int>(client), protocol, peer, server)) {
+        return {true, client, socket};
     }
     const int count = proc_listallpids(nullptr, 0);
     std::vector<int> pids(static_cast<std::size_t>(count > 0 ? count : 0) + 64);
     const int got = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(int)));
     for (int i = 0; i < got; ++i) {
         const int pid = pids[static_cast<std::size_t>(i)];
-        if (pid > 0 && holds(pid, protocol, peer, server)) {
-            return {true, static_cast<unsigned long>(pid)};
+        if (const auto socket = pid > 0 ? holds(pid, protocol, peer, server) : 0) {
+            return {true, static_cast<unsigned long>(pid), socket};
         }
     }
     return {};
@@ -224,13 +226,13 @@ template <typename Read> Owner owner_of(Read read_table, unsigned long client) {
     }
     const std::filesystem::path proc("/proc");
     if (holds(proc / std::to_string(client), sockets)) {
-        return {true, client};
+        return {true, client, 0};
     }
     std::error_code error;
     for (std::filesystem::directory_iterator it(proc, error), end; !error && it != end; it.increment(error)) {
         const auto name = it->path().filename().string();
         if (name.find_first_not_of("0123456789") == std::string::npos && holds(it->path(), sockets)) {
-            return {true, std::stoul(name)};
+            return {true, std::stoul(name), 0};
         }
     }
     // Nobody holds it. Either it was closed after the table was read (the client's own short-lived socket: nobody's
@@ -238,17 +240,20 @@ template <typename Read> Owner owner_of(Read read_table, unsigned long client) {
     // it, whose files cannot be read
     for (const auto &s : read_table()) {
         if (std::find(sockets.begin(), sockets.end(), s) != sockets.end()) {
-            return {true, 0};
+            return {true, 0, 0};
         }
     }
     return {};
 }
 
-Owner udp_owner(End peer, unsigned long client) {
-    const auto takes = [&](End from, End) {
+std::vector<std::string> udp_inodes(End peer) {
+    return inodes("/proc/net/udp", [&](End from, End) {
         return from.port == peer.port && (from.address == 0 || from.address == peer.address);
-    };
-    return owner_of([&] { return inodes("/proc/net/udp", takes); }, client);
+    });
+}
+
+Owner udp_owner(End peer, unsigned long client) {
+    return owner_of([&] { return udp_inodes(peer); }, client);
 }
 
 Owner tcp_owner(End peer, End server, unsigned long client) {
@@ -290,6 +295,15 @@ bool ClientGuard::allows_tcp(const std::string &service, std::uint32_t peer_addr
     }
     report(service, "a connection", peer_port, owner.pid);
     return false;
+}
+
+std::uint64_t ClientGuard::udp_socket(std::uint32_t peer_address, std::uint16_t peer_port) const {
+#if defined(_WIN32) || defined(__APPLE__)
+    return udp_owner({peer_address, peer_port}, client_).socket;
+#else
+    const auto sockets = udp_inodes({peer_address, peer_port}); // "socket:[INODE]"
+    return sockets.empty() ? 0 : std::stoull(sockets.front().substr(8));
+#endif
 }
 
 void ClientGuard::report(const std::string &service, const char *what, std::uint16_t port, unsigned long pid) {

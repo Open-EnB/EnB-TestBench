@@ -458,7 +458,7 @@ class HealthTest(unittest.TestCase):
                 f.write('10:00:28   LATE: frame 156, the client at 186: this run\'s frames differ\n')
             self.assertEqual(h, {'sessions': 2, 'barrier_timeouts': 2, 'worker_timeouts': 1,
                                  'gate_lost_client': 1, 'gate_lost_server': 1, 'late_steps': 0, 'hold_timeouts': 0,
-                                 'device_lost': 0, 'miles_realtime': 0})
+                                 'device_lost': 0, 'miles_realtime': 0, 'gate_unwatched': 0})
             self.assertEqual(detrun.run_health(tmp)['late_steps'], 1)
             with open(os.path.join(b, 'd3d8shot.log'), 'w') as f:
                 f.write('  410681968 frame 196: Present failed 88760868 (device lost 1): waiting until '
@@ -470,6 +470,36 @@ class HealthTest(unittest.TestCase):
             self.assertIn('REAL TIME LEAKED', detrun.health_line('r', h))
             ok = detrun.run_health(os.path.join(tmp, 'none'))
             self.assertIn('no barrier timeout', detrun.health_line('r', dict(ok, sessions=1)))
+
+
+class GateUnwatchedTest(unittest.TestCase):
+    LOG = ('gate: socket 8 (TCP, port 51674) talks to the server\n'
+           'gate: socket 9 ({0}, port 3758) talks to the server\n')
+    GATE = '195 7250 0 t=7250 out=t51674:74 in=0\n5611 97200 5294 t=97200 out=t51674:2164,u3758:81625 in=5294\n'
+
+    def health(self, log, gate):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, '20270101-000001-session')
+            os.makedirs(d)
+            for name, text in (('detnet.log', log), ('detnet_gate.txt', gate)):
+                if text is not None:
+                    with open(os.path.join(d, name), 'w') as f:
+                        f.write(text)
+            return detrun.run_health(tmp)
+
+    def test_a_udp_socket_the_gate_knows(self):
+        self.assertEqual(self.health(self.LOG.format('UDP'), self.GATE)['gate_unwatched'], 0)
+
+    def test_a_connected_udp_socket_taken_for_tcp_is_not_sound(self):
+        h = self.health(self.LOG.format('TCP'), self.GATE)
+        self.assertEqual(h['gate_unwatched'], 1)
+        self.assertIn('REAL TIME LEAKED: gate_unwatched 1', detrun.health_line('ours-1', h))
+
+    def test_each_port_once_and_missing_files(self):
+        gate = self.GATE + self.GATE.replace('u3758:81625', 'u3758:81700,u50001:9')
+        self.assertEqual(self.health('', gate)['gate_unwatched'], 2)
+        self.assertEqual(self.health(None, gate)['gate_unwatched'], 0)      # native_evidence refuses a missing log
+        self.assertEqual(self.health('', None)['gate_unwatched'], 0)
 
 
 class NativeBindingDetrunTest(unittest.TestCase):

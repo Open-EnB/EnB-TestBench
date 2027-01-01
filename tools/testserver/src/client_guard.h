@@ -25,6 +25,10 @@ public:
     bool allows_tcp(const std::string &service, std::uint32_t peer_address, std::uint16_t peer_port,
                     std::uint32_t server_address, std::uint16_t server_port);
     [[nodiscard]] std::uint64_t refused() const { return refused_; }
+    // The system's own name for the socket that holds the peer's UDP port: another socket on the same port has another
+    // one. 0: nobody holds the port any more, or the system does not say. A handle may be taken again once its socket
+    // is closed (Linux, macOS: the kernel's number for it; Windows: the time it was bound).
+    [[nodiscard]] std::uint64_t udp_socket(std::uint32_t peer_address, std::uint16_t peer_port) const;
 
 private:
     void report(const std::string &service, const char *what, std::uint16_t port, unsigned long pid);

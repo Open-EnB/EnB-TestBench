@@ -291,6 +291,24 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
     return '\n'.join(lines)
 
 
+_GATE_UDP = re.compile(r'gate: socket \d+ \(UDP, port (\d+)\) talks to the server')
+
+
+def gate_unwatched(session):
+    """The client's UDP ports the server counted bytes for (detnet_gate.txt's uPORT) that the client's gate never listed
+    as UDP sockets of the server's (detnet.log), sorted. The gate passes over a port it does not know, so it did not wait
+    for that socket's datagrams: a UDP socket that was connected instead of used with sendto, which the gate takes for a
+    TCP one. Empty without either file."""
+    try:
+        with open(os.path.join(session, 'detnet.log'), encoding='utf-8', errors='replace') as f:
+            known = set(_GATE_UDP.findall(f.read()))
+        with open(os.path.join(session, 'detnet_gate.txt'), encoding='utf-8', errors='replace') as f:
+            counted = {port for line in f for port in re.findall(r'[=,]u(\d+):', line)}
+    except OSError:
+        return []
+    return sorted(counted - known, key=int)
+
+
 def run_health(run_dir):
     """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
@@ -300,13 +318,14 @@ def run_health(run_dir):
     hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'CALL
     failed ... (device lost', CALL being Present or, from a native client, any call that met the loss: the host took the D3D device at a real moment, all clients on the machine at once, and
     the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
-    miles_realtime.log, contract C-AUD-6; e2e also fails such a run). A run under contention (detrun --parallel) that reaches
+    miles_realtime.log, contract C-AUD-6; e2e also fails such a run), and the UDP ports the client's gate did not watch
+    (gate_unwatched). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
-     'hold_timeouts', 'device_lost', 'miles_realtime'}"""
+     'hold_timeouts', 'device_lost', 'miles_realtime', 'gate_unwatched'}"""
     import json
     h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
-                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime'), 0)
+                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime', 'gate_unwatched'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -314,6 +333,7 @@ def run_health(run_dir):
         if not os.path.isdir(d):
             continue
         h['sessions'] += 1
+        h['gate_unwatched'] += len(gate_unwatched(d))
         try:
             with open(os.path.join(d, 'detclock.json'), encoding='utf-8', errors='replace') as f:
                 b = json.load(f).get('barrier') or {}

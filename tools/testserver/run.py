@@ -744,6 +744,104 @@ def timed_scenario(lines, name):
     return path, world
 
 
+def ports_selftest():
+    """--pace gate, the counts per client port: a UDP socket that starts a second session goes on counting (the 2002
+    client keeps one socket), a port that comes back with another socket, UDP or TCP, starts at 0 again."""
+    import socket
+    import struct
+    out = os.path.join(REPO, '.work', 'testserver', f'selftest-ports-{os.getpid()}-{time.strftime("%H%M%S")}')
+    server, ready = start_server(out, 'charselect_two', pace='gate')
+    host, ctl, bad, t, sent = ready['address'], None, [], 0, 0
+
+    def udp(port=0):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind(('127.0.0.1', port))
+        return s
+
+    def tcp(port=0):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('hh' if os.name == 'nt' else 'ii', 1, 0))  # no TIME_WAIT
+        s.bind(('127.0.0.1', port))
+        s.settimeout(5)
+        s.connect((host, int(ready['global_port'])))
+        return s
+
+    def sync():
+        nonlocal t
+        t += 1000
+        ctl.sendall(f'sync {t} {sent}\n'.encode())
+        line = b''
+        while not line.endswith(b'\n'):
+            line += ctl.recv(4096)
+        return {m[0]: int(m[1]) for m in re.findall(r'([tu]\d+):(\d+)', line.decode())}
+
+    def syn1(s, session):
+        nonlocal sent
+        s.sendto(bytes((0, 0x14)) + struct.pack('>H', session), (host, int(ready['master_port'])))
+        sent += 4
+
+    def pending(s):         # what the server sent this socket: on loopback it is there once the sync is answered
+        s.setblocking(False)
+        n = 0
+        try:
+            while True:
+                n += len(s.recv(4096))
+        except BlockingIOError:
+            return n
+
+    def expect(what, got, want):
+        if got != want or not want:
+            bad.append(what)
+        print(('ok   ' if got == want and want else 'FAIL: ') + f'ports: {what}: the server counts {got}, {want} arrived')
+
+    try:
+        ctl = socket.create_connection((host, int(ready['control_port'])), timeout=10)
+        a = udp()
+        port = a.getsockname()[1]
+        syn1(a, 0x1001)
+        n = sync().get(f'u{port}', 0)
+        first = pending(a)
+        expect('a UDP socket', n, first)
+        syn1(a, 0x1002)
+        n = sync().get(f'u{port}', 0)
+        both = first + pending(a)
+        expect('its second session', n, both)
+        if both <= first:
+            bad.append('the second session was not answered')
+        a.close()
+        b = udp(port)
+        syn1(b, 0x1003)
+        n = sync().get(f'u{port}', 0)
+        got = pending(b)
+        expect('the same UDP port, another socket', n, got)
+        n = sync().get(f'u{port}', 0)
+        expect('the same UDP port a second later', n, got + pending(b))
+        b.close()
+        c = tcp()
+        port = c.getsockname()[1]
+        time.sleep(0.2)         # accepted inside the next sync; its key goes out at once
+        n = sync().get(f't{port}', 0)
+        expect('a TCP socket', n, pending(c))
+        c.close()
+        d = tcp(port)
+        time.sleep(0.2)
+        n = sync().get(f't{port}', 0)
+        expect('the same TCP port, another connection', n, pending(d))
+        d.close()
+        ctl.sendall(b'quit\n')
+        ctl.close()
+        server.wait(10)
+    finally:
+        if server.poll() is None:
+            server.kill()
+    with open(os.path.join(out, 'testserver.out'), encoding='utf-8', errors='replace') as f:
+        said = f.read().count('has another socket: its count starts at 0 again')
+    if said != 1:
+        bad.append(f'{said} lines of another socket, not 1')
+    print(f'ports: FAIL: {"; ".join(bad)}' if bad else 'ok: the counts per client port')
+    return 1 if bad else 0
+
+
 def timed_selftest():
     """A world file's timed lines: each once, in order and at its time after each LOGIN, none once the connection is
     gone (the last line is due long after it); bad ones refused."""
@@ -851,7 +949,7 @@ def cmd_selftest(a):
         has_ack = any(d[3] == 1 for d in lines)
         print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
         rc = 0 if has_login and has_ack else 1
-    return rc or drop_selftest() or late_selftest() or timed_selftest()
+    return rc or drop_selftest() or late_selftest() or timed_selftest() or ports_selftest()
 
 
 def baseline_check(baseline_exe):
