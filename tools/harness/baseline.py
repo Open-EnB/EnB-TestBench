@@ -4224,7 +4224,7 @@ def exact_packets_numbered(run_dir):
     return out
 
 
-# the server's record of a client key exchange: the global connection's (TCP) and a master or sector connection's (EA-UDP);
+# the server's record of a completed client key exchange: the global connection's (TCP) and a master or sector connection's (EA-UDP);
 # the payload is what the client sent, its random session key under the server's RSA key
 _KEY_LINE = re.compile(r'(?:\S+ -- |.*?connection #\d+: )(?:key exchange|handshake) done\b')
 
@@ -4258,27 +4258,43 @@ def exact_keys_dir(run_dir):
     return out
 
 
+def scenario_keys(by_scenario, run_dir, name):
+    """exact_keys_dir's value of one scenario; 'keys' None: a testserver.log whose lines fall in no known scenario (no
+    events.log, or it does not name this one); None: no test server log at all."""
+    found = by_scenario.get(name)
+    if found is None and os.path.isfile(os.path.join(run_dir, 'testserver.log')):
+        return {'after': (), 'keys': None}
+    return found
+
+
 def key_exchange_diff(ka, kb):
-    """(difference or None, note or None) of one scenario's key exchanges in two runs (exact_keys_dir's values, None for a
-    run without): number, order, connection and every byte the client sent. The client's random draws follow the session's
-    virtual clock, so two sessions that did not run the same scenarios before this one are NOT COMPARED, and said so."""
+    """(difference or None, note or None) of one scenario's key exchanges in two runs (scenario_keys' values): number,
+    order, connection and every byte the client sent. The client's random draws follow the session's virtual clock, so
+    two sessions that did not run the same scenarios before this one may differ validly: equal exchanges are equal, others
+    are NOT COMPARED, and the note says what differs."""
     if ka is None and kb is None:
         return None, None
-    if ka is None or kb is None:
-        return None, f'key exchanges: NOT COMPARED (no testserver.log or no events.log in the {"first" if ka is None else "second"} run)'
+    lost = [side for side, k in (('first', ka), ('second', kb)) if k is None or k['keys'] is None]
+    if lost:
+        return None, ('key exchanges: NOT COMPARED (no testserver.log or no events.log in '
+                      + ('either run)' if len(lost) == 2 else f'the {lost[0]} run)'))
     a, b = ([text for _, text in k['keys']] for k in (ka, kb))
-    if ka['after'] != kb['after']:
-        return None, ('key exchanges: NOT COMPARED (the sessions ran other scenarios before this one)' if a or b else None)
+    diff = None
     for i, (x, y) in enumerate(zip(a, b)):
         if x != y:
             (hx, _, px), (hy, _, py) = x.partition(' | '), y.partition(' | ')
             what = (f'{hx}: {logcmp.byte_ranges(px, py)}' if hx == hy and px and py else
                     f'{hx} ({len(px) // 2} bytes) vs {hy} ({len(py) // 2} bytes)')
-            return f'key exchanges {len(a)} vs {len(b)}: key {i}: {what}', None
-    if len(a) != len(b):
+            diff = f'key exchanges {len(a)} vs {len(b)}: key {i}: {what}'
+            break
+    if diff is None and len(a) != len(b):
         n, side = min(len(a), len(b)), 'first' if len(a) > len(b) else 'second'
         more = (a if len(a) > len(b) else b)[n].partition(' | ')[0]
-        return f'key exchanges {len(a)} vs {len(b)}: key {n}: {more} only in {side}', None
+        diff = f'key exchanges {len(a)} vs {len(b)}: key {n}: {more} only in {side}'
+    if diff and ka['after'] != kb['after']:
+        return None, f'key exchanges: NOT COMPARED (the sessions ran other scenarios before this one; they differ: {diff})'
+    if diff:
+        return diff, None
     if any(' | ' not in x for x in a):
         return None, 'key exchanges: NOT COMPARED (the server logged no key bytes)'
     return None, f'{len(a)} key exchanges equal' if a else None
@@ -4395,7 +4411,7 @@ def _load_run_exact(run_arg, cut=None):
             'semlogs': semlogs_of(shots),
             'packets_2way': packets_2way.get(name, []) if has_ev else None,
             'packets_1way': packets_1way.get(name, []),
-            'keys': keys.get(own_dir, {}).get(name),
+            'keys': scenario_keys(keys.get(own_dir, {}), own_dir, name) if own_dir else None,
             'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
             'db': db_dumps_in(own_dir) if own_dir else {},
             'frames': len(frames),
@@ -5084,7 +5100,7 @@ def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
         post = splitgc.post_items(sp.numbered(folder).get(name, []) if run['packets_2way'] else [], point,
                                   sp.auth(folder)[0])
         keys = run.get('keys')              # like the messages: judged after the split, listed before it (network_pre)
-        if keys:
+        if keys and keys['keys']:
             keys = dict(keys, keys=[(n, text) for n, text in keys['keys'] if n > point.number])
         cut.append(dict(run, packets_2way=post, keys=keys, split_frame=point.frame))
     return cut[0], cut[1], list(zip(folders, points))
@@ -5277,7 +5293,7 @@ def verify_exact_run(args):
                 'semlogs': semlogs_of(b_shots),
                 'packets_2way': exact_packets_dir(en['dir']).get(name, []) if b_has_ev else None,
                 'packets_1way': en['packets'],
-                'keys': exact_keys_dir(en['dir']).get(name),
+                'keys': scenario_keys(exact_keys_dir(en['dir']), en['dir'], name),
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
                 'db': db_dumps_in(en['dir']),
                 'build': build_of(c, [en['dir']]),
