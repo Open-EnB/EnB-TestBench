@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tes
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'harness'))
 import line  # noqa: E402
 
+SCENE_TYPED = line.scene_typed      # the tests' runs type less than a scene
 LINES = ['Welcome.'] + [f'line 1.{i}' for i in range(1, 6)] + [f'line 2.{i}' for i in range(1, 21)]
 
 
@@ -37,6 +38,9 @@ class LineTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        scene = mock.patch.object(line, 'scene_typed', return_value=['1', '2', '3', 'end'])
+        scene.start()
+        self.addCleanup(scene.stop)
         self.clean = self.run_folder('clean', 'line_clean', log='')
 
     def run_folder(self, name, conditions='line_1', requests=('join', '/up 1', '/up 2', '/up 3', '/up end'), seen=None, log=None, view='MainViewClass',
@@ -103,6 +107,7 @@ class LineTest(unittest.TestCase):
         for i, (kw, run_kw) in enumerate((({'requests': gap}, {'requests': gap}), ({'passed': False}, {}),
                                           ({'seen': LINES[:3] + LINES[4:]}, {}), ({'conditions': 'line_1', 'log': bad_line}, {}),
                                           ({'log': 't=5 fault dir=up times=0\n'}, {}),
+                                          ({'requests': ('join', '/up 1', '/up 2', '/up end')}, {'requests': ('join', '/up 1', '/up 2', '/up end')}),
                                           ({'requests': ('join', '/up 1')}, {'requests': ('join', '/up 1')}))):
             with self.subTest(i):
                 clean = self.run_folder(f'clean{i}', **{'conditions': 'line_clean', 'log': '', **kw})
@@ -122,6 +127,12 @@ class LineTest(unittest.TestCase):
             with self.subTest((run2, layers)), contextlib.redirect_stdout(io.StringIO()), \
                     mock.patch.object(line.subprocess, 'run', return_value=mock.Mock(returncode=layers, stdout='', stderr='')):
                 self.assertEqual(line.main(['check', self.clean, one, run2]), rc)
+
+    def test_the_scenes_type_their_lines(self):
+        for scene, n in (('_line_login', 4), ('_line_gate', 5), ('_line_flight', 5)):
+            with self.subTest(scene), tempfile.TemporaryDirectory() as d:
+                open(os.path.join(d, f'result-{scene}.json'), 'w').close()
+                self.assertEqual(SCENE_TYPED(d), [str(i) for i in range(1, n + 1)] + ['end'])
 
     def test_another_end(self):
         self.assertIn('view', self.failed(view='CharacterViewClass')['end'][0])

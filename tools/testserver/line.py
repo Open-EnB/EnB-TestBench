@@ -7,8 +7,8 @@ CLEAN: the run folder of the same scene and client on `line_clean` (no fault, th
 bad line. RUN2: a second one of the same seed; the two must then be the same (the line's own log here; every layer by
 `baseline.py compare-runs --exact RUN RUN2`, which this runs too).
 
-What must hold of CLEAN (rule `clean`): it passed, its line had no fault, the typed lines are `/up 1` to `/up N` and then
-`/up end`, and `down` holds of it. RUN's settings must ask for a fault, and RUN2 must be another run.
+What must hold of CLEAN (rule `clean`): it passed, its line had no fault, its typed lines are all of the
+scene file's, and `down` holds of it. RUN's settings must ask for a fault, and RUN2 must be another run.
 What must hold of RUN:
   passed    the scene passed and no real time leaked into the run (detrun.run_health)
   line      line.log shows that each fault the settings ask for happened, in each direction
@@ -71,11 +71,17 @@ def typed(requests):
     return [int(m[1]) for m in (re.search(rb'/up (\d+)', p) for p in requests) if m]
 
 
-def check_typed(requests):
-    """What is wrong with a clean run's typed lines: they are `/up 1` to `/up N`, then `/up end`."""
-    n, words = typed(requests), [m[1] for m in (re.search(rb'/up (\w+)', p) for p in requests) if m]
-    if not n or n != list(range(1, len(n) + 1)) or words[-1] != b'end' or len(words) != len(n) + 1:
-        return [f'typed {[w.decode("latin-1") for w in words]}, not 1 to N and then end']
+def scene_typed(run):
+    """The words of the `/up` lines the run's scene types, in order, from its file."""
+    names = [os.path.basename(p)[len('result-'):-len('.json')] for p in glob.glob(os.path.join(glob.escape(run), 'result-*.json'))]
+    return [w for n in names for w in re.findall(r"(?m)^text '/up (\w+)'", read(os.path.join(HARNESS, 'e2e', n + '.scn')))]
+
+
+def check_typed(requests, want):
+    """What is wrong with a clean run's typed lines: they are the scene's, at least `/up 1` and then `/up end`."""
+    words = [m[1].decode('latin-1') for m in (re.search(rb'/up (\w+)', p) for p in requests) if m]
+    if words != want or len(want) < 2 or want[-1] != 'end':
+        return [f'typed {words}, the scene {want}']
     return []
 
 
@@ -198,7 +204,7 @@ def check_passed(run):
 
 def check_clean(clean, msgs):
     log = read(os.path.join(clean, 'line.log'))
-    bad = check_passed(clean) + check_typed(chat_requests(msgs))
+    bad = check_passed(clean) + check_typed(chat_requests(msgs), scene_typed(clean))
     bad += check_down(server_lines(msgs), chat_lines(chat_log(clean)), messages_end(clean))
     bad += [f'its line has {key}' for key, _ in asked(settings(log))]
     return bad + (['it has a planted fault'] if re.search(r'(?m)\bfault dir=', log) else [])
