@@ -192,6 +192,8 @@ def swelling(events):
 def check_swelling(clean, run):
     """What hints at a stuck channel in the client, or None."""
     (usual, _), (most, when) = (swelling(line_events(read(os.path.join(d, 'line.log')))) for d in (clean, run))
+    if usual > SWOLLEN:
+        return f'the clean run itself has {usual} datagrams of {LARGE} bytes or more from the client in some 10 s'
     if most <= usual + SWOLLEN:
         return None
     return (f'{most} datagrams of {LARGE} bytes or more from the client in the 10 s from {when} ms, on the clean line '

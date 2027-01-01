@@ -529,8 +529,8 @@ lost or repeated that is no chat line and leaves no trace at the end. Two client
 comparable either: the line is the same for both only until their datagrams differ, and from then on each meets other
 losses.
 
-**PASS means that no message was lost or repeated, not that the connection was healthy.** The x64 client of EnB-Next
-a54bee5c0 passed `line_1` to `line_3` in all three scenes with this fault: a record is lost, then a fragmented message's first
+**PASS means that no chat message was lost or repeated, not that the connection was healthy.** The x64 client of EnB-Next
+a54bee5c0 has this fault and passed `line_1` to `line_3` in all three scenes, though `_line_gate` on `line_3` very probably met it: a record is lost, then a fragmented message's first
 piece arrives after another of its pieces, then the lost record comes again. The channel's "expected" number then never
 passes that first piece. Messages are still delivered, but the client asks for all later records again and again, and
 4,096 records on it takes none any more, while the connection stays up. Two things show it:
