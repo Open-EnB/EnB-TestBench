@@ -888,6 +888,7 @@ def bad_line_options_check():
             ('Seed=1\nDelay=80-20\n', 'MIN-MAX'), ('Seed=1\nDelay=20-\n', 'Line.Delay'),
             ('Seed=1\nReorder=5\n', 'go together'), ('Seed=1\nReorderBy=50\n', 'go together'),
             ('Seed=1\nDirection=left\n', 'Line.Direction'), ('Seed=1\nHandshake=2\n', 'Line.Handshake'), ('Seed=1\nNumbers=5\n', 'Line.Numbers'),
+            ('Seed=1\nNumbers=500\nLength=5000\n', 'Line.Length'), ('Seed=1\nLength=500\n', 'only with Numbers'),
             ('Seed=1\nFault=lose:3\n', 'Line.Fault'), ('Seed=1\nFault=lose-up\n', 'Line.Fault'),
             ('Seed=1\nFault=lose-down:3\n', 'only with Numbers'),
             ('Seed=1\n\n[Late]\nSector=1\n', 'not both'), ('Seed=1\n\n[Silent]\nConnection=global\n', 'not both'),

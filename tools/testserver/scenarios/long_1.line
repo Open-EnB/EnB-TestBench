@@ -1,0 +1,12 @@
+; line_1 with long numbered chat lines, five records each, for _line_long: more than 4,096 records of one channel.
+; Seed 1 is the first tried that stops the x64 client of EnB-Next a54bee5c0 (2027-01-01; so do 2 and 3)
+[Line]
+Seed=1
+Loss=5
+Double=5
+Delay=20-80
+Reorder=5
+ReorderBy=150
+Handshake=0
+Numbers=150
+Length=900

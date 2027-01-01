@@ -18,10 +18,10 @@ Line::Line(const LineSpec &spec, const TestClock &clock, const std::string &log_
         file_ = std::fopen(log_path.c_str(), "wb");
     }
     if (file_) { // the settings as they were read: the judge (line.py) asks for what they promise
-        std::fprintf(file_, "line seed=%llu loss=%u double=%u delay=%u-%u reorder=%u reorderby=%u direction=%s handshake=%d numbers=%u\n",
+        std::fprintf(file_, "line seed=%llu loss=%u double=%u delay=%u-%u reorder=%u reorderby=%u direction=%s handshake=%d numbers=%u length=%u\n",
                      static_cast<unsigned long long>(spec.seed), spec.loss, spec.twice, spec.delay_min, spec.delay_max,
                      spec.reorder, spec.reorder_by, spec.up && spec.down ? "both" : spec.up ? "up" : "down",
-                     spec.handshake ? 1 : 0, spec.numbers);
+                     spec.handshake ? 1 : 0, spec.numbers, spec.length);
         std::fflush(file_);
     }
 }

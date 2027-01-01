@@ -19,7 +19,12 @@ What must hold of RUN:
   end       the game ends where it does on the clean line: as many connections, and the last state.jsonl record's
             task, view, windows and target, the ship there or not and at rest or not
 A message lost or repeated above the connection's resends breaks `up` or `down`: the line_1_* lines plant one each.
-Exit code 0: all hold; 1: one does not; 2: a file is missing.
+A hint, not a proof:
+  swelling  the client sends large datagrams as seldom as on the clean line (SWOLLEN). Each of them asks for many
+            datagrams again; a client that goes on asking has a channel stuck on one it already has. Its messages still
+            arrive, so the rules above hold, until the channel refuses everything some 4,096 records later. The
+            requests themselves are encrypted and are not read.
+Exit code 0: all hold; 1: one does not; 2: a file is missing; 3: all hold, but the hint says to look.
 """
 import argparse
 import glob
@@ -33,6 +38,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HARNESS = os.path.join(os.path.dirname(HERE), 'harness')
 END_MS = 2000           # two runs' last datagrams: a connection at rest sends about one a second
 TAIL_MS = 3000          # the longest a line may take: several resends on line_3
+LARGE = 120             # bytes of a client's datagram that is more than a message and its acknowledgements
+SWOLLEN = 10            # so many more of them in any 10 s than on the clean line; healthy runs of 2027-01-01 had at most 4
 CHAT = ('CLIENT_CHAT', 'CLIENT_CHAT_REQUEST')     # a typed /command, and the chat panel's own requests
 _MESSAGE = re.compile(r'^t=(\d+) #\d+ (.+?): (received|sent) ([A-Z_0-9]+) 0x[0-9a-f]+, \d+ bytes(.*?)(?: \| ([0-9a-f]*))?$')
 _LINE = re.compile(r'^t=(\d+) (lost|in|out) dir=(up|down) svc=(\w+) port=(\w+) n=(\d+) size=(\d+)(.*)$')
@@ -101,7 +108,7 @@ def check_down(sent, seen, end):
     texts = [s for _, s in sent]
     known = set(texts)
     # the window also holds the client's own lines; a numbered one the server never sent is wrong
-    got = [s for s in seen if s in known or re.fullmatch(r'line \d+\.\d+', s)]
+    got = [s for s in seen if s in known or re.fullmatch(r'line \d+\.\d+( .*)?', s)]
     if not any(s.startswith('line ') for s in got):
         return ['no numbered line in the chat window']
     n = 0
@@ -109,15 +116,15 @@ def check_down(sent, seen, end):
         n += 1
     if n < len(got):
         if n and got[n] in texts[:n]:
-            return [f'"{got[n]}" came again, after "{got[n - 1]}"']
+            return [f'"{got[n][:40]}" came again, after "{got[n - 1][:40]}"']
         want = texts[n] if n < len(texts) else 'nothing'
-        return [f'"{got[n]}" came where "{want}" was next']
-    late = [f'"{s}" (sent at {t} ms) never came' for t, s in sent[n:] if t <= end - TAIL_MS]
+        return [f'"{got[n][:40]}" came where "{want[:40]}" was next']
+    late = [f'"{s[:40]}" (sent at {t} ms) never came' for t, s in sent[n:] if t <= end - TAIL_MS]
     return late[:1]
 
 
 def line_events(log):
-    return [(int(m[1]), m[2], m[3], m[4], m[5], int(m[6]), m[8]) for m in map(_LINE.match, log.splitlines()) if m]
+    return [(int(m[1]), m[2], m[3], m[4], m[5], int(m[6]), m[8], int(m[7])) for m in map(_LINE.match, log.splitlines()) if m]
 
 
 def line_counts(events):
@@ -127,7 +134,7 @@ def line_counts(events):
         mine = [e for e in events if e[2] == way]
         entered = {(e[3], e[4], e[5]): e[0] for e in mine if e[1] == 'in'}
         copies, last, overtaken, delayed = {}, {}, 0, 0
-        for t, what, _, svc, port, n, _ in mine:
+        for t, what, _, svc, port, n, *_ in mine:
             if what != 'out':
                 continue
             copies[svc, port, n] = copies.get((svc, port, n), 0) + 1
@@ -163,6 +170,34 @@ def check_line(spec, counts):
             if not counts[way][what]:
                 bad.append(f'{way}: no datagram {what}')
     return bad
+
+
+def swelling(events):
+    """The most large datagrams the client sent one service's data port in any 10 s, and when those began."""
+    large = {}
+    for t, what, way, svc, port, _, _, size in events:
+        if way == 'up' and port == 'data' and what in ('in', 'lost') and size >= LARGE:
+            large.setdefault(svc, []).append(t)
+    most, when = 0, 0
+    for times in large.values():
+        first = 0
+        for i, t in enumerate(times):
+            while times[first] <= t - 10000:
+                first += 1
+            if i - first + 1 > most:
+                most, when = i - first + 1, times[first]
+    return most, when
+
+
+def check_swelling(clean, run):
+    """What hints at a stuck channel in the client, or None."""
+    (usual, _), (most, when) = (swelling(line_events(read(os.path.join(d, 'line.log')))) for d in (clean, run))
+    if usual > SWOLLEN:
+        return f'the clean run itself has {usual} datagrams of {LARGE} bytes or more from the client in some 10 s'
+    if most <= usual + SWOLLEN:
+        return None
+    return (f'{most} datagrams of {LARGE} bytes or more from the client in the 10 s from {when} ms, on the clean line '
+            f'at most {usual}: its channel may be stuck')
 
 
 def last_state(run):
@@ -260,6 +295,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     sys.path.insert(0, HARNESS)
     rc = 0
+    hints = []
     if a.run2 and os.path.realpath(a.run) == os.path.realpath(a.run2):
         ap.error('RUN2 is RUN: give another run of the same seed')
     try:
@@ -270,6 +306,9 @@ def main(argv=None):
             for rule, what in bad.items():
                 print(f'{"FAIL" if what else "ok  "} {rule}' + (': ' + '; '.join(what) if what else ''))
             rc |= any(bad.values())
+            hint = check_swelling(a.clean, run)
+            print(f'HINT swelling: {hint}' if hint else 'ok   swelling')
+            hints += [hint] if hint else []
         if a.run2:
             differs = same_line(a.run, a.run2)
             print(f'FAIL the line did not do the same twice: {differs}' if differs else 'ok   the line did the same twice')
@@ -280,8 +319,8 @@ def main(argv=None):
     except Missing as e:
         print(f'line: {e}')
         return 2
-    print('PASS' if not rc else 'FAIL')
-    return int(rc)
+    print('FAIL' if rc else 'HINT' if hints else 'PASS')
+    return int(rc) or (3 if hints else 0)
 
 
 if __name__ == '__main__':

@@ -70,6 +70,49 @@ class LineTest(unittest.TestCase):
     def test_a_sound_run(self):
         self.assertEqual(self.failed(), {})
 
+    def large(self, name, times, size=130, way='up', port='data', services=('sector',), what=('in',)):
+        log = ''.join(f't={t} {what[i % len(what)]} dir={way} svc={services[i % len(services)]} port={port} n={i} size={size} copies=1 due={t}\n'
+                      for i, t in enumerate(times, 10))
+        return self.run_folder(name, log=LOG.format('up') + LOG.format('down') + log)
+
+    def test_many_large_datagrams_in_ten_seconds_are_a_hint(self):
+        n = line.SWOLLEN
+        burst, spread = range(20000, 20000 + 100 * (n + 1), 100), range(20000, 20000 + 1000 * 5 * n, 1000)
+        hint = line.check_swelling(self.clean, self.large('burst', burst))
+        self.assertIn(f'{n + 1} datagrams', hint)
+        self.assertIn('from 20000 ms', hint)
+        self.assertIsNone(line.check_swelling(self.clean, self.large('fewer', burst[1:])))
+        self.assertIsNone(line.check_swelling(self.clean, self.large('spread', spread)))        # 10 in any 10 s
+        self.assertIsNone(line.check_swelling(self.clean, self.large('small', burst, 100)))
+        self.assertIsNone(line.check_swelling(self.clean, self.large('handshake', burst, port='handshake')))
+        self.assertIsNone(line.check_swelling(self.clean, self.large('two', burst, services=('sector', 'master'))))
+        self.assertIsNone(line.check_swelling(self.clean, self.large('copies', burst, what=('in', 'out'))))
+        self.assertIsNotNone(line.check_swelling(self.clean, self.large('some lost', burst, what=('in', 'lost'))))
+        self.assertIsNone(line.check_swelling(self.clean, self.large('down', burst, way='down')))
+        usual = self.large('usual', burst[:4])
+        self.assertIsNone(line.check_swelling(usual, self.large('four more', range(20000, 20000 + 100 * (n + 4), 100))))
+        self.assertIn('the clean run itself', line.check_swelling(self.large('swollen clean', burst), usual))
+
+    def test_a_hint_is_neither_a_pass_nor_a_failure(self):
+        burst = self.large('burst', range(20000, 23000, 100))
+        out = io.StringIO()
+        with mock.patch.object(line, 'check_clean', return_value=[]), contextlib.redirect_stdout(out):
+            self.assertEqual(line.main(['check', self.clean, burst]), 3)
+            self.assertEqual(out.getvalue().splitlines()[-1], 'HINT')
+            quiet = self.run_folder('quiet')
+            with mock.patch.object(line, 'same_line', return_value=None), \
+                    mock.patch.object(line.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout='same', stderr='')):
+                self.assertEqual(line.main(['check', self.clean, burst, quiet]), 3)     # one run's hint is enough
+            with mock.patch.object(line, 'check_passed', return_value=['the scene failed']):
+                self.assertEqual(line.main(['check', self.clean, burst]), 1)            # a failure goes before a hint
+            self.assertEqual(out.getvalue().splitlines()[-1], 'FAIL')
+
+    def test_a_long_numbered_line_counts(self):
+        sent_lines = [(1000, 'line 1.1 xxx xxx'), (2000, 'line 1.2 xxx xxx')]
+        seen = [s for _, s in sent_lines]
+        self.assertEqual(line.check_down(sent_lines, seen, 9000), [])
+        self.assertTrue(line.check_down(sent_lines, seen + ['line 1.9 xxx xxx'], 9000))
+
     def test_the_last_lines_may_be_on_their_way_the_earlier_ones_not(self):
         self.assertEqual(self.failed(seen=LINES[:-3]), {})
         self.assertIn('"line 2.13"', self.failed_again(seen=LINES[:-8])['down'][0])
@@ -129,7 +172,7 @@ class LineTest(unittest.TestCase):
                 self.assertEqual(line.main(['check', self.clean, one, run2]), rc)
 
     def test_the_scenes_type_their_lines(self):
-        for scene, n in (('_line_login', 4), ('_line_gate', 5), ('_line_flight', 5)):
+        for scene, n in (('_line_login', 4), ('_line_gate', 5), ('_line_flight', 5), ('_line_long', 4)):
             with self.subTest(scene), tempfile.TemporaryDirectory() as d:
                 open(os.path.join(d, f'result-{scene}.json'), 'w').close()
                 self.assertEqual(SCENE_TYPED(d), [str(i) for i in range(1, n + 1)] + ['end'])
