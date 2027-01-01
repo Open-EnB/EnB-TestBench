@@ -746,7 +746,7 @@ def timed_scenario(lines, name):
 
 def ports_selftest():
     """--pace gate, the counts per client port: a UDP socket that starts a second session goes on counting (the 2002
-    client keeps one socket), a port that comes back with another socket, UDP or TCP, starts at 0 again."""
+    client keeps one socket), a port that comes back with another socket, UDP or TCP, starts again, at what that one was sent."""
     import socket
     import struct
     out = os.path.join(REPO, '.work', 'testserver', f'selftest-ports-{os.getpid()}-{time.strftime("%H%M%S")}')
@@ -775,9 +775,15 @@ def ports_selftest():
             line += ctl.recv(4096)
         return {m[0]: int(m[1]) for m in re.findall(r'([tu]\d+):(\d+)', line.decode())}
 
-    def syn1(s, session):
+    def stray(s):           # data of no session's: the server answers with a reset
         nonlocal sent
-        s.sendto(bytes((0, 0x14)) + struct.pack('>H', session), (host, int(ready['master_port'])))
+        data = bytes((5, 0x20, 1)) + bytes(29)
+        s.sendto(data, (host, 3101))         # main.cpp's master_data_port; the handshake port answers none
+        sent += len(data)
+
+    def syn1(s, session, service='master_port'):
+        nonlocal sent
+        s.sendto(bytes((0, 0x14)) + struct.pack('>H', session), (host, int(ready[service])))
         sent += 4
 
     def pending(s):         # what the server sent this socket: on loopback it is there once the sync is answered
@@ -809,6 +815,7 @@ def ports_selftest():
         if both <= first:
             bad.append('the second session was not answered')
         a.close()
+        time.sleep(0.02)        # Windows tells two sockets apart by the time they were bound
         b = udp(port)
         syn1(b, 0x1003)
         n = sync().get(f'u{port}', 0)
@@ -817,6 +824,16 @@ def ports_selftest():
         n = sync().get(f'u{port}', 0)
         expect('the same UDP port a second later', n, got + pending(b))
         b.close()
+        time.sleep(0.02)
+        e = udp(port)
+        stray(e)                # answered before the new socket's SYN1 is read: the master is served before the sector
+        syn1(e, 0x1004, 'sector_port')
+        n = sync().get(f'u{port}', 0)
+        got = pending(e)
+        expect('another socket, sent to before its SYN1 was read', n, got)
+        if got <= first:
+            bad.append('nothing was sent before the SYN1 was read')
+        e.close()
         c = tcp()
         port = c.getsockname()[1]
         time.sleep(0.2)         # accepted inside the next sync; its key goes out at once
@@ -835,9 +852,9 @@ def ports_selftest():
         if server.poll() is None:
             server.kill()
     with open(os.path.join(out, 'testserver.out'), encoding='utf-8', errors='replace') as f:
-        said = f.read().count('has another socket: its count starts at 0 again')
-    if said != 1:
-        bad.append(f'{said} lines of another socket, not 1')
+        said = f.read().count('has another socket: its count starts again')
+    if said != 2:
+        bad.append(f'{said} lines of another socket, not 2')
     print(f'ports: FAIL: {"; ".join(bad)}' if bad else 'ok: the counts per client port')
     return 1 if bad else 0
 

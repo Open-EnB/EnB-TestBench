@@ -142,7 +142,7 @@ std::uint64_t holds(int pid, int protocol, End peer, End server) {
         }
         if (!tcp || (ntohs(static_cast<std::uint16_t>(in.insi_fport)) == server.port &&
                      ntohl(in.insi_faddr.ina_46.i46a_addr4.s_addr) == server.address)) {
-            return info.psi.soi_so ? info.psi.soi_so : 1;
+            return in.insi_gencnt ? in.insi_gencnt : 1; // counts the sockets made
         }
     }
     return 0;

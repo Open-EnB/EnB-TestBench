@@ -495,6 +495,18 @@ class GateUnwatchedTest(unittest.TestCase):
         self.assertEqual(h['gate_unwatched'], 1)
         self.assertIn('REAL TIME LEAKED: gate_unwatched 1', detrun.health_line('ours-1', h))
 
+    def test_a_port_that_comes_back_connected(self):
+        log = self.LOG.format('UDP') + 'gate: socket 12 (TCP, port 3758) talks to the server\n'
+        self.assertEqual(self.health(log, self.GATE)['gate_unwatched'], 1)
+        # a real TCP connection from the same port number: the server counts it as one
+        self.assertEqual(self.health(log, self.GATE.replace('u3758', 't3758:74,u3758'))['gate_unwatched'], 0)
+
+    def test_it_fails_the_batch(self):
+        same = [('a', 'ours-1 vs ours-2', 'SAME', '')]
+        self.assertEqual(detrun.batch_rc(same, {'ours-1': 0}, unwatched=['ours-1']), 1)
+        self.assertIn('fail=[gate-unwatched:ours-1]',
+                      detrun.res_summary(same, 1, {'ours-1': 0}, ['ours-1'], 'o', unwatched=['ours-1']))
+
     def test_each_port_once_and_missing_files(self):
         gate = self.GATE + self.GATE.replace('u3758:81625', 'u3758:81700,u50001:9')
         self.assertEqual(self.health('', gate)['gate_unwatched'], 2)

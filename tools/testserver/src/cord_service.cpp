@@ -159,7 +159,7 @@ void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::s
             datagram.front() == static_cast<std::uint8_t>(enb::CordPacketType::syn1) &&
             ports_.held_by(port, guard_->udp_socket(sender, port))) {
             // testserver.out, which no compare reads: the port is the system's choice
-            std::printf("gate: %s: the client's UDP port %u has another socket: its count starts at 0 again\n",
+            std::printf("gate: %s: the client's UDP port %u has another socket: its count starts again\n",
                         name_.c_str(), static_cast<unsigned>(port));
             std::fflush(stdout);
         }
