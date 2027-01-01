@@ -25,6 +25,6 @@ baseline verify --exact --run: 0 of 1 scenarios the same as the baseline
 RES FAIL 0/1 exit=1 fail=[scn] run=<TMP>\nogc
 ### noevents rc=0
 exe: not named in the run (no e2e.log session line): build age not checked
-scn: SAME 1 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items), 0 database dumps, of the shots 0 fixed frames, state: NOT COMPARED (no state.jsonl in either run), load events equal (4, cross-client key; derived / derived), probe lines equal (24), audio values equal (0 changes, 0 positions, 0 float frames)  [retail-00000000/box-64x64/scn, 1 runs]
+scn: SAME 1 packets, 1 shots equal, 1 draw logs equal, audio equal (3 items), 0 database dumps, of the shots 0 fixed frames, key exchanges: NOT COMPARED (no testserver.log or no events.log in the first run), state: NOT COMPARED (no state.jsonl in either run), load events equal (4, cross-client key; derived / derived), probe lines equal (24), audio values equal (0 changes, 0 positions, 0 float frames)  [retail-00000000/box-64x64/scn, 1 runs]
 baseline verify --exact --run: 1 of 1 scenarios the same as the baseline
 RES PASS 1/1 exit=0 fail=[] run=<TMP>\noevents

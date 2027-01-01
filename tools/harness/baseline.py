@@ -4224,6 +4224,66 @@ def exact_packets_numbered(run_dir):
     return out
 
 
+# the server's record of a client key exchange: the global connection's (TCP) and a master or sector connection's (EA-UDP);
+# the payload is what the client sent, its random session key under the server's RSA key
+_KEY_LINE = re.compile(r'(?:\S+ -- |.*?connection #\d+: )(?:key exchange|handshake) done\b')
+
+
+def exact_keys_dir(run_dir):
+    """A test server run's folder -> {scenario: {'after': (the session's scenarios before it), 'keys': [(line number,
+    'CONN -- key exchange done... | HEX'), ...]}}, {} without a testserver.log or an events.log. They are no received|sent
+    lines, so exact_packets_dir does not hold them. A scenario's lines are those from its start to the next one's; the
+    first one's hold the sign-in before it, the last one's what the server wrote after e2e's last read."""
+    server, path = _testserver_log(run_dir), os.path.join(run_dir, 'events.log')
+    if not server or not os.path.isfile(path):
+        return {}
+    starts, last = [], 0                                    # starts: (scenario, the last line number before it)
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            m = re.match(r'\s*[\d.]+ (\S+)\s+(.*)', line)
+            if not m:
+                continue
+            src, text = m.groups()
+            if src == 'e2e' and text.startswith('scenario '):
+                starts.append((text.split()[1], last))
+            elif src == 'antprox' and text.startswith('t='):
+                mt = _PKT_TS_LINE.match(text)
+                last = max(last, int(mt.group(1))) if mt else last
+    lines = [(n, server[n]) for n in sorted(server) if _KEY_LINE.match(server[n])]
+    out = {}
+    for i, (name, start) in enumerate(starts):
+        end = starts[i + 1][1] if i + 1 < len(starts) else float('inf')
+        out[name] = {'after': tuple(n for n, _ in starts[:i]),
+                     'keys': [(n, text) for n, text in lines if (start < n or i == 0) and n <= end]}
+    return out
+
+
+def key_exchange_diff(ka, kb):
+    """(difference or None, note or None) of one scenario's key exchanges in two runs (exact_keys_dir's values, None for a
+    run without): number, order, connection and every byte the client sent. The client's random draws follow the session's
+    virtual clock, so two sessions that did not run the same scenarios before this one are NOT COMPARED, and said so."""
+    if ka is None and kb is None:
+        return None, None
+    if ka is None or kb is None:
+        return None, f'key exchanges: NOT COMPARED (no testserver.log or no events.log in the {"first" if ka is None else "second"} run)'
+    a, b = ([text for _, text in k['keys']] for k in (ka, kb))
+    if ka['after'] != kb['after']:
+        return None, ('key exchanges: NOT COMPARED (the sessions ran other scenarios before this one)' if a or b else None)
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            (hx, _, px), (hy, _, py) = x.partition(' | '), y.partition(' | ')
+            what = (f'{hx}: {logcmp.byte_ranges(px, py)}' if hx == hy and px and py else
+                    f'{hx} ({len(px) // 2} bytes) vs {hy} ({len(py) // 2} bytes)')
+            return f'key exchanges {len(a)} vs {len(b)}: key {i}: {what}', None
+    if len(a) != len(b):
+        n, side = min(len(a), len(b)), 'first' if len(a) > len(b) else 'second'
+        more = (a if len(a) > len(b) else b)[n].partition(' | ')[0]
+        return f'key exchanges {len(a)} vs {len(b)}: key {n}: {more} only in {side}', None
+    if any(' | ' not in x for x in a):
+        return None, 'key exchanges: NOT COMPARED (the server logged no key bytes)'
+    return None, f'{len(a)} key exchanges equal' if a else None
+
+
 def _packet_pair_text(a, b):
     """Two differing messages: the payload's byte ranges when that is all that differs, else both, cut short."""
     ha, _, pa = a.partition(' | ')
@@ -4251,12 +4311,13 @@ def _load_run_exact(run_arg, cut=None):
     dirs, man = _run_input(run_arg)
     results = e2e.run_results(dirs)
     packets_1way = e2e.run_packets(dirs)
-    packets_2way = {}
+    packets_2way, keys = {}, {}
     for d in dirs:
         if os.path.isfile(os.path.join(d, 'packets.json')):
             packets_1way.update(read_json(os.path.join(d, 'packets.json')))
         if os.path.isfile(os.path.join(d, 'events.log')):
             packets_2way.update({k: v for k, v in exact_packets_dir(d).items() if k not in packets_2way or v})
+        keys[d] = exact_keys_dir(d)
     raw_shots = indexed_shots(dirs)
     sessions = _session_orders(dirs, man)
     order = [n for o in sessions for n in o]
@@ -4334,6 +4395,7 @@ def _load_run_exact(run_arg, cut=None):
             'semlogs': semlogs_of(shots),
             'packets_2way': packets_2way.get(name, []) if has_ev else None,
             'packets_1way': packets_1way.get(name, []),
+            'keys': keys.get(own_dir, {}).get(name),
             'audio_by_cut': {c: amap.get(name) for c, amap in audio_by_cut.items()},
             'db': db_dumps_in(own_dir) if own_dir else {},
             'frames': len(frames),
@@ -4594,6 +4656,11 @@ def exact_compare_scenario(a, b, mask=None, audio_cut='end', masked=None, deviat
             pdiff = packet_exact_diff(pa, pb)
             if pdiff:
                 diffs.append(pdiff)
+            kdiff, knote = key_exchange_diff(a.get('keys'), b.get('keys'))
+            if kdiff:
+                diffs.append(kdiff)
+            if knote:
+                notes.append(knote)
     shot_diffs, hidden = [], []
     if dec_pix:
         if has_contract and not a['shots'] and not b['shots']:
@@ -5016,7 +5083,10 @@ def split_scenarios(sp, mine, other, name, sides=('the run', 'the reference')):
     for run, folder, point in zip((mine, other), folders, points):
         post = splitgc.post_items(sp.numbered(folder).get(name, []) if run['packets_2way'] else [], point,
                                   sp.auth(folder)[0])
-        cut.append(dict(run, packets_2way=post, split_frame=point.frame))
+        keys = run.get('keys')              # like the messages: judged after the split, listed before it (network_pre)
+        if keys:
+            keys = dict(keys, keys=[(n, text) for n, text in keys['keys'] if n > point.number])
+        cut.append(dict(run, packets_2way=post, keys=keys, split_frame=point.frame))
     return cut[0], cut[1], list(zip(folders, points))
 
 
@@ -5207,6 +5277,7 @@ def verify_exact_run(args):
                 'semlogs': semlogs_of(b_shots),
                 'packets_2way': exact_packets_dir(en['dir']).get(name, []) if b_has_ev else None,
                 'packets_1way': en['packets'],
+                'keys': exact_keys_dir(en['dir']).get(name),
                 'audio_by_cut': {'stored': read_json(en['audio']) if en.get('audio') else None},
                 'db': db_dumps_in(en['dir']),
                 'build': build_of(c, [en['dir']]),

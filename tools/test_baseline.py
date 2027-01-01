@@ -1185,6 +1185,104 @@ class TestServerPackets(unittest.TestCase):
             self.assertEqual(len(baseline.exact_packets_dir(d)['a']), 3)
 
 
+class TestKeyExchanges(unittest.TestCase):
+    """compare-runs --exact and verify --exact: the client's key exchanges, every byte (contract O-NET-1: every line the
+    test server's log holds). The server logs them as no message, so exact_packets_dir leaves them out."""
+    TCP, EA, LATE = '0102030405', 'a1a2a3a4a5', 'b1b2b3b4b5'
+
+    def run_dir(self, tmp, name, tcp=TCP, ea=EA, late=LATE, scenarios=('a', 'b'), log=True):
+        """Scenario 1: the sign-in, a TCP and an EA-UDP exchange; scenario 2: one more, written after e2e's last read."""
+        d = os.path.join(tmp, name)
+        os.makedirs(d)
+        said = lambda key: f' | {key}' if key else ''
+        server = ['t=0 #1 server -- scenario "s", listening on 127.0.0.2: auth 3800',
+                  f't=90 #2 global#1 -- key exchange done: RC4 both ways{said(tcp)}',
+                  't=100 #3 global#1 <- GLOBAL_CONNECT (0x006d) 3 bytes | 010203',
+                  f"t=120 #4 master#1 -- handshake done (session key exchanged with the server's RSA key)"
+                  f'{said(ea)}',
+                  't=130 #5 global#1 <- GLOBAL_PING (0x006e) 1 bytes | 01']
+        if late is not None:
+            server.append(f"t=140 #6 SectorServer connection #2: handshake done (session key exchanged with the server's "
+                          f'RSA key){said(late)}')
+        if log:
+            with open(os.path.join(d, 'testserver.log'), 'w', newline='\r\n') as f:
+                f.write('\n'.join(server) + '\n')
+        with open(os.path.join(d, 'events.log'), 'w') as f:
+            f.write(f'    0.00 antprox {server[0]}\n    0.00 e2e     scenario {scenarios[0]}\n'
+                    + ''.join(f'    1.00 antprox {x}\n' for x in server[1:4])
+                    + ''.join(f'    2.00 e2e     scenario {n}\n' for n in scenarios[1:])
+                    + f'    2.00 antprox {server[4]}\n')
+        return d
+
+    def diff(self, scenario='a', one=None, two=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = baseline.exact_keys_dir(self.run_dir(tmp, 'one', **(one or {})))
+            b = baseline.exact_keys_dir(self.run_dir(tmp, 'two', **(two or {})))
+            return baseline.key_exchange_diff(a.get(scenario), b.get(scenario))
+
+    def test_each_exchange_belongs_to_its_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = baseline.exact_keys_dir(self.run_dir(tmp, 'one'))
+            self.assertEqual([n for n, _ in keys['a']['keys']], [2, 4])
+            self.assertEqual([n for n, _ in keys['b']['keys']], [6])        # after e2e's last read
+            self.assertEqual((keys['a']['after'], keys['b']['after']), ((), ('a',)))
+
+    def test_equal(self):
+        self.assertEqual(self.diff(), (None, '2 key exchanges equal'))
+        self.assertEqual(self.diff('b'), (None, '1 key exchanges equal'))
+
+    def test_one_byte_is_a_diff_and_no_byte_is_printed(self):
+        for scenario, change, conn in (('a', {'tcp': '01020304ff'}, 'global#1'),
+                                       ('a', {'ea': 'a1a2a3a4ff'}, 'master#1'),
+                                       ('b', {'late': 'b1b2b3b4ff'}, 'SectorServer connection #2')):
+            diff, note = self.diff(scenario, two=change)
+            self.assertIsNone(note)
+            self.assertIn(conn, diff)
+            self.assertIn('bytes 4', diff)
+            for key in (self.TCP, self.EA, self.LATE, *change.values()):
+                self.assertNotIn(key, diff)
+
+    def test_another_length_or_no_bytes_on_one_side(self):
+        for change in ({'tcp': self.TCP + '06'}, {'tcp': ''}):
+            diff, _ = self.diff(two=change)
+            self.assertIsNotNone(diff)
+            self.assertNotIn(self.TCP, diff)
+
+    def test_an_exchange_more_is_a_diff(self):
+        for one, two, side in (({}, {'late': None}, 'first'), ({'late': None}, {}, 'second')):
+            diff, _ = self.diff('b', one, two)
+            self.assertIn(f'only in {side}', diff)
+            self.assertNotIn(self.LATE, diff)
+
+    def test_not_compared_is_said(self):
+        for one, two, why in (({'log': False}, {}, 'no testserver.log or no events.log in the first run'),
+                              ({}, {'log': False}, 'no testserver.log or no events.log in the second run'),
+                              ({'tcp': '', 'ea': ''}, {'tcp': '', 'ea': ''}, 'no key bytes')):
+            diff, note = self.diff('a', one, two)
+            self.assertIsNone(diff)
+            self.assertIn('NOT COMPARED', note)
+            self.assertIn(why, note)
+        # the draws follow the session's clock: other scenarios before this one, other keys
+        diff, note = self.diff('b', {}, {'scenarios': ('c', 'b'), 'late': 'b1b2b3b4ff'})
+        self.assertIsNone(diff)
+        self.assertIn('other scenarios before', note)
+        self.assertEqual(self.diff(one={'log': False}, two={'log': False}), (None, None))
+
+    def test_the_split_lists_the_exchanges_before_it(self):
+        """--split-at GLOBAL_CONNECT: the exchange before it (the sign-in) is not judged, each one after it is."""
+        from types import SimpleNamespace as Of
+        sp = Of(point=lambda folder: (Of(number=3, frame=7), None), auth=lambda folder: (set(), None),
+                numbered=lambda folder: {})
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, change, equal in (('tcp', {'tcp': '01020304ff'}, True), ('ea', {'ea': 'a1a2a3a4ff'}, False)):
+                runs = [{'stamps': os.path.join(d, 'x'), 'packets_2way': [], 'keys': baseline.exact_keys_dir(d)['a']}
+                        for d in (self.run_dir(tmp, name + '1'), self.run_dir(tmp, name + '2', **change))]
+                mine, other, _ = baseline.split_scenarios(sp, *runs, 'a')
+                diff, note = baseline.key_exchange_diff(mine['keys'], other['keys'])
+                self.assertEqual((diff is None, note), (equal, '1 key exchanges equal' if equal else None))
+                self.assertEqual(len(runs[0]['keys']['keys']), 2)       # the run itself is left whole
+
+
 def make_set_run(sdir, run, order=('a', 'b'), box=None, packets=None, stored=True, logs=None):
     """A run of a set: one session folder holding every scenario's result, shots and draw logs; stored=True adds the
     store's manifest (set, order, scenarios) and packets.json."""
