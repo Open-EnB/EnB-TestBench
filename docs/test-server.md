@@ -497,6 +497,7 @@ with `--det` the delays are the client's virtual ones and two runs of a seed are
 | `Direction` | `both` (default), `up`, `down` | the client's datagrams, the server's, or both |
 | `Handshake` | 1 (default) or 0 | 0: the datagrams of the handshake port (SYN1 to ACK2) pass untouched |
 | `Numbers` | ms, 50 to 60000 (none: off) | from START_ACK to the handoff the sector sends a chat line `line SESSION.N` so often, until the client types `/up end`: a scene types it 8 s before its end, since the client is stopped a few frames earlier or later in each run |
+| `Length` | bytes, 20 to 950; only with `Numbers` | the numbered lines are filled up with words to this length. The connection sends 200 bytes a record, so a line of 900 is five records. The limit is the client's: it writes a chat line to its log through 1,024 bytes |
 | `Fault` | `lose-up:N`, `double-up:N`, `lose-down:N`, `double-down:N` | the planted fault, above the connection's resends: the N-th chat message of the client, or the N-th numbered line |
 
 Anything else in the section, no `Seed`, or `[KeyFault]`, `[Silent]`, `[Drop]`, `[Late]` or `[Log]` `Datagrams=1` (its times are
@@ -509,22 +510,37 @@ server's log looks as it would with a connection that lost or repeated the messa
 `scenarios/NAME.line` holds a `[Line]` alone, for any scenario: `--testserver live+line_1/sp_gate`. `line_1` and
 `line_2`: 5 % lost, 5 % doubled, 5 % overtaken, 20 to 80 ms, two seeds; `line_3`: 20 % lost, 50 to 300 ms; `line_clean`: no
 fault, the numbered lines alone; `line_1_lose_up` and the three like it: `line_1` with a planted fault;
-`line_handshake`: `line_3` with the handshakes.
+`line_handshake`: `line_3` with the handshakes. `long_clean` and `long_1`: no fault and the faults of `line_1`, with a line of 900
+bytes every 150 ms, for `_line_long`.
 
-All but the last have `Handshake=0`, for today's clients: `UDPConnectionClass::Connect` waits for the handshake inside one
+All but `line_handshake` have `Handshake=0`, for today's clients: `UDPConnectionClass::Connect` waits for the handshake inside one
 frame, in a `select` with a time-out, and the virtual clock does not move there except by the spin guard (contract
 C-CLK-12), some 2 s real for 1 ms. A delayed answer takes minutes (2027-01-01: 117 ms in 185 s), a lost one, which
 the client sends again after about 1 s of its time, half an hour or more. A client that polls its handshake from frame to frame, or a gate
 that moves the clock in such a `select`, can take `line_handshake`.
 
-The scenes are `_line_login`, `_line_gate` (a stargate jump, `live+LINE/sp_gate`) and `_line_flight`
-(`live+LINE/sp_flight`); named runs only. **The judge is `line.py check CLEAN RUN [RUN2]`** (its docstring has the rules): a
+The scenes are `_line_login`, `_line_gate` (a stargate jump, `live+LINE/sp_gate`), `_line_flight`
+(`live+LINE/sp_flight`) and `_line_long` (`live+long_1/sp_gate`, judged against `live+long_clean/sp_gate`; 5 min); named runs only. **The judge is `line.py check CLEAN RUN [RUN2]`** (its docstring has the rules): a
 run on a bad line is not compared with a stored one, for its times differ. Instead the run repeats itself in every
 layer, the line did what its settings say, every chat message of the client's reached the server once and in order
 (the typed `/up N` among them), every chat line of the server's is in the client's chat.log once and in order, and the
 game ends in the state it ends in on the clean line. The planted faults must fail it. What it cannot see: a message
 lost or repeated that is no chat line and leaves no trace at the end. Two clients' runs on a bad line are not
-comparable either, since a client that sends other datagrams meets other losses.
+comparable either: the line is the same for both only until their datagrams differ, and from then on each meets other
+losses.
+
+**PASS means that no message was lost or repeated, not that the connection was healthy.** The x64 client of EnB-Next
+a54bee5c0 passed `line_1` to `line_3` in all three scenes with this fault: a record is lost, then a fragmented message's first
+piece arrives after another of its pieces, then the lost record comes again. The channel's "expected" number then never
+passes that first piece. Messages are still delivered, but the client asks for all later records again and again, and
+4,096 records on it takes none any more, while the connection stays up. Two things show it:
+
+- `_line_long` on `long_1` sends more than 4,096 records after the fault: the chat window stops, and `down` fails. Seeds
+  1, 2 and 3 were tried on a54bee5c0 and all three stopped it, after 844, 840 and 793 of 1,310 lines. The first is kept.
+  The repaired client (EnB-Next #491, 2a1f43ddf) passes all three.
+- The judge's hint `swelling` (verdict HINT, exit code 3): more than 10 datagrams of 120 bytes or more from the client in
+  some 10 s, above the clean run's number. The requests are encrypted and not read, so this is a sign, no proof. The
+  mark comes from healthy runs, which had at most 4 (`line_3`); the stuck channel (`_line_gate` on `line_3`) had 45.
 
 Selftests: `run.py selftest` (`line_selftest`: EnB-Next's connection on `line_handshake` and `line_3`), `tools/test_line.py`.
 

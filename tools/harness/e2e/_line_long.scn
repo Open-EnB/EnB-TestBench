@@ -1,0 +1,36 @@
+# Long messages over more than 4,096 records of one ordered channel (docs/test-server.md, "A bad line"): run and judged
+# by tools/testserver/line.py, as --testserver live+long_LINE/sp_gate. The server's numbered lines are long and frequent.
+name: bad line: long messages past 4,096 records
+timeout: 900
+include _login_space
+key 0x0D
+alive 0.5
+text '/up 1'
+key 0x0D
+alive 0.5
+alive 80
+key 0x0D
+alive 0.5
+text '/up 2'
+key 0x0D
+alive 0.5
+alive 80
+key 0x0D
+alive 0.5
+text '/up 3'
+key 0x0D
+alive 0.5
+alive 80
+key 0x0D
+alive 0.5
+text '/up 4'
+key 0x0D
+alive 0.5
+# the server's numbered lines stop here: the last seconds are quiet, wherever the client is stopped
+key 0x0D
+alive 0.5
+text '/up end'
+key 0x0D
+alive 0.5
+alive 8
+expect-no CRASH

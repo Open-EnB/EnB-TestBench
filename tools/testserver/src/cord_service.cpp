@@ -409,11 +409,19 @@ void CordService::number_tick() {
         }
         *peer->numbers_at = clock_.now_ms() + line_->spec().numbers;
         // a MESSAGE_STRING {length with the NUL, colour, text, NUL}: the client writes it to its chat.log
-        const std::string text = "line " + std::to_string(peer->numbers_session) + "." + std::to_string(++peer->numbers_count);
-        std::vector<std::uint8_t> payload{static_cast<std::uint8_t>(text.size() + 1), 0, 5};
+        const std::string number = "line " + std::to_string(peer->numbers_session) + "." + std::to_string(++peer->numbers_count);
+        std::string text = number;
+        for (std::size_t i = 0; text.size() < line_->spec().length; ++i) {
+            text += i % 8 ? 'x' : ' '; // words, which the chat window can wrap
+        }
+        if (text.back() == ' ') {
+            text.back() = 'x';
+        }
+        const auto length = static_cast<std::uint16_t>(text.size() + 1);
+        std::vector<std::uint8_t> payload{static_cast<std::uint8_t>(length & 0xff), static_cast<std::uint8_t>(length >> 8), 5};
         payload.insert(payload.end(), text.begin(), text.end());
         payload.push_back(0);
-        send_frame(*peer, static_cast<std::uint16_t>(enb::PacketOpcode::message_string), payload, "(numbered: " + text + ")");
+        send_frame(*peer, static_cast<std::uint16_t>(enb::PacketOpcode::message_string), payload, "(numbered: " + number + ")");
     }
 }
 

@@ -179,6 +179,8 @@ bool line_section(const enb::Ini &ini, LineSpec &l, std::string &error) {
             l.handshake = n == 1;
         } else if (iequals(name, "Numbers")) {
             ok = number(value, 50, 60000, l.numbers);
+        } else if (iequals(name, "Length")) { // the client writes a chat line to its chat.log through 1,024 bytes
+            ok = number(value, 20, 950, l.length);
         } else if (iequals(name, "Fault")) { // lose-up:N, double-up:N, lose-down:N, double-down:N
             const auto colon = value.find(':');
             const std::string what = value.substr(0, colon);
@@ -192,7 +194,7 @@ bool line_section(const enb::Ini &ini, LineSpec &l, std::string &error) {
                 ok = false;
             }
         } else {
-            error = "Line." + name + ": not Seed, Loss, Double, Delay, Reorder, ReorderBy, Direction, Handshake, Numbers or Fault";
+            error = "Line." + name + ": not Seed, Loss, Double, Delay, Reorder, ReorderBy, Direction, Handshake, Numbers, Length or Fault";
             return false;
         }
         if (!ok) {
@@ -493,6 +495,10 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
         if (l.delay_min > l.delay_max || (l.reorder != 0) != (l.reorder_by != 0)) {
             error = "Line: Delay is MIN-MAX, and Reorder and ReorderBy go together";
+            return std::nullopt;
+        }
+        if (l.length && !l.numbers) {
+            error = "Line: Length only with Numbers";
             return std::nullopt;
         }
         if ((l.fault_up && l.fault_down) || (l.fault_down && !l.numbers)) {

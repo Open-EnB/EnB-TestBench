@@ -29,6 +29,7 @@ struct LineSpec {
     bool down = true;             // the server's
     bool handshake = true;        // the handshake port's too; else those pass untouched
     std::uint32_t numbers = 0;    // ms: the sector sends a numbered chat line so often (0: none)
+    std::uint32_t length = 0;     // its text's bytes, filled up (0: as short as it is)
     // the planted fault, above the connection's own resends: the judge must notice it
     std::uint32_t fault_up = 0;   // the N-th CLIENT_CHAT or CLIENT_CHAT_REQUEST (0: none)
     std::uint32_t fault_down = 0; // the N-th numbered line
