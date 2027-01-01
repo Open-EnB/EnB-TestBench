@@ -31,7 +31,9 @@ class CordService;
 
 // The network gate's count (--pace gate) of the bytes sent to each of the client's UDP ports, the master's and the
 // sectors' together. The client counts what it read per socket, so a port that comes back with another socket within
-// a run starts at 0 again; a socket that serves one session after another (the 2002 client's) goes on counting.
+// a run starts again, at what the port was sent since the last answer: the client holds during a sync, so its new
+// socket was there before the sync began and has all of that. A socket that serves one session after another (the
+// 2002 client's) goes on counting.
 class UdpPorts {
 public:
     void sent(std::uint16_t port, std::uint64_t bytes) { ports_[port].bytes += bytes; }
@@ -44,13 +46,21 @@ public:
         Port &p = ports_[port];
         const bool other = p.socket && p.socket != socket;
         if (other) {
-            p.bytes = 0;
+            p.bytes -= p.answered;
+            p.answered = 0;
         }
         p.socket = socket;
         return other;
     }
+    // A sync's answer went out with the counts as they are now.
+    void answered() {
+        for (auto &[port, count] : ports_) {
+            count.answered = count.bytes;
+        }
+    }
     struct Port {
         std::uint64_t bytes = 0;
+        std::uint64_t answered = 0; // of them, those in the last answer
         std::uint64_t socket = 0;
     };
     [[nodiscard]] const std::map<std::uint16_t, Port> &ports() const { return ports_; }

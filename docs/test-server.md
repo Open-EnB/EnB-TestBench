@@ -715,8 +715,8 @@ On whenever the clock layer's virtual clock is (`D3D8SHOT_CLOCK=virtual`): run.p
   A port's count is that of the socket that holds it now. The 2002 client keeps one UDP socket for the master and the
   sectors, so its port goes on counting from session to session; a client with a socket per connection can get a
   port back, and its new socket has read nothing. At each opening datagram the server asks the system which socket
-  holds the port (`ClientGuard::udp_socket`) and starts the count at 0 when it is another one, with a line in
-  testserver.out ("the client's UDP port N has another socket"); an accepted TCP connection always is. Selftest:
+  holds the port (`ClientGuard::udp_socket`) and starts the count again when it is another one, at what the port was sent since
+  the last answer (the client holds during a sync, so that went to the new socket), with a line in testserver.out ("the client's UDP port N has another socket"); an accepted TCP connection starts at 0. Selftest:
   `run.py selftest` (`ports_selftest`).
 - **The client** (detnet.c section 4): client.exe's `connect`, `send`, `sendto`, `recv`, `recvfrom`, `select`,
   `ioctlsocket` and `closesocket` imports are hooked (found by the slot's resolved address: client.exe imports
@@ -729,7 +729,8 @@ On whenever the clock layer's virtual clock is (`D3D8SHOT_CLOCK=virtual`): run.p
   Both clients (detnet.c and EnB-Next's `net_gate.cpp`) take a socket that calls `connect` for TCP. A UDP socket that
   does so is therefore not held for its bytes, and its reads depend on real time. `detrun.py` refuses such a run: a UDP
   port the server counted that detnet.log never names as a socket of the client's is `gate_unwatched` in the run's
-  health ("REAL TIME LEAKED"). A client uses `sendto` and `recvfrom` under the gate.
+  health ("REAL TIME LEAKED"), and the batch fails. Behind a relay (`--front antprox`, an experiment) the server counts
+  the relay's ports, which the client never names: the health line says so, and the batch does not fail for it. A client uses `sendto` and `recvfrom` under the gate.
 
 §11's design put the sync at each Present; it sits at the first network read after the clock moves instead: the
 same for what the client reads (no read comes between the clock's move and that sync), with no round trip in

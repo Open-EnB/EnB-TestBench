@@ -714,6 +714,7 @@ public:
                     out += (out.empty() ? " out=u" : ",u") + std::to_string(port) + ":" + std::to_string(count.bytes);
                 }
             }
+            udp_ports_.answered();
             out += " in=" + std::to_string(received());
         }
         for (auto &c : controls_) {
