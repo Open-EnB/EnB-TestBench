@@ -513,7 +513,7 @@ fault, the numbered lines alone; `line_1_lose_up` and the three like it: `line_1
 All but the last have `Handshake=0`, for today's clients: `UDPConnectionClass::Connect` waits for the handshake inside one
 frame, in a `select` with a time-out, and the virtual clock does not move there except by the spin guard (contract
 C-CLK-12), some 2 s real for 1 ms. A delayed answer takes minutes (2027-01-01: 117 ms in 185 s), a lost one, which
-the client sends again after its own time-out, hours. A client that polls its handshake from frame to frame, or a gate
+the client sends again after about 1 s of its time, half an hour or more. A client that polls its handshake from frame to frame, or a gate
 that moves the clock in such a `select`, can take `line_handshake`.
 
 The scenes are `_line_login`, `_line_gate` (a stargate jump, `live+LINE/sp_gate`) and `_line_flight`
