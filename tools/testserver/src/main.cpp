@@ -340,7 +340,7 @@ public:
     Server(const Options &options, TestClock &clock, MessageLog &log, Scenario &scenario,
            const enb::RsaPrivateKey &key)
         : options_(options), clock_(clock), log_(log), scenario_(scenario), key_(key),
-          master_("master", clock, log, key, 0), sector_("sector", clock, log, key, 100),
+          master_("master", clock, log, key, 0, udp_ports_), sector_("sector", clock, log, key, 100, udp_ports_),
           replay_(clock, log, scenario, sector_) {
         if (scenario_.replay_log_format) {
             log_.set_antreplay_format(true);
@@ -694,13 +694,12 @@ public:
             for (const auto &[port, bytes] : tcp_sent_) {
                 out += (out.empty() ? " out=t" : ",t") + std::to_string(port) + ":" + std::to_string(bytes);
             }
-            std::map<std::uint16_t, std::uint64_t> udp = master_.sent_bytes;
-            for (const auto &[port, bytes] : sector_.sent_bytes) {
-                udp[port] += bytes;
+            for (const auto &[port, count] : udp_ports_.ports()) {
+                if (count.bytes) {
+                    out += (out.empty() ? " out=u" : ",u") + std::to_string(port) + ":" + std::to_string(count.bytes);
+                }
             }
-            for (const auto &[port, bytes] : udp) {
-                out += (out.empty() ? " out=u" : ",u") + std::to_string(port) + ":" + std::to_string(bytes);
-            }
+            udp_ports_.answered();
             out += " in=" + std::to_string(received());
         }
         for (auto &c : controls_) {
@@ -1150,6 +1149,7 @@ private:
         socklen_t peer_size = sizeof(peer);
         if (getpeername(s, reinterpret_cast<sockaddr *>(&peer), &peer_size) == 0) {
             g->sent_to_port = &tcp_sent_[ntohs(peer.sin_port)];
+            *g->sent_to_port = 0; // a new connection is a new socket, also on a port the client had before
         }
         log_.event(g->name_, "connected");
         if (drop_done_ && scenario_.drop.connection == "global") { // [Drop]: this is the reconnect
@@ -1784,6 +1784,7 @@ private:
     std::uint16_t panel_port_ = 0;
     bool refuse_reported_ = false;
     SOCKET global_ = INVALID_SOCKET;
+    UdpPorts udp_ports_; // before the two services, which count into it
     CordService master_;
     CordService sector_;
     ReplayController replay_;
@@ -1796,7 +1797,7 @@ private:
     std::vector<TextConnection> controls_;
     std::vector<std::unique_ptr<GlobalConnection>> globals_;
     // the gate's counts: the bytes read from the game's sockets, those given up on, and those sent per client
-    // TCP port (UDP: CordService::sent_bytes)
+    // TCP port (UDP: udp_ports_)
     [[nodiscard]] std::uint64_t received() const { return global_received_ + master_.received_bytes + sector_.received_bytes; }
     std::uint64_t global_received_ = 0;
     std::uint64_t lost_ = 0;

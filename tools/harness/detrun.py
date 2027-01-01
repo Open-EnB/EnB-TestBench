@@ -291,6 +291,26 @@ def format_table(scenarios, retail_labels, ours_labels, pair_results):
     return '\n'.join(lines)
 
 
+_GATE_SOCKET = re.compile(r'gate: socket \d+ \((UDP|TCP), port (\d+)\) talks to the server')
+
+
+def gate_unwatched(session):
+    """The client's UDP ports the server counted bytes for (detnet_gate.txt's uPORT) that the client's gate never listed
+    as UDP sockets of the server's (detnet.log), sorted. The gate passes over a port it does not know, so it did not wait
+    for that socket's datagrams: a UDP socket that was connected instead of used with sendto, which the gate takes for a
+    TCP one. Also a port it listed as both, unless the server counted it as a TCP port too. Empty without either file."""
+    try:
+        with open(os.path.join(session, 'detnet.log'), encoding='utf-8', errors='replace') as f:
+            named = set(_GATE_SOCKET.findall(f.read()))
+        with open(os.path.join(session, 'detnet_gate.txt'), encoding='utf-8', errors='replace') as f:
+            counted = {n for line in f for n in re.findall(r'[=,]([tu]\d+):', line)}
+    except OSError:
+        return []
+    udp = {n[1:] for n in counted if n[0] == 'u'}
+    return sorted((p for p in udp if ('UDP', p) not in named or (('TCP', p) in named and f't{p}' not in counted)),
+                  key=int)
+
+
 def run_health(run_dir):
     """What could let real time into a deterministic run, summed over a run's sessions: the loader barrier's and
     the worker waits' timeouts (detclock.json), the network gate's bytes counted lost on the client's side
@@ -300,13 +320,14 @@ def run_health(run_dir):
     hold after frame N given up': the client went on without the harness) and the devices lost (d3d8shot.log 'CALL
     failed ... (device lost', CALL being Present or, from a native client, any call that met the loss: the host took the D3D device at a real moment, all clients on the machine at once, and
     the client reset it at that frame: #36), and the real-time Miles exports the client called (mss32log.c's guard,
-    miles_realtime.log, contract C-AUD-6; e2e also fails such a run). A run under contention (detrun --parallel) that reaches
+    miles_realtime.log, contract C-AUD-6; e2e also fails such a run), and the UDP ports the client's gate did not watch
+    (gate_unwatched). A run under contention (detrun --parallel) that reaches
     one of these is no longer on the virtual clock alone; each is 0 in a sound run.
     {'sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server', 'late_steps',
-     'hold_timeouts', 'device_lost', 'miles_realtime'}"""
+     'hold_timeouts', 'device_lost', 'miles_realtime', 'gate_unwatched'}"""
     import json
     h = dict.fromkeys(('sessions', 'barrier_timeouts', 'worker_timeouts', 'gate_lost_client', 'gate_lost_server',
-                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime'), 0)
+                       'late_steps', 'hold_timeouts', 'device_lost', 'miles_realtime', 'gate_unwatched'), 0)
     if not os.path.isdir(run_dir):
         return h
     for name in sorted(os.listdir(run_dir)):
@@ -314,6 +335,7 @@ def run_health(run_dir):
         if not os.path.isdir(d):
             continue
         h['sessions'] += 1
+        h['gate_unwatched'] += len(gate_unwatched(d))
         try:
             with open(os.path.join(d, 'detclock.json'), encoding='utf-8', errors='replace') as f:
                 b = json.load(f).get('barrier') or {}
@@ -691,13 +713,15 @@ def main(argv=None):
     rows = build_table_rows(args.scenarios, retail_labels, ours_labels, pair_results)
     health = {label: run_health(run_dirs[label]) for label, _ in runs}
     guarded = [label for label, h in health.items() if h['miles_realtime']]
-    rc = batch_rc(rows, run_rcs, guarded)
+    # a relay's ports (--front) are in the server's count but not the client's: no fault of the client's
+    unwatched = [] if args.front else [label for label, h in health.items() if h['gate_unwatched']]
+    rc = batch_rc(rows, run_rcs, guarded, unwatched)
     leaked = [label for label, h in health.items() if any(v for k, v in h.items() if k != 'sessions')]
     # every run has --det --audio, so only a native client's (no proxy) has no count to expect
     background = [background_note(label, run_background(run_dirs[label]), kind == 'retail' or args.binding != 'native')
                   for label, kind in runs]
     print(res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=bool(args.front), guarded=guarded,
-                      background=[note for note in background if note],
+                      unwatched=unwatched, background=[note for note in background if note],
                       draw_proxy=(checked_builds.get('d3d8log') or {}).get('sha256'), ramp=ramp_runs(run_dirs)),
           flush=True)
     return rc
@@ -718,22 +742,23 @@ def ramp_runs(run_dirs):
         return []
 
 
-def batch_rc(rows, run_rcs, guarded=()):
-    """The batch's exit code: 1 a DIFF, a run that exited non-zero or one in which the Miles guard fired (guarded: its
-    labels), else 2 when there was nothing to compare, else 0."""
-    if guarded or any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
+def batch_rc(rows, run_rcs, guarded=(), unwatched=()):
+    """The batch's exit code: 1 a DIFF, a run that exited non-zero, one in which the Miles guard fired (guarded: its
+    labels) or one with a UDP socket the client's gate did not watch (unwatched: its labels), else 2 when there was nothing to compare, else 0."""
+    if guarded or unwatched or any(not is_same(r[2]) for r in rows) or any(r != 0 for r in run_rcs.values()):
         return 1
     return 0 if rows else 2
 
 
 def res_summary(rows, rc, run_rcs, leaked, out_dir, experiment=False, guarded=(), background=(), draw_proxy=None,
-                ramp=()):
+                ramp=(), unwatched=()):
     """The batch's RES line (resline.py): the comparisons SAME of all, each DIFF as scenario(a~b), a run that
     exited non-zero as exit:LABEL, and the runs whose health let real time in."""
     import resline
     fails = [f'{sc}({pair.replace(" vs ", "~")})' for sc, pair, verdict, _ in rows if not is_same(verdict)]
     fails += [f'exit:{label}' for label, r in run_rcs.items() if r != 0]
     fails += [f'miles-realtime:{label}' for label in guarded]
+    fails += [f'gate-unwatched:{label}' for label in unwatched]
     if not rows and not fails:
         fails = [resline.NOTHING_COMPARED]
     notes = [f'leak={",".join(leaked)}'] if leaked else []

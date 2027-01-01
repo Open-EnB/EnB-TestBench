@@ -3,6 +3,7 @@
 #include "protocol/message_time.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace testserver {
@@ -78,7 +79,7 @@ void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16
                             static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
     if (sent > 0) {
         ++datagrams_out;
-        service_.sent_bytes[peer_port] += static_cast<std::uint64_t>(sent);
+        service_.ports_.sent(peer_port, static_cast<std::uint64_t>(sent));
     }
 }
 
@@ -154,6 +155,14 @@ void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::s
     }
     if (!released) {
         received_bytes += datagram.size();
+        if (guard_ && handshake && !datagram.empty() &&
+            datagram.front() == static_cast<std::uint8_t>(enb::CordPacketType::syn1) &&
+            ports_.held_by(port, guard_->udp_socket(sender, port))) {
+            // testserver.out, which no compare reads: the port is the system's choice
+            std::printf("gate: %s: the client's UDP port %u has another socket: its count starts again\n",
+                        name_.c_str(), static_cast<unsigned>(port));
+            std::fflush(stdout);
+        }
     }
     read_ops_.clear();
     if (silent_all_) {
@@ -194,7 +203,7 @@ void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::s
             const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);
             if (reply && sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
                                 reinterpret_cast<const sockaddr *>(&from), sizeof(from)) > 0) {
-                sent_bytes[port] += reply->size();
+                ports_.sent(port, reply->size());
             }
             log_.event(name_, std::string("a datagram from a client port with no session") +
                                   (reply ? ": GO_AWAY sent" : ": ignored"));

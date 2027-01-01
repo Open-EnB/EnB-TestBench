@@ -665,6 +665,12 @@ On whenever the clock layer's virtual clock is (`D3D8SHOT_CLOCK=virtual`): run.p
   server writes (the recorded entry's CLIENT_SET_TIME, REQUEST_TIME's answer `world_clock()` = the recorded server
   clock + T - T at LOGIN, the log's `t=` column) is a function of the client's virtual ms: the census's
   ServerTimeOffset spec, alternative 4 (the shared virtual clock + K).
+  A port's count is that of the socket that holds it now. The 2002 client keeps one UDP socket for the master and the
+  sectors, so its port goes on counting from session to session; a client with a socket per connection can get a
+  port back, and its new socket has read nothing. At each opening datagram the server asks the system which socket
+  holds the port (`ClientGuard::udp_socket`) and starts the count again when it is another one, at what the port was sent since
+  the last answer (the client holds during a sync, so that went to the new socket), with a line in testserver.out ("the client's UDP port N has another socket"); an accepted TCP connection starts at 0. Selftest:
+  `run.py selftest` (`ports_selftest`).
 - **The client** (detnet.c section 4): client.exe's `connect`, `send`, `sendto`, `recv`, `recvfrom`, `select`,
   `ioctlsocket` and `closesocket` imports are hooked (found by the slot's resolved address: client.exe imports
   ws2_32 by ordinal). A socket that connects or sends to the server is counted; its bytes sent make N. The client's
@@ -673,6 +679,11 @@ On whenever the clock layer's virtual clock is (`D3D8SHOT_CLOCK=virtual`): run.p
   socket's bytes read + FIONREAD reach what the answer lists for its port (bounded at 2 s, logged as short). A
   `connect` to the server returns once the connection is made (loopback completes it from the server's backlog),
   so the client's next select sees it in every run. Not gated: authlogin.dll's WinINet (the account login).
+  Both clients (detnet.c and EnB-Next's `net_gate.cpp`) take a socket that calls `connect` for TCP. A UDP socket that
+  does so is therefore not held for its bytes, and its reads depend on real time. `detrun.py` refuses such a run: a UDP
+  port the server counted that detnet.log never names as a socket of the client's is `gate_unwatched` in the run's
+  health ("REAL TIME LEAKED"), and the batch fails. Behind a relay (`--front antprox`, an experiment) the server counts
+  the relay's ports, which the client never names: the health line says so, and the batch does not fail for it. A client uses `sendto` and `recvfrom` under the gate.
 
 §11's design put the sync at each Present; it sits at the first network read after the clock moves instead: the
 same for what the client reads (no read comes between the clock's move and that sync), with no round trip in

@@ -28,6 +28,46 @@
 namespace testserver {
 class CordService;
 
+// The network gate's count (--pace gate) of the bytes sent to each of the client's UDP ports, the master's and the
+// sectors' together. The client counts what it read per socket, so a port that comes back with another socket within
+// a run starts again, at what the port was sent since the last answer: the client holds during a sync, so its new
+// socket was there before the sync began and has all of that. A socket that serves one session after another (the
+// 2002 client's) goes on counting.
+class UdpPorts {
+public:
+    void sent(std::uint16_t port, std::uint64_t bytes) { ports_[port].bytes += bytes; }
+    // A SYN1 came from the port, held by this socket (ClientGuard::udp_socket; 0, not known: nothing changes).
+    // True when it is another one than before.
+    bool held_by(std::uint16_t port, std::uint64_t socket) {
+        if (!socket) {
+            return false;
+        }
+        Port &p = ports_[port];
+        const bool other = p.socket && p.socket != socket;
+        if (other) {
+            p.bytes -= p.answered;
+            p.answered = 0;
+        }
+        p.socket = socket;
+        return other;
+    }
+    // A sync's answer went out with the counts as they are now.
+    void answered() {
+        for (auto &[port, count] : ports_) {
+            count.answered = count.bytes;
+        }
+    }
+    struct Port {
+        std::uint64_t bytes = 0;
+        std::uint64_t answered = 0; // of them, those in the last answer
+        std::uint64_t socket = 0;
+    };
+    [[nodiscard]] const std::map<std::uint16_t, Port> &ports() const { return ports_; }
+
+private:
+    std::map<std::uint16_t, Port> ports_;
+};
+
 class CordPeer : public enb::DatagramSink {
 public:
     CordPeer(CordService &service, std::string name, std::uint32_t address, std::uint16_t port,
@@ -67,8 +107,8 @@ public:
     using Handler = std::function<void(CordPeer &, std::uint16_t, std::span<const std::uint8_t>)>;
 
     CordService(std::string name, const TestClock &clock, MessageLog &log, const enb::RsaPrivateKey &key,
-                std::uint32_t cookie_seed)
-        : name_(std::move(name)), clock_(clock), log_(log), key_(key), cookie_(cookie_seed) {}
+                std::uint32_t cookie_seed, UdpPorts &ports)
+        : name_(std::move(name)), clock_(clock), log_(log), key_(key), cookie_(cookie_seed), ports_(ports) {}
     ~CordService() { close(); }
 
     bool open(std::uint32_t address, std::uint16_t handshake_port, std::uint16_t data_port);
@@ -114,9 +154,8 @@ public:
     // datagrams from anyone but the run's client are dropped before they are counted or answered (#47)
     void set_guard(ClientGuard *guard) { guard_ = guard; }
     [[nodiscard]] CordPeer *find_peer(std::uint64_t key);
-    // The network gate's counts (--pace gate): every datagram byte received, and the bytes sent per client port
+    // The network gate's count (--pace gate) of every datagram byte received (those sent: UdpPorts)
     std::uint64_t received_bytes = 0;
-    std::map<std::uint16_t, std::uint64_t> sent_bytes;
     [[nodiscard]] std::uint32_t address() const { return address_; }
     [[nodiscard]] std::uint16_t handshake_port() const { return handshake_port_; }
 
@@ -134,6 +173,7 @@ private:
     const enb::RsaPrivateKey &key_;
     ClientGuard *guard_ = nullptr;
     std::uint32_t cookie_;
+    UdpPorts &ports_;
     std::uint32_t address_ = 0;
     std::uint16_t handshake_port_ = 0;
     std::uint16_t data_port_ = 0;
