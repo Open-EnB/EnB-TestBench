@@ -1,0 +1,6 @@
+; A line with no fault, and a numbered chat line every two seconds (docs/test-server.md, "A bad line"): what the
+; line_N runs are judged against (line.py). Run as --testserver live+line_clean/NAME.
+[Line]
+Seed=0
+Handshake=0
+Numbers=2000

@@ -1,0 +1,68 @@
+# The stargate jump (sp_gate.scn) on a bad line (docs/test-server.md, "A bad line"): run and judged by tools/testserver/line.py, as
+# --testserver live+LINE/sp_gate. The numbered lines typed here must reach the server once each and in order; the
+# server's own numbered lines must reach the chat window so. Every wait allows for resends.
+name: bad line: fly to the Saturn gate and jump
+timeout: 420
+include _login_space
+key 0x0D
+alive 0.5
+text '/up 1'
+key 0x0D
+alive 0.5
+key 0x57 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+click 1248,987 until antprox 'sent SET_TARGET\b' every 1.5 within 15
+wait-quiet proxy 0.5 within 10
+shot gate_target
+key 0x51
+expect-event antprox 'received WARP\b' within 10
+wait-event antprox 'sent WARP_INDEX\b' within 120
+wait-quiet proxy 1.0 within 20
+key 0x0D
+alive 0.5
+text '/up 2'
+key 0x0D
+alive 0.5
+shot at_gate
+click 1238,672 until antprox 'received ACTION\b' every 3 within 60
+expect-event antprox 'sent ACTIVATE_NEXT_RENDER_STATE\b' within 10
+wait-since antprox 'sent ACTIVATE_NEXT_RENDER_STATE\b' 3
+shot gate_open
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
+wait-event antprox 'sent SERVER_HANDOFF' within 30
+move 1000,880
+wait-event antprox 'received START_ACK\b' within 120
+wait-event antprox 'sent CAMERA_CONTROL\b' within 30
+wait-since antprox 'sent CAMERA_CONTROL\b' 1
+shot saturn_entry
+wait-since antprox 'sent CAMERA_CONTROL\b' 6
+key 0x0D
+alive 0.5
+text '/up 3'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+text '/up 4'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+text '/up 5'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+# the server's numbered lines stop here: the last seconds are quiet, wherever the client is stopped
+text '/up end'
+key 0x0D
+alive 0.5
+alive 8
+shot saturn
+expect-no CRASH

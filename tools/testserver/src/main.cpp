@@ -369,6 +369,11 @@ public:
             master_.silence();
         }
         master_.late_handshake_ms = scenario_.late.master;
+        if (scenario_.line.set) {
+            line_ = std::make_unique<Line>(scenario_.line, clock_, beside_log("line.log"));
+            master_.set_line(line_.get());
+            sector_.set_line(line_.get());
+        }
         master_.set_guard(&guard_);
         sector_.set_guard(&guard_);
         if (scenario_.log_datagrams) {
@@ -433,16 +438,17 @@ public:
     [[nodiscard]] std::size_t conversation_sessions() const { return conv_ ? conv_script_.sessions().size() : 0; }
     [[nodiscard]] bool conversation_global() const { return global_recorded_; }
 
+    [[nodiscard]] std::string beside_log(const std::string &name) const { // a file beside the server log
+        const auto slash = options_.log.find_last_of("/\\");
+        return slash == std::string::npos ? name : options_.log.substr(0, slash + 1) + name;
+    }
+
     // [Log] Datagrams=1: datagrams.log beside the server log, one line per client datagram read on the game's UDP
     // sockets: "t=<virtual ms read> cum=<every game-socket byte read so far, this datagram's included, and those a short
     // sync counted lost: the N the detnet gate's rows carry> lost=<the bytes counted lost so far> size=<bytes> ack=<0|1> svc=<master|sector> ops=<opcodes in order, or ->".
     // datagrams.py join RUN adds the send time from detnet_gate.txt.
     void open_datagram_log() {
-        std::string path = "datagrams.log";
-        const auto slash = options_.log.find_last_of("/\\");
-        if (slash != std::string::npos) {
-            path = options_.log.substr(0, slash + 1) + path;
-        }
+        const std::string path = beside_log("datagrams.log");
         dgram_file_ = std::fopen(path.c_str(), "wb");
         if (!dgram_file_) {
             return;
@@ -587,6 +593,10 @@ public:
         timeval tv{0, wait_ms * 1000};
         const int ready = select(FD_SETSIZE, &reads, &writes, nullptr, &tv);
         if (game) {
+            if (line_) {
+                line_->release();
+                sector_.number_tick();
+            }
             timed_tick();
             if (use_replay()) {
                 replay_.tick();
@@ -681,14 +691,19 @@ public:
             log_.event("server", "clock mark " + std::to_string(scenario_.clock_marks[next_mark_]));
             ++next_mark_;
         }
-        if (use_replay()) {
-            replay_.tick();
-        }
-        if (conv_) {
-            conv_->tick();
-        }
-        master_.pump();
-        sector_.pump();
+        do { // with a [Line]: what it lets through is served, and the answers that are due at once go out too
+            if (use_replay()) {
+                replay_.tick();
+            }
+            if (conv_) {
+                conv_->tick();
+            }
+            if (line_) {
+                sector_.number_tick();
+            }
+            master_.pump();
+            sector_.pump();
+        } while (line_ && line_->release());
         std::string out;
         if (options_.pace == "gate") { // what each client port has been sent in all: TCP ports t, UDP ports u
             for (const auto &[port, bytes] : tcp_sent_) {
@@ -1783,6 +1798,7 @@ private:
     std::uint16_t panel_port_ = 0;
     bool refuse_reported_ = false;
     SOCKET global_ = INVALID_SOCKET;
+    std::unique_ptr<Line> line_; // [Line], else none
     UdpPorts udp_ports_; // before the two services, which count into it
     CordService master_;
     CordService sector_;

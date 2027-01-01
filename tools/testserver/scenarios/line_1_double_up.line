@@ -1,0 +1,11 @@
+; line_1 with a planted fault, a message lost or repeated above the connection's own resends: line.py must refuse it
+[Line]
+Seed=1
+Loss=5
+Double=5
+Delay=20-80
+Reorder=5
+ReorderBy=150
+Handshake=0
+Numbers=2000
+Fault=double-up:5
