@@ -1,0 +1,34 @@
+# The login on a bad line (docs/test-server.md, "A bad line"): run and judged by tools/testserver/line.py, as
+# --testserver live+LINE/sp_gate. The numbered lines typed here must reach the server once each and in order; the
+# server's own numbered lines must reach the chat window so. Every wait allows for resends.
+name: bad line: the login into space
+timeout: 420
+include _login_space
+key 0x0D
+alive 0.5
+text '/up 1'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+text '/up 2'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+text '/up 3'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+text '/up 4'
+key 0x0D
+alive 0.5
+key 0x0D
+alive 0.5
+# the server's numbered lines stop here: the last seconds are quiet, wherever the client is stopped
+text '/up end'
+key 0x0D
+alive 0.5
+alive 8
+expect-no CRASH

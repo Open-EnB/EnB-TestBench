@@ -1,0 +1,10 @@
+; A bad line: every fifth datagram lost, up to 300 ms on the way
+[Line]
+Seed=3
+Loss=20
+Double=10
+Delay=50-300
+Reorder=10
+ReorderBy=400
+Handshake=0
+Numbers=2000

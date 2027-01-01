@@ -71,16 +71,35 @@ std::string head_hex(std::span<const std::uint8_t> datagram) {
 
 void CordPeer::send_datagram(std::span<const std::uint8_t> datagram, std::uint16_t peer_port) {
     const bool handshake = !datagram.empty() && datagram[0] < 4; // ACK1 / ACK2 from the listening port
+    if (service_.put(handshake, address_, peer_port, datagram)) {
+        ++datagrams_out;
+    }
+}
+
+bool CordService::put(bool handshake, std::uint32_t address, std::uint16_t port, std::span<const std::uint8_t> datagram) {
+    if (!line_ || !line_->takes(false, handshake)) {
+        return transmit(handshake, address, port, datagram);
+    }
+    line_->enter({false, name_, handshake}, datagram.size(),
+                 [this, handshake, address, port, copy = std::vector<std::uint8_t>(datagram.begin(), datagram.end())] {
+                     transmit(handshake, address, port, copy);
+                 });
+    return true;
+}
+
+bool CordService::transmit(bool handshake, std::uint32_t address, std::uint16_t port,
+                           std::span<const std::uint8_t> datagram) {
     sockaddr_in to{};
     to.sin_family = AF_INET;
-    to.sin_addr.s_addr = htonl(address_);
-    to.sin_port = htons(peer_port);
-    const int sent = sendto(handshake ? service_.handshake_ : service_.data_, reinterpret_cast<const char *>(datagram.data()),
+    to.sin_addr.s_addr = htonl(address);
+    to.sin_port = htons(port);
+    const int sent = sendto(handshake ? handshake_ : data_, reinterpret_cast<const char *>(datagram.data()),
                             static_cast<int>(datagram.size()), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
-    if (sent > 0) {
-        ++datagrams_out;
-        service_.ports_.sent(peer_port, static_cast<std::uint64_t>(sent));
+    if (sent <= 0) {
+        return false;
     }
+    ports_.sent(port, static_cast<std::uint64_t>(sent));
+    return true;
 }
 
 bool CordService::open(std::uint32_t address, std::uint16_t handshake_port, std::uint16_t data_port) {
@@ -132,12 +151,13 @@ void CordService::receive(SOCKET s, bool handshake) {
         if (got <= 0) {
             return;
         }
-        take(s, handshake, from, std::span<const std::uint8_t>(buffer, static_cast<std::size_t>(got)), false);
+        take(s, handshake, from, std::span<const std::uint8_t>(buffer, static_cast<std::size_t>(got)), Via::socket);
     }
 }
 
 void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::span<const std::uint8_t> datagram,
-                       bool released) {
+                       Via via) {
+    const bool released = via == Via::late;
     const std::uint16_t port = ntohs(from.sin_port);
     const std::uint32_t sender = ntohl(from.sin_addr.s_addr);
     const auto session = datagram_session(datagram);
@@ -150,10 +170,10 @@ void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::s
     const bool unknown = it == peers_.end() || !it->second->conn || it->second->conn->is_closed() ||
                          (silent_peer && handshake);
     // a datagram no connection of the client's takes: from another process, it is not ours (nor the gate's count)
-    if (unknown && guard_ && !guard_->allows_udp(name_, sender, port)) {
+    if (via != Via::line && unknown && guard_ && !guard_->allows_udp(name_, sender, port)) {
         return;
     }
-    if (!released) {
+    if (via == Via::socket) {
         received_bytes += datagram.size();
         if (guard_ && handshake && !datagram.empty() &&
             datagram.front() == static_cast<std::uint8_t>(enb::CordPacketType::syn1) &&
@@ -162,6 +182,13 @@ void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::s
             std::printf("gate: %s: the client's UDP port %u has another socket: its count starts again\n",
                         name_.c_str(), static_cast<unsigned>(port));
             std::fflush(stdout);
+        }
+        if (line_ && line_->takes(true, handshake)) {
+            line_->enter({true, name_, handshake}, datagram.size(),
+                         [this, s, handshake, from, copy = std::vector<std::uint8_t>(datagram.begin(), datagram.end())] {
+                             take(s, handshake, from, copy, Via::line);
+                         });
+            return;
         }
     }
     read_ops_.clear();
@@ -201,9 +228,8 @@ void CordService::take(SOCKET s, bool handshake, const sockaddr_in &from, std::s
         if (!handshake) {
             // EnB-Next: a datagram no connection takes is answered with GO_AWAY, from the port it reached
             const auto reply = enb::cord_go_away_reply(datagram, ntohl(from.sin_addr.s_addr), port);
-            if (reply && sendto(s, reinterpret_cast<const char *>(reply->data()), static_cast<int>(reply->size()), 0,
-                                reinterpret_cast<const sockaddr *>(&from), sizeof(from)) > 0) {
-                ports_.sent(port, reply->size());
+            if (reply) {
+                put(handshake, sender, port, *reply);
             }
             log_.event(name_, std::string("a datagram from a client port with no session") +
                                   (reply ? ": GO_AWAY sent" : ": ignored"));
@@ -289,7 +315,7 @@ void CordService::release_late() {
         syn.wait.sent(log_, name_);
         log_.event(name_, "late Master: meanwhile silent: nothing sent to the client, " + std::to_string(syn.repeats) +
                               " repeat(s) of its SYN1 unanswered");
-        take(handshake_, true, syn.from, syn.datagram, true);
+        take(handshake_, true, syn.from, syn.datagram, Via::late);
     }
     for (auto &[key, peer] : peers_) {
         if (!peer->late || !peer->late->started) {
@@ -333,11 +359,18 @@ void CordService::read_messages(CordPeer &peer) {
                 break;
             }
             const auto payload = rest.subspan(enb::packet_header_size, header->size - enb::packet_header_size);
-            log_.message(peer.name_, "<-", log_.label(header->opcode, payload.size()) + " on channel " +
-                                               std::to_string(message->channel), payload);
-            read_ops_.push_back(header->opcode);
-            if (on_packet) {
-                on_packet(peer, header->opcode, payload);
+            int times = 1;
+            const bool chat = line_ && (header->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::client_chat_request) ||
+                                        header->opcode == static_cast<std::uint16_t>(enb::PacketOpcode::client_chat));
+            // the scene's end: what comes after it is cut off where the client is stopped, a few frames more or less
+            static constexpr std::string_view end = "/up end";
+            numbers_over_ = numbers_over_ || (chat && !std::ranges::search(payload, end).empty());
+            if (chat && ++chat_messages_ == line_->spec().fault_up) { // the planted fault: as if the connection had lost or repeated it
+                times = line_->spec().fault_twice ? 2 : 0;
+                line_->note("fault dir=up times=" + std::to_string(times));
+            }
+            for (; times > 0; --times) {
+                took(peer, header->opcode, payload, message->channel);
             }
             rest = rest.subspan(header->size);
         }
@@ -348,6 +381,39 @@ void CordService::read_messages(CordPeer &peer) {
         if (on_closed) {
             on_closed(peer);
         }
+    }
+}
+
+void CordService::took(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload, std::uint16_t channel) {
+    log_.message(peer.name_, "<-", log_.label(opcode, payload.size()) + " on channel " + std::to_string(channel), payload);
+    read_ops_.push_back(opcode);
+    if (on_packet) {
+        on_packet(peer, opcode, payload);
+    }
+    if (line_ && line_->spec().numbers && !peer.numbers_at &&
+        opcode == static_cast<std::uint16_t>(enb::PacketOpcode::start_ack)) {
+        peer.numbers_session = ++numbers_sessions_;
+        peer.numbers_count = 0;
+        peer.numbers_at = clock_.now_ms() + line_->spec().numbers;
+    }
+}
+
+void CordService::number_tick() {
+    for (auto &[key, peer] : peers_) {
+        if (!peer->numbers_at || *peer->numbers_at > clock_.now_ms()) {
+            continue;
+        }
+        if (numbers_over_ || peer->silent || !peer->conn || peer->conn->state() != enb::CordState::open) {
+            peer->numbers_at.reset();
+            continue;
+        }
+        *peer->numbers_at = clock_.now_ms() + line_->spec().numbers;
+        // a MESSAGE_STRING {length with the NUL, colour, text, NUL}: the client writes it to its chat.log
+        const std::string text = "line " + std::to_string(peer->numbers_session) + "." + std::to_string(++peer->numbers_count);
+        std::vector<std::uint8_t> payload{static_cast<std::uint8_t>(text.size() + 1), 0, 5};
+        payload.insert(payload.end(), text.begin(), text.end());
+        payload.push_back(0);
+        send_frame(*peer, static_cast<std::uint16_t>(enb::PacketOpcode::message_string), payload, "(numbered: " + text + ")");
     }
 }
 
@@ -404,7 +470,19 @@ void CordService::send_frame(CordPeer &peer, std::uint16_t opcode, std::span<con
         {static_cast<std::uint16_t>(payload.size() + enb::packet_header_size), opcode});
     frame.insert(frame.end(), header.begin(), header.end());
     frame.insert(frame.end(), payload.begin(), payload.end());
-    const bool queued = peer.channel && peer.conn->write(*peer.channel, frame);
+    int times = 1;
+    if (line_ && what.starts_with("(numbered: ") && ++numbers_sent_ == line_->spec().fault_down) { // the planted fault
+        times = line_->spec().fault_twice ? 2 : 0;
+        line_->note("fault dir=down times=" + std::to_string(times));
+    }
+    bool queued = peer.channel.has_value();
+    for (; queued && times > 0; --times) {
+        queued = peer.conn->write(*peer.channel, frame);
+    }
+    if (opcode == static_cast<std::uint16_t>(enb::PacketOpcode::server_handoff) ||
+        opcode == static_cast<std::uint16_t>(enb::PacketOpcode::logoff_confirmation)) {
+        peer.numbers_at.reset(); // the client leaves: what follows may not be read
+    }
     const std::string detail =
         what.empty() ? std::string() : (log_.antreplay_format() ? ": " + what : " " + what);
     log_.message(peer.name_, "->", log_.label(opcode, payload.size()) + detail + (queued ? "" : " NOT SENT"), payload);

@@ -3,6 +3,8 @@
 // is documented in tools/testserver/README.md and scenarios/*.ini.
 #pragma once
 
+#include "line.h"
+
 #include "packets/session_packets.h"
 
 #include <array>
@@ -51,6 +53,7 @@ struct LateSpec {
 
 struct Scenario {
     std::string name;
+    LineSpec line; // [Line]: a bad line (line.h)
     LateSpec late;
     DropSpec drop;
     KeyFaultSpec key_fault;

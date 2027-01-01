@@ -1,0 +1,9 @@
+; As bad as line_3, and the handshakes too: for a client whose clock goes on while it connects (docs/test-server.md)
+[Line]
+Seed=3
+Loss=20
+Double=10
+Delay=50-300
+Reorder=10
+ReorderBy=400
+Numbers=2000

@@ -8,6 +8,7 @@
 #include "client_guard.h"
 #include "clock.h"
 #include "late.h"
+#include "line.h"
 #include "msglog.h"
 #include "sockets.h"
 
@@ -99,6 +100,10 @@ public:
     std::vector<Held> held;
     std::uint64_t datagrams_out = 0; // sent to this client, acks and keep-alives included
     std::uint64_t late_from_out = 0; // datagrams_out when the wait began
+    // [Line] Numbers=: when the next numbered line goes out; from START_ACK to the handoff or the logoff
+    std::optional<std::uint64_t> numbers_at;
+    int numbers_session = 0;
+    int numbers_count = 0;
 };
 
 class CordService {
@@ -153,6 +158,10 @@ public:
     void set_prefix(std::string prefix) { prefix_ = std::move(prefix); }
     // datagrams from anyone but the run's client are dropped before they are counted or answered (#47)
     void set_guard(ClientGuard *guard) { guard_ = guard; }
+    // [Line]: every datagram, in and out, passes it
+    void set_line(Line *line) { line_ = line; }
+    // [Line] Numbers=: the numbered chat lines that are due
+    void number_tick();
     [[nodiscard]] CordPeer *find_peer(std::uint64_t key);
     // The network gate's count (--pace gate) of every datagram byte received (those sent: UdpPorts)
     std::uint64_t received_bytes = 0;
@@ -162,8 +171,14 @@ public:
 private:
     friend class CordPeer;
     void receive(SOCKET s, bool handshake);
-    // one datagram read (released: a held SYN1 taken now, counted and reported when it arrived)
-    void take(SOCKET s, bool handshake, const sockaddr_in &from, std::span<const std::uint8_t> datagram, bool released);
+    // Where a datagram taken comes from: the socket; the [Line] (counted for the gate when it was read, reported
+    // now); a SYN1 that [Late] held (counted and reported when it was read)
+    enum class Via { socket, line, late };
+    void take(SOCKET s, bool handshake, const sockaddr_in &from, std::span<const std::uint8_t> datagram, Via via);
+    // a datagram to the client, through the [Line] if there is one; false: not sent
+    bool put(bool handshake, std::uint32_t address, std::uint16_t port, std::span<const std::uint8_t> datagram);
+    bool transmit(bool handshake, std::uint32_t address, std::uint16_t port, std::span<const std::uint8_t> datagram);
+    void took(CordPeer &peer, std::uint16_t opcode, std::span<const std::uint8_t> payload, std::uint16_t channel);
     void read_messages(CordPeer &peer);
 
     std::string name_;
@@ -172,6 +187,11 @@ private:
     MessageLog &log_;
     const enb::RsaPrivateKey &key_;
     ClientGuard *guard_ = nullptr;
+    Line *line_ = nullptr;
+    int numbers_sessions_ = 0;
+    std::uint32_t numbers_sent_ = 0; // over the run
+    bool numbers_over_ = false;       // the client typed `/up end`: no more numbered lines
+    std::uint32_t chat_messages_ = 0; // the client's, over the run (the planted fault counts them)
     std::uint32_t cookie_;
     UdpPorts &ports_;
     std::uint32_t address_ = 0;

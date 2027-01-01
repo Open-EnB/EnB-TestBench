@@ -141,6 +141,67 @@ bool iequals(std::string_view a, std::string_view b) {
                return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
            });
 }
+// [Line] (line.h): a misspelled or unclear entry would be a run on another line than the one asked for
+bool line_section(const enb::Ini &ini, LineSpec &l, std::string &error) {
+    const auto number = [](const std::string &v, std::uint32_t low, std::uint32_t high, std::uint32_t &out) {
+        if (v.empty() || v.size() > 9 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
+            return false;
+        }
+        out = static_cast<std::uint32_t>(std::stoul(v));
+        return out >= low && out <= high;
+    };
+    for (std::size_t i = 0; i < ini.entry_count("Line"); ++i) {
+        const std::string name(ini.entry_name("Line", i));
+        const std::string value(ini.get_string("Line", name));
+        bool ok = false;
+        std::uint32_t n = 0;
+        if (iequals(name, "Seed")) {
+            ok = number(value, 0, 999999999, n);
+            l.seed = n;
+        } else if (iequals(name, "Loss")) {
+            ok = number(value, 0, 90, l.loss);
+        } else if (iequals(name, "Double")) {
+            ok = number(value, 0, 100, l.twice);
+        } else if (iequals(name, "Delay")) { // MIN-MAX, or one number
+            const auto dash = value.find('-');
+            ok = number(value.substr(0, dash), 0, 10000, l.delay_min) &&
+                 number(dash == std::string::npos ? value : value.substr(dash + 1), 0, 10000, l.delay_max);
+        } else if (iequals(name, "Reorder")) {
+            ok = number(value, 0, 90, l.reorder);
+        } else if (iequals(name, "ReorderBy")) {
+            ok = number(value, 0, 10000, l.reorder_by);
+        } else if (iequals(name, "Direction")) {
+            l.up = iequals(value, "both") || iequals(value, "up");
+            l.down = iequals(value, "both") || iequals(value, "down");
+            ok = l.up || l.down;
+        } else if (iequals(name, "Handshake")) {
+            ok = number(value, 0, 1, n);
+            l.handshake = n == 1;
+        } else if (iequals(name, "Numbers")) {
+            ok = number(value, 50, 60000, l.numbers);
+        } else if (iequals(name, "Fault")) { // lose-up:N, double-up:N, lose-down:N, double-down:N
+            const auto colon = value.find(':');
+            const std::string what = value.substr(0, colon);
+            ok = colon != std::string::npos && number(value.substr(colon + 1), 1, 1000000, n);
+            l.fault_twice = iequals(what, "double-up") || iequals(what, "double-down");
+            if (iequals(what, "lose-up") || iequals(what, "double-up")) {
+                l.fault_up = n;
+            } else if (iequals(what, "lose-down") || iequals(what, "double-down")) {
+                l.fault_down = n;
+            } else {
+                ok = false;
+            }
+        } else {
+            error = "Line." + name + ": not Seed, Loss, Double, Delay, Reorder, ReorderBy, Direction, Handshake, Numbers or Fault";
+            return false;
+        }
+        if (!ok) {
+            error = "Line." + name + ": \"" + value + "\" is not a value of it (docs/test-server.md)";
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 std::optional<Scenario> load_scenario(const std::string &path, std::string &error, const std::string &root) {
@@ -339,11 +400,15 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
         *out = static_cast<std::uint32_t>(ms);
     }
+    if (!line_section(ini, s.line, error)) {
+        return std::nullopt;
+    }
     // the INI reader drops an empty section and an entry with no value, either of which would be a run with no fault:
     // these sections are read again from the text
     bool has_late = false;
     bool has_key_fault = false;
     bool has_silent = false;
+    bool has_line = false;
     int adv_time_late_lines = 0;
     {
         const auto trim = [](const std::string &t) {
@@ -364,7 +429,9 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
             }
             if (line.front() == '[') {
                 section = trim(line.substr(1, line.find(']') - 1));
-                in_fault = iequals(section, "KeyFault") || iequals(section, "Silent") || iequals(section, "Late");
+                in_fault = iequals(section, "KeyFault") || iequals(section, "Silent") || iequals(section, "Late") ||
+                           iequals(section, "Line");
+                has_line = has_line || iequals(section, "Line");
                 has_late = has_late || iequals(section, "Late");
                 has_key_fault = has_key_fault || iequals(section, "KeyFault");
                 has_silent = has_silent || iequals(section, "Silent");
@@ -414,6 +481,26 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
         if (has_key_fault || has_silent || s.drop.set) {
             error = "[Late] with [KeyFault], [Silent] or [Drop]: a late server or a faulty one, not both";
+            return std::nullopt;
+        }
+    }
+    if (has_line) {
+        const auto &l = s.line;
+        s.line.set = true;
+        if (!ini.has_entry("Line", "Seed")) {
+            error = "Line: no Seed";
+            return std::nullopt;
+        }
+        if (l.delay_min > l.delay_max || (l.reorder != 0) != (l.reorder_by != 0)) {
+            error = "Line: Delay is MIN-MAX, and Reorder and ReorderBy go together";
+            return std::nullopt;
+        }
+        if ((l.fault_up && l.fault_down) || (l.fault_down && !l.numbers)) {
+            error = "Line: one planted fault, and one of the numbered lines only with Numbers";
+            return std::nullopt;
+        }
+        if (has_key_fault || has_silent || has_late || s.drop.set) {
+            error = "[Line] with [KeyFault], [Silent], [Drop] or [Late]: a bad line or a bad server, not both";
             return std::nullopt;
         }
     }
@@ -506,6 +593,10 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
     }
     s.log_datagrams = ini.get_int("Log", "Datagrams", 0) != 0;
+    if (s.log_datagrams && s.line.set) {
+        error = "[Line] with [Log] Datagrams=1: datagrams.log has the times of the reading; line.log has the datagrams";
+        return std::nullopt;
+    }
     for (std::size_t i = 0; i < ini.section_count(); ++i) {
         const auto sec = ini.section_name(i);
         if (sec.size() <= 9 || !iequals(sec.substr(0, 9), "Recording")) {

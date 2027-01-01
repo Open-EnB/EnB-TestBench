@@ -1,0 +1,10 @@
+; A poor line: a little of everything, both ways
+[Line]
+Seed=1
+Loss=5
+Double=5
+Delay=20-80
+Reorder=5
+ReorderBy=150
+Handshake=0
+Numbers=2000

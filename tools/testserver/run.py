@@ -66,23 +66,37 @@ def conversation_file(name):
     raise SystemExit(f'{name}: no recorded conversation ({local} or {store}; conv_from_antprox.py makes one)')
 
 
+def joined_scenario(name, base_file, more):
+    """.work/testserver/scenarios/NAME.ini: the scenario file base_file with the sections more after it."""
+    out = os.path.join(REPO, '.work', 'testserver', 'scenarios', name + '.ini')
+    with open(base_file, encoding='utf-8') as f:
+        text = f.read().rstrip('\n') + '\n\n' + more
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with MadeOnce('scenario'):      # parallel runs would replace the file under each other
+        if not os.path.isfile(out) or open(out, encoding='utf-8').read() != text:
+            tmp = f'{out}.{os.getpid()}.tmp'
+            with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+                f.write(text)
+            os.replace(tmp, out)
+    return out
+
+
 def scenario_path(s):
     if os.path.isfile(s):
         return os.path.abspath(s)
     if '/' in s:
         # BASE/CONV: the scenario BASE with the recorded conversation CONV on its sector, written to .work
         base, conv = s.split('/', 1)
-        src = scenario_path(base)
-        out = os.path.join(REPO, '.work', 'testserver', 'scenarios', f'{base}-{conv}.ini')
-        with open(src, encoding='utf-8') as f:
-            text = f.read().rstrip('\n') + '\n\n[Conversation]\nFile=' + conversation_file(conv).replace('\\', '/') + '\n'
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        if not os.path.isfile(out) or open(out, encoding='utf-8').read() != text:
-            tmp = f'{out}.{os.getpid()}.tmp'
-            with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-                f.write(text)
-            os.replace(tmp, out)
-        return out
+        return joined_scenario(f'{base}-{conv}', scenario_path(base),
+                               '[Conversation]\nFile=' + conversation_file(conv).replace('\\', '/') + '\n')
+    if '+' in s:
+        # BASE+LINE: the scenario BASE on the bad line LINE (scenarios/LINE.line, a [Line] section; line.py)
+        base, name = s.split('+', 1)
+        line = os.path.join(HERE, 'scenarios', name + '.line')
+        if not os.path.isfile(line):
+            raise SystemExit(f'{s}: no such line ({line})')
+        with open(line, encoding='utf-8') as f:
+            return joined_scenario(s, scenario_path(base), f.read())
     p = os.path.join(HERE, 'scenarios', s if s.endswith('.ini') else s + '.ini')
     if not os.path.isfile(p):
         raise SystemExit(f'{s}: no such scenario (a file, or a name in {os.path.join(HERE, "scenarios")})')
@@ -93,7 +107,7 @@ def fault_sections(scenario, names='keyfault|silent'):
     """The fault sections of a server scenario, lower case: 'keyfault' (the client gets something broken), 'silent' (it
     gets nothing); 'late' when asked for (names). NAME, a file or BASE/CONV; a name that is no scenario has none (the
     server's start reports it)."""
-    s = scenario if os.path.isfile(scenario) else scenario.split('/', 1)[0]
+    s = scenario if os.path.isfile(scenario) else scenario.split('/', 1)[0].split('+', 1)[0]
     p = s if os.path.isfile(s) else os.path.join(HERE, 'scenarios', s if s.lower().endswith('.ini') else s + '.ini')
     if not os.path.isfile(p):
         return set()
@@ -344,8 +358,12 @@ def selftest_once(scenario, python=False, playback=False, serverinfo=None, adv_e
     server under --pace wall); (exit code, run folder)."""
     out = os.path.join(REPO, '.work', 'testserver', 'selftest-' + time.strftime('%H%M%S'))
     n = 1
-    while os.path.exists(out + ('' if n == 1 else f'-{n}')):
-        n += 1
+    while True:     # made here, so that two started at once do not share one
+        try:
+            os.makedirs(out + ('' if n == 1 else f'-{n}'))
+            break
+        except FileExistsError:
+            n += 1
     out += '' if n == 1 else f'-{n}'
     server, ready = start_server(out, scenario, pace='wall' if python else 'manual')
     try:
@@ -859,6 +877,61 @@ def ports_selftest():
     return 1 if bad else 0
 
 
+def bad_line_options_check():
+    """A [Line] that is unclear, without a seed or beside a fault does not start."""
+    d = os.path.join(REPO, '.work', 'testserver')
+    os.makedirs(d, exist_ok=True)
+    rc = 0
+    for n, (text, want) in enumerate((
+            ('', 'Line: no Seed'), ('Loss=5\n', 'Line: no Seed'), ('Seed=\n', 'no value'), ('Seed=1\nLos=5\n', 'Line.Los'),
+            ('Seed=1\nLoss=95\n', 'Line.Loss'), ('Seed=-1\n', 'Line.Seed'), ('Seed=1\nDouble=1.5\n', 'Line.Double'),
+            ('Seed=1\nDelay=80-20\n', 'MIN-MAX'), ('Seed=1\nDelay=20-\n', 'Line.Delay'),
+            ('Seed=1\nReorder=5\n', 'go together'), ('Seed=1\nReorderBy=50\n', 'go together'),
+            ('Seed=1\nDirection=left\n', 'Line.Direction'), ('Seed=1\nHandshake=2\n', 'Line.Handshake'), ('Seed=1\nNumbers=5\n', 'Line.Numbers'),
+            ('Seed=1\nFault=lose:3\n', 'Line.Fault'), ('Seed=1\nFault=lose-up\n', 'Line.Fault'),
+            ('Seed=1\nFault=lose-down:3\n', 'only with Numbers'),
+            ('Seed=1\n\n[Late]\nSector=1\n', 'not both'), ('Seed=1\n\n[Silent]\nConnection=global\n', 'not both'),
+            ('Seed=1\n\n[KeyFault]\nSend=1\n', 'not both'), ('Seed=1\n\n[Log]\nDatagrams=1\n', 'datagrams.log'),
+            ('Seed=1\n\n[Drop]\nConnection=global\nOpcode=110\n', 'not both'))):
+        path = os.path.join(d, f'line_bad{n}.ini')
+        with open(path, 'w', encoding='utf-8', newline='\n') as f:
+            f.write('[Scenario]\nName=bad\n\n[Line]\n' + text)
+        try:        # a server that starts runs on: killed at the timeout, and that is this case's failure
+            r = subprocess.run([EXE, '--scenario', path, '--key', KEY], capture_output=True, text=True, timeout=10)
+            ok = r.returncode != 0 and want in r.stderr
+        except subprocess.TimeoutExpired:
+            ok = False
+        print(('ok   ' if ok else 'FAIL: ') + f'[Line] {" ".join(text.split())}: the server refuses to start')
+        rc |= 0 if ok else 1
+    return rc
+
+
+def line_selftest():
+    """[Line]: the client's whole path (the C++ self-test, EnB-Next's client connection) holds on a bad line, its handshakes included;
+    the settings do what they say, and the same seed does the same twice."""
+    from concurrent.futures import ThreadPoolExecutor
+    import line
+    rc = bad_line_options_check()
+    lines = ('line_handshake', 'line_handshake', 'line_3')
+    for name in set(lines):     # the files are written before the runs start
+        scenario_path('charselect_two+' + name)
+    with ThreadPoolExecutor(len(lines)) as pool:
+        runs = list(pool.map(lambda name: selftest_once('charselect_two+' + name), lines))
+    logs = []
+    for name, (code, out) in zip(lines, runs):
+        log = line.read(os.path.join(out, 'line.log'))
+        logs.append(log)
+        counts = line.line_counts(line.line_events(log))
+        every = {k: sum(c[k] for c in counts.values()) for k in counts['up']}
+        ok = code == 0 and every['lost'] and every['delayed']
+        print(('ok   ' if ok else 'FAIL: ') + f'{name}: the self-test\'s client gets through, '
+              + ', '.join(f'{v} {k}' for k, v in every.items()))
+        rc |= 0 if ok else 1
+    same = logs[0] == logs[1]
+    print(('ok   ' if same else 'FAIL: ') + 'line_handshake: the same seed, the same line')
+    return rc or (0 if same else 1)
+
+
 def timed_selftest():
     """A world file's timed lines: each once, in order and at its time after each LOGIN, none once the connection is
     gone (the last line is due long after it); bad ones refused."""
@@ -966,7 +1039,7 @@ def cmd_selftest(a):
         has_ack = any(d[3] == 1 for d in lines)
         print(('ok   ' if has_login and has_ack else 'FAIL: ') + 'selftest: datagrams.log has a LOGIN datagram and ack-only ones')
         rc = 0 if has_login and has_ack else 1
-    return rc or drop_selftest() or late_selftest() or timed_selftest() or ports_selftest()
+    return rc or drop_selftest() or late_selftest() or timed_selftest() or ports_selftest() or line_selftest()
 
 
 def baseline_check(baseline_exe):
