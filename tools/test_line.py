@@ -1,9 +1,12 @@
 """tools/testserver/line.py: the judge of a run on a bad line notices a lost, repeated or misplaced message."""
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'testserver'))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'harness'))
@@ -36,7 +39,7 @@ class LineTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.clean = self.run_folder('clean', 'line_clean', log='')
 
-    def run_folder(self, name, conditions='line_1', requests=('join', '/up 1', '/up 2', '/up 3'), seen=None, log=None, view='MainViewClass',
+    def run_folder(self, name, conditions='line_1', requests=('join', '/up 1', '/up 2', '/up 3', '/up end'), seen=None, log=None, view='MainViewClass',
                    passed=True, gate=''):
         d = os.path.join(self.tmp.name, name, 'session')
         os.makedirs(os.path.join(d, 'user', 'settings', 'Chat Logs'))
@@ -75,6 +78,7 @@ class LineTest(unittest.TestCase):
         for i, (seen, what) in enumerate(((LINES[:3] + LINES[4:], 'came where "line 1.3" was next'),
                                           (LINES[:4] + LINES[3:], '"line 1.3" came again'),
                                           (LINES[:3] + [LINES[4], LINES[3]] + LINES[5:], 'came where'),
+                                          (LINES[:5] + ['line 1.9'] + LINES[5:], '"line 1.9" came where'),
                                           ([], 'no numbered line'))):
             with self.subTest(i):
                 bad, _ = line.check(self.clean, self.run_folder(f'down{i}', seen=seen))
@@ -82,8 +86,9 @@ class LineTest(unittest.TestCase):
                 self.assertIn(what, bad['down'][0])
 
     def test_a_line_from_the_client_lost_repeated_or_out_of_order(self):
-        for i, requests in enumerate((('join', '/up 1', '/up 3'), ('join', '/up 1', '/up 2', '/up 2', '/up 3'),
-                                      ('join', '/up 2', '/up 1', '/up 3'), ('/up 1', '/up 2', '/up 3'))):
+        for i, requests in enumerate((('join', '/up 1', '/up 3', '/up end'), ('join', '/up 1', '/up 2', '/up 2', '/up 3', '/up end'),
+                                      ('join', '/up 2', '/up 1', '/up 3', '/up end'), ('/up 1', '/up 2', '/up 3', '/up end'),
+                                      ('join', '/up 1', '/up 2', '/up 3'))):
             with self.subTest(i):
                 bad, _ = line.check(self.clean, self.run_folder(f'up{i}', requests=requests))
                 self.assertEqual([k for k, v in bad.items() if v], ['up'])
@@ -91,6 +96,32 @@ class LineTest(unittest.TestCase):
     def test_a_line_that_did_nothing_proves_nothing(self):
         self.assertEqual(self.failed(log=LOG.format('up'))['line'],
                          [f'down: no datagram {w}' for w in ('lost', 'doubled', 'overtaken', 'delayed')])
+
+    def test_a_faulty_clean_run_proves_nothing(self):
+        bad_line = LOG.format('up') + LOG.format('down')
+        gap = ('join', '/up 1', '/up 3', '/up end')
+        for i, (kw, run_kw) in enumerate((({'requests': gap}, {'requests': gap}), ({'passed': False}, {}),
+                                          ({'seen': LINES[:3] + LINES[4:]}, {}), ({'conditions': 'line_1', 'log': bad_line}, {}),
+                                          ({'log': 't=5 fault dir=up times=0\n'}, {}),
+                                          ({'requests': ('join', '/up 1')}, {'requests': ('join', '/up 1')}))):
+            with self.subTest(i):
+                clean = self.run_folder(f'clean{i}', **{'conditions': 'line_clean', 'log': '', **kw})
+                bad, _ = line.check(clean, self.run_folder(f'run{i}', **run_kw))
+                self.assertEqual([k for k, v in bad.items() if v], ['clean'])
+
+    def test_a_run_without_a_fault_or_twice_the_same_folder_proves_nothing(self):
+        self.assertIn('no fault', self.failed(conditions='line_clean', log='')['line'][0])
+        run = self.run_folder('again')
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            line.main(['check', self.clean, run, run])
+
+    def test_two_runs_on_the_command_line(self):
+        one, two = self.run_folder('one'), self.run_folder('two')
+        other = self.run_folder('other', log=(LOG.format('up') + LOG.format('down')).replace('due=90', 'due=89'))
+        for run2, layers, rc in ((two, 0, 0), (two, 1, 1), (other, 0, 1)):
+            with self.subTest((run2, layers)), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(line.subprocess, 'run', return_value=mock.Mock(returncode=layers, stdout='', stderr='')):
+                self.assertEqual(line.main(['check', self.clean, one, run2]), rc)
 
     def test_another_end(self):
         self.assertIn('view', self.failed(view='CharacterViewClass')['end'][0])

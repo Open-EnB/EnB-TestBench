@@ -492,14 +492,15 @@ with `--det` the delays are the client's virtual ones and two runs of a seed are
 | `Seed` | 0 to 999999999, required | the decisions: from the seed and the datagram's number in its stream (direction, service, port), not from the order the system hands the sockets over in |
 | `Loss` | percent, 0 to 90 | the datagram does not arrive |
 | `Double` | percent, 0 to 100 | it arrives twice, each copy with a delay of its own |
-| `Delay` | `MIN-MAX` ms, 0 to 10000 | how long it takes; a stream's datagrams stay in order |
+| `Delay` | `MIN-MAX` ms, or one number; 0 to 10000 | how long it takes; a stream's datagrams stay in order |
 | `Reorder`, `ReorderBy` | percent 0 to 90; ms | so many take `ReorderBy` ms more, and later ones pass them |
 | `Direction` | `both` (default), `up`, `down` | the client's datagrams, the server's, or both |
 | `Handshake` | 1 (default) or 0 | 0: the datagrams of the handshake port (SYN1 to ACK2) pass untouched |
 | `Numbers` | ms, 50 to 60000 (none: off) | from START_ACK to the handoff the sector sends a chat line `line SESSION.N` so often, until the client types `/up end`: a scene types it 8 s before its end, since the client is stopped a few frames earlier or later in each run |
 | `Fault` | `lose-up:N`, `double-up:N`, `lose-down:N`, `double-down:N` | the planted fault, above the connection's resends: the N-th chat message of the client, or the N-th numbered line |
 
-Anything else in the section, no `Seed`, or `[KeyFault]`, `[Silent]`, `[Drop]` or `[Late]` beside it: no start. The gate's
+Anything else in the section, no `Seed`, or `[KeyFault]`, `[Silent]`, `[Drop]`, `[Late]` or `[Log]` `Datagrams=1` (its times are
+those of the reading; `line.log` has the datagrams) beside it: no start. The gate's
 counts (section 9): a datagram of the client's counts when it is read, lost or not; one to the client when it leaves the
 line, so a lost one never does and a doubled one does twice. `line.log` beside the server log has the settings and each
 datagram's `in` (its copies and when each is due), `out` or `lost`; the planted fault is noted there only, so the

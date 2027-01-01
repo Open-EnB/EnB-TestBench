@@ -593,6 +593,10 @@ std::optional<Scenario> load_scenario(const std::string &path, std::string &erro
         }
     }
     s.log_datagrams = ini.get_int("Log", "Datagrams", 0) != 0;
+    if (s.log_datagrams && s.line.set) {
+        error = "[Line] with [Log] Datagrams=1: datagrams.log has the times of the reading; line.log has the datagrams";
+        return std::nullopt;
+    }
     for (std::size_t i = 0; i < ini.section_count(); ++i) {
         const auto sec = ini.section_name(i);
         if (sec.size() <= 9 || !iequals(sec.substr(0, 9), "Recording")) {

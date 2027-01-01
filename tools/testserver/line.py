@@ -7,6 +7,8 @@ CLEAN: the run folder of the same scene and client on `line_clean` (no fault, th
 bad line. RUN2: a second one of the same seed; the two must then be the same (the line's own log here; every layer by
 `baseline.py compare-runs --exact RUN RUN2`, which this runs too).
 
+What must hold of CLEAN (rule `clean`): it passed, its line had no fault, the typed lines are `/up 1` to `/up N` and then
+`/up end`, and `down` holds of it. RUN's settings must ask for a fault, and RUN2 must be another run.
 What must hold of RUN:
   passed    the scene passed and no real time leaked into the run (detrun.run_health)
   line      line.log shows that each fault the settings ask for happened, in each direction
@@ -69,6 +71,14 @@ def typed(requests):
     return [int(m[1]) for m in (re.search(rb'/up (\d+)', p) for p in requests) if m]
 
 
+def check_typed(requests):
+    """What is wrong with a clean run's typed lines: they are `/up 1` to `/up N`, then `/up end`."""
+    n, words = typed(requests), [m[1] for m in (re.search(rb'/up (\w+)', p) for p in requests) if m]
+    if not n or n != list(range(1, len(n) + 1)) or words[-1] != b'end' or len(words) != len(n) + 1:
+        return [f'typed {[w.decode("latin-1") for w in words]}, not 1 to N and then end']
+    return []
+
+
 def server_lines(msgs):
     """[(t, text)] of every MESSAGE_STRING the server sent: {u16 length, u8 colour, text, NUL}."""
     return [(t, p[3:].split(b'\0')[0].decode('latin-1').strip()) for t, _, way, name, p in msgs
@@ -84,7 +94,8 @@ def check_down(sent, seen, end):
     """What is wrong with the lines seen in the chat window, given those sent [(t, text)] and the run's last time."""
     texts = [s for _, s in sent]
     known = set(texts)
-    got = [s for s in seen if s in known]       # the window also holds the client's own lines
+    # the window also holds the client's own lines; a numbered one the server never sent is wrong
+    got = [s for s in seen if s in known or re.fullmatch(r'line \d+\.\d+', s)]
     if not any(s.startswith('line ') for s in got):
         return ['no numbered line in the chat window']
     n = 0
@@ -130,12 +141,20 @@ def settings(log):
     return dict(w.split('=', 1) for w in first.split()[1:])
 
 
+FAULTS = (('loss', 'lost'), ('double', 'doubled'), ('reorder', 'overtaken'), ('delay', 'delayed'))
+
+
+def asked(spec):
+    """The faults the settings ask for."""
+    return [(key, what) for key, what in FAULTS if spec[key] not in ('0', '0-0')]
+
+
 def check_line(spec, counts):
-    bad = []
+    bad = [] if asked(spec) else ['the settings ask for no fault: such a run proves nothing']
     ways = ('up', 'down') if spec['direction'] == 'both' else (spec['direction'],)
     for way in ways:
-        for key, what in (('loss', 'lost'), ('double', 'doubled'), ('reorder', 'overtaken'), ('delay', 'delayed')):
-            if spec[key] not in ('0', '0-0') and not counts[way][what]:
+        for key, what in asked(spec):
+            if not counts[way][what]:
                 bad.append(f'{way}: no datagram {what}')
     return bad
 
@@ -177,14 +196,22 @@ def check_passed(run):
     return bad + [f'{k} {v}' for k, v in health.items()]
 
 
+def check_clean(clean, msgs):
+    log = read(os.path.join(clean, 'line.log'))
+    bad = check_passed(clean) + check_typed(chat_requests(msgs))
+    bad += check_down(server_lines(msgs), chat_lines(chat_log(clean)), messages_end(clean))
+    bad += [f'its line has {key}' for key, _ in asked(settings(log))]
+    return bad + (['it has a planted fault'] if re.search(r'(?m)\bfault dir=', log) else [])
+
+
 def check(clean, run):
     """{rule: [what is wrong]} of a run on a bad line, and the line's counts."""
     log = read(os.path.join(run, 'line.log'))
     spec, counts = settings(log), line_counts(line_events(log))
     good, mine = (messages(read(os.path.join(d, 'testserver.log'))) for d in (clean, run))
-    bad = {'passed': check_passed(run), 'line': check_line(spec, counts)}
+    bad = {'clean': check_clean(clean, good), 'passed': check_passed(run), 'line': check_line(spec, counts)}
     want, got = chat_requests(good), chat_requests(mine)
-    bad['up'] = [] if typed(want) else ['no typed line on the clean line']
+    bad['up'] = []
     if got != want:
         bad['up'].append(f'{len(got)} chat messages, typed {typed(got)}; on the clean line {len(want)}, typed {typed(want)}')
     end = messages_end(run)
@@ -227,6 +254,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     sys.path.insert(0, HARNESS)
     rc = 0
+    if a.run2 and os.path.realpath(a.run) == os.path.realpath(a.run2):
+        ap.error('RUN2 is RUN: give another run of the same seed')
     try:
         for run in filter(None, (a.run, a.run2)):
             bad, counts = check(a.clean, run)

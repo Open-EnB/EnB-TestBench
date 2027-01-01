@@ -891,7 +891,7 @@ def bad_line_options_check():
             ('Seed=1\nFault=lose:3\n', 'Line.Fault'), ('Seed=1\nFault=lose-up\n', 'Line.Fault'),
             ('Seed=1\nFault=lose-down:3\n', 'only with Numbers'),
             ('Seed=1\n\n[Late]\nSector=1\n', 'not both'), ('Seed=1\n\n[Silent]\nConnection=global\n', 'not both'),
-            ('Seed=1\n\n[KeyFault]\nSend=1\n', 'not both'),
+            ('Seed=1\n\n[KeyFault]\nSend=1\n', 'not both'), ('Seed=1\n\n[Log]\nDatagrams=1\n', 'datagrams.log'),
             ('Seed=1\n\n[Drop]\nConnection=global\nOpcode=110\n', 'not both'))):
         path = os.path.join(d, f'line_bad{n}.ini')
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
