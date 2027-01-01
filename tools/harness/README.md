@@ -1369,6 +1369,16 @@ orders. The line says so (`skin draw order (#37): bought: 5 skin draws in anothe
 A change to the rule goes through the same review as `pktmask.MASKS` (docs/determinism-census.md, "The station's
 skin draws").
 
+**The client's key exchanges** (contract O-NET-1; 2027-01-01): the test server logs the bytes of each one
+(`key exchange done`, the global connection's; `handshake done`, a master's or sector's), but not as a message, so until then a
+wrong key byte passed the exact comparison. `key_exchange_diff` compares them per scenario: number, order, connection and every
+byte, no mask. The DIFF line names the byte positions, never the bytes. The summary says `N key exchanges equal`, or `key exchanges:
+NOT COMPARED` with the reason: no `testserver.log` or no `events.log`, a server that logged no key bytes, or exchanges that
+differ (the note says how) between sessions that ran other scenarios before this one: the client's random draws follow the
+session's clock. Only completed exchanges are compared: the server's other `--` lines (waiting for a handshake, a rejected
+datagram, a failed exchange) are no messages either and stay uncompared, as before. `compare-runs --exact` and
+`verify --exact` both do it; with `--split-at` the exchanges before the split are listed with the other lines there.
+
 **No noise.json.** An exact run has no spread to learn, so a tolerance over it would only hide a difference. In its
 place each `--det` folder has `exact.json`: every stored run against every other, per scenario, with the compare's
 line. `verify` fails when it is missing, does not cover the stored runs or holds a difference, so a retail run that
