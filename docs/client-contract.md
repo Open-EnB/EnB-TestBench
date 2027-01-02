@@ -1650,7 +1650,8 @@ server); this document and the harness's readers do not need it.
   - **Test plan, the owner's review of the gates** (2027-01-01; asked point by point). Some of this asks for less than before, and the owner was told so:
     - **G8** freezes `next-portable`: its own P0 baselines are needed, and the transitional client's do not stand in for them.
     - **RD-07**: the comparison of Direct3D 8 with SDL_GPU made for G6 is the result and is not repeated. Later builds are compared with the 64-bit client's own pictures.
-    - **LY-02**: no 32-bit build any more, and the 85 packet types that nothing uses are out. The 178 in use are all held to bytes that the VC6 build writes, where only recorded messages were before.
+    - **LY-02**: the packet types still in use, on `next-portable`, each held to bytes that the VC6 build writes. Types that appear unused go out one by one, each after the check that the test plan describes. Before, the rule asked for all 263 on 32 and 64 bit; only recorded messages were checked.
+    - **G8, cases**: a baseline counts only after its comparisons have passed, and a case for a part that `next-portable` lacks stays open until the owner takes it out by name.
     - **G7**: runs on the project's own Windows, Linux and macOS machines take the place of hosted CI. What has to pass is the same. The transitional client named there is the 64-bit one.
 
   **Why it is minor.** The one client that could fail a changed line is the 32-bit one. With this version test-status.md no longer lists it as a client under test; its kept builds are tools. `next-transitional-x64` loads no proxy, and its own provision
