@@ -73,7 +73,7 @@ a line, '#' comments; T is milliseconds after the window first appears, X Y clie
                         name (enter, f1, a letter: parse_keys), or a chord: shift+i, ctrl+alt+x (each key down in
                         order, up in reverse; Alt without Ctrl as WM_SYSKEYDOWN / WM_SYSKEYUP, as a keyboard)
     T keydown KEYS      T keyup KEYS   those keys only pressed / only let go (held across steps)
-    T text STRING       WM_KEYDOWN / WM_KEYUP per character (VkKeyScan; Shift around capitals)
+    T text STRING       WM_KEYDOWN / WM_KEYUP per character (the US layout's keys; Shift where they need it)
 Each step is logged to stdout with the time it was sent.
 
 --messages (run): starts the client with -ENABLE_MESSAGES and tools/harness/msglisten.py beside it (--pid: the client's own port), which writes the
@@ -988,40 +988,104 @@ def find_window(pid, skip_dialogs=False):
 EXTENDED_VKS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x6F, 0x90, 0xA3, 0xA5}
 
 
-# MapVirtualKeyW(vk, 0) on the US layout, for the systems without it; a key that is not here is refused there
-SCAN_CODES = {0x08: 14, 0x09: 15, 0x0D: 28, 0x10: 42, 0x11: 29, 0x12: 56, 0x14: 58, 0x1B: 1, 0x20: 57,
-              0x21: 73, 0x22: 81, 0x23: 79, 0x24: 71, 0x25: 75, 0x26: 72, 0x27: 77, 0x28: 80, 0x2D: 82, 0x2E: 83,
-              0xBA: 39, 0xBB: 13, 0xBC: 51, 0xBD: 12, 0xBE: 52, 0xBF: 53, 0xC0: 41, 0xDB: 26, 0xDC: 43, 0xDD: 27,
-              0xDE: 40, 0x7A: 87, 0x7B: 88, 0x30: 11, **{0x31 + i: 2 + i for i in range(9)},
-              **{0x70 + i: 59 + i for i in range(10)},
+# MapVirtualKeyW(vk, 0) on the US layout, every key that has a scan code there. Never asked of the system: it answers by
+# the active layout, and the same scenario then types other keys (2027-01-01: '/' as Shift+7 on a Spanish layout, and the
+# Shift turned the client's camera). C-HST-3: the layout is the US one.
+SCAN_CODES = {0x03: 70, 0x08: 14, 0x09: 15, 0x0C: 76, 0x0D: 28, 0x10: 42, 0x11: 29, 0x12: 56, 0x14: 58, 0x1B: 1,
+              0x20: 57, 0x21: 73, 0x22: 81, 0x23: 79, 0x24: 71, 0x25: 75, 0x26: 72, 0x27: 77, 0x28: 80, 0x2C: 84,
+              0x2D: 82, 0x2E: 83, 0x2F: 99, 0x5B: 91, 0x5C: 92, 0x5D: 93, 0x5F: 95,
+              0x60: 82, 0x61: 79, 0x62: 80, 0x63: 81, 0x64: 75, 0x65: 76, 0x66: 77, 0x67: 71, 0x68: 72, 0x69: 73,
+              0x6A: 55, 0x6B: 78, 0x6D: 74, 0x6E: 83, 0x6F: 53, 0x7A: 87, 0x7B: 88,
+              **{0x7C + i: 100 + i for i in range(11)}, 0x87: 118, 0x90: 69, 0x91: 70,
+              0xA0: 42, 0xA1: 54, 0xA2: 29, 0xA3: 29, 0xA4: 56, 0xA5: 56, 0xA6: 106, 0xA7: 105, 0xA8: 103, 0xA9: 104,
+              0xAA: 101, 0xAB: 102, 0xAC: 50, 0xAD: 32, 0xAE: 46, 0xAF: 48, 0xB0: 25, 0xB1: 16, 0xB2: 36, 0xB3: 34,
+              0xB4: 108, 0xB5: 109, 0xB6: 107, 0xB7: 33,
+              0xBA: 39, 0xBB: 13, 0xBC: 51, 0xBD: 12, 0xBE: 52, 0xBF: 53, 0xC0: 41, 0xC1: 115, 0xC2: 126,
+              0xDB: 26, 0xDC: 43, 0xDD: 27, 0xDE: 40, 0xE2: 86, 0xE9: 113, 0xEA: 92, 0xEB: 123, 0xED: 111, 0xEE: 90,
+              0xF1: 91, 0xF3: 95, 0xF5: 94, 0xF9: 93, 0xFB: 98,
+              0x30: 11, **{0x31 + i: 2 + i for i in range(9)}, **{0x70 + i: 59 + i for i in range(10)},
               **{ord(c): 16 + i for i, c in enumerate('QWERTYUIOP')},
               **{ord(c): 30 + i for i, c in enumerate('ASDFGHJKL')},
               **{ord(c): 44 + i for i, c in enumerate('ZXCVBNM')}}
 
 
 def scan_code(vk):
-    if os.name == 'nt':
-        return ctypes.windll.user32.MapVirtualKeyW(vk, 0)
-    if vk not in SCAN_CODES:
-        raise ValueError(f'VK 0x{vk:02X}: no scan code known off Windows (clientrun.SCAN_CODES)')
-    return SCAN_CODES[vk]
+    """The key's scan code on the US layout; 0 for a key without one, as MapVirtualKeyW answers."""
+    return SCAN_CODES.get(vk, 0)
 
 
+# VkKeyScanW on the US layout: each sign's VK, alone and with Shift (letters and digits are their own VK)
 CHAR_KEYS = {' ': 0x20, ';': 0xBA, '=': 0xBB, ',': 0xBC, '-': 0xBD, '.': 0xBE, '/': 0xBF, '`': 0xC0, '[': 0xDB, '\\': 0xDC,
              ']': 0xDD, "'": 0xDE}
+SHIFT_KEYS = {':': 0xBA, '+': 0xBB, '<': 0xBC, '_': 0xBD, '>': 0xBE, '?': 0xBF, '~': 0xC0, '{': 0xDB, '|': 0xDC,
+              '}': 0xDD, '"': 0xDE, **{c: 0x30 + i for i, c in enumerate(')!@#$%^&*(')}}
 
 
 def char_key(ch):
-    """(VK, with shift) of the key that types CH: VkKeyScanW's; off Windows the US layout's letters, digits and the
-    unshifted signs, any other refused."""
-    if os.name == 'nt':
-        vs = ctypes.windll.user32.VkKeyScanW(ord(ch))
-        return vs & 0xFF, bool(vs & 0x100)
+    """(VK, with shift) of the key that types CH on the US layout, whatever layout the system has; a character that
+    layout cannot type is refused."""
     if ch.isascii() and ch.isalnum():
         return ord(ch.upper()), ch.isupper()
-    if ch not in CHAR_KEYS:
-        raise ValueError(f'{ch!r}: no key known off Windows (clientrun.CHAR_KEYS)')
-    return CHAR_KEYS[ch], False
+    if ch in CHAR_KEYS:
+        return CHAR_KEYS[ch], False
+    if ch in SHIFT_KEYS:
+        return SHIFT_KEYS[ch], True
+    raise ValueError(f'{ch!r}: no key types it on the US layout (clientrun.CHAR_KEYS, SHIFT_KEYS)')
+
+
+US_LAYOUT = 0x04090409
+WM_INPUTLANGCHANGEREQUEST = 0x50
+LAYOUT_SECONDS = 15     # the longest wait for the client's thread to take it
+
+
+class ClientLayout:
+    """The keyboard layout of the client's own thread, which turns the posted keys into text (ToAscii, 0x42EB80). It
+    starts with the session's layout; C-HST-3 wants the US one. Another is changed by a WM_INPUTLANGCHANGEREQUEST
+    posted to the client's window, for that window's thread only: nothing here loads or activates a layout, so the
+    session and the window in front keep theirs. Off Windows, and without a window, there is nothing to do."""
+
+    def __init__(self, hwnd, user32=None):
+        self.hwnd = hwnd
+        self.user32 = user32 or (_layout_user32() if hwnd and os.name == 'nt' else None)
+
+    def _of(self, hwnd):
+        """The low 32 bits of the layout handle of a window's thread, or None: no window, or it is gone"""
+        thread = self.user32.GetWindowThreadProcessId(hwnd, None) if self.user32 and hwnd else 0
+        return (self.user32.GetKeyboardLayout(thread) or 0) & 0xFFFFFFFF if thread else None
+
+    def ready(self):
+        """True when keys can be typed: the thread has the US layout, or there is none to ask"""
+        return self._of(self.hwnd) in (None, US_LAYOUT)
+
+    def state(self):
+        """For the log: the client's layout, and that of the window in front (the person's), which must not change"""
+        say = lambda v: 'none' if v is None else f'0x{v:08X}'
+        front = self._of(self.user32.GetForegroundWindow()) if self.user32 else None
+        return f'client {say(self._of(self.hwnd))}, window in front {say(front)}'
+
+    def ask(self):
+        """Asks the client's thread for the US layout: None, or the reason it cannot be had"""
+        n = self.user32.GetKeyboardLayoutList(0, None)
+        loaded = (ctypes.c_void_p * n)()
+        self.user32.GetKeyboardLayoutList(n, loaded)
+        us = next((h for h in loaded if (h or 0) & 0xFFFFFFFF == US_LAYOUT), None)
+        if us is None:
+            return self.refusal('the US layout is not loaded in this session, and the harness does not add one')
+        self.user32.PostMessageW(self.hwnd, WM_INPUTLANGCHANGEREQUEST, 0, us)
+        return None
+
+    def refusal(self, why='the client did not take the US layout'):
+        return f'keyboard layout: {why} ({self.state()}). No result: run again with the US layout active'
+
+
+def _layout_user32():
+    u = ctypes.WinDLL('user32')        # its own instance: these argtypes stay here
+    u.GetForegroundWindow.restype = ctypes.c_void_p
+    u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    u.GetKeyboardLayout.argtypes, u.GetKeyboardLayout.restype = [wintypes.DWORD], ctypes.c_void_p
+    u.GetKeyboardLayoutList.argtypes = [ctypes.c_int, ctypes.c_void_p]
+    u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+    return u
 
 
 def key_lparam(vk, up=False):
@@ -1265,13 +1329,23 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
             listener = start_listener(p.pid, out, seconds + 5)
         start = time.time()
         end = start + seconds
-        hwnd, t0, pending = None, None, list(steps or [])
-        while time.time() < end and p.poll() is None:
+        hwnd, t0, pending, refused = None, None, list(steps or []), None
+        while time.time() < end and p.poll() is None and not refused:
             if pending and hwnd is None:
                 hwnd = find_window(p.pid)
                 if hwnd:
                     t0 = time.time()
                     print(f'input: window 0x{hwnd:X} at {t0 - start:.1f} s')
+                    layout = ClientLayout(hwnd)
+                    if not layout.ready():
+                        print(f'keyboard layout: {layout.state()}: asked for the US one', flush=True)
+                        refused = layout.ask()
+                        while not refused and not layout.ready() and p.poll() is None:
+                            if time.time() - t0 > LAYOUT_SECONDS:
+                                refused = layout.refusal()
+                            time.sleep(0.05)
+                        print(refused or f'keyboard layout: {layout.state()}', flush=True)
+                        continue
             while pending and hwnd and (time.time() - t0) * 1000 >= pending[0][0]:
                 t, op, rest = pending.pop(0)
                 post_step(hwnd, op, rest)
@@ -1280,7 +1354,7 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
         if pending:
             print(f'input: {len(pending)} steps not sent')
         if p.poll() is None:
-            print(f'still running after {seconds} s: killing PID {p.pid}')
+            print(f'still running after {time.time() - start:.0f} s: killing PID {p.pid}')
             subprocess.run(['taskkill', '/F', '/PID', str(p.pid)], capture_output=True)
             p.wait()
         else:
@@ -1292,6 +1366,8 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
     digest(inst, out)
     if shots:
         convert_shots(out)
+    if refused:
+        raise SystemExit(refused)
 
 
 def convert_shots(out):
