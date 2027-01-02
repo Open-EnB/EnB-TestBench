@@ -1041,8 +1041,8 @@ LAYOUT_SECONDS = 15     # the longest wait for the client's thread to take it
 class ClientLayout:
     """The keyboard layout of the client's own thread, which turns the posted keys into text (ToAscii, 0x42EB80). It
     starts with the session's layout; C-HST-3 wants the US one. Another is changed by a WM_INPUTLANGCHANGEREQUEST
-    posted to the client's window, for that window's thread only: nothing here loads or activates a layout, so the
-    session and the window in front keep theirs. Off Windows, and without a window, there is nothing to do."""
+    posted to the client's window alone: nothing here loads or activates a layout. That a session on another layout
+    keeps it is expected, not yet seen; state() logs it. Off Windows, and without a window, there is nothing to do."""
 
     def __init__(self, hwnd, user32=None):
         self.hwnd = hwnd
@@ -1073,6 +1073,21 @@ class ClientLayout:
             return self.refusal('the US layout is not loaded in this session, and the harness does not add one')
         self.user32.PostMessageW(self.hwnd, WM_INPUTLANGCHANGEREQUEST, 0, us)
         return None
+
+    def take(self, poll, note, seconds=LAYOUT_SECONDS):
+        """Before an input step: returns None once the client's thread has the US layout, at once when it has it already.
+        Otherwise asks for it and waits, with poll() between the looks; the reason when poll() gives one, when there is
+        no US layout or when the thread has not taken it within SECONDS."""
+        if self.ready():
+            return None
+        note(f'keyboard layout: {self.state()}: asked for the US one')
+        why, end = self.ask(), time.time() + seconds
+        while not why and not self.ready():
+            why = poll() or (self.refusal() if time.time() > end else None)
+            time.sleep(0.02)
+        if not why:
+            note(f'keyboard layout: {self.state()}')
+        return why
 
     def refusal(self, why='the client did not take the US layout'):
         return f'keyboard layout: {why} ({self.state()}). No result: run again with the US layout active'
@@ -1330,22 +1345,17 @@ def run(seconds, fullscreen, args, shots=None, steps=None, inst=None, messages=F
         start = time.time()
         end = start + seconds
         hwnd, t0, pending, refused = None, None, list(steps or []), None
-        while time.time() < end and p.poll() is None and not refused:
+        while time.time() < end and p.poll() is None:
             if pending and hwnd is None:
                 hwnd = find_window(p.pid)
                 if hwnd:
-                    t0 = time.time()
-                    print(f'input: window 0x{hwnd:X} at {t0 - start:.1f} s')
-                    layout = ClientLayout(hwnd)
-                    if not layout.ready():
-                        print(f'keyboard layout: {layout.state()}: asked for the US one', flush=True)
-                        refused = layout.ask()
-                        while not refused and not layout.ready() and p.poll() is None:
-                            if time.time() - t0 > LAYOUT_SECONDS:
-                                refused = layout.refusal()
-                            time.sleep(0.05)
-                        print(refused or f'keyboard layout: {layout.state()}', flush=True)
-                        continue
+                    print(f'input: window 0x{hwnd:X} at {time.time() - start:.1f} s')
+                    refused = ClientLayout(hwnd).take(
+                        lambda: None if p.poll() is None else 'keyboard layout: the client ended before it had the US one',
+                        lambda s: print(s, flush=True), min(LAYOUT_SECONDS, end - time.time()))
+                    t0 = time.time()        # the steps' times count from here
+                    if refused:
+                        break
             while pending and hwnd and (time.time() - t0) * 1000 >= pending[0][0]:
                 t, op, rest = pending.pop(0)
                 post_step(hwnd, op, rest)

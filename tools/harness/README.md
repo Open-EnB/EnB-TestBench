@@ -449,11 +449,11 @@ toggles Ctrl+I (`[Toggle Ping]`) on and off. Unit tests: `python -m unittest too
 not asked, since it answers by the active layout (on a Spanish one `/` was Shift+7, and that Shift turned the client's
 camera: a wrong picture with no fault in the client). The client turns keys into text by its own thread's layout, which
 starts as the session's. When that is not the US one, the harness asks the client's window for it
-(WM_INPUTLANGCHANGEREQUEST) before the first input. This changes the client's thread only; nothing is loaded or
-activated, so the person's layout stays. e2e.log has `keyboard layout:` lines with the client's layout and that of the
-window in front, before and after. If the US layout is not loaded or not taken, the run fails with `keyboard layout:
-... No result`: run it again with the US layout active. Tested with a stand-in and a window of our own; no run of a
-real client that started on another layout yet.
+(WM_INPUTLANGCHANGEREQUEST) before an input step and waits. Nothing is loaded or activated, and no other window is
+asked, so the person's layout should stay. Not yet shown: a session on another layout, and a real client that started on
+one (tried with a stand-in and, in a session on the US layout, with a window of our own). e2e.log has `keyboard layout:`
+lines with the client's layout and that of the window in front, before and after. If the US layout is not loaded or not
+taken, the run fails with `keyboard layout: ... No result`: run it again with the US layout active.
 
 **The exe carries no test code (2026-11-14):** the stand-in build's input and multi-instance hooks are gone. The
 d3d8shot proxy, copied beside the instance's exe for every run, gives the client its virtual cursor and keyboard

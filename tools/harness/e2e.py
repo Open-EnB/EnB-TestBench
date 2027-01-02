@@ -820,6 +820,12 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             if len(args) != 1:
                 raise ScenarioError(f'{where}: text STRING (quote it when it has spaces)')
             st['text'] = args[0]
+            import clientrun
+            try:
+                for ch in args[0]:
+                    clientrun.char_key(ch)
+            except ValueError as e:
+                raise ScenarioError(f'{where}: {e}')
         elif op == 'alive':
             if len(args) not in (1, 2) or args[1:] not in ([], ['presenting']):
                 raise ScenarioError(f'{where}: alive SECONDS [presenting]')
@@ -2102,9 +2108,6 @@ class Session:
                         note(f'window 0x{self.hwnd:X}')
                     if self.hwnd is not None:
                         self.layout = cp.ClientLayout(self.hwnd)
-                        if not self.layout.ready():
-                            note(f'keyboard layout: {self.layout.state()}: asked for the US one')
-                            return self.layout.ask()
                 return None
 
             sched = self.sched
@@ -2366,13 +2369,8 @@ class Session:
                     while not fail and not _has_tag_hook(ev) and time.time() < end:
                         fail = tick()
                         time.sleep(0.02)
-                    if not fail and not self.layout.ready():    # asked in tick(): no key before the thread has it
-                        end = time.time() + cp.LAYOUT_SECONDS
-                        while not fail and not self.layout.ready():
-                            fail = tick() or (self.layout.refusal() if time.time() > end else None)
-                            time.sleep(0.02)
-                        if not fail:
-                            note(f'keyboard layout: {self.layout.state()}')
+                    if not fail:
+                        fail = self.layout.take(tick, note)     # no input before the client's thread has the US layout
                     if waits:
                         sched.leave_wait()
                     if fail:

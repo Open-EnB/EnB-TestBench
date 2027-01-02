@@ -147,6 +147,18 @@ class ClientLayoutTest(unittest.TestCase):
         self.assertIsNone(layout.ask())
         self.assertFalse(layout.ready())
         self.assertIn('client 0x080A580A', layout.refusal())
+        self.assertIn('did not take', layout.take(lambda: None, lambda s: None, 0.1))
+        self.assertEqual(layout.take(lambda: 'the client is gone', lambda s: None), 'the client is gone')
+
+    def test_a_layout_lost_later_is_asked_for_again(self):
+        u, log = FakeUser32(self.US, [self.US, self.ES]), []
+        layout = clientrun.ClientLayout(10, u)
+        self.assertIsNone(layout.take(self.fail, log.append))
+        self.assertEqual((u.posted, log), ([], []))             # nothing is done while it is the US one
+        for n in (1, 2):
+            u.layouts[1] = self.ES
+            self.assertIsNone(layout.take(lambda: None, log.append))
+            self.assertEqual((len(u.posted), len(log)), (n, 2 * n))
 
     def test_nothing_to_ask(self):
         self.assertTrue(clientrun.ClientLayout(0).ready())                                      # off Windows
