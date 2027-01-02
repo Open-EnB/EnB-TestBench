@@ -679,9 +679,11 @@ class Inst:
         removes any leftover proxy DLLs from the instance so -HARNESS and shim proxies are never mixed in one process,
         and sets the native harness environment keys without detswitches.apply or live_state_hook. Refused for retail
         and client-exact. Returns None (no proxy path to remove at close)."""
+        import errbox
         import userroots
         if userroots._is_retail_kind(self.window_tag, self.retail) or runs_as_retail(self.src_exe):
             raise SystemExit('clientrun: native binding refused for retail / client-exact (shim-only binaries)')
+        errbox.none()       # a crash that reaches no handler ends the client, never waits for a click
         proxy = os.path.join(self.dir, 'd3d8.dll')
         if os.path.exists(proxy):
             if self.dir == RELEASE:
