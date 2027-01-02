@@ -299,7 +299,9 @@ class RouteSession(e2e.Session):
         flags = {'start_new_session': True}         # its own process group: end_client
         if WINDOWS:
             import deskguard
+            import errbox
             flags = deskguard.launch_flags()
+            errbox.none()       # as Inst.use_native, which this session does not use
         with open(self.stderr_path, 'wb') as stderr:
             self.client_proc = server.launch_client(
                 ([os.path.abspath(args.start)] if args.start else [])

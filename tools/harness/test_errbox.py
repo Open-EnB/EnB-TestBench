@@ -39,20 +39,25 @@ class ErrorBoxTest(unittest.TestCase):
         self.assertEqual(said['after'], '3')
         self.assertEqual(said['crash'], '0xc0000005')
 
-    def test_only_the_native_start_sets_it(self):
+    def test_only_the_native_starts_set_it(self):
         with open(os.path.join(HERE, 'clientrun.py'), encoding='utf-8') as f:
             source = f.read()
         native = re.split(r'\n    def ', source.split('\n    def use_native(')[1])[0]
         self.assertIn('errbox.none()', native)
         self.assertEqual(source.count('errbox.none()'), 1)
+        with open(os.path.join(HERE, 'route_run.py'), encoding='utf-8') as f:
+            route = f.read()
+        self.assertEqual(route.count('errbox.none()'), 1)
+        self.assertLess(route.index('errbox.none()'), route.index('server.launch_client('))
 
     def test_no_start_asks_for_the_default_mode(self):
-        for name in os.listdir(HERE):
-            if name.endswith('.py') and name != os.path.basename(__file__):
-                with open(os.path.join(HERE, name), encoding='utf-8') as f:
-                    text = f.read()
-                self.assertNotIn('CREATE_DEFAULT_ERROR_MODE', text, name)
-                self.assertNotIn('0x04000000', text, name)
+        for folder in (HERE, os.path.join(HERE, '..', 'testserver')):   # run.py there starts the client
+            for name in os.listdir(folder):
+                if name.endswith('.py') and name != os.path.basename(__file__):
+                    with open(os.path.join(folder, name), encoding='utf-8') as f:
+                        text = f.read()
+                    self.assertNotIn('CREATE_DEFAULT_ERROR_MODE', text, name)
+                    self.assertNotIn('0x04000000', text, name)
 
 
 if __name__ == '__main__':

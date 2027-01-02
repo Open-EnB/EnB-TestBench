@@ -2,8 +2,12 @@
 
 A crash that reaches no handler shows a box that waits for a click: a hidden run would stand still until its time
 limit. A child process inherits the error mode, so the harness sets its own before it starts a native client. The
-client then ends with the exception's code, which the harness reads as a crash. Not for retail and client-exact: their
-runs stay as they are (the shim has its own, contract C-PRC-4).
+client then ends with the exception's code, which the harness reads as a crash.
+
+Two kinds of run are NOT covered:
+- every client under the shim binding, retail and client-exact among them: their runs stay as they are. The shim
+  answers dialogs and message boxes (contract C-PRC-4), not this box;
+- e2e.py --live: antprox starts the client, with the system's default mode and not the inherited one.
 """
 import sys
 
