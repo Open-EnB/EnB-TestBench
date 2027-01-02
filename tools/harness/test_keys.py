@@ -1,6 +1,6 @@
 """Modifier keys and chords in the scenario language and the poster (test-plan C6, IN-01).
 
-    python -m unittest tools/harness/test_keys.py      (from the repository root; Windows: MapVirtualKeyW)
+    python -m unittest tools/harness/test_keys.py      (from the repository root)
 """
 import os
 import sys

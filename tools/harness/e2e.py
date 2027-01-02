@@ -820,6 +820,12 @@ def parse(text, name='?', gadgets=None, loader=None, _depth=0):
             if len(args) != 1:
                 raise ScenarioError(f'{where}: text STRING (quote it when it has spaces)')
             st['text'] = args[0]
+            import clientrun
+            try:
+                for ch in args[0]:
+                    clientrun.char_key(ch)
+            except ValueError as e:
+                raise ScenarioError(f'{where}: {e}')
         elif op == 'alive':
             if len(args) not in (1, 2) or args[1:] not in ([], ['presenting']):
                 raise ScenarioError(f'{where}: alive SECONDS [presenting]')
@@ -1783,6 +1789,7 @@ class Session:
         if self.messages and self.pid:
             self.listener = clientrun.start_listener(self.pid, self.out, sum(sc['timeout'] for sc in scs) + 10)
         self.hwnd = None
+        self.layout = clientrun.ClientLayout(None)     # the client thread's keyboard layout, once its window is found
         self.mark = 0               # ev.total index of the last input step
         self.mark_time = 0.0
         self.drawn_after = 0        # wait-quiet proxy: a draws-stable line at this event index or later counts
@@ -2099,6 +2106,11 @@ class Session:
                     self.hwnd = cp.find_window(self.pid, self.retail)      # retail: not its terms dialog
                     if self.hwnd:
                         note(f'window 0x{self.hwnd:X}')
+                    if self.hwnd is not None:
+                        self.layout = cp.ClientLayout(self.hwnd)
+                        if not self.layout.ready():     # asked early, so the first input seldom waits (take() below)
+                            note(f'keyboard layout: {self.layout.state()}')
+                            return self.layout.ask()
                 return None
 
             sched = self.sched
@@ -2348,7 +2360,7 @@ class Session:
                     ev.mark_epoch()
                     standins.append(dict(st, watch=ev.watch('stubs', st['pattern'], self.mark)))
                 elif op in ACTIONS:
-                    if sched and (self.hwnd is None or not _has_tag_hook(ev)):
+                    if sched and (self.hwnd is None or not self.layout.ready() or not _has_tag_hook(ev)):
                         sched.enter_wait()      # the client's window and the proxy's input hook: the session's start
                         waits = True
                     else:
@@ -2360,6 +2372,8 @@ class Session:
                     while not fail and not _has_tag_hook(ev) and time.time() < end:
                         fail = tick()
                         time.sleep(0.02)
+                    if not fail:
+                        fail = self.layout.take(tick, note)     # no input before the client's thread has the US layout
                     if waits:
                         sched.leave_wait()
                     if fail:

@@ -1400,6 +1400,57 @@ class NativeBindingE2eTest(unittest.TestCase):
                     clientrun.remove_instance(inst_dir)
         return captured
 
+    def test_no_input_before_the_clients_thread_has_the_us_layout(self):
+        """Another layout at the start (C-HST-3): a client that takes the US one late gets its keys after that, one that
+        never does gets none and the scenario fails"""
+        import clientrun
+        scs = [e2e.parse("timeout: 60\ntext '/a'\n", 'probe')]
+
+        for takes_after, want in ((4, None), (None, 'did not take the US layout')):
+            looks, asked, sent = [], [], []
+
+            class Layout(clientrun.ClientLayout):
+                def __init__(self, hwnd, user32=None):
+                    self.hwnd = hwnd
+
+                def ready(self):
+                    looks.append(1)
+                    return not self.hwnd or takes_after is not None and len(looks) > takes_after and bool(asked)
+
+                def state(self):
+                    return 'a stand-in'
+
+                def ask(self):
+                    asked.append(self.hwnd)
+
+                def take(self, poll, note, seconds=0.3):
+                    return super().take(poll, note, seconds)
+
+            def go(sess):
+                sess.a, sess.pid = mock.Mock(**{'poll.return_value': None}), os.getpid()
+                return sess.run(scs[0])
+
+            def post(sess):
+                return lambda m, w, l: sent.append((m, w & 0xFFFF, len(looks)))
+
+            with mock.patch.object(clientrun, 'ClientLayout', Layout), \
+                    mock.patch.object(clientrun, 'find_window', return_value=10), \
+                    mock.patch.object(e2e, '_has_tag_hook', return_value=True), \
+                    mock.patch.object(e2e.Session, 'alive', return_value=True), \
+                    mock.patch.object(e2e.Session, '_send', post):
+                done = self._run_session_capture(self.portable, binding='shim', det=False, scenarios=scs, drive=go)['driven']
+            self.assertEqual(asked, [10, 10])           # when the window is found, and before the input
+            if want:
+                self.assertEqual(sent, [])
+                self.assertIn(want, str(done))
+            else:
+                self.assertEqual([w for m, w, _ in sent if m == 0x100], [0xBF, 0x41])
+                self.assertGreater(min(n for _, _, n in sent), takes_after)
+
+    def test_a_text_no_us_key_types_is_refused_when_parsed(self):
+        with self.assertRaisesRegex(e2e.ScenarioError, 'US layout'):
+            e2e.parse("timeout: 60\ntext '\u00e9'\n", 'probe')
+
     def test_alive_presenting_in_a_session(self):
         """'alive S presenting' as a session runs it: a frame map without the schedule, both bindings (native: with its
         real-clock input queue, contract C-INP-1, and no frame ever held; shim: the map alone, no queue); the frames the client publishes keep it going, none fails it, and a client that is gone fails with its code."""

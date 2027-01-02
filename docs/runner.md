@@ -26,6 +26,9 @@ the section you need.
    waiting on the lock is normal; don't kill other clients.
 5. **One retry, never more.** A run that fails its health check (real time let in, a crashed client) may be rerun
    once. Report both outcomes.
+   A scenario that fails with `keyboard layout: ... No result` was refused, not judged: report `exit:<label>` with that
+   line, not as a fault of the client. It can be run again once Windows has the US layout
+   active; the owner switches it, never the runner.
 6. **Never print the environment.** Only the variables you set.
 
 ## Recipes

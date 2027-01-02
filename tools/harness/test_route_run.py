@@ -54,8 +54,6 @@ class CameraFileTest(unittest.TestCase):
 class KeysOffWindowsTest(unittest.TestCase):
     def test_a_key_that_is_not_known_is_refused(self):
         with POSIX:
-            self.assertRaises(ValueError, clientrun.scan_code, 0x5B)
-            self.assertRaises(ValueError, clientrun.char_key, '!')
             self.assertRaises(ValueError, clientrun.char_key, '\u00e9')
 
     def test_text_needs_no_window(self):
@@ -65,18 +63,106 @@ class KeysOffWindowsTest(unittest.TestCase):
         downs = [w for m, w, _ in sent if m == clientrun.WM['keydown']]
         self.assertEqual(downs, [0xBF, 0x47, 0x45, 0x4E, 0x20, 0x10, 0x48, 0x49])
 
+    def test_the_system_is_not_asked(self):
+        """'/' is one key without Shift whatever layout the system has (Spanish: Shift+7)"""
+        with mock.patch.object(clientrun.ctypes, 'windll', None, create=True):
+            self.assertEqual(clientrun.char_key('/'), (0xBF, False))
+            self.assertEqual(clientrun.char_key('!'), (0x31, True))
+            self.assertEqual((clientrun.scan_code(0xBF), clientrun.scan_code(0x07)), (0x35, 0))
+
     @unittest.skipUnless(os.name == 'nt', 'the tables against the system')
     def test_the_tables_are_the_us_layout(self):
+        """Every VK and every ASCII sign against Windows' US layout, when it is loaded (active or not)"""
         import ctypes
-        user32 = ctypes.windll.user32
-        layout = user32.GetKeyboardLayout(0)
-        if layout & 0xFFFFFFFF != 0x04090409:
-            self.skipTest('not the US layout')
-        self.assertEqual({vk: user32.MapVirtualKeyW(vk, 0) for vk in clientrun.SCAN_CODES}, clientrun.SCAN_CODES)
-        chars = 'azAZ09' + ''.join(clientrun.CHAR_KEYS)
-        want = [clientrun.char_key(c) for c in chars]
-        with POSIX:
-            self.assertEqual([clientrun.char_key(c) for c in chars], want)
+        u = ctypes.WinDLL('user32')
+        u.MapVirtualKeyExW.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
+        u.VkKeyScanExW.argtypes, u.VkKeyScanExW.restype = [ctypes.c_wchar, ctypes.c_void_p], ctypes.c_short
+        loaded = (ctypes.c_void_p * u.GetKeyboardLayoutList(0, None))()
+        u.GetKeyboardLayoutList(len(loaded), loaded)
+        us = next((h for h in loaded if (h or 0) & 0xFFFFFFFF == clientrun.US_LAYOUT), None)
+        if us is None:
+            self.skipTest('the US layout is not loaded')
+        self.assertEqual([clientrun.scan_code(vk) for vk in range(256)],
+                         [u.MapVirtualKeyExW(vk, 0, us) for vk in range(256)])
+        for c in map(chr, range(0x20, 0x7F)):
+            v = u.VkKeyScanExW(c, us)
+            self.assertEqual(clientrun.char_key(c), (v & 0xFF, bool(v & 0x100)), c)
+
+
+class FakeUser32:
+    """The client's window 10 on thread 1, the person's window 20 on thread 2; the client takes a layout it is asked for
+    when TAKES"""
+    def __init__(self, client, loaded, takes=True):
+        self.layouts, self.loaded, self.takes, self.posted = {1: client, 2: client}, loaded, takes, []
+
+    def GetForegroundWindow(self):
+        return 20
+
+    def GetWindowThreadProcessId(self, hwnd, _):
+        return {10: 1, 20: 2}.get(hwnd, 0)
+
+    def GetKeyboardLayout(self, thread):
+        return self.layouts[thread]
+
+    def GetKeyboardLayoutList(self, n, out):
+        for i in range(n):
+            out[i] = self.loaded[i]
+        return len(self.loaded)
+
+    def PostMessageW(self, hwnd, msg, w, l):
+        self.posted.append((hwnd, msg, w, l))
+        if self.takes:
+            self.layouts[self.GetWindowThreadProcessId(hwnd, None)] = l
+        return 1
+
+
+class ClientLayoutTest(unittest.TestCase):
+    US, ES = 0x04090409, 0x080A580A
+
+    def test_us_is_left_alone(self):
+        u = FakeUser32(self.US, [self.US, self.ES])
+        self.assertTrue(clientrun.ClientLayout(10, u).ready())
+        self.assertEqual(u.posted, [])
+
+    def test_another_layout_is_changed_for_the_client_only(self):
+        u = FakeUser32(self.ES, [self.ES, self.US])
+        layout = clientrun.ClientLayout(10, u)
+        self.assertFalse(layout.ready())
+        self.assertIsNone(layout.ask())
+        self.assertEqual(u.posted, [(10, 0x50, 0, self.US)])
+        self.assertTrue(layout.ready())
+        self.assertEqual(layout.state(), 'client 0x04090409, window in front 0x080A580A')
+
+    def test_a_handle_with_high_bits(self):
+        high = -0x7FFFFFFF00000000 | self.US
+        self.assertTrue(clientrun.ClientLayout(10, FakeUser32(high, [high])).ready())
+
+    def test_no_us_layout_is_refused_and_none_is_added(self):
+        u = FakeUser32(self.ES, [self.ES])
+        self.assertIn('not loaded', clientrun.ClientLayout(10, u).ask())
+        self.assertEqual(u.posted, [])
+
+    def test_a_client_that_does_not_take_it_is_not_ready(self):
+        layout = clientrun.ClientLayout(10, FakeUser32(self.ES, [self.US, self.ES], takes=False))
+        self.assertIsNone(layout.ask())
+        self.assertFalse(layout.ready())
+        self.assertIn('client 0x080A580A', layout.refusal())
+        self.assertIn('did not take', layout.take(lambda: None, lambda s: None, 0.1))
+        self.assertEqual(layout.take(lambda: 'the client is gone', lambda s: None), 'the client is gone')
+
+    def test_a_layout_lost_later_is_asked_for_again(self):
+        u, log = FakeUser32(self.US, [self.US, self.ES]), []
+        layout = clientrun.ClientLayout(10, u)
+        self.assertIsNone(layout.take(self.fail, log.append))
+        self.assertEqual((u.posted, log), ([], []))             # nothing is done while it is the US one
+        for n in (1, 2):
+            u.layouts[1] = self.ES
+            self.assertIsNone(layout.take(lambda: None, log.append))
+            self.assertEqual((len(u.posted), len(log)), (n, 2 * n))
+
+    def test_nothing_to_ask(self):
+        self.assertTrue(clientrun.ClientLayout(0).ready())                                      # off Windows
+        self.assertTrue(clientrun.ClientLayout(99, FakeUser32(self.ES, [self.US])).ready())     # the window is gone
 
 
 class ListenerOffWindowsTest(unittest.TestCase):
