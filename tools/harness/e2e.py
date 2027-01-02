@@ -2108,6 +2108,9 @@ class Session:
                         note(f'window 0x{self.hwnd:X}')
                     if self.hwnd is not None:
                         self.layout = cp.ClientLayout(self.hwnd)
+                        if not self.layout.ready():     # asked early, so the first input seldom waits (take() below)
+                            note(f'keyboard layout: {self.layout.state()}')
+                            return self.layout.ask()
                 return None
 
             sched = self.sched

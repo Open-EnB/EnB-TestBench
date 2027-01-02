@@ -63,7 +63,7 @@ D3D8SHOT_INPUT=1: the d3d8shot proxy (tools/harness/d3d8shot.c Hook_Input, copie
 then gives the client a virtual cursor and keyboard, our build and the retail client alike (the
 client reads GetCursorPos / GetMessagePos, not the message's coordinates, and takes input only while its
 window is in the foreground). One step
-a line, '#' comments; T is milliseconds after the window first appears, X Y client-area pixels:
+a line, '#' comments; T is milliseconds after the window first appears (or has the US layout), X Y client-area pixels:
     T move X Y          WM_MOUSEMOVE
     T click X Y         WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP (50 ms apart)
     T rclick X Y        the same with the right button

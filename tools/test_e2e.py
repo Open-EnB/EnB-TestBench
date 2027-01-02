@@ -1439,7 +1439,7 @@ class NativeBindingE2eTest(unittest.TestCase):
                     mock.patch.object(e2e.Session, 'alive', return_value=True), \
                     mock.patch.object(e2e.Session, '_send', post):
                 done = self._run_session_capture(self.portable, binding='shim', det=False, scenarios=scs, drive=go)['driven']
-            self.assertEqual(asked, [10])
+            self.assertEqual(asked, [10, 10])           # when the window is found, and before the input
             if want:
                 self.assertEqual(sent, [])
                 self.assertIn(want, str(done))
